@@ -3059,7 +3059,22 @@ class JarvisAgentEngine(
                         if (cmd != null) nowMs - cmd.issuedAtMs else 0L
                     )
                 }
-                JarvisStateRepository.addChatMessage("Jarvis", line)
+                // 1.27.0 (R1): chat names the goal, speech never
+                // does — the spoken line above is short, the chat
+                // line below carries the work's name.
+                val chatLine = if (progress != null && cmd != null) {
+                    TalkerReplyPolicy.statusChatLine(
+                        cmd, progress, nowMs - cmd.issuedAtMs, stalled, nowMs
+                    )
+                } else {
+                    val step = JarvisStateRepository.currentStepInfo.value
+                        .takeIf { it.isNotBlank() }
+                    TalkerReplyPolicy.statusChatLine(
+                        cmd, step,
+                        if (cmd != null) nowMs - cmd.issuedAtMs else 0L
+                    )
+                }
+                JarvisStateRepository.addChatMessage("Jarvis", chatLine)
                 persistChat()
                 scope.launch { speak(line, alreadyPostedToChat = true) }
                 return
@@ -3188,8 +3203,12 @@ class JarvisAgentEngine(
                     // says so plainly instead.
                     val running = talkerBus.pendingCommands().firstOrNull()
                     if (running != null) {
-                        val busy = TalkerReplyPolicy.busyLine(running.goal)
-                        JarvisStateRepository.addChatMessage("Jarvis", busy)
+                        // 1.27.0 (R1): chat names the running goal,
+                        // speech never does.
+                        val busy = TalkerReplyPolicy.busyLine()
+                        JarvisStateRepository.addChatMessage(
+                            "Jarvis", TalkerReplyPolicy.busyChatLine(running.goal)
+                        )
                         persistChat()
                         speak(busy, alreadyPostedToChat = true)
                     } else {

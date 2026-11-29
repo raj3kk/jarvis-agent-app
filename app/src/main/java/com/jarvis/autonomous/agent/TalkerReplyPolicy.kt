@@ -32,26 +32,30 @@ object TalkerReplyPolicy {
     // cloud loop now, with no local attempt to bound.
 
     /**
-     * Instant ack for a dispatched EXECUTE command. Templated — the
-     * goal is echoed (trimmed) so the user hears their own work named
-     * back, and the line promises presence ("main yahin hoon"), never
+     * Instant ack for a dispatched EXECUTE command. Templated —
+     * and, since 1.27.0 (R1), NEVER repeats the goal: hearing
+     * your own words back from Jarvis is the repeat bug (the
+     * user hears the command twice — once from their own mouth,
+     * once from Jarvis). Short lines only; the goal stays
+     * visible in the chat "You" line, never in the spoken ack.
+     * The line promises presence ("main yahin hoon"), never
      * completion.
      */
     fun ackFor(command: ExecutorCommand): String {
-        val goal = command.goal.trim().take(80).ifBlank { "ye kaam" }
         return when (command.workKind) {
-            ExecutorWorkKind.PLAN ->
-                "Ho raha hai — $goal. Plan bana kar peeche se karwa raha hoon, main yahin hoon."
-            ExecutorWorkKind.LOOP ->
-                "Ho raha hai — $goal. Main yahin hoon, ho jayega to bata dunga."
-            ExecutorWorkKind.ROUTINE ->
-                "Kar raha hoon — $goal."
+            ExecutorWorkKind.PLAN -> "Plan bana raha hoon."
+            ExecutorWorkKind.LOOP -> "Ho raha hai, main yahin hoon."
+            ExecutorWorkKind.ROUTINE -> "Kar raha hoon."
         }
     }
 
     /**
      * Instant status answer while a command runs. Reads only bus state
      * passed in by the caller — no LLM, no Executor query.
+     *
+     * 1.27.0 (R1): the SPOKEN line never names the goal (same echo
+     * class as the ack) — [statusChatLine] is the chat variant
+     * that names it. The engine speaks this and posts that.
      *
      * @param command the running command (null when nothing runs).
      * @param currentActivity the Executor's current activity line
@@ -60,6 +64,32 @@ object TalkerReplyPolicy {
      * @param elapsedMs time since the command was issued.
      */
     fun statusLine(
+        command: ExecutorCommand?,
+        currentActivity: String?,
+        elapsedMs: Long
+    ): String {
+        if (command == null) return "Abhi koi kaam chal nahi raha — kuch karwana ho to bolo."
+        val minutes = elapsedMs / 60_000L
+        val elapsed = when {
+            minutes <= 0 -> "abhi-abhi shuru hua hai"
+            minutes == 1L -> "1 minute se chal raha hai"
+            else -> "$minutes minute se chal raha hai"
+        }
+        val activity = currentActivity?.trim()?.take(100).orEmpty()
+        return if (activity.isBlank()) {
+            "Abhi ban raha hai, $elapsed."
+        } else {
+            "Abhi chal raha hai, $elapsed. $activity"
+        }
+    }
+
+    /**
+     * 1.27.0 (R1): the CHAT variant of [statusLine] — same answer,
+     * but the goal IS named (chat is where the goal lives; speech
+     * never repeats it). The engine posts this to chat and speaks
+     * [statusLine].
+     */
+    fun statusChatLine(
         command: ExecutorCommand?,
         currentActivity: String?,
         elapsedMs: Long
@@ -87,8 +117,42 @@ object TalkerReplyPolicy {
      * current: the answer degrades to elapsed-only plus the stalled
      * line when the job looks stalled. ETA is spoken only when
      * `etaSeconds > 0` — loops never carry one.
+     *
+     * 1.27.0 (R1): the SPOKEN line never names the goal —
+     * [statusChatLine] (the overload below) is the chat variant
+     * that names it.
      */
     fun statusLine(
+        command: ExecutorCommand?,
+        progress: ExecutorProgress?,
+        elapsedMs: Long,
+        stalled: Boolean,
+        nowMs: Long = System.currentTimeMillis()
+    ): String {
+        if (command == null) return "Abhi koi kaam chal nahi raha — kuch karwana ho to bolo."
+        val minutes = elapsedMs / 60_000L
+        val elapsed = when {
+            minutes <= 0 -> "abhi-abhi shuru hua hai"
+            minutes == 1L -> "1 minute se chal raha hai"
+            else -> "$minutes minute se chal raha hai"
+        }
+        val stalledSuffix = if (stalled) " ${TalkerProgressPolicy.stalledLine()}" else ""
+        if (progress == null || TalkerProgressPolicy.isStale(progress, nowMs)) {
+            return "Abhi ban raha hai, $elapsed.$stalledSuffix"
+        }
+        // R1 (no-step): plain-words status only — the label is the
+        // current activity, never a "Step N/M" count.
+        val label = progress.stepLabel.trim().take(80)
+        val eta = TalkerProgressPolicy.etaClause(progress.etaSeconds)
+        return "Abhi chal raha hai, $elapsed. Abhi $label chal raha hai.$eta$stalledSuffix"
+    }
+
+    /**
+     * 1.27.0 (R1): the CHAT variant of the progress [statusLine] —
+     * same answer, but the goal IS named. The engine posts this
+     * to chat and speaks [statusLine].
+     */
+    fun statusChatLine(
         command: ExecutorCommand?,
         progress: ExecutorProgress?,
         elapsedMs: Long,
@@ -187,9 +251,18 @@ object TalkerReplyPolicy {
     /**
      * Line spoken when a chat turn cannot go to the cloud loop because
      * an Executor command is running. The Talker never cancels running
-     * work for chat.
+     * work for chat. 1.27.0 (R1): the spoken line never names the
+     * running goal — same echo class as the ack (the user would
+     * hear their own words back); the goal lives in
+     * [busyChatLine], which the engine posts to chat. No
+     * parameter: the spoken line is a fixed short sentence.
      */
-    fun busyLine(runningGoal: String): String {
+    fun busyLine(): String {
+        return "Abhi ek kaam chal raha hai — uske baad tumhari baat ka jawab dunga."
+    }
+
+    /** Chat variant of [busyLine]: names the running goal. */
+    fun busyChatLine(runningGoal: String): String {
         val goal = runningGoal.trim().take(80).ifBlank { "ek kaam" }
         return "Abhi $goal chal raha hai — uske baad tumhari baat ka jawab dunga."
     }
