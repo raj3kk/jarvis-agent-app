@@ -24,8 +24,10 @@ class TalkerReplyPolicyTest {
     fun ackNeverClaimsCompletion() {
         for (kind in ExecutorWorkKind.entries) {
             val ack = TalkerReplyPolicy.ackFor(command(kind))
-            assertTrue("ack must name the work", ack.contains("website banao"))
-            assertTrue("ack must say it is happening", ack.contains("Ho raha hai") || ack.contains("Kar raha hoon"))
+            // 1.27.0 (R1): the spoken ack NEVER repeats the goal —
+            // hearing your own words back is the repeat bug.
+            assertFalse("spoken ack must never repeat the goal: $ack", ack.contains("website banao"))
+            assertTrue("ack must say it is happening", ack.contains("Ho raha hai") || ack.contains("Kar raha hoon") || ack.contains("bana raha hoon"))
             assertFalse("ack must never say ho gaya: $ack", ack.contains("Ho gaya"))
         }
     }
@@ -43,14 +45,20 @@ class TalkerReplyPolicyTest {
     }
 
     @Test
-    fun statusLineWithCommandNamesGoalAndElapsed() {
+    fun statusLineNeverRepeatsGoalButChatLineDoes() {
+        // 1.27.0 (R1): the spoken status never names the goal;
+        // the chat variant does (chat is where the goal lives).
         val cmd = command(goal = "dukaan ki website")
         val fresh = TalkerReplyPolicy.statusLine(cmd, null, 20_000L)
-        assertTrue(fresh.contains("dukaan ki website"))
+        assertFalse("spoken status must never repeat the goal: $fresh", fresh.contains("dukaan ki website"))
         assertTrue(fresh.contains("abhi-abhi shuru hua hai"))
         val older = TalkerReplyPolicy.statusLine(cmd, "GitHub push chal raha hai", 150_000L)
+        assertFalse("spoken status must never repeat the goal: $older", older.contains("dukaan ki website"))
         assertTrue(older.contains("2 minute se chal raha hai"))
         assertTrue(older.contains("GitHub push chal raha hai"))
+        val chat = TalkerReplyPolicy.statusChatLine(cmd, "GitHub push chal raha hai", 150_000L)
+        assertTrue("chat status names the goal", chat.contains("dukaan ki website"))
+        assertTrue(chat.contains("GitHub push chal raha hai"))
     }
 
     @Test
@@ -118,10 +126,14 @@ class TalkerReplyPolicyTest {
     }
 
     @Test
-    fun busyLineNamesRunningWork() {
-        val line = TalkerReplyPolicy.busyLine("dukaan ki website")
-        assertTrue(line.contains("dukaan ki website"))
+    fun busyLineNeverRepeatsGoalButChatLineDoes() {
+        // 1.27.0 (R1): the spoken busy line never names the running
+        // goal; the chat variant does.
+        val line = TalkerReplyPolicy.busyLine()
+        assertFalse("spoken busy line must never repeat the goal: $line", line.contains("dukaan ki website"))
         assertTrue(line.contains("chal raha hai"))
+        val chat = TalkerReplyPolicy.busyChatLine("dukaan ki website")
+        assertTrue("chat busy line names the running goal", chat.contains("dukaan ki website"))
     }
 
     @Test
@@ -164,6 +176,13 @@ class TalkerReplyPolicyTest {
         assertFalse(line.contains("Step "))
         assertTrue(line.contains("lagbhag 1 minute aur"))
         assertTrue(line.contains("2 minute se chal raha hai"))
+        // 1.27.0 (R1): the spoken progress status never names the goal.
+        assertFalse("spoken status must never repeat the goal: $line", line.contains("website banao"))
+        val chat = TalkerReplyPolicy.statusChatLine(
+            command(), planProgress(), 120_000L, stalled = false, nowMs = 60_000L
+        )
+        assertTrue("chat status names the goal", chat.contains("website banao"))
+        assertTrue(chat.contains("GitHub push"))
     }
 
     @Test

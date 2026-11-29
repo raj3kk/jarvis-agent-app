@@ -33,7 +33,9 @@ import com.jarvis.autonomous.data.JarvisStateRepository
  * - DIALING + a Jarvis dial within the last 60 s → Jarvis's
  *   outgoing, label is the number the user typed.
  * - DIALING + no recent Jarvis dial → the user dialled by hand
- *   from the Phone app — left to the system, ignored here.
+ *   from the Phone app — left to the system for handling, never
+ *   tracked as a Jarvis call; the mic loop still pauses for its
+ *   duration (1.27.0, R5 adjacent) and resumes on removal.
  * Only one Jarvis-handled call at a time; a second simultaneous
  * call is left to the system.
  *
@@ -41,7 +43,7 @@ import com.jarvis.autonomous.data.JarvisStateRepository
  * user taps Answer in the Calls tab, and only when the "Jarvis
  * talks" toggle is ON (which unlocks only after the M0 audio probe
  * passes). The voice path for a Jarvis-handled call in 1.26.0 is
- * the speakerphone fallback (clean tap waits for the 1.27.0 audio
+ * the speakerphone fallback (clean tap waits for the 1.28.0 audio
  * engine, gated on P2+P3).
  */
 class JarvisCallCompanionService : InCallService() {
@@ -70,9 +72,25 @@ class JarvisCallCompanionService : InCallService() {
          * never fight over the mic), and resumes when the call
          * ends — but ONLY if Jarvis paused it (if the loop was
          * already off, it stays off; the user's tap starts it).
+         * 1.27.0 (R5 adjacent): the same pause applies to ANY
+         * call, not only Jarvis-handled ones — a hand-dialled
+         * call pauses the loop too (tracked in [nonJarvisCall]
+         * below); caller audio must never become turns.
          */
         @Volatile
         private var micPausedByCall: Boolean = false
+
+        /**
+         * 1.27.0 (R5 adjacent): a hand-dialled call (Phone app,
+         * no recent Jarvis dial) — NOT Jarvis-handled (no Call
+         * state, no log, no announce), but the mic loop still
+         * pauses for its duration. Tracked separately from
+         * [currentCall] so its removal resumes the loop. One at
+         * a time, like [currentCall]: a second simultaneous call
+         * is ignored (the first already paused the loop).
+         */
+        @Volatile
+        private var nonJarvisCall: Call? = null
 
         private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -104,6 +122,11 @@ class JarvisCallCompanionService : InCallService() {
 
         /** Resume the mic loop after a Jarvis-handled call (if Jarvis paused it). */
         private fun resumeMicAfterCall(context: android.content.Context) {
+            // 1.27.0: never resume while another tracked call is
+            // still live (overlapping calls share one pause flag;
+            // the last removal resumes). Both callers clear
+            // their tracked call before calling this.
+            if (currentCall != null || nonJarvisCall != null) return
             if (micPausedByCall) {
                 micPausedByCall = false
                 sendMicAction(context, JarvisForegroundService.ACTION_START_LISTENING)
@@ -114,7 +137,7 @@ class JarvisCallCompanionService : InCallService() {
          * Answer the current ringing call with Jarvis (only when
          * Jarvis talks is ON). Routes audio to the speaker — the
          * 1.26.0 voice path is the speakerphone fallback (the clean
-         * tap waits for the 1.27.0 audio engine) — and marks the
+         * tap waits for the 1.28.0 audio engine) — and marks the
          * mode honestly so the UI can say so.
          */
         fun answerCurrent(): Boolean {
@@ -244,8 +267,22 @@ class JarvisCallCompanionService : InCallService() {
                 // Jarvis's own outgoing call only — recognised by a
                 // dial from the Calls tab within the last 60 s. A
                 // hand-dialled call (no recent Jarvis dial) is left
-                // to the system and never tracked here.
-                val dialled = CallPower.recentOutgoingDial() ?: return
+                // to the system and never tracked as a Jarvis call —
+                // but the mic loop still pauses for its duration
+                // (1.27.0, R5 adjacent): the user is dialling, not
+                // talking to Jarvis, and a missed/rejected call
+                // still ends in onCallRemoved, which resumes.
+                // Paused on add, not on ACTIVE: no callback is
+                // registered for a non-Jarvis call, and the ring/
+                // dial phase is not a time to take turns.
+                val dialled = CallPower.recentOutgoingDial()
+                if (dialled == null) {
+                    if (nonJarvisCall == null) {
+                        nonJarvisCall = call
+                        pauseMicForCall(applicationContext)
+                    }
+                    return
+                }
                 currentCall = call
                 call.registerCallback(callCallback)
                 JarvisStateRepository.setCallState(
@@ -265,6 +302,14 @@ class JarvisCallCompanionService : InCallService() {
     override fun onCallRemoved(call: Call) {
         super.onCallRemoved(call)
         if (currentCall == call) finishCurrentCall(call)
+        else if (nonJarvisCall == call) {
+            // 1.27.0: a hand-dialled call ended — resume the mic
+            // loop if Jarvis paused it for this call (the guard
+            // in resumeMicAfterCall keeps the loop paused while
+            // another tracked call is still live).
+            nonJarvisCall = null
+            resumeMicAfterCall(applicationContext)
+        }
     }
 
     override fun onDestroy() {

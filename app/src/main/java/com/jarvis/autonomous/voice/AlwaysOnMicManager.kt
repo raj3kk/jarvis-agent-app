@@ -294,6 +294,32 @@ class AlwaysOnMicManager(
     private var lastSegmentFinalText: String? = null
     private var segmentFinalSeen: Boolean = false
 
+    // 1.27.0 (R2): last completed turn fingerprint — the
+    // silence-complete dispatch (turnCheckRunnable) and a late
+    // onResults(final) for the SAME utterance race: the late
+    // final arrives after resetTurnAssembly cleared the segment
+    // guard, so it re-feeds as a brand-new turn and the command
+    // runs twice. Remembering the completed turn's text +
+    // completion time lets feedAssembled drop that late
+    // duplicate instead of dispatching it again. Window 4 s
+    // (TurnThresholds.COMPLETED_TURN_DEDUPE_WINDOW_MS): the
+    // late final lands well inside it; a genuine repeat of the
+    // same words after 4 s is a new turn.
+    private var lastCompletedTurnText: String? = null
+    private var lastCompletedTurnMs: Long = 0L
+
+    // 1.27.0 (R3): wall-clock ms the last speak ended
+    // (setSpeaking(false) reaching depth 0). A single non-echo
+    // final landing within ~2 s of it is the TTS tail still
+    // draining — it must NOT retire the echo stack on its own;
+    // only a second consecutive non-echo final (or a genuine
+    // turn start, via the turn-complete retire) retires it.
+    private var lastSpeakEndMs: Long = 0L
+    /** 1.27.0 (R3): consecutive non-echo finals seen while the
+     *  echo stack is up (resets on any echo drop, retire, turn
+     *  complete, or loop stop). */
+    private var consecutiveNonEchoFinals: Int = 0
+
     // 1.4.23-PRO: NO terminal-stop design any more. A recognizer
     // failure while the user-enabled loop runs enters RECONNECTING
     // (visible banner + capped exponential backoff 5s -> 30s,
@@ -669,7 +695,15 @@ class AlwaysOnMicManager(
                     // echo stack retires here (WAVE-2 §B rule 3).
                     echoFingerprintStack.clear()
                     echoSegmentBoundaryPending = false
+                    consecutiveNonEchoFinals = 0
                     resetLanguageToPrimary()
+                    // 1.27.0 (R2): fingerprint the completed turn
+                    // BEFORE dispatch — a late onResults(final)
+                    // for this same utterance can still arrive
+                    // after resetTurnAssembly cleared the segment
+                    // guard; feedAssembled drops it (USER_CMD_DUP).
+                    lastCompletedTurnText = text
+                    lastCompletedTurnMs = nowMs
                     if (TurnDetector.isMicStopCommand(text)) {
                         // TurnDetector.check already fast-tracks
                         // mic-stop phrases to Complete; they must
@@ -1261,6 +1295,34 @@ class AlwaysOnMicManager(
      * duplicate (caller then posts no partial line).
      */
     private fun feedAssembled(text: String, isFinal: Boolean, nowMs: Long): Boolean {
+        // 1.27.0 (R2): a fed transcript equal to the
+        // just-completed turn, on a FRESH assembly, is the same
+        // utterance's late onResults — not a new command. The
+        // check is gated on an empty assembly (the late final
+        // always arrives after resetTurnAssembly cleared it):
+        // a turn already in progress is never truncated
+        // mid-build. Interims are checked too — a late
+        // session's interim would otherwise rebuild the turn
+        // in TurnDetector and silence-complete it a second
+        // time. A genuine repeat after the window feeds
+        // normally. Corner (documented): a new turn that OPENS
+        // with the previous turn's exact words inside the
+        // window loses its first segment — the user just says
+        // it again after 4 s; the alternative is a double
+        // execution of a side-effecting command.
+        if (completedSegmentsText.isBlank() &&
+            TurnDetector.isRepeatOfCompletedTurn(
+                text, lastCompletedTurnText, lastCompletedTurnMs, nowMs
+            )
+        ) {
+            if (isFinal) {
+                JarvisStateRepository.addDiagnostic(
+                    "stt", "USER_CMD_DUP",
+                    "Late transcript equal to the just-completed turn dropped (repeat window; command already dispatched)."
+                )
+            }
+            return false
+        }
         val fedText: String? = if (isFinal) {
             if ((segmentFinalSeen && text == lastSegmentFinalText) ||
                 completedSegmentsText == text ||
@@ -1331,6 +1393,12 @@ class AlwaysOnMicManager(
         // WAVE-2 (§B): the stack clears on stop (rule 4).
         echoFingerprintStack.clear()
         echoSegmentBoundaryPending = false
+        // 1.27.0 (R2/R3): a stopped loop holds no completed-turn
+        // fingerprint and no tail counter — a stale fingerprint
+        // must never drop the first genuine turn after a restart.
+        lastCompletedTurnText = null
+        lastCompletedTurnMs = 0L
+        consecutiveNonEchoFinals = 0
         // 1.4.18: loop stop also clears pending user direction.
         userDirectedTurnPending = false
         speakStopping = false
@@ -1400,6 +1468,9 @@ class AlwaysOnMicManager(
             if (speakingDepth > 0) return
             isSpeaking = false
             currentSpokenText = ""
+            // 1.27.0 (R3): the speak-end stamp for the two-strike
+            // retire rule in handleTranscript.
+            lastSpeakEndMs = System.currentTimeMillis()
             // 1.4.13 (F-E5): this is the REAL open event (the
             // speak coroutine's finally) — the stopping window
             // ends here, and only here, does the gate open.
@@ -1673,6 +1744,10 @@ class AlwaysOnMicManager(
             isEchoOfSpoken(effectiveText, entry)
         }
         if (echoMatch) {
+            // 1.27.0 (R3): an echo breaks the consecutive
+            // non-echo-final sequence — the two-strike count
+            // restarts from zero.
+            consecutiveNonEchoFinals = 0
             if (isFinal) {
                 JarvisStateRepository.addDiagnostic(
                     "stt", "ECHO_DROPPED_LIVE",
@@ -1689,27 +1764,49 @@ class AlwaysOnMicManager(
         if (echoFingerprintStack.isNotEmpty() &&
             (echoSegmentBoundaryPending || isFinal)
         ) {
-            // Segment-boundary retire (pending armed by a
-            // dropped speechFinal final, new segment onset
-            // arrived) and/or non-echo-final retire (genuine
-            // speech). Either way the stack's lifetime ends
-            // here; a later tail final is no longer dropped,
-            // which is the specified tradeoff (a tail arriving
-            // after genuine speech has begun is acoustically
-            // mixed with that speech anyway).
-            val reason = if (echoSegmentBoundaryPending && isFinal) {
-                "segment_boundary+non_echo_final"
-            } else if (echoSegmentBoundaryPending) {
-                "segment_boundary"
+            // 1.27.0 (R3): TWO-STRIKE retire — a single non-echo
+            // final within ~2 s of a speak ending is the TTS tail
+            // still draining (the recognizer's last finals lag
+            // the audio); retiring the whole stack on it lets the
+            // next tail final slip through as a live turn. Hold
+            // the stack for one more final; the second
+            // consecutive non-echo final retires it. A segment
+            // boundary (a completed tail segment + a new
+            // segment's onset) still retires at once — that onset
+            // IS a genuine turn starting. The transcript still
+            // feeds below either way; only the stack's lifetime
+            // changes.
+            val nowMs = System.currentTimeMillis()
+            val firstTailFinal = isFinal &&
+                !echoSegmentBoundaryPending &&
+                consecutiveNonEchoFinals == 0 &&
+                nowMs - lastSpeakEndMs <= NON_ECHO_FINAL_TAIL_WINDOW_MS
+            if (firstTailFinal) {
+                consecutiveNonEchoFinals = 1
             } else {
-                "non_echo_final"
+                // Segment-boundary retire (pending armed by a
+                // dropped speechFinal final, new segment onset
+                // arrived) and/or non-echo-final retire (genuine
+                // speech). Either way the stack's lifetime ends
+                // here; a later tail final is no longer dropped,
+                // which is the specified tradeoff (a tail arriving
+                // after genuine speech has begun is acoustically
+                // mixed with that speech anyway).
+                val reason = if (echoSegmentBoundaryPending && isFinal) {
+                    "segment_boundary+non_echo_final"
+                } else if (echoSegmentBoundaryPending) {
+                    "segment_boundary"
+                } else {
+                    "non_echo_final"
+                }
+                echoFingerprintStack.clear()
+                echoSegmentBoundaryPending = false
+                consecutiveNonEchoFinals = 0
+                JarvisStateRepository.addDiagnostic(
+                    "stt", "ECHO_STACK_RETIRED",
+                    "Echo stack retired ($reason; entries=0)."
+                )
             }
-            echoFingerprintStack.clear()
-            echoSegmentBoundaryPending = false
-            JarvisStateRepository.addDiagnostic(
-                "stt", "ECHO_STACK_RETIRED",
-                "Echo stack retired ($reason; entries=0)."
-            )
         }
         // 1.4.7 (A1): recognizer sessions are assembled into the
         // cumulative turn text (see feedAssembled) — each session
@@ -2123,6 +2220,10 @@ class AlwaysOnMicManager(
         const val WAKE_RESTART_BASE_MS: Long = 5_000L
         /** B-C3: cap on transcripts held while speaking. */
         const val MAX_QUARANTINED: Int = 20
+        /** 1.27.0 (R3): a single non-echo final within this long
+         *  after a speak ends does not retire the echo stack on
+         *  its own (two-strike rule — see handleTranscript). */
+        const val NON_ECHO_FINAL_TAIL_WINDOW_MS: Long = 2_000L
 
     }
 }

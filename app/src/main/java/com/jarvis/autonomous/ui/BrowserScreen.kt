@@ -45,6 +45,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -512,6 +513,19 @@ object JarvisBackgroundBrowser {
     fun listTabs(): List<BrowserTab> = tabs.toList()
 
     fun activeTabId(): String? = activeTabId
+
+    /**
+     * 1.27.0 (B2): create the first tab BEFORE the first
+     * composition reads [activeTabId], so the Browser tab's
+     * tabKey is the real tab id from the very first frame —
+     * never "" -> "tab-..." mid-load. That flip re-keyed the
+     * AndroidView and detached the WebView while Google was
+     * still loading, losing the load entirely. Idempotent:
+     * returns the existing (active) tab when one already
+     * exists. WebViewBrowserScreen calls this in `remember`
+     * before the tab strip reads the active tab id.
+     */
+    fun ensureFirstTab(context: Context): BrowserTab = activeTab(context)
 
     /** The ACTIVE tab's DWebView (null when no tab exists yet). */
     fun activeTabDWebView(context: Context): DWebView? {
@@ -1380,6 +1394,16 @@ object JarvisBackgroundBrowser {
     // -- The single shared client (foreground + background dispatch) -----
 
     private class SharedWebViewClient : WebViewClient() {
+        // 1.27.0 (B4): the main-frame URL, tracked from
+        // onPageStarted (main frame only, by API contract) and
+        // from main-frame navigations in
+        // shouldOverrideUrlLoading. onPageFinished fires for
+        // sub-frames too — only a finish matching this (or the
+        // WebView's current URL, which covers redirect hops)
+        // may move currentUrl. Per-tab: each tab owns its own
+        // client instance (see createTabWebView).
+        private var mainFrameUrl: String? = null
+
         override fun shouldOverrideUrlLoading(
             view: WebView?,
             request: WebResourceRequest?
@@ -1394,15 +1418,35 @@ object JarvisBackgroundBrowser {
             // comment now says what the code actually does). The
             // browser never hands the user off to Chrome or another
             // app on its own.
-            if (scheme == "http" || scheme == "https") return false
+            if (scheme == "http" || scheme == "https") {
+                // 1.27.0 (B4): a main-frame navigation sets the
+                // expected finish URL before the load starts.
+                if (request?.isForMainFrame == true) mainFrameUrl = target
+                return false
+            }
             foregroundCallbacks?.onError("Blocked link (sirf http/https khulte hain): $target")
             return true
+        }
+
+        // 1.27.0 (B4): onPageStarted fires for the main frame
+        // only — this is the authoritative main-frame URL for
+        // the onPageFinished gate below.
+        override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+            if (url != null) mainFrameUrl = url
         }
 
         override fun onPageFinished(view: WebView?, url: String?) {
             val webView = view ?: return
             val finishedUrl = url ?: webView.url ?: return
-            foregroundCallbacks?.onUrlChanged(finishedUrl)
+            // 1.27.0 (B4): onPageFinished fires for sub-frames
+            // too — only a finish whose URL is the tracked
+            // main-frame URL (or the WebView's current URL,
+            // which covers redirect hops whose final URL differs
+            // from the started one) may move currentUrl. A
+            // sub-frame finish must never move it.
+            if (finishedUrl == mainFrameUrl || finishedUrl == webView.url) {
+                foregroundCallbacks?.onUrlChanged(finishedUrl)
+            }
             val pending = pendingExtraction ?: return
             // B-C4: extract ONLY when the finished URL IS the requested
             // main-frame URL. onPageFinished also fires for sub-frames
@@ -1686,6 +1730,15 @@ fun JarvisWebView(
                 // next tab switch retries the real WebView.
                 val shared = runCatching {
                     JarvisBackgroundBrowser.obtainWebView(ctx)
+                }.onFailure { e ->
+                    // 1.27.0 (B5): the fallback used to swallow
+                    // the cause — log it, so a dead WebView
+                    // provider is diagnosable instead of a bare
+                    // "Browser nahi khul paya".
+                    JarvisStateRepository.addDiagnostic(
+                        "browser", "WEBVIEW_FACTORY_FAILED",
+                        "WebView factory failed: ${e.message ?: e.javaClass.simpleName}"
+                    )
                 }.getOrNull()
                 if (shared == null) {
                     val fallback = View(ctx)
@@ -1722,6 +1775,11 @@ fun JarvisWebView(
                 // key(tabKey) re-key on first load ("" -> "tab-...")
                 // detaches the WebView mid-load — either way the load
                 // can be lost and never retried, leaving a blank tab.
+                // 1.27.0 (B2): ensureFirstTab makes tabKey the real
+                // tab id from the first frame, so the "" -> "tab-..."
+                // re-key no longer happens on first load — this
+                // retry stays as a backstop, and the screen-level
+                // watchdog (BrowserWatchdog) covers the stall case.
                 // Retry while no target has finished (targetUrl blank)
                 // and nothing is loading (progress 0): once the page
                 // starts (progress > 0) or finishes (onUrlChanged
@@ -1800,6 +1858,14 @@ private fun WebViewBrowserScreen(
 ) {
     val context = LocalContext.current
 
+    // 1.27.0 (B2): the first tab exists BEFORE the first
+    // composition reads the active tab id below, so tabKey is
+    // the real tab id from the very first frame — never ""
+    // -> "tab-..." mid-load. The value is unused; the call
+    // itself is the point.
+    @Suppress("UNUSED_VARIABLE")
+    val ensuredFirstTab = remember { JarvisBackgroundBrowser.ensureFirstTab(context) }
+
     // --- ALL state declarations FIRST (kotlin_prepush_checks: every
     // callback below only captures variables declared above). The tab
     // itself is built on JarvisWebView (shared engine); lifecycle and
@@ -1814,9 +1880,35 @@ private fun WebViewBrowserScreen(
     var canGoForward by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf("") }
     var statusMessage by remember { mutableStateOf("") }
+    // 1.27.0 (B1/B3): load-watchdog state. lastLoadActivityMs
+    // is the single clock — reset on every load event
+    // (progress change, navigation, tab switch, new tab).
+    // loadStarted is false until the tab's load actually
+    // starts (a fresh tab has no load for ~5 s before the
+    // watchdog fires). watchdogReloaded caps the auto-retry
+    // at one; watchdogStalled marks the error shown after
+    // the retry also stalls.
+    var lastLoadActivityMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var loadStarted by remember { mutableStateOf(false) }
+    var watchdogReloaded by remember { mutableStateOf(false) }
+    var watchdogStalled by remember { mutableStateOf(false) }
     // Plain holder, not state: the shared WebView instance is read by
     // buttons without needing recomposition.
     val webViewHolder = remember { arrayOfNulls<WebView>(1) }
+
+    // 1.27.0 (B1/B3): one place that resets the watchdog clock
+    // on a new load event — a fresh navigation, a tab switch,
+    // or a new tab all restart the stall timers and re-arm the
+    // one auto-retry. `started` is true once the tab's load
+    // has actually begun (false for a fresh, never-loaded tab).
+    // Declared BEFORE navigateTo: a local fun may only be
+    // called after its declaration point.
+    fun resetWatchdog(started: Boolean) {
+        lastLoadActivityMs = System.currentTimeMillis()
+        loadStarted = started
+        watchdogReloaded = false
+        watchdogStalled = false
+    }
 
     // --- Helpers (after the state they mutate).
     fun navigateTo(raw: String) {
@@ -1831,6 +1923,9 @@ private fun WebViewBrowserScreen(
         currentUrl = normalized
         errorMessage = ""
         statusMessage = ""
+        // 1.27.0 (B1/B3): a new navigation restarts the stall
+        // timers and re-arms the one auto-retry.
+        resetWatchdog(true)
         // B-M3: a manual navigation is a tab navigation — the host
         // records it (no tab switch; this tab is already showing).
         host.reportDisplayedUrl(normalized)
@@ -1854,6 +1949,44 @@ private fun WebViewBrowserScreen(
         if (hostUrl != null && hostUrl != currentUrl) {
             urlInput = hostUrl
             currentUrl = hostUrl
+        }
+    }
+
+    // 1.27.0 (B1/B3): stall watchdog — polls once a second.
+    // A fresh tab with no load after ~5 s, or a mid-load
+    // (progress 1..99) with no activity for ~15 s, reloads
+    // ONCE (Google for a fresh tab, the current URL
+    // otherwise). A stall that survives the one auto-retry
+    // shows a Hinglish error — the Retry button below (and
+    // the Reload button above) loads the target again by
+    // hand. An error already on screen (e.g. a failed load's
+    // specific message) is never overwritten by the generic
+    // stall text.
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(1000)
+            val nowMs = System.currentTimeMillis()
+            if (BrowserWatchdog.shouldReload(
+                    progress = progress,
+                    nowMs = nowMs,
+                    lastActivityMs = lastLoadActivityMs,
+                    loadStarted = loadStarted,
+                    alreadyReloaded = watchdogReloaded
+                )
+            ) {
+                watchdogReloaded = true
+                val target = if (currentUrl.isBlank()) GOOGLE_HOME_URL else currentUrl
+                webViewHolder[0]?.loadUrl(target)
+                lastLoadActivityMs = nowMs
+                loadStarted = true
+            }
+            if (watchdogReloaded && progress in 1..99 &&
+                nowMs - lastLoadActivityMs >= BrowserWatchdog.STALL_TIMEOUT_MS &&
+                !watchdogStalled && errorMessage.isBlank()
+            ) {
+                watchdogStalled = true
+                errorMessage = "Load atak gaya — Reload dabao."
+            }
         }
     }
 
@@ -1901,6 +2034,13 @@ private fun WebViewBrowserScreen(
                             currentUrl = shown
                             urlInput = shown
                         }
+                        // 1.27.0 (B1/B3): a switch is a load event
+                        // for the new tab — sync the progress bar
+                        // to the tab's real progress (a loaded tab
+                        // must never trip the watchdog) and restart
+                        // the stall timers.
+                        progress = tab.webView.progress
+                        resetWatchdog(tab.webView.progress > 0)
                     }
                 ) {
                     Text(
@@ -1915,6 +2055,11 @@ private fun WebViewBrowserScreen(
                             val shown = JarvisBackgroundBrowser.activeTabUrl()
                             currentUrl = shown ?: ""
                             urlInput = shown ?: ""
+                            // 1.27.0 (B1/B3): same as a switch — the
+                            // newly active tab restarts the timers.
+                            val active = JarvisBackgroundBrowser.activeTabDWebView(context)
+                            progress = active?.progress ?: 0
+                            resetWatchdog((active?.progress ?: 0) > 0)
                         }
                     ) {
                         Text("×", fontSize = 11.sp)
@@ -1930,6 +2075,10 @@ private fun WebViewBrowserScreen(
                         currentUrl = ""
                         urlInput = ""
                         statusMessage = ""
+                        // 1.27.0 (B1/B3): a fresh tab has no load
+                        // yet — the watchdog fires after ~5 s if
+                        // the initial Google load never starts.
+                        resetWatchdog(false)
                     }
                 }
             ) {
@@ -2054,7 +2203,28 @@ private fun WebViewBrowserScreen(
         }
 
         if (errorMessage.isNotBlank()) {
-            Text(errorMessage, fontSize = 13.sp, color = Color(0xFFB3261E))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    errorMessage, fontSize = 13.sp, color = Color(0xFFB3261E),
+                    modifier = Modifier.weight(1f)
+                )
+                // 1.27.0 (B1/B3): manual retry after a stalled or
+                // failed load — reloads the current target (Google
+                // for a fresh tab) and re-arms the watchdog. The
+                // Reload button above does the same; this one sits
+                // next to the error so the user finds it.
+                OutlinedButton(
+                    onClick = {
+                        errorMessage = ""
+                        resetWatchdog(true)
+                        val target = if (currentUrl.isBlank()) GOOGLE_HOME_URL else currentUrl
+                        webViewHolder[0]?.loadUrl(target)
+                    }
+                ) { Text("Retry", fontSize = 12.sp) }
+            }
         }
         if (statusMessage.isNotBlank()) {
             Text(
@@ -2084,10 +2254,30 @@ private fun WebViewBrowserScreen(
             targetUrl = currentUrl,
             tabKey = activeTabId ?: "",
             onTitle = { pageTitle = it },
-            onProgress = { progress = it },
+            onProgress = {
+                progress = it
+                // 1.27.0 (B1/B3): every progress event is load
+                // activity — a moving load never trips the
+                // watchdog. A finished load re-arms the one
+                // auto-retry for the next navigation.
+                lastLoadActivityMs = System.currentTimeMillis()
+                if (it > 0) loadStarted = true
+                if (it >= 100) {
+                    watchdogReloaded = false
+                    watchdogStalled = false
+                }
+            },
             onUrlChanged = { arrived ->
                 currentUrl = arrived
                 urlInput = arrived
+                // 1.27.0: a successful load clears a stale error.
+                errorMessage = ""
+                // 1.27.0 (B1/B3): a finished navigation is load
+                // activity and re-arms the one auto-retry.
+                lastLoadActivityMs = System.currentTimeMillis()
+                loadStarted = true
+                watchdogReloaded = false
+                watchdogStalled = false
                 // B-M3: link clicks, redirects, back/forward — every
                 // displayed-page change is recorded in the host.
                 host.reportDisplayedUrl(arrived)

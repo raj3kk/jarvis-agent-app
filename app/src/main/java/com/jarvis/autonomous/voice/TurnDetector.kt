@@ -39,6 +39,10 @@ object TurnThresholds {
     /** A-M5: long silence completes a turn even while an Incomplete
      * prompt is pending (replaces the old 15s wall-clock stall). */
     const val INCOMPLETE_LONG_SILENCE_MS: Long = 5_000L
+    /** 1.27.0 (R2): a fed transcript equal to the just-completed
+     * turn inside this window is the same utterance's late
+     * onResults, not a new command — dropped, never dispatched. */
+    const val COMPLETED_TURN_DEDUPE_WINDOW_MS: Long = 4_000L
 }
 
 /** Result of [TurnDetector.check]. Only one value per check call. */
@@ -293,6 +297,29 @@ class TurnDetector {
                 }
             }
             return false
+        }
+
+        /**
+         * 1.27.0 (R2) — true when [text] is the same turn as
+         * [lastCompletedText] and [nowMs] is within [windowMs]
+         * of [lastCompletedMs]. Compared on normalised tokens
+         * (case / punctuation / Devanagari-keyword forms
+         * collapse, fillers dropped), so a re-transcription of
+         * the same words still matches. A blank last-completed
+         * text never matches; a repeat after the window is a
+         * genuine new turn (the user really said it twice).
+         */
+        fun isRepeatOfCompletedTurn(
+            text: String,
+            lastCompletedText: String?,
+            lastCompletedMs: Long,
+            nowMs: Long,
+            windowMs: Long = TurnThresholds.COMPLETED_TURN_DEDUPE_WINDOW_MS
+        ): Boolean {
+            if (lastCompletedText.isNullOrBlank() || text.isBlank()) return false
+            if (nowMs < lastCompletedMs) return false
+            if (nowMs - lastCompletedMs > windowMs) return false
+            return normalizeTokens(text) == normalizeTokens(lastCompletedText)
         }
 
         /**
@@ -607,6 +634,18 @@ object BargeInDetector {
      * [TurnDetector.normalizeTokens]: lowercase, punctuation
      * stripped, Devanagari keywords mapped, fillers dropped.
      * Content-gated only — never a timer, never a grace window.
+     *
+     * 1.27.0 (R3): one-token slack — STT drops, swaps or
+     * inserts a single word of Jarvis's own line ("ho raha
+     * main yahin hoon" for spoken "ho raha hai, main yahin
+     * hoon"). With >= 3 tokens, removing any ONE transcript
+     * token must leave a subsequence of the spoken tokens;
+     * that single-token slack covers a dropped, substituted
+     * or inserted word (removing the odd token out leaves the
+     * rest in order either way). Short transcripts stay
+     * strict: with 1-2 tokens a one-token slack would match
+     * any single shared word ("ho gaya" would echo-match "ho
+     * raha hai") and swallow genuine short commands.
      */
     fun isEchoTranscript(transcript: String, spokenText: String): Boolean {
         val tokens = TurnDetector.normalizeTokens(transcript)
@@ -615,7 +654,14 @@ object BargeInDetector {
         val spokenJoined = spokenTokens.joinToString(" ")
         val transcriptJoined = tokens.joinToString(" ")
         if (spokenJoined.contains(transcriptJoined)) return true
-        return isTokenSubsequence(tokens, spokenTokens)
+        if (isTokenSubsequence(tokens, spokenTokens)) return true
+        if (tokens.size >= 3) {
+            for (i in tokens.indices) {
+                val reduced = tokens.toMutableList().apply { removeAt(i) }
+                if (isTokenSubsequence(reduced, spokenTokens)) return true
+            }
+        }
+        return false
     }
 
     /** True when [needle] appears inside [haystack] in order
