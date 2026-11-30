@@ -306,7 +306,11 @@ class MemoryIndex(context: Context) {
         for (entry in map.entries) {
             obj.put(entry.key, entry.value)
         }
-        prefs.edit().putString(key, obj.toString()).apply()
+        // F28 (1.28.0): commit(), not apply() — this legacy path
+        // runs only pre-migration, and the write must be on disk
+        // before the caller continues, so a force-kill cannot lose
+        // the index. Store path untouched (already fsync-backed).
+        prefs.edit().putString(key, obj.toString()).commit()
     }
 
     private fun loadStringListMap(key: String): MutableMap<String, List<String>> {
@@ -380,7 +384,9 @@ class MemoryIndex(context: Context) {
             }
             obj.put(entry.key, arr)
         }
-        prefs.edit().putString(key, obj.toString()).apply()
+        // F28 (1.28.0): commit(), not apply() — same reason as
+        // saveStringMap above (legacy pre-migration path only).
+        prefs.edit().putString(key, obj.toString()).commit()
     }
 
     private fun loadOrder(): List<String> {
@@ -405,7 +411,10 @@ class MemoryIndex(context: Context) {
         for (id in order) {
             arr.put(id)
         }
-        prefs.edit().putString(KEY_ORDER, arr.toString()).apply()
+        // F28 (1.28.0): commit(), not apply() — the turn order is
+        // part of the same legacy index persistence (prefs-only,
+        // no Store branch), so it gets the same synchronous write.
+        prefs.edit().putString(KEY_ORDER, arr.toString()).commit()
     }
 
     companion object {

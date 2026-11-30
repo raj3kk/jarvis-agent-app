@@ -138,6 +138,24 @@ object ToolRegistry {
 
     fun all(): List<ToolEntry> = TOOLS
 
+    /**
+     * F1 (1.28.0, audit 2026-11-30): pure gate decision for plan
+     * execution, enforced by AgentPlanExecutor.gateStep. The
+     * planner's needsGate flag alone never decides:
+     * - SENSITIVE always asks — never bypassable by needsGate=false,
+     *   and re-asks on a retry (alreadyAsked is ignored).
+     * - CONFIRM asks unless already asked for this step (once per
+     *   plan step — a fix retry must not re-ask).
+     * - SAFE asks only when the planner flagged needsGate (and not
+     *   already asked).
+     */
+    fun shouldAskForStep(gate: GateLevel, needsGate: Boolean, alreadyAsked: Boolean): Boolean =
+        when (gate) {
+            GateLevel.SENSITIVE -> true
+            GateLevel.CONFIRM -> !alreadyAsked
+            GateLevel.SAFE -> needsGate && !alreadyAsked
+        }
+
     /** One line per tool, for planner prompts (descriptions only). */
     fun describeForPlanner(): String =
         TOOLS.joinToString("\n") { "- ${it.name}: ${it.description}" }

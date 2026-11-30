@@ -221,7 +221,21 @@ object SystemTtsFallbackSpeaker {
                 }
 
                 override fun onError(utteranceId: String?) {
-                    if (utteranceId == lastId) done.complete(false)
+                    // F25 (1.28.0): an error on ANY sentence is a
+                    // visible failure — previously only the last
+                    // sentence's error completed `done`, so a
+                    // skipped middle sentence still returned true
+                    // ("success" with a sentence missing mid-reply).
+                    // CompletableDeferred.complete is idempotent, so
+                    // a later last-sentence callback is a harmless
+                    // no-op after this one.
+                    if (utteranceId != lastId) {
+                        JarvisStateRepository.addDiagnostic(
+                            "tts", "TTS_FALLBACK_FAILED",
+                            "System-TTS fallback sentence failed (utteranceId=$utteranceId) — reply incomplete."
+                        )
+                    }
+                    done.complete(false)
                 }
 
                 // 1.4.13 (F-E4): stop() must free the speak
@@ -233,7 +247,12 @@ object SystemTtsFallbackSpeaker {
                 // this build runs on; the timeout below stays
                 // as the backstop if a platform skips it.)
                 override fun onStop(utteranceId: String?, interrupted: Boolean) {
-                    if (utteranceId == lastId) done.complete(false)
+                    // F25 (1.28.0): same as onError — a stop on ANY
+                    // sentence (barge-in cut, engine stop) means the
+                    // reply was not fully spoken, whichever sentence
+                    // was cut; previously only a last-sentence stop
+                    // completed `done`.
+                    done.complete(false)
                 }
             })
             // WAVE-2 (ADD 1e): sequential sentence queueing —

@@ -86,6 +86,11 @@ class JarvisForegroundService : Service() {
         // line through the normal speak path.
         const val ACTION_SPEAK_TEST = "com.jarvis.autonomous.ACTION_SPEAK_TEST"
         const val ACTION_STOP_LISTENING = "com.jarvis.autonomous.ACTION_STOP_LISTENING"
+        // 1.28.0 (F8c): sent with ACTION_STOP_LISTENING by the call
+        // companion — a call-initiated stop pauses the loop without
+        // clearing the persisted mic flag. A user mic-off sends the
+        // action WITHOUT this extra.
+        const val EXTRA_CALL_INITIATED = "extra_call_initiated"
         // 1.4.17: Live mode (Gemini real-time conversation).
         // Sent by the AI Brain Save button only; the overlay
         // pill tap stops Live by calling stopLiveInternal
@@ -442,7 +447,18 @@ class JarvisForegroundService : Service() {
         // Store BEFORE the F1 chat restore below and BEFORE the engine
         // is built (the engine picks its pattern storage from
         // isMigrated()). Idempotent; MainActivity does the same.
+        // 1.28.0 (F24): the load stays on the main thread — the
+        // engine picks its pattern storage from isMigrated() at
+        // construction below, so the load must complete first.
+        // The cost is measured instead (STORE_LOAD_MS).
+        val storeLoadStartMs = System.currentTimeMillis()
         JarvisStore.load(this)
+        runCatching {
+            JarvisStateRepository.addDiagnostic(
+                "store", "STORE_LOAD_MS",
+                "ms=${System.currentTimeMillis() - storeLoadStartMs}"
+            )
+        }
         JarvisEventLog.init(this)
         // 1.15.0 memory-loss fix (F1): the service can run without the
         // Activity (mic loop, boot) — restore the saved chat history
@@ -454,6 +470,33 @@ class JarvisForegroundService : Service() {
             runCatching {
                 val saved = JarvisPreferences(this).getSavedChatHistory()
                 JarvisStateRepository.restoreChatHistory(saved)
+            }
+            // 1.28.0 (F10): a loop task that died mid-flight
+            // (process death) leaves its record in the Store — post
+            // ONE chat line about it, then clear the record so it
+            // never re-posts. Runs AFTER the restore above (the
+            // restore replaces a 0–1-line history, which would wipe
+            // this line) and persists the line the same way the
+            // engine's persistChat does.
+            runCatching {
+                val record = JarvisStore.getSection(JarvisStore.SEC_LOOP_TASK)
+                    as? org.json.JSONObject
+                if (record != null) {
+                    val goal = record.optString("goal", "").take(200)
+                    JarvisStore.setSection(JarvisStore.SEC_LOOP_TASK, null)
+                    val line = if (goal.isBlank()) {
+                        "Pichla kaam beech me ruk gaya tha — dobara bolo to phir se kar dunga."
+                    } else {
+                        "Pichla kaam — $goal — beech me ruk gaya tha, dobara bolo to phir se kar dunga."
+                    }
+                    JarvisStateRepository.addChatMessage("Jarvis", line)
+                    JarvisPreferences(this).saveChatHistory(
+                        JarvisStateRepository.chatHistory.value
+                    )
+                    JarvisStateRepository.addDiagnostic(
+                        "loop", "LOOP_TASK_DIED", "goal=${goal.take(80)}"
+                    )
+                }
             }
         }.start()
         // 1.4.2: a startup crash used to die silently (no record of
@@ -1062,6 +1105,13 @@ class JarvisForegroundService : Service() {
                 // loop-off wins: end Live first (its finally
                 // would otherwise restore a loop we are about
                 // to stop), then stop the loop below.
+                // 1.28.0 (F8c): a call-initiated stop (extra from
+                // the companion) pauses the loop but must NOT clear
+                // the persisted mic flag — the user never turned
+                // the mic off. A user mic-off clears it AND clears
+                // the companion's pause flag, so a later call-end
+                // never resumes a mic the user deliberately stopped.
+                val callInitiated = intent?.getBooleanExtra(EXTRA_CALL_INITIATED, false) == true
                 if (isLiveActive()) {
                     stopLiveInternal(
                         GeminiLiveSession.EndKind.MANUAL, fallback = false
@@ -1070,11 +1120,16 @@ class JarvisForegroundService : Service() {
                 if (::micManager.isInitialized) {
                     micManager.stop()
                 }
-                setMicLoopPersisted(false)
+                if (callInitiated) {
+                    JarvisStateRepository.addLog("Mic paused for call (persisted flag kept).")
+                } else {
+                    setMicLoopPersisted(false)
+                    JarvisCallCompanionService.clearMicPausedByCall()
+                    JarvisStateRepository.addLog("Mic stopped from UI (mic off button).")
+                }
                 JarvisStateRepository.setMicFatal(null)
                 JarvisStateRepository.setMicLoopEnabled(false)
                 JarvisStateRepository.setMicListening(false)
-                JarvisStateRepository.addLog("Mic stopped from UI (mic off button).")
                 // 1.4.10 (Step 5): full mic stop — downgrade to
                 // specialUse-only unless wake/one-shot is live
                 // (refresh recomputes from live state).

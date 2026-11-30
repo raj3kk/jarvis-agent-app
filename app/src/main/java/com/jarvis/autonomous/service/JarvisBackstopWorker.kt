@@ -10,8 +10,11 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.jarvis.autonomous.data.AgentPlanStore
+import com.jarvis.autonomous.data.JarvisPreferences
 import com.jarvis.autonomous.data.JarvisStateRepository
 import com.jarvis.autonomous.data.PlanState
+import com.jarvis.autonomous.shizuku.ShizukuGuard
+import com.jarvis.autonomous.shizuku.ShizukuManager
 import java.util.concurrent.TimeUnit
 
 /**
@@ -70,32 +73,196 @@ class JarvisBackstopWorker(
             // This is a plain periodic worker; it runs in the
             // background without foreground priority.
             val pending = hasPendingPlan()
-            if (!pending) return Result.success()
-            Log.i(TAG, "pending plan found — re-starting foreground service")
-            JarvisStateRepository.addDiagnostic(
-                "backstop", "BACKSTOP_FIRED",
-                "Pending plan mila — foreground service dobara start ho rahi hai."
-            )
-            try {
-                val intent = Intent(applicationContext, JarvisForegroundService::class.java)
-                ContextCompat.startForegroundService(applicationContext, intent)
-            } catch (e: Exception) {
-                // Background FGS start denied (no battery exemption, OEM
-                // restriction, or rate limit) — record it honestly and
-                // let the next 15-min tick retry. Never crash the worker.
-                Log.w(TAG, "backstop FGS start denied: ${e.message}")
+            if (pending) {
+                Log.i(TAG, "pending plan found — re-starting foreground service")
                 JarvisStateRepository.addDiagnostic(
-                    "backstop", "BACKSTOP_DENIED",
-                    "Foreground service start deny hua (${e.javaClass.simpleName}) — " +
-                        "battery exemption allow karo, warna backstop kaam nahi karega."
+                    "backstop", "BACKSTOP_FIRED",
+                    "Pending plan mila — foreground service dobara start ho rahi hai."
                 )
+                try {
+                    val intent = Intent(applicationContext, JarvisForegroundService::class.java)
+                    ContextCompat.startForegroundService(applicationContext, intent)
+                } catch (e: Exception) {
+                    // Background FGS start denied (no battery exemption, OEM
+                    // restriction, or rate limit) — record it honestly and
+                    // let the next 15-min tick retry. Never crash the worker.
+                    Log.w(TAG, "backstop FGS start denied: ${e.message}")
+                    JarvisStateRepository.addDiagnostic(
+                        "backstop", "BACKSTOP_DENIED",
+                        "Foreground service start deny hua (${e.javaClass.simpleName}) — " +
+                            "battery exemption allow karo, warna backstop kaam nahi karega."
+                    )
+                    // 1.28.0 (Batch 8, §4.2): the shell FGS restart is
+                    // PROOF-GATED and ships DISABLED (default OFF).
+                    // It is attempted ONLY here — when the normal
+                    // app-side start was just denied, i.e. an
+                    // observed "service down" signal — never blindly
+                    // every tick (there is no app-side running flag
+                    // to check against, and the service file is not
+                    // this batch's to change).
+                    tryShellFgsRestart()
+                }
             }
+            // 1.28.0 (Batch 8, §3.2.3): the Accessibility guard runs
+            // AFTER the unfinished-plan check, on EVERY tick — even
+            // when no plan is pending (that is the whole point: the
+            // guard protects the service whether or not work is
+            // waiting). Same 15-min schedule, no new worker.
+            runGuardTick()
             Result.success()
         } catch (e: Exception) {
             // A backstop must never crash-loop: the next tick retries.
             Log.w(TAG, "backstop error: ${e.message}")
             Result.success()
         }
+    }
+
+    /**
+     * 1.28.0 (Batch 8, §3): one guard tick. Read first, write only
+     * on drift: the app-side checks ([ShizukuGuard.checkAppSide])
+     * cost milliseconds; Shizuku is bound (and shell commands run)
+     * ONLY when the setting/service is actually missing, via
+     * [ShizukuManager.reapplyGuarded]. Zero incremental wake-ups —
+     * this tick already existed. Markers (spec §3.5): GUARD_TICK
+     * (every tick), GUARD_DRIFT (what was missing),
+     * GUARD_REAPPLY / GUARD_SERVICE_RESTART (what was re-applied),
+     * GUARD_PAUSED (anti-fight pause).
+     */
+    private suspend fun runGuardTick() {
+        val ctx = applicationContext
+        val prefs = JarvisPreferences(ctx)
+        val now = System.currentTimeMillis()
+        val check = ShizukuGuard.checkAppSide(ctx, prefs.guardPausedUntilMs, now)
+        val drift = check.state != ShizukuGuard.GuardState.OK
+        Log.i(
+            TAG,
+            "GUARD_TICK settingOn=${check.settingOn} " +
+                "serviceRunning=${check.serviceRunning} state=${check.state}"
+        )
+        JarvisStateRepository.addDiagnostic(
+            "shizuku", "GUARD_TICK",
+            "settingOn=${check.settingOn} serviceRunning=${check.serviceRunning} " +
+                "state=${check.state} drift=$drift guardOn=${prefs.shizukuGuardEnabled}"
+        )
+        if (!prefs.shizukuGuardEnabled) return
+        val inputs = ShizukuGuard.GuardInputs(
+            settingOn = check.settingOn,
+            serviceRunning = check.serviceRunning,
+            guardEnabled = true,
+            nowMs = now,
+            firstSeenOffMs = prefs.guardFirstSeenOffMs,
+            lastReapplyMs = prefs.guardLastReapplyMs,
+            pausedUntilMs = prefs.guardPausedUntilMs,
+            serviceRestartAtMs = prefs.guardServiceRestartAtMs
+        )
+        when (val decision = ShizukuGuard.decide(inputs)) {
+            ShizukuGuard.GuardDecision.NoAction -> Unit
+            ShizukuGuard.GuardDecision.ClearFirstSeen -> {
+                prefs.guardFirstSeenOffMs = 0L
+            }
+            is ShizukuGuard.GuardDecision.RecordFirstSeen -> {
+                prefs.guardFirstSeenOffMs = decision.nowMs
+                JarvisStateRepository.addDiagnostic(
+                    "shizuku", "GUARD_DRIFT",
+                    "Pehli baar OFF dekha (${check.state}) — agle tick par bhi OFF raha " +
+                        "to dobara ON karunga."
+                )
+            }
+            ShizukuGuard.GuardDecision.ReapplyAccessibility,
+            ShizukuGuard.GuardDecision.ReapplyServiceRestart -> {
+                val isServiceRestart =
+                    decision == ShizukuGuard.GuardDecision.ReapplyServiceRestart
+                reapplyFromGuard(prefs, now, isServiceRestart)
+            }
+            is ShizukuGuard.GuardDecision.Pause -> {
+                prefs.guardPausedUntilMs = decision.untilMs
+                prefs.guardFirstSeenOffMs = 0L
+                JarvisStateRepository.addDiagnostic(
+                    "shizuku", "GUARD_PAUSED",
+                    ShizukuGuard.GUARD_PAUSED_NOTE
+                )
+            }
+            ShizukuGuard.GuardDecision.ServiceAbsentUnrecoverable -> {
+                JarvisStateRepository.addDiagnostic(
+                    "shizuku", "GUARD_TICK",
+                    "Accessibility ON hai, lekin service chal nahi rahi — phone restart " +
+                        "karke dekho (guard dobara try nahi karega)."
+                )
+            }
+        }
+    }
+
+    /**
+     * Guard re-apply (called only on drift). When Shizuku is not
+     * Ready the tick records the drift and retries next tick —
+     * nothing is written blind. On a full success the guard
+     * remembers the re-apply time, clears the first-seen time, and
+     * posts the visible re-enable note (notification + card line).
+     * On partial failure the first-seen time is KEPT so the next
+     * tick retries (the 1/hour rate cap still bounds successes).
+     */
+    private suspend fun reapplyFromGuard(
+        prefs: JarvisPreferences,
+        now: Long,
+        isServiceRestart: Boolean
+    ) {
+        if (ShizukuManager.state.value !is ShizukuManager.ShizukuState.Ready) {
+            JarvisStateRepository.addDiagnostic(
+                "shizuku", "GUARD_DRIFT",
+                "Guard re-apply karna tha, lekin Shizuku server down hai — " +
+                    "agle tick par phir try karunga."
+            )
+            return
+        }
+        val steps = ShizukuManager.reapplyGuarded(applicationContext)
+        val okCount = steps.count { it.ok }
+        val code = if (isServiceRestart) "GUARD_SERVICE_RESTART" else "GUARD_REAPPLY"
+        JarvisStateRepository.addDiagnostic(
+            "shizuku", code,
+            "Guard re-apply: $okCount/${steps.size} steps OK " +
+                "(${steps.joinToString("; ") { "${it.title}=${if (it.ok) "OK" else "FAIL"}" }})"
+        )
+        if (steps.isEmpty()) {
+            // Nothing was missing by the time the shell ran (the
+            // user re-enabled it by hand between check and re-apply)
+            // — recovered, clear the first-seen time.
+            prefs.guardFirstSeenOffMs = 0L
+            return
+        }
+        if (steps.all { it.ok }) {
+            prefs.guardLastReapplyMs = now
+            prefs.guardFirstSeenOffMs = 0L
+            if (isServiceRestart) prefs.guardServiceRestartAtMs = now
+            ShizukuGuard.postReenableNote(applicationContext)
+        }
+    }
+
+    /**
+     * 1.28.0 (Batch 8, §4.2): the PROOF-GATED shell FGS restart.
+     * Ships DISABLED (`fgsShellRestartEnabled`, default false) —
+     * nothing happens unless the user (or a later batch, after
+     * phone proof P-K3) turns it on. Only called from the
+     * BACKSTOP_DENIED path above.
+     */
+    private suspend fun tryShellFgsRestart() {
+        val prefs = JarvisPreferences(applicationContext)
+        if (!prefs.fgsShellRestartEnabled) return
+        val ok = runCatching {
+            if (ShizukuManager.state.value is ShizukuManager.ShizukuState.Ready) {
+                ShizukuManager.restartForegroundServiceViaShell()
+            } else {
+                false
+            }
+        }.getOrDefault(false)
+        Log.i(TAG, "FGS_RESTART_ATTEMPT ok=$ok")
+        JarvisStateRepository.addDiagnostic(
+            "shizuku", "FGS_RESTART_ATTEMPT",
+            if (ok) {
+                "Shell FGS restart OK — service dumpsys me dikh rahi hai."
+            } else {
+                "Shell FGS restart FAIL — service wapas nahi aayi (phone proof P-K3 dekho)."
+            }
+        )
     }
 
     /** True when a persisted plan exists with unfinished steps (same rule as resumePersistedPlan). */

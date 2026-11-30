@@ -34,7 +34,19 @@ class TerminalSession(private val workingDir: File) {
     /** Pure denylist check (JVM unit test seam — no process). */
     companion object {
         private val BLOCKED = listOf(
-            Regex("""(?i)\brm\s+.*-rf\s+/"""),                 // rm -rf on any absolute path
+            // F2 (1.28.0): rm with ANY recursive flag form — -r /
+            // -fr / -rf / -R, attached or as separate flags (-r -f,
+            // -f -r), on ANY path (absolute, relative, or a bare
+            // directory: `rm -r somedir` is blocked too). Plain
+            // `rm <file>` and `rm -f <file>` (no -r) stay allowed:
+            // the denylist targets recursive shapes, not deletion.
+            Regex("""(?i)\brm\b[^\n;&|]*\s-[a-zA-Z]*r[a-zA-Z]*\b"""),
+            Regex("""(?i)\brm\b[^\n;&|]*--recursive\b"""),
+            // F2: any `..` path component in an rm command
+            // (`rm -rf ../x`, `rm ../x`, `rm -r a/../b`) — `..`
+            // followed by /, whitespace, or end of command.
+            // `foo..txt` does NOT match (no separator after `..`).
+            Regex("""(?i)\brm\b[^\n;&|]*\.\.(/|\s|$)"""),
             Regex("""(?i)\brm\s+.*--no-preserve-root\b"""),
             Regex("""(?i)(^|[;&|]\s*)su\b"""),                // su
             Regex("""(?i)(^|[;&|]\s*)sudo\b"""),
@@ -50,8 +62,14 @@ class TerminalSession(private val workingDir: File) {
         fun blockedReason(command: String): String? {
             val trimmed = command.trim()
             if (trimmed.isEmpty()) return null
+            // F2: ${IFS} / $IFS is the shell's word-split trick
+            // (`rm -rf${IFS}/data`, `rm${IFS}-rf${IFS}/data`) —
+            // normalise it to a space BEFORE matching, so the rm
+            // patterns see the real words. (Literal replaces, not
+            // a regex — `$` needs no escaping this way.)
+            val normalized = trimmed.replace("\${IFS}", " ").replace("\$IFS", " ")
             for (pattern in BLOCKED) {
-                if (pattern.containsMatchIn(trimmed)) {
+                if (pattern.containsMatchIn(normalized)) {
                     return "Ye command phone par allowed nahi hai — app storage ke andar hi kaam hota hai, root/system nahi."
                 }
             }

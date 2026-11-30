@@ -281,7 +281,7 @@ object CallPower {
         // downlink tap straight back into the uplink, and the tap
         // only exists once the M2b audio engine is built — which
         // itself waits for P2+P3. Reporting PENDING is honest; the
-        // gate for 1.27.0 is P2 AND P3 passing.
+        // gate for 1.29.0 is P2 AND P3 passing.
         val p2Pass = results.firstOrNull { it.id == "P2" }?.status == ProbeStatus.PASS
         val p3Pass = results.firstOrNull { it.id == "P3" }?.status == ProbeStatus.PASS
         results += ProbeResult(
@@ -289,7 +289,7 @@ object CallPower {
             title = "Echo test (decisive audio proof)",
             status = ProbeStatus.PENDING,
             detail = if (p2Pass && p3Pass) {
-                "P2+P3 PASS — audio engine (1.27.0) banega, phir echo test chalega (test call par downlink ko uplink me 10s feed karke caller se confirm karwana)"
+                "P2+P3 PASS — audio engine (1.29.0) banega, phir echo test chalega (test call par downlink ko uplink me 10s feed karke caller se confirm karwana)"
             } else {
                 "Audio engine ke liye P2+P3 dono PASS chahiye — abhi ${if (!p2Pass) "P2" else ""}${if (!p2Pass && !p3Pass) "+" else ""}${if (!p3Pass) "P3" else ""} pass nahi hai, isliye echo test abhi nahi chal sakta"
             },

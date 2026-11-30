@@ -12,6 +12,7 @@ import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
 import java.util.concurrent.TimeUnit
 
 /**
@@ -265,7 +266,16 @@ object AgentPlanStore {
             val dir = context.filesDir
             val tmp = File(dir, TMP_NAME)
             val target = File(dir, FILE_NAME)
-            tmp.writeText(plan.toJson().toString())
+            // F28 (1.28.0): fsync the tmp file before the rename —
+            // the Jarvis Store path does tmp+rename+fsync; this
+            // legacy path wrote tmp with no sync, so a force-kill
+            // in the window before first migration could lose the
+            // plan on a fresh install. Store path untouched (already
+            // correct).
+            FileOutputStream(tmp).use { out ->
+                out.write(plan.toJson().toString().toByteArray(Charsets.UTF_8))
+                out.fd.sync()
+            }
             // renameTo is atomic on the same filesystem; if it fails,
             // fall back to delete + rename so a stale file never
             // survives as the "current" plan.

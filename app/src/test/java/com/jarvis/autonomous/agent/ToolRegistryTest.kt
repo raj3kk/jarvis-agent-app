@@ -1,6 +1,7 @@
 package com.jarvis.autonomous.agent
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -109,5 +110,60 @@ class ToolRegistryTest {
         )
         assertTrue(ToolRegistry.resolve("SHELL_APP")!!.args.contains("action"))
         assertTrue(ToolRegistry.resolve("SHELL_SETTING")!!.args.contains("setting"))
+    }
+
+    // F1 (1.28.0): the pure gate decision the executor enforces in
+    // gateStep — ToolRegistry.shouldAskForStep. The planner's
+    // needsGate flag alone never decides.
+    @Test
+    fun sensitiveAlwaysAsksEvenWhenNeedsGateIsFalse() {
+        // A GMAIL_SEND step with needsGate=false must still ask.
+        assertTrue(
+            ToolRegistry.shouldAskForStep(
+                ToolRegistry.resolve("GMAIL_SEND")!!.gate, false, false
+            )
+        )
+        assertTrue(
+            ToolRegistry.shouldAskForStep(
+                ToolRegistry.resolve("SUPABASE_TABLES")!!.gate, false, false
+            )
+        )
+        // SENSITIVE re-asks on a retry too — alreadyAsked never
+        // bypasses it.
+        assertTrue(
+            ToolRegistry.shouldAskForStep(ToolRegistry.GateLevel.SENSITIVE, false, true)
+        )
+        assertTrue(
+            ToolRegistry.shouldAskForStep(ToolRegistry.GateLevel.SENSITIVE, true, true)
+        )
+    }
+
+    @Test
+    fun confirmAsksOnceThenNeverReasks() {
+        val gate = ToolRegistry.resolve("GITHUB_PUSH")!!.gate
+        assertEquals(ToolRegistry.GateLevel.CONFIRM, gate)
+        // First encounter asks, even with needsGate=false.
+        assertTrue(ToolRegistry.shouldAskForStep(gate, false, false))
+        assertTrue(ToolRegistry.shouldAskForStep(gate, true, false))
+        // Already asked for this step: no re-ask, either way.
+        assertFalse(ToolRegistry.shouldAskForStep(gate, false, true))
+        assertFalse(ToolRegistry.shouldAskForStep(gate, true, true))
+    }
+
+    @Test
+    fun safeNeverAsksUnlessPlannerFlagged() {
+        assertFalse(
+            ToolRegistry.shouldAskForStep(ToolRegistry.GateLevel.SAFE, false, false)
+        )
+        assertFalse(
+            ToolRegistry.shouldAskForStep(ToolRegistry.GateLevel.SAFE, false, true)
+        )
+        // A planner-flagged SAFE step still asks (unchanged).
+        assertTrue(
+            ToolRegistry.shouldAskForStep(ToolRegistry.GateLevel.SAFE, true, false)
+        )
+        assertFalse(
+            ToolRegistry.shouldAskForStep(ToolRegistry.GateLevel.SAFE, true, true)
+        )
     }
 }

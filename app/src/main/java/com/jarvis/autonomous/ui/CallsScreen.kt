@@ -55,13 +55,16 @@ import kotlinx.coroutines.launch
  * - "Jarvis talks" unlocks only after the M0 audio gate passes
  *   (P2+P3, Phone Health card, tab 3). Until then it is OFF and
  *   disabled — answering with Jarvis is speakerphone-only even
- *   after it unlocks (the clean tap waits for 1.27.0).
+ *   after it unlocks (the clean tap waits for 1.29.0).
  * - WhatsApp calls are speakerphone-only (acoustic, degraded).
  * - No auto-answer, ever. No call recording without explicit
  *   per-call consent — default is listen-live, do not store.
  * - The companion override is lost on reboot / Telecom restart;
  *   it is re-applied on app start and checked every 60 s while
  *   this tab is open.
+ * - Hold (1.28.0, C-A): Hold / Unhold button on an ACTIVE call.
+ *   Conference is NOT built — there is no second call to merge by
+ *   design (C-B), so no merge button exists.
  */
 @Composable
 fun CallsScreen() {
@@ -76,6 +79,11 @@ fun CallsScreen() {
     var companionStatus by remember { mutableStateOf("") }
     var callLog by remember { mutableStateOf(CallPower.readCallLog(context)) }
     var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
+    // 1.28.0 (Batch 8, C-A): local Hold state. The companion
+    // service does not publish a held flag in JarvisCallState, so
+    // the button reflects the last successful Hold/Unhold tap;
+    // it resets whenever the call ends.
+    var held by remember { mutableStateOf(false) }
 
     val callState by JarvisStateRepository.callState.collectAsState()
     val shizukuState by ShizukuManager.state.collectAsState()
@@ -114,6 +122,7 @@ fun CallsScreen() {
             callLog = CallPower.readCallLog(context)
             audioGate = prefs.m0AudioGatePassed
             talksEnabled = prefs.jarvisTalksEnabled
+            held = false
         }
     }
 
@@ -216,14 +225,14 @@ fun CallsScreen() {
                         Text(
                             text = "Locked — M0 probe (P2+P3) pass hone ke baad unlock hoga. " +
                                 "Phone Health card (Memory & Logs, tab 3) me probe chalao. " +
-                                "Unlock ke baad bhi awaaz speaker se jayegi — clean tap 1.27.0 me aayega.",
+                                "Unlock ke baad bhi awaaz speaker se jayegi — clean tap 1.29.0 me aayega.",
                             fontSize = 12.sp,
                             color = Color(0xFFB85C38)
                         )
                     } else {
                         Text(
                             text = "Unlocked (M0 gate pass). Awaaz abhi bhi speaker se jayegi — " +
-                                "saaf nahi hogi. Clean tap ke liye 1.27.0 ka audio engine chahiye.",
+                                "saaf nahi hogi. Clean tap ke liye 1.29.0 ka audio engine chahiye.",
                             fontSize = 12.sp,
                             color = Color(0xFF8A7A70)
                         )
@@ -297,6 +306,38 @@ fun CallsScreen() {
                                         if (callState.muted) "Unmute" else "Mute",
                                         color = Color(0xFF2E7D5B), fontSize = 12.sp
                                     )
+                                }
+                                // 1.28.0 (Batch 8, C-A): Hold / Unhold on
+                                // an ACTIVE call (Call.hold() /
+                                // Call.unhold() on the companion Call).
+                                // Conference is NOT built (C-B: no
+                                // second call to merge by design).
+                                if (callState.status == CallPower.CallStatus.ACTIVE) {
+                                    Button(
+                                        onClick = {
+                                            val ok = if (held) {
+                                                JarvisCallCompanionService.unholdCurrent()
+                                            } else {
+                                                JarvisCallCompanionService.holdCurrent()
+                                            }
+                                            if (ok) {
+                                                held = !held
+                                                message = if (held) {
+                                                    "Call hold par hai."
+                                                } else {
+                                                    "Call wapas chal rahi hai."
+                                                }
+                                            } else {
+                                                message = "Hold nahi hua — call ACTIVE honi chahiye."
+                                            }
+                                        },
+                                        colors = ButtonDefaults.buttonColors(containerColor = Color.White)
+                                    ) {
+                                        Text(
+                                            if (held) "Unhold" else "Hold",
+                                            color = Color(0xFF2E7D5B), fontSize = 12.sp
+                                        )
+                                    }
                                 }
                                 Button(
                                     onClick = {

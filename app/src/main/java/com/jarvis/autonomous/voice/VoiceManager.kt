@@ -558,6 +558,19 @@ class VoiceManager(
                     mainHandler.postDelayed(this, 250L)
                     return
                 }
+                // F30 (1.28.0): the mic loop may have started during
+                // the TTS wait above — re-check the gate before
+                // starting a one-shot. Without this, listenOnceAsync
+                // refuses with null (correct) but the callback below
+                // still sets agent state IDLE ("Didn't catch that.")
+                // while the loop is listening. No-op: no state
+                // change, no callback.
+                if (isMicLoopEnabled()) {
+                    JarvisStateRepository.addLog(
+                        "Mic tap ignored: mic loop started during TTS wait."
+                    )
+                    return
+                }
                 JarvisStateRepository.setAgentState(
                     AgentRunState.LISTENING,
                     "Listening... बोलो भाई क्या करना है?"

@@ -70,6 +70,28 @@ class TalkerDispatcherTest {
     }
 
     @Test
+    fun kaiseWithWorkVerbRoutesToLoop() {
+        // F11 (1.28.0): "kaise + work verb" is a command, not a question.
+        assertEquals(TalkerDecision.EXECUTE_LOOP, TalkerDispatcher.classify("website kaise banao", false))
+        assertEquals(TalkerDecision.EXECUTE_LOOP, TalkerDispatcher.classify("youtube kaise chalao", false))
+        assertEquals(TalkerDecision.EXECUTE_LOOP, TalkerDispatcher.classify("ye kaam kaise karo", false))
+        assertEquals(TalkerDecision.EXECUTE_LOOP, TalkerDispatcher.classify("photo kaise download karo", false))
+        assertEquals(TalkerDecision.EXECUTE_LOOP, TalkerDispatcher.classify("kaise kholo whatsapp", false))
+    }
+
+    @Test
+    fun pureKaiseKyunQuestionsStayTalk() {
+        // F11 (1.28.0): pure "kaise … hai/hota hai", "kyun",
+        // "matlab" and "samjhao" stay TALK — no work verb in them.
+        assertEquals(TalkerDecision.TALK, TalkerDispatcher.classify("website kaise banti hai", false))
+        assertEquals(TalkerDecision.TALK, TalkerDispatcher.classify("youtube kaise chalta hai", false))
+        assertEquals(TalkerDecision.TALK, TalkerDispatcher.classify("ye kyun nahi ho raha", false))
+        assertEquals(TalkerDecision.TALK, TalkerDispatcher.classify("iska matlab kya hai", false))
+        assertEquals(TalkerDecision.TALK, TalkerDispatcher.classify("mujhe samjhao ye kaise hota hai", false))
+        assertEquals(TalkerDecision.TALK, TalkerDispatcher.classify("kaise ho", false))
+    }
+
+    @Test
     fun plainChatStaysTalk() {
         assertEquals(TalkerDecision.TALK, TalkerDispatcher.classify("namaste, kaisa hai", false))
         assertEquals(TalkerDecision.TALK, TalkerDispatcher.classify("aaj mausam kaisa hai", false))

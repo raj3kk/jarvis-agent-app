@@ -1,6 +1,7 @@
 package com.jarvis.autonomous.agent
 
 import android.content.Context
+import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.os.SystemClock
 import android.provider.Settings
@@ -50,6 +51,7 @@ import com.jarvis.autonomous.ui.LicencePrefs
 import com.jarvis.autonomous.ui.browserTargetForInput
 import com.jarvis.autonomous.ui.normalizeBrowserUrl
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.channels.Channel
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -448,6 +450,14 @@ class JarvisAgentEngine(
      */
     private val answeredClarifications = mutableListOf<String>()
 
+    // 1.28.0 (F15/F10): a question the loop parked with askUser —
+    // the next user turn is its answer (or a topic change, which
+    // moots it). While set, the trivial fast path must NOT fire:
+    // a "haan" there is the answer, not a greeting. Consumed on
+    // the next turn (recorded as a clarification) and cleared on
+    // cancel.
+    private var parkedQuestion: String? = null
+
     /** URLs deferred by the B-M3 visibility check (never auto-loaded). */
 
     /** Clears ALL per-attempt state (A-C7): routine buffer, browser
@@ -458,6 +468,37 @@ class JarvisAgentEngine(
         learnedRoutineStore.clearPending()
         approvedBrowserUrls.clear()
         confirmedSensitiveKeys.clear()
+        // 1.28.0 (F15/F10): a parked question dies with the task
+        // (cancel / supersede / new loop entry). The park branch
+        // sets it AFTER this call, so the order is safe.
+        parkedQuestion = null
+        // 1.28.0 (F10): every task boundary (loop entry, terminal
+        // exit, cancel, supersede) clears the in-flight record —
+        // a record still present at the next FGS start means the
+        // task died mid-flight. The entry clear runs before the
+        // new record is written (runAutonomousLoop entry).
+        clearLoopTaskRecord()
+    }
+
+    // 1.28.0 (F10): minimal loop-task record — goal + startedAt —
+    // persisted in the Jarvis Store when a loop task starts, so a
+    // process death mid-task is visible at the next FGS start
+    // (which posts one chat line). A superseding turn overwrites
+    // it; a terminal exit clears it via clearTaskScopedState().
+    private fun persistLoopTaskRecord(goal: String) {
+        runCatching {
+            JarvisStore.setSection(
+                JarvisStore.SEC_LOOP_TASK,
+                JSONObject().apply {
+                    put("goal", goal.take(300))
+                    put("startedAtMs", System.currentTimeMillis())
+                }
+            )
+        }
+    }
+
+    private fun clearLoopTaskRecord() {
+        runCatching { JarvisStore.setSection(JarvisStore.SEC_LOOP_TASK, null) }
     }
 
     // Last build validation, set by the CREATE/WRITE branches so
@@ -754,14 +795,18 @@ class JarvisAgentEngine(
      *  delivered result — unless the Executor already announced this
      *  outcome itself. CHAT_ONLY results post to chat but are not
      *  spoken twice; NONE results are recorded on the bus only (the
-     *  outcome is already fully in chat AND spoken by the Executor). */
+     *  outcome is already fully in chat AND spoken by the Executor).
+     *  1.28.0 (F5/F22): the two lines are DIFFERENT text — chat
+     *  carries the summary ([TalkerReplyPolicy.resultChatLine]),
+     *  speech is the fixed template ([TalkerReplyPolicy.resultLine])
+     *  and never repeats a CANCELLED/non-DONE summary verbatim. */
     private suspend fun deliverExecutorResult(result: ExecutorResult) {
         if (unannouncedResultIds.remove(result.commandId)) {
             JarvisStateRepository.setAgentState(AgentRunState.IDLE, "Ready for next command")
             return
         }
         val line = TalkerReplyPolicy.resultLine(result)
-        JarvisStateRepository.addChatMessage("Jarvis", line)
+        JarvisStateRepository.addChatMessage("Jarvis", TalkerReplyPolicy.resultChatLine(result))
         persistChat()
         val suppressSpeech = speechSuppressedResultIds.remove(result.commandId)
         if (!suppressSpeech) {
@@ -1817,10 +1862,11 @@ class JarvisAgentEngine(
     /**
      * Cancel the running Executor command because a NEW command
      * supersedes it (single-job rule). The old job is cancelled and
-     * its CANCELLED result names the new work, so the Talker tells
-     * the user in one line. No-op when nothing runs.
+     * its CANCELLED result carries the fixed supersede line (the
+     * Talker tells the user in one line; 1.28.0 F5/F22 — the line
+     * never names the new goal). No-op when nothing runs.
      */
-    private fun supersedeRunningCommand(newGoal: String) {
+    private fun supersedeRunningCommand() {
         if (activeExecutorCommand == null) return
         // 1.9.0 (v2): the superseded job's verification state dies
         // with it — a late DONE for the old work must never speak.
@@ -1831,7 +1877,7 @@ class JarvisAgentEngine(
         activeTaskJob = null
         reportExecutorOutcome(
             ExecutorResultStatus.CANCELLED,
-            TalkerReplyPolicy.supersededLine(newGoal),
+            TalkerReplyPolicy.supersededLine(),
             "superseded by new command"
         )
     }
@@ -1947,7 +1993,107 @@ class JarvisAgentEngine(
         )
         activeTaskJob?.cancel()
         activeTaskJob = scope.launch {
-            runAutonomousLoop(goal, memoryContext)
+            // 1.28.0 (F15/F7): a loop launched from the TALK
+            // branch is a pure chat turn — the loop skips the
+            // screen snapshot + screen tree for it.
+            runAutonomousLoop(goal, memoryContext, isChatTurn = true)
+        }
+    }
+
+    /**
+     * 1.28.0 (F15/F7): the screen-mention keyword set — the same
+     * one needsVisualSight uses in the loop. A turn mentioning
+     * the screen ("yeh dekho", "screen par kya hai") needs the
+     * snapshot, so it never takes the streaming path and never
+     * skips the capture.
+     */
+    private fun mentionsScreen(text: String): Boolean {
+        val lower = text.lowercase()
+        return listOf("screen", "photo", "image", "dekho", "dekh", "kya dikh", "meme", "story")
+            .any { lower.contains(it) }
+    }
+
+    /**
+     * 1.28.0 (F15/F2): streaming chat turn for a TALK decision.
+     * The F3 ack is already spoken by the TALK branch; the reply
+     * streams sentence by sentence — each complete sentence is
+     * spoken as it arrives (in order, via a sentence channel +
+     * a speaker job), and the full text is posted to chat at the
+     * end. Falls back to the non-streaming loop IN THIS JOB on
+     * ANY stream failure (no key, non-Gemini provider, network,
+     * deadline) — the loop answers (or reports the error) the
+     * old way. Never snapshots the screen (F7) and never touches
+     * the decision loop. Cancelled like any loop turn (the job
+     * is activeTaskJob, so "ruk ja" + supersede both work).
+     */
+    private fun launchStreamingChatTurn(goal: String, docContext: String, recallHitCount: Int) {
+        val memoryContext = buildMemoryContext(goal, docContext, recallHitCount)
+        JarvisStateRepository.setTalkerCard(
+            TalkerCard(
+                kind = TalkerCardKind.PROGRESS,
+                title = "Kaam kar raha hoon",
+                body = goal.take(200)
+            )
+        )
+        activeTaskJob?.cancel()
+        activeTaskJob = scope.launch {
+            persistLoopTaskRecord(goal)
+            postYouLineOnce(goal)
+            persistChat()
+            JarvisStateRepository.setCurrentGoal(goal)
+            val prompt = buildString {
+                appendLine("=== CURRENT USER GOAL / MESSAGE ===")
+                appendLine(goal)
+                if (memoryContext.isNotBlank()) {
+                    appendLine()
+                    appendLine("(Pehli baat-cheet se yaad: $memoryContext)")
+                }
+                val recent = JarvisStateRepository.chatHistory.value.takeLast(6)
+                if (recent.isNotEmpty()) {
+                    appendLine()
+                    appendLine("=== RECENT CONVERSATION CONTEXT ===")
+                    recent.forEach { appendLine("${it.sender}: ${it.message}") }
+                }
+            }
+            // Sentences arrive in order; the speaker job speaks
+            // them one by one (alreadyPostedToChat: the full text
+            // is posted to chat at the end, so a failed sentence
+            // must not re-post itself as a fragment).
+            val sentences = Channel<String>(Channel.UNLIMITED)
+            val speakerJob = launch {
+                for (sentence in sentences) {
+                    speak(sentence, alreadyPostedToChat = true)
+                }
+            }
+            val streamedOk = try {
+                val fullText = llmClient.streamChatReply(prompt) { sentence ->
+                    sentences.trySend(sentence)
+                }
+                sentences.close()
+                speakerJob.join()
+                JarvisStateRepository.addChatMessage("Jarvis", fullText)
+                persistChat()
+                true
+            } catch (ce: CancellationException) {
+                sentences.close()
+                speakerJob.cancel()
+                throw ce
+            } catch (e: Exception) {
+                sentences.close()
+                speakerJob.cancel()
+                JarvisStateRepository.addDiagnostic(
+                    "llm", "STREAM_FALLBACK",
+                    "stream failed: ${(e.message ?: e.javaClass.simpleName).take(120)}"
+                )
+                false
+            }
+            if (streamedOk) {
+                JarvisStateRepository.setAgentState(AgentRunState.IDLE, "Ready for next command")
+                JarvisStateRepository.setCurrentGoal("")
+                clearTaskScopedState()
+            } else {
+                runAutonomousLoop(goal, memoryContext, isChatTurn = true)
+            }
         }
     }
 
@@ -3015,6 +3161,30 @@ class JarvisAgentEngine(
         }
         if (!isOnline() && tryDocumentRecall(effectiveGoal, docHits)) return
 
+        // 1.28.0 (F15/F10): trivial turns get an instant templated
+        // reply — no LLM call, no loop. Exact-match only on the
+        // transliterated raw turn, so nothing shaped like work or
+        // a question ever matches; a matched routine wins over
+        // the trivial path. While a question is parked (askUser),
+        // the turn is the ANSWER, not a greeting — it is recorded
+        // as a clarification and the turn goes to the loop.
+        if (matchedRoutine == null) {
+            val parked = parkedQuestion
+            if (parked != null) {
+                parkedQuestion = null
+                planRecordClarification("Sawal: $parked | Jawab: $trimmed")
+            } else {
+                TalkerReplyPolicy.trivialReplyFor(lower)?.let { reply ->
+                    postYouLineOnce(effectiveGoal)
+                    persistChat()
+                    JarvisStateRepository.addChatMessage("Jarvis", reply)
+                    persistChat()
+                    scope.launch { speak(reply, alreadyPostedToChat = true) }
+                    return
+                }
+            }
+        }
+
         // 1.8.0 Talker/Executor: the Talker classifies every turn
         // BEFORE any LLM call, network, or phone action. The ack is
         // templated (no LLM) and is posted + spoken before the
@@ -3023,7 +3193,13 @@ class JarvisAgentEngine(
         // block only sees turns that need the loop, a plan, or chat.
         val turnReceivedMs = System.currentTimeMillis()
         val talkerDecision = TalkerDispatcher.classify(
-            effectiveGoal, talkerBus.pendingCount() > 0,
+            // 1.28.0 (F7): the busy flag is not just the bus —
+            // a TIMEOUT result drops the command from the bus
+            // pending list while the Executor still runs
+            // (activeExecutorCommand stays set until its terminal
+            // result), so a status question must still route to
+            // STATUS_QUERY, never to TALK.
+            effectiveGoal, talkerBus.pendingCount() > 0 || activeExecutorCommand != null,
             // Devanagari turns transliterate to Latin keywords first
             // (same transliteration the stop check uses) so "गीथब"
             // still routes to EXECUTE_PLAN.
@@ -3131,7 +3307,7 @@ class JarvisAgentEngine(
                     }
                     TalkerExecutorBus.SubmitResult.ACCEPTED -> Unit
                 }
-                supersedeRunningCommand(cmd.goal)
+                supersedeRunningCommand()
                 lastDeliveredCommand = cmd
                 lastExecutorWorkKind = workKind
                 guidance?.patternId?.let { patternId ->
@@ -3196,15 +3372,32 @@ class JarvisAgentEngine(
             TalkerDispatcher.TalkerDecision.TALK -> {
                 scope.launch {
                     // 1.20.0: no on-device fast reply any more — a
-                    // TALK turn goes straight to the cloud loop (the
-                    // M-I-2 doc context rides it via launchLoopTurn).
+                    // TALK turn goes straight to the cloud (the
+                    // M-I-2 doc context rides it via launchLoopTurn
+                    // / launchStreamingChatTurn).
                     // Executor busy: NEVER launch the cloud loop
                     // here — it would cancel the work. The Talker
                     // says so plainly instead.
+                    // 1.28.0 (F7): the guard is not just the bus —
+                    // a TIMEOUT result drops the command from the
+                    // bus pending list while the Executor still runs
+                    // (activeExecutorCommand stays set until its
+                    // terminal result). Launching the loop here
+                    // would cancel that still-running job.
                     val running = talkerBus.pendingCommands().firstOrNull()
+                        ?: activeExecutorCommand
                     if (running != null) {
                         // 1.27.0 (R1): chat names the running goal,
                         // speech never does.
+                        // 1.28.0 (F26): the new turn's "You" line is
+                        // posted too — the conversation history must
+                        // show what the user just said, even though
+                        // Jarvis is busy. Posted directly, never via
+                        // postYouLineOnce: that helper consumes the
+                        // running turn's already-posted flag, which
+                        // would swallow this turn's line.
+                        JarvisStateRepository.addChatMessage("You", effectiveGoal)
+                        persistChat()
                         val busy = TalkerReplyPolicy.busyLine()
                         JarvisStateRepository.addChatMessage(
                             "Jarvis", TalkerReplyPolicy.busyChatLine(running.goal)
@@ -3212,7 +3405,26 @@ class JarvisAgentEngine(
                         persistChat()
                         speak(busy, alreadyPostedToChat = true)
                     } else {
-                        launchLoopTurn(effectiveGoal, docContext, recallHits.size)
+                        // 1.28.0 (F15/F3): spoken TALK ack — the
+                        // user hears Jarvis within ~300 ms, before
+                        // the cloud work starts. Fixed line, never
+                        // the goal. Fire-and-forget: the stream /
+                        // loop speaks behind it through the same
+                        // queue. Not spoken offline — the loop's
+                        // offline warning follows instead.
+                        if (isOnline()) {
+                            scope.launch { speak(TalkerReplyPolicy.talkAckLine()) }
+                        }
+                        // 1.28.0 (F15/F2): plain chat streams
+                        // (sentences spoken as they arrive); a turn
+                        // that mentions the screen, or an offline
+                        // turn, takes the loop (it needs the
+                        // snapshot / the offline gate).
+                        if (!isOnline() || mentionsScreen(effectiveGoal)) {
+                            launchLoopTurn(effectiveGoal, docContext, recallHits.size)
+                        } else {
+                            launchStreamingChatTurn(effectiveGoal, docContext, recallHits.size)
+                        }
                     }
                 }
                 return
@@ -3918,7 +4130,15 @@ class JarvisAgentEngine(
         }
     }
 
-    private suspend fun runAutonomousLoop(initialGoal: String, memoryContext: String = "") {
+    private suspend fun runAutonomousLoop(
+        initialGoal: String,
+        memoryContext: String = "",
+        // 1.28.0 (F15/F7): true only for turns launched from the
+        // TALK branch (launchLoopTurn / the streaming fallback) —
+        // a pure chat turn. Work turns (EXECUTE_LOOP, quick-path
+        // fallback, learned replay) pass false (the default).
+        isChatTurn: Boolean = false
+    ) {
         var currentGoal = initialGoal
         loopUserCommand = initialGoal
         // A-C7: a new attempt starts with a clean buffer — a previous
@@ -3948,6 +4168,12 @@ class JarvisAgentEngine(
             JarvisStateRepository.setAgentState(AgentRunState.IDLE, "Offline — local work only")
             return
         }
+        // 1.28.0 (F10): the loop task is in flight from here —
+        // persist the minimal record (goal + startedAt). The
+        // offline gate above returns before this, so an offline
+        // turn never records a task that never started. Cleared
+        // by clearTaskScopedState() on every terminal exit.
+        persistLoopTaskRecord(currentGoal)
         // 1.15.0 memory-loss fix (F2): the in-loop restore is now just
         // the shared ensureChatRestored() (no-op after the first call).
         ensureChatRestored()
@@ -4030,12 +4256,28 @@ class JarvisAgentEngine(
                 )
 
                 val accService = JarvisAccessibilityService.instance
-                val snapshot = accService?.captureScreenSnapshot() ?: ScreenSnapshot(
-                    packageName = "AccessibilityService_Not_Connected",
-                    elements = emptyList(),
-                    hasSensitivePaymentPrompt = false,
-                    formattedTree = "Accessibility Service is NOT enabled yet. Only conversational chat, OPEN_APP, or hardware actions are available."
-                )
+                // 1.28.0 (F15/F7): a pure chat turn that never
+                // mentions the screen needs no screen capture —
+                // the snapshot is the slowest local step before
+                // the first LLM call. The blank snapshot keeps
+                // every downstream use (hash, payment flag,
+                // elements) safe without a capture.
+                val skipSnapshot = isChatTurn && !mentionsScreen(currentGoal)
+                val snapshot = if (skipSnapshot) {
+                    ScreenSnapshot(
+                        packageName = "ChatTurn_NoScreenCapture",
+                        elements = emptyList(),
+                        hasSensitivePaymentPrompt = false,
+                        formattedTree = "[No screen capture — pure chat turn]"
+                    )
+                } else {
+                    accService?.captureScreenSnapshot() ?: ScreenSnapshot(
+                        packageName = "AccessibilityService_Not_Connected",
+                        elements = emptyList(),
+                        hasSensitivePaymentPrompt = false,
+                        formattedTree = "Accessibility Service is NOT enabled yet. Only conversational chat, OPEN_APP, or hardware actions are available."
+                    )
+                }
 
                 // 1.4.25-PRO Step 1B (1f): pre-action music state for
                 // the MEDIA_CONTROL evidence check — captured next to
@@ -4058,15 +4300,19 @@ class JarvisAgentEngine(
                     consecutiveSameScreenCount = 0
                 }
                 lastScreenHash = currentHash
-                val isStuck = consecutiveSameScreenCount >= 2
+                // 1.28.0 (F15/F7): a skipped snapshot has a constant
+                // hash, so the counter above would count it as
+                // "stuck" — a chat turn is never stuck on a screen
+                // it never captured.
+                val isStuck = !skipSnapshot && consecutiveSameScreenCount >= 2
 
                 // Capture live Multimodal Vision screenshot if enabled and needed
-                val needsVisualSight = prefs.visionModeEnabled && accService != null && (
+                // 1.28.0 (F15/F7): never for a skipped-snapshot chat
+                // turn — the screenshot is the other slow local step.
+                val needsVisualSight = !skipSnapshot && prefs.visionModeEnabled && accService != null && (
                     isStuck ||
                         snapshot.elements.size < 4 ||
-                        currentGoal.lowercase().let { g ->
-                            listOf("screen", "photo", "image", "dekho", "dekh", "kya dikh", "meme", "story").any { g.contains(it) }
-                        }
+                        mentionsScreen(currentGoal)
                     )
                 val visionBase64 = if (needsVisualSight) {
                     accService?.captureScreenshotBase64()
@@ -4085,7 +4331,12 @@ class JarvisAgentEngine(
                 val liveOcrText = liveWatcher()?.latestFrame
                     ?.takeIf { !it.excluded && System.currentTimeMillis() - it.atMs < 3_000 }
                     ?.text?.takeIf { it.isNotBlank() }
-                val screenTreeForPlanner = if (liveOcrText != null) {
+                // 1.28.0 (F15/F7): a skipped-snapshot chat turn
+                // sends NO screen tree (and no live OCR text — it
+                // is screen content too).
+                val screenTreeForPlanner = if (skipSnapshot) {
+                    ""
+                } else if (liveOcrText != null) {
                     snapshot.formattedTree +
                         "\n[Live screen OCR — screen par dikh raha text]\n$liveOcrText"
                 } else {
@@ -4115,7 +4366,10 @@ class JarvisAgentEngine(
                     hasSensitivePaymentScreen = snapshot.hasSensitivePaymentPrompt,
                     isStuckWarning = isStuck,
                     screenImageBase64 = visionBase64,
-                    budgetLine = budget.summaryForPrompt()
+                    budgetLine = budget.summaryForPrompt(),
+                    // 1.28.0 (F12): per-turn deadline — ~20 s for
+                    // chat turns, ~30 s for agent steps.
+                    deadlineMs = if (isChatTurn) 20_000L else 30_000L
                 )
                 val llmMs = System.currentTimeMillis() - llmStartMs
 
@@ -4237,6 +4491,11 @@ class JarvisAgentEngine(
                 // watchdog — this is a park, not a gate.
                 if (decision.askUser) {
                     clearTaskScopedState()
+                    // 1.28.0 (F15/F10): the question parks here —
+                    // the next user turn is its answer (or a topic
+                    // change, which moots it). Set AFTER
+                    // clearTaskScopedState above so it survives.
+                    parkedQuestion = decision.reply.ifBlank { "Sawal ka jawab chahiye." }.take(300)
                     JarvisStateRepository.setAgentState(
                         AgentRunState.IDLE,
                         "Paused — sawal ka jawab chahiye"
@@ -4679,8 +4938,20 @@ class JarvisAgentEngine(
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {
-            // 1.8.0: FAILED, fully announced — nothing was spoken
-            // for this error, so the Talker must tell the user.
+            // 1.28.0 (F9): reportExecutorOutcome is a no-op for a
+            // plain (TALK) turn — activeExecutorCommand is null, so
+            // the funnel returns before announcing anything and the
+            // user hears nothing. Speak + post the FAILED line
+            // directly for plain turns; Executor turns still go
+            // through the funnel (which speaks it once). The speak
+            // is best-effort (runCatching): the line is already in
+            // chat, so a speech failure loses nothing.
+            if (activeExecutorCommand == null) {
+                val line = "Kaam me error aa gaya — dobara bolo to phir se koshish karunga."
+                JarvisStateRepository.addChatMessage("Jarvis", line)
+                persistChat()
+                runCatching { speak(line, alreadyPostedToChat = true) }
+            }
             reportExecutorOutcome(
                 ExecutorResultStatus.FAILED,
                 "Kaam me error aa gaya — dobara bolo to phir se koshish karunga.",
@@ -4711,11 +4982,13 @@ class JarvisAgentEngine(
      *   that is non-empty AND changed vs the pre-action snapshot
      *   (1B/1c, H5) — a non-empty screen alone proves a screen
      *   exists, not that the action achieved its outcome.
-     * - FLASHLIGHT / VOLUME / WAIT / SAVE_MEMORY: screen-invariant
-     *   — the action's own Boolean is the whole evidence, no
-     *   snapshot (real system calls / trivially true by
-     *   construction). MEDIA_CONTROL was removed from this set
-     *   in 1B: its Boolean is dispatch-only.
+     * - FLASHLIGHT / VOLUME: a cheap state check, not the
+     *   dispatch Boolean (1.28.0 F13) — VOLUME reads the music
+     *   stream volume against the requested percent; FLASHLIGHT
+     *   reads the TorchCallback-tracked state (Android exposes
+     *   no torch-state query). WAIT / SAVE_MEMORY stay
+     *   screen-invariant — the action's own Boolean is the whole
+     *   evidence (WAIT is trivially true by construction).
      * ok=false is a definite failure; a missing/empty snapshot, an
      * unchanged screen, or an unobserved music-state transition is
      * ambiguous. Ambiguous evidence continues the loop (adopted
@@ -4748,6 +5021,43 @@ class JarvisAgentEngine(
      *   keeps the default rules, unchanged.
      * - All other UI actions keep the default rules (i)+(ii) only.
      */
+    /**
+     * 1.28.0 (F13): VOLUME state check — the post-action music
+     * stream volume must equal the volume the step requested
+     * (same mapping as setMediaVolumePercent: target =
+     * (percent/100 * max).toInt()). A mismatch is AMBIGUOUS,
+     * never FAILED — the user may have pressed a volume key in
+     * the same second, and ambiguous continues the loop.
+     */
+    private fun verifyVolumeEvidence(decision: AgentDecision): StepEvidence {
+        val audio = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            ?: return StepEvidence.AMBIGUOUS
+        val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+        if (max <= 0) return StepEvidence.AMBIGUOUS
+        val expected = ((decision.volumePercent / 100.0) * max).toInt()
+        val actual = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
+        return if (actual == expected) StepEvidence.VERIFIED else StepEvidence.AMBIGUOUS
+    }
+
+    /**
+     * 1.28.0 (F13): FLASHLIGHT state check — Android exposes no
+     * torch-state query, so the service tracks the state via a
+     * CameraManager.TorchCallback (registered on first toggle;
+     * it also sees a user quick-settings toggle). The check
+     * waits 300 ms for the callback, then compares. Unknown
+     * (no callback yet — e.g. the torch was already in the
+     * requested state, so nothing changed) is AMBIGUOUS, never
+     * a false VERIFIED and never a false FAILED.
+     */
+    private suspend fun verifyFlashlightEvidence(
+        decision: AgentDecision,
+        accService: JarvisAccessibilityService?
+    ): StepEvidence {
+        delay(300L)
+        val state = accService?.isFlashlightOn() ?: return StepEvidence.AMBIGUOUS
+        return if (state == decision.enableFlag) StepEvidence.VERIFIED else StepEvidence.AMBIGUOUS
+    }
+
     private suspend fun verifyStepEvidence(
         decision: AgentDecision,
         result: ActionResult?,
@@ -4777,8 +5087,18 @@ class JarvisAgentEngine(
         if (decision.action == "MEDIA_CONTROL") {
             return verifyMediaControlEvidence(decision, preMusicActive, accService)
         }
-        if (decision.action in setOf("FLASHLIGHT", "VOLUME", "WAIT", "SAVE_MEMORY")) {
+        // 1.28.0 (F13): FLASHLIGHT / VOLUME are no longer
+        // auto-VERIFIED — each gets a cheap state check below.
+        // WAIT (trivially true by construction) and SAVE_MEMORY
+        // (a local write that already returned) keep theirs.
+        if (decision.action in setOf("WAIT", "SAVE_MEMORY")) {
             return StepEvidence.VERIFIED
+        }
+        if (decision.action == "VOLUME") {
+            return verifyVolumeEvidence(decision)
+        }
+        if (decision.action == "FLASHLIGHT") {
+            return verifyFlashlightEvidence(decision, accService)
         }
         val verifySnapshot = accService?.captureScreenSnapshot()
         if (verifySnapshot == null || verifySnapshot.elements.isEmpty()) {

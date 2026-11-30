@@ -1,6 +1,7 @@
 package com.jarvis.autonomous.shizuku
 
 import android.Manifest
+import android.app.usage.UsageStatsManager
 import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
@@ -8,9 +9,12 @@ import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.IBinder
+import android.provider.Settings
 import androidx.core.content.ContextCompat
 import com.jarvis.autonomous.BuildConfig
+import com.jarvis.autonomous.data.JarvisStateRepository
 import com.jarvis.autonomous.service.JarvisAccessibilityService
+import com.jarvis.autonomous.service.JarvisNotificationService
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -77,6 +81,14 @@ object ShizukuManager {
     private val ACCESSIBILITY_COMPONENT =
         "$JARVIS_PACKAGE/${JarvisAccessibilityService::class.java.canonicalName}"
 
+    /**
+     * 1.28.0 (Batch 8, P-07): the notification-listener component
+     * (already declared in the manifest with
+     * BIND_NOTIFICATION_LISTENER_SERVICE — no manifest change).
+     */
+    private val NOTIFICATION_LISTENER_COMPONENT =
+        "$JARVIS_PACKAGE/${JarvisNotificationService::class.java.canonicalName}"
+
     sealed interface ShizukuState {
         /** Shizuku app is not installed at all. */
         data object NotInstalled : ShizukuState
@@ -99,8 +111,18 @@ object ShizukuManager {
         ) : ShizukuState
     }
 
-    /** One protection step of the one-tap run, with its result. */
-    data class ProtectionStep(val title: String, val ok: Boolean, val detail: String)
+    /**
+     * One protection step of the one-tap run, with its result.
+     * [group] is "core" (P-01–P-08 — a failure here is a real
+     * problem) or "extra" (P-09–P-10 — a failure there never blocks
+     * the core steps; the card lists them separately).
+     */
+    data class ProtectionStep(
+        val title: String,
+        val ok: Boolean,
+        val detail: String,
+        val group: String = "core"
+    )
 
     class ShellException(val exitCode: Int, val stdout: String, val stderr: String) :
         RuntimeException("exit $exitCode: ${stderr.ifBlank { stdout }.trim()}")
@@ -354,6 +376,13 @@ object ShizukuManager {
      * whole run and unbinds it at the end, so no shell-UID process
      * lingers. Safe to call when not Ready — every step then fails
      * fast with a clear reason and nothing is half-applied silently.
+     *
+     * 1.28.0 (Batch 8, §2): P-07 (notification listener) + P-08
+     * (usage access) join the core steps; P-09 (WRITE_SETTINGS) +
+     * P-10 (auto-revoke OFF) run as the "Extra grants" group behind
+     * the same button — a failure there never blocks the core
+     * steps. P-11 (SCHEDULE_EXACT_ALARM) is NOT run: the spec
+     * marks it PROOF and the phone proof is still owed.
      */
     suspend fun applyProtections(context: Context): List<ProtectionStep> {
         val steps = mutableListOf<ProtectionStep>()
@@ -363,11 +392,78 @@ object ShizukuManager {
             steps += standbyBucketStep()
             steps += appOpsStep()
             steps += runtimeGrantsStep(context)
+            steps += notificationListenerStep()
+            steps += usageAccessStep(context)
+            steps += writeSettingsStep(context)
+            steps += autoRevokeStep()
         } finally {
             unbindService()
         }
         refreshState()
         return steps
+    }
+
+    /**
+     * 1.28.0 (Batch 8, §3.2 + §4.1): the guard's periodic
+     * re-apply. Read-first, write-only-missing: each check runs
+     * first (through the same bound service), and only the steps
+     * whose check fails are executed — a tick with no drift binds
+     * once, reads, and writes nothing. Binds once for the whole
+     * run and unbinds at the end. Returns only the steps that were
+     * actually (re-)applied (empty = no drift). Safe to call when
+     * not Ready — every check then fails and every step fails
+     * fast; the caller (the watchdog) should only call this when
+     * the state is Ready.
+     */
+    suspend fun reapplyGuarded(context: Context): List<ProtectionStep> {
+        val steps = mutableListOf<ProtectionStep>()
+        try {
+            if (!checkAccessibilityEnabled()) steps += enableAccessibilityStep()
+            if (!checkDozeWhitelisted()) steps += dozeWhitelistStep()
+            if (!checkStandbyBucketActive()) steps += standbyBucketStep()
+            if (!checkAppOpsAllowed()) steps += appOpsStep()
+            if (!checkRuntimeGrants(context)) steps += runtimeGrantsStep(context)
+            if (!checkNotificationListener()) steps += notificationListenerStep()
+            if (!checkUsageAccess(context)) steps += usageAccessStep(context)
+            if (!checkWriteSettings(context)) steps += writeSettingsStep(context)
+            if (!checkAutoRevokeIgnored()) steps += autoRevokeStep()
+        } finally {
+            unbindService()
+        }
+        refreshState()
+        return steps
+    }
+
+    /**
+     * 1.28.0 (Batch 8, §4.2): shell FGS restart — PROOF-GATED
+     * (phone proof P-K3). `am start-foreground-service` + a
+     * `dumpsys activity services` read-back. SHIPPED DISABLED
+     * behind [com.jarvis.autonomous.data.JarvisPreferences.fgsShellRestartEnabled]
+     * (default OFF); do NOT enable until P-K3 proves on the Vivo
+     * that the service actually comes back without opening the
+     * app. Two spec complications respected: (a) the start sends
+     * NO action, so the service starts mic-OFF — the mic starts
+     * only on the user's tap, as always (onStartCommand gates
+     * listening on explicit actions; startForegroundSafe picks
+     * specialUse-only when the mic is off); (b) the unreliable
+     * SYSTEM_ALERT_WINDOW exemption is NOT relied on — the P-02
+     * Doze whitelist is the exemption this restart leans on.
+     * Returns true only when the service is verified running
+     * afterwards (not just exit 0).
+     */
+    suspend fun restartForegroundServiceViaShell(): Boolean {
+        try {
+            val start = exec(
+                "am start-foreground-service -n $JARVIS_PACKAGE/.service.JarvisForegroundService"
+            )
+            if (start.isFailure) return false
+            val verify = exec(
+                "dumpsys activity services $JARVIS_PACKAGE | grep -i jarvisforegroundservice"
+            ).getOrNull().orEmpty()
+            return verify.contains("JarvisForegroundService", ignoreCase = true)
+        } finally {
+            unbindService()
+        }
     }
 
     /**
@@ -377,17 +473,42 @@ object ShizukuManager {
      * persist across reboots anyway, and the next app open shows the
      * real state. The [pendingResult] is always finished (capped at
      * [BOOT_REAPPLY_TIMEOUT_MS]).
+     *
+     * 1.28.0 (Batch 8, §3.2.2): also records a BOOT_GUARD
+     * diagnostic line — "ran" (with the step count) or "server
+     * down" — so the next app open can show whether boot re-apply
+     * ran or the server was down.
      */
     fun reapplyOnBootAsync(
         context: Context,
         pendingResult: BroadcastReceiver.PendingResult
     ) {
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            var recorded = false
             try {
                 withTimeoutOrNull(BOOT_REAPPLY_TIMEOUT_MS) {
                     if (computeState() is ShizukuState.Ready) {
-                        applyProtections(context.applicationContext)
+                        val steps = applyProtections(context.applicationContext)
+                        val okCount = steps.count { it.ok }
+                        JarvisStateRepository.addDiagnostic(
+                            "shizuku", "BOOT_GUARD",
+                            "Boot guard ran: $okCount/${steps.size} protection steps OK " +
+                                "(Shizuku Ready tha)."
+                        )
+                    } else {
+                        JarvisStateRepository.addDiagnostic(
+                            "shizuku", "BOOT_GUARD",
+                            "Boot guard: Shizuku server down tha — kuch re-apply nahi hua " +
+                                "(settings reboot ke baad bhi rehte hain)."
+                        )
                     }
+                    recorded = true
+                }
+                if (!recorded) {
+                    JarvisStateRepository.addDiagnostic(
+                        "shizuku", "BOOT_GUARD",
+                        "Boot guard: 25 s me poora nahi hua (timeout) — agle app open par card se check karo."
+                    )
                 }
             } catch (e: Exception) {
                 // Silent by design: boot must never be blocked.
@@ -397,10 +518,108 @@ object ShizukuManager {
         }
     }
 
+    // ---- Read-first checks (1.28.0, Batch 8, §4.1) ----------------
+    //
+    // Each check reads the CURRENT state back from the system and
+    // returns false on any read failure (never assume). The steps
+    // below AND [reapplyGuarded] both use them, so a run writes
+    // only what is actually missing.
+
+    private suspend fun checkAccessibilityEnabled(): Boolean {
+        val services = exec("settings get secure enabled_accessibility_services")
+            .getOrNull().orEmpty()
+        val enabled = exec("settings get secure accessibility_enabled")
+            .getOrNull()?.trim().orEmpty()
+        return services.contains(ACCESSIBILITY_COMPONENT, ignoreCase = true) &&
+            enabled == "1"
+    }
+
+    private suspend fun checkDozeWhitelisted(): Boolean =
+        exec("dumpsys deviceidle whitelist").getOrNull().orEmpty()
+            .contains(JARVIS_PACKAGE)
+
+    private suspend fun checkStandbyBucketActive(): Boolean {
+        val verify = exec("am get-standby-bucket $JARVIS_PACKAGE")
+            .getOrNull()?.trim().orEmpty()
+        return verify == "10" || verify.equals("ACTIVE", ignoreCase = true)
+    }
+
+    private suspend fun checkAppOpsAllowed(): Boolean {
+        val ops = listOf(
+            "RUN_ANY_IN_BACKGROUND",
+            "ACCESS_RESTRICTED_SETTINGS",
+            "SYSTEM_ALERT_WINDOW"
+        )
+        for (op in ops) {
+            val out = exec("cmd appops get $JARVIS_PACKAGE $op")
+                .getOrNull().orEmpty()
+            if (!out.contains("allow", ignoreCase = true)) return false
+        }
+        return true
+    }
+
+    private suspend fun checkRuntimeGrants(context: Context): Boolean {
+        val perms = listOf(
+            Manifest.permission.RECORD_AUDIO,
+            Manifest.permission.POST_NOTIFICATIONS,
+            Manifest.permission.CALL_PHONE,
+            Manifest.permission.READ_CONTACTS
+        )
+        return perms.all {
+            ContextCompat.checkSelfPermission(context, it) ==
+                PackageManager.PERMISSION_GRANTED
+        }
+    }
+
+    private suspend fun checkNotificationListener(): Boolean =
+        exec("settings get secure enabled_notification_listeners")
+            .getOrNull().orEmpty()
+            .contains(NOTIFICATION_LISTENER_COMPONENT, ignoreCase = true)
+
+    private suspend fun checkUsageAccess(context: Context): Boolean {
+        val appop = exec("cmd appops get $JARVIS_PACKAGE GET_USAGE_STATS")
+            .getOrNull().orEmpty()
+        if (!appop.contains("allow", ignoreCase = true)) return false
+        // App-side check (spec §2.2 P-08): UsageStatsManager must
+        // actually return usage — an allow with no data means the
+        // grant did not take.
+        return queryUsageStatsCount(context) > 0
+    }
+
+    /** Non-empty usage in the last 24 h (0 when the grant is missing or there is no usage yet). */
+    private fun queryUsageStatsCount(context: Context): Int {
+        return runCatching {
+            val usm = context.getSystemService(Context.USAGE_STATS_SERVICE)
+                as? UsageStatsManager ?: return 0
+            val now = System.currentTimeMillis()
+            val stats = usm.queryUsageStats(
+                UsageStatsManager.INTERVAL_DAILY,
+                now - 24L * 3_600_000L,
+                now
+            ).orEmpty()
+            stats.size
+        }.getOrDefault(0)
+    }
+
+    private suspend fun checkWriteSettings(context: Context): Boolean {
+        val appop = exec("cmd appops get $JARVIS_PACKAGE WRITE_SETTINGS")
+            .getOrNull().orEmpty()
+        if (!appop.contains("allow", ignoreCase = true)) return false
+        return Settings.System.canWrite(context)
+    }
+
+    private suspend fun checkAutoRevokeIgnored(): Boolean =
+        exec("cmd appops get $JARVIS_PACKAGE AUTO_REVOKE_PERMISSIONS_IF_UNUSED")
+            .getOrNull().orEmpty()
+            .contains("ignore", ignoreCase = true)
+
     // ---- Individual steps (each verifies by reading back) --------------
 
     private suspend fun enableAccessibilityStep(): ProtectionStep {
         val title = "Accessibility ON"
+        if (checkAccessibilityEnabled()) {
+            return ProtectionStep(title, true, "pehle se ON hai")
+        }
         // Never overwrite the list: other accessibility services
         // (e.g. TalkBack) live in the same colon-separated value.
         // If the READ fails, stop here — writing with only Jarvis
@@ -452,6 +671,9 @@ object ShizukuManager {
 
     private suspend fun dozeWhitelistStep(): ProtectionStep {
         val title = "Doze whitelist"
+        if (checkDozeWhitelisted()) {
+            return ProtectionStep(title, true, "pehle se whitelist me hai")
+        }
         val add = exec("cmd deviceidle whitelist +$JARVIS_PACKAGE")
         val addResult = if (add.isFailure) {
             // Older spelling of the same command.
@@ -475,6 +697,9 @@ object ShizukuManager {
 
     private suspend fun standbyBucketStep(): ProtectionStep {
         val title = "Standby bucket ACTIVE"
+        if (checkStandbyBucketActive()) {
+            return ProtectionStep(title, true, "pehle se ACTIVE hai")
+        }
         val bucket = exec("am set-standby-bucket $JARVIS_PACKAGE ACTIVE")
         if (bucket.isFailure) {
             return ProtectionStep(
@@ -505,6 +730,9 @@ object ShizukuManager {
 
     private suspend fun appOpsStep(): ProtectionStep {
         val title = "Background appops"
+        if (checkAppOpsAllowed()) {
+            return ProtectionStep(title, true, "pehle se allow hain")
+        }
         val ops = listOf(
             "RUN_ANY_IN_BACKGROUND",
             "ACCESS_RESTRICTED_SETTINGS",
@@ -534,6 +762,9 @@ object ShizukuManager {
 
     private suspend fun runtimeGrantsStep(context: Context): ProtectionStep {
         val title = "Runtime permissions"
+        if (checkRuntimeGrants(context)) {
+            return ProtectionStep(title, true, "sab pehle se granted hain")
+        }
         // Only permissions the app actually declares in its manifest
         // can be granted with `pm grant`. (CAMERA is not declared, so
         // it is deliberately not in this list.)
@@ -569,6 +800,157 @@ object ShizukuManager {
                 title, false,
                 "grant nahi hua: ${failed.joinToString()} " +
                     "(pehle se granted: ${granted.joinToString()})"
+            )
+        }
+    }
+
+    // ---- 1.28.0 (Batch 8, §2.2) — new grants ------------------------
+    //
+    // P-07 + P-08 are core steps (same shape as the five above).
+    // P-09 + P-10 are the "Extra grants" group (group = "extra") —
+    // a failure there never blocks the core steps. P-11
+    // (SCHEDULE_EXACT_ALARM) is deliberately NOT here: the spec
+    // marks it PROOF and the phone proof is still owed. P-12–P-18
+    // are NOT implemented (spec §2.3: not needed / NO).
+
+    /**
+     * P-07 — Notification-listener access for the
+     * JarvisNotificationService (already declared in the manifest).
+     * Privacy: this lets Jarvis read notification CONTENT (that is
+     * the feature — notification announce). It stays on the phone,
+     * is never uploaded, and the card says so in its own text.
+     */
+    private suspend fun notificationListenerStep(): ProtectionStep {
+        val title = "Notification listener"
+        val privacy =
+            "Notification content phone par hi rehta hai, kabhi upload nahi hota."
+        if (checkNotificationListener()) {
+            return ProtectionStep(title, true, "pehle se allowed hai. $privacy")
+        }
+        val allow = exec("cmd notification allow_listener $NOTIFICATION_LISTENER_COMPONENT")
+        if (allow.isFailure) {
+            return ProtectionStep(
+                title, false,
+                "allow_listener failed: ${allow.exceptionOrNull()?.message}"
+            )
+        }
+        return if (checkNotificationListener()) {
+            ProtectionStep(title, true, "JarvisNotificationService allowed. $privacy")
+        } else {
+            ProtectionStep(
+                title, false,
+                "verify failed: enabled_notification_listeners me component nahi mila"
+            )
+        }
+    }
+
+    /**
+     * P-08 — Usage access (GET_USAGE_STATS): lets Jarvis know which
+     * app is in the foreground / recent usage (agent context). Does
+     * NOT read other apps' private data. Verified by the appop
+     * read-back AND an app-side UsageStatsManager query returning
+     * non-empty.
+     */
+    private suspend fun usageAccessStep(context: Context): ProtectionStep {
+        val title = "Usage access"
+        if (checkUsageAccess(context)) {
+            return ProtectionStep(title, true, "pehle se allowed hai")
+        }
+        val set = exec("cmd appops set $JARVIS_PACKAGE GET_USAGE_STATS allow")
+        if (set.isFailure) {
+            return ProtectionStep(
+                title, false,
+                "appops set failed: ${set.exceptionOrNull()?.message}"
+            )
+        }
+        val appop = exec("cmd appops get $JARVIS_PACKAGE GET_USAGE_STATS")
+            .getOrNull().orEmpty()
+        val usageCount = queryUsageStatsCount(context)
+        return if (appop.contains("allow", ignoreCase = true) && usageCount > 0) {
+            ProtectionStep(
+                title, true,
+                "GET_USAGE_STATS allow — usage stats: $usageCount entries (foreground app pehchanne ke liye)"
+            )
+        } else {
+            ProtectionStep(
+                title, false,
+                "verify: appop=[$appop] usageEntries=$usageCount"
+            )
+        }
+    }
+
+    /**
+     * P-09 (Extra grants) — Modify system settings (WRITE_SETTINGS):
+     * lets the app itself write Settings.System keys (brightness,
+     * ringtone, screen timeout) without sending the user to the
+     * Settings toggle. Verified by the appop read-back AND
+     * Settings.System.canWrite().
+     */
+    private suspend fun writeSettingsStep(context: Context): ProtectionStep {
+        val title = "Modify system settings"
+        if (checkWriteSettings(context)) {
+            return ProtectionStep(
+                title, true, "pehle se allowed hai", group = "extra"
+            )
+        }
+        val set = exec("cmd appops set $JARVIS_PACKAGE WRITE_SETTINGS allow")
+        if (set.isFailure) {
+            return ProtectionStep(
+                title, false,
+                "appops set failed: ${set.exceptionOrNull()?.message}",
+                group = "extra"
+            )
+        }
+        return if (checkWriteSettings(context)) {
+            ProtectionStep(
+                title, true,
+                "WRITE_SETTINGS allow — Settings.System.canWrite = true",
+                group = "extra"
+            )
+        } else {
+            ProtectionStep(
+                title, false,
+                "verify failed: appop ya canWrite() ne allow nahi dikhaya",
+                group = "extra"
+            )
+        }
+    }
+
+    /**
+     * P-10 (Extra grants) — Auto-revoke OFF ("Pause app activity
+     * if unused"): Android auto-revokes permissions and force-stops
+     * an app the user has not opened for months. This op disables
+     * that for Jarvis. Long-tail protection, not urgent (the user
+     * opens Jarvis daily today).
+     */
+    private suspend fun autoRevokeStep(): ProtectionStep {
+        val title = "Auto-revoke OFF"
+        if (checkAutoRevokeIgnored()) {
+            return ProtectionStep(
+                title, true, "pehle se ignore hai", group = "extra"
+            )
+        }
+        val set = exec(
+            "cmd appops set $JARVIS_PACKAGE AUTO_REVOKE_PERMISSIONS_IF_UNUSED ignore"
+        )
+        if (set.isFailure) {
+            return ProtectionStep(
+                title, false,
+                "appops set failed: ${set.exceptionOrNull()?.message}",
+                group = "extra"
+            )
+        }
+        return if (checkAutoRevokeIgnored()) {
+            ProtectionStep(
+                title, true,
+                "AUTO_REVOKE_PERMISSIONS_IF_UNUSED ignore — permissions auto-revoke nahi honge",
+                group = "extra"
+            )
+        } else {
+            ProtectionStep(
+                title, false,
+                "verify failed: appop me 'ignore' nahi mila",
+                group = "extra"
             )
         }
     }

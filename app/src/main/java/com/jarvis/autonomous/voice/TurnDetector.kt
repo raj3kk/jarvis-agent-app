@@ -77,6 +77,11 @@ class TurnDetector {
     /** Current buffered transcript (trimmed), even mid-turn. */
     fun currentText(): String = buffer.trim()
 
+    /** 1.28.0 (F0): wall-clock ms of the last partial/final fed
+     * (the silence clock) — the manager's TURN_DISPATCHED
+     * latency marker measures dispatch against this stamp. */
+    fun lastPartialAtMs(): Long = lastPartialAtMs
+
     /**
      * A new partial result arrived. System partials are cumulative
      * WITHIN one recognizer session, so a same-session partial
@@ -308,6 +313,22 @@ class TurnDetector {
          * the same words still matches. A blank last-completed
          * text never matches; a repeat after the window is a
          * genuine new turn (the user really said it twice).
+         *
+         * 1.28.0 (F6): exact token-list equality is GONE — the
+         * completed turn's text comes from partials while the
+         * late onResults final is a fresh transcription, so any
+         * single-token difference (dropped / substituted /
+         * inserted word) defeated the gate and dispatched a
+         * second turn. The test is now the one-token-slack
+         * subsequence test shared with [BargeInDetector.isEchoTranscript]:
+         * either side's tokens (minus at most one, when it has
+         * >= 3 tokens) must appear in order inside the other
+         * side — a dropped word matches one way, an inserted
+         * word the other, a substituted word either way. Short
+         * commands stay strict: with 1-2 tokens there is no
+         * slack, only exact subsequence containment, so a
+         * single shared word can never make two short commands
+         * the same turn.
          */
         fun isRepeatOfCompletedTurn(
             text: String,
@@ -319,7 +340,13 @@ class TurnDetector {
             if (lastCompletedText.isNullOrBlank() || text.isBlank()) return false
             if (nowMs < lastCompletedMs) return false
             if (nowMs - lastCompletedMs > windowMs) return false
-            return normalizeTokens(text) == normalizeTokens(lastCompletedText)
+            // 1.28.0 (F6): one-token slack, both directions —
+            // the late final may be shorter (dropped word),
+            // longer (inserted word), or same-length with one
+            // word swapped (substituted word) vs the completed
+            // turn's partial-built text.
+            return BargeInDetector.isEchoTranscript(text, lastCompletedText) ||
+                BargeInDetector.isEchoTranscript(lastCompletedText, text)
         }
 
         /**
@@ -580,9 +607,49 @@ object BargeInDetector {
      * The manager freezes RMS while speaking (see
      * AlwaysOnMicManager.onRmsChanged), so a playback-dominated
      * RMS can never satisfy this gate — only the pre-TTS user
-     * level is ever compared.
+     * level is ever compared. Delegates to [isBargeInCore], the
+     * same core [isPartialBargeIn] uses for the 1.28.0 (F18)
+     * partial fast path.
      */
     fun isBargeIn(
+        transcript: String,
+        isSpeaking: Boolean,
+        spokenText: String,
+        rmsDb: Float?,
+        rmsBaselineDb: Float?
+    ): Boolean {
+        return isBargeInCore(transcript, isSpeaking, spokenText, rmsDb, rmsBaselineDb)
+    }
+
+    /**
+     * 1.28.0 (F18): PARTIAL-keyword barge-in fast path — same
+     * leading-keyword + echo-guard + loud-gate as [isBargeIn],
+     * but for a PARTIAL transcript during speak. The finals path
+     * only fires after the recognizer's own end-of-speech, so
+     * "ruk ja" mid-reply waited out the whole utterance; a
+     * partial that already leads with a stop keyword cuts speech
+     * immediately. The caller fires once (speakStopping) and
+     * never seeds a remainder from a partial — partials are
+     * revised as speech continues, so the follow-up command
+     * forms from the finals that arrive after the speak stops.
+     * The finals path stays the confirmed trigger.
+     */
+    fun isPartialBargeIn(
+        transcript: String,
+        isSpeaking: Boolean,
+        spokenText: String,
+        rmsDb: Float?,
+        rmsBaselineDb: Float?
+    ): Boolean {
+        return isBargeInCore(transcript, isSpeaking, spokenText, rmsDb, rmsBaselineDb)
+    }
+
+    /**
+     * Shared barge-in core for [isBargeIn] (finals) and
+     * [isPartialBargeIn] (partials): leading stop keyword,
+     * echo guard against the FULL spoken text, KNOWN loud gate.
+     */
+    private fun isBargeInCore(
         transcript: String,
         isSpeaking: Boolean,
         spokenText: String,

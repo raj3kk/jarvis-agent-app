@@ -292,6 +292,45 @@ class JarvisPreferences(context: Context) {
         get() = prefs.getBoolean("auto_start_on_boot", true)
         set(value) = prefs.edit().putBoolean("auto_start_on_boot", value).apply()
 
+    // 1.28.0 (Batch 8 — Shizuku Always-On guard, spec §3): the
+    // Accessibility guard. Default ON: when Accessibility goes OFF
+    // and stays OFF for two 15-min watchdog ticks, the guard
+    // re-applies it via Shizuku (with a visible note, never
+    // silently). Turning this OFF stops all re-enables. The three
+    // Longs are the guard's memory: firstSeenOffMs = when the OFF
+    // state was first seen (two-tick rule), lastReapplyMs = when
+    // the guard last re-applied (1/hour rate cap + 24 h anti-fight
+    // window), pausedUntilMs = anti-fight pause end (0 = not
+    // paused). guardServiceRestartAtMs records a §3.4
+    // service-restart re-apply — if the service is STILL absent
+    // after one, the guard stops retrying instead of looping.
+    // fgsShellRestartEnabled is the §4.2 shell FGS-restart flag:
+    // default OFF (PROOF-gated, P-K3) — the watchdog only attempts
+    // the `am start-foreground-service` restart when this is ON.
+    var shizukuGuardEnabled: Boolean
+        get() = prefs.getBoolean("shizuku_guard_enabled", true)
+        set(value) = prefs.edit().putBoolean("shizuku_guard_enabled", value).apply()
+
+    var guardFirstSeenOffMs: Long
+        get() = prefs.getLong("guard_first_seen_off_ms", 0L)
+        set(value) = prefs.edit().putLong("guard_first_seen_off_ms", value).apply()
+
+    var guardLastReapplyMs: Long
+        get() = prefs.getLong("guard_last_reapply_ms", 0L)
+        set(value) = prefs.edit().putLong("guard_last_reapply_ms", value).apply()
+
+    var guardPausedUntilMs: Long
+        get() = prefs.getLong("guard_paused_until_ms", 0L)
+        set(value) = prefs.edit().putLong("guard_paused_until_ms", value).apply()
+
+    var guardServiceRestartAtMs: Long
+        get() = prefs.getLong("guard_service_restart_at_ms", 0L)
+        set(value) = prefs.edit().putLong("guard_service_restart_at_ms", value).apply()
+
+    var fgsShellRestartEnabled: Boolean
+        get() = prefs.getBoolean("fgs_shell_restart_enabled", false)
+        set(value) = prefs.edit().putBoolean("fgs_shell_restart_enabled", value).apply()
+
     // 1.26.0 (power features — spec §5.2):
     /** "Jarvis talks" — Jarvis answers a ringing call with his voice. */
     var jarvisTalksEnabled: Boolean
@@ -355,17 +394,15 @@ class JarvisPreferences(context: Context) {
             "fix_attempts_per_unit", value.coerceIn(0, 5)
         ).apply()
 
-    /**
-     * DEPRECATED in R1 — kept only so an old stored value never
-     * breaks a read. Nothing in 1.16.0 reads this: the loop is
-     * budget-gated (TaskBudget), never step-counted. The "max_steps"
-     * key stays in storage unread; the Settings slider that wrote
-     * it is removed in MainActivity.
-     */
-    @Deprecated("R1: step-count stopping is gone — use TaskBudget via workUnitsPerTask / llmCallsPerTask")
-    var maxAutonomousSteps: Int
-        get() = prefs.getInt("max_steps", 25)
-        set(value) = prefs.edit().putInt("max_steps", value.coerceIn(5, 100)).apply()
+    // F27 (1.28.0): the dead `maxAutonomousSteps` pref ("max_steps",
+    // default 25) is deleted — no reader remained in the tree (only
+    // the TaskBudget.kt comment saying the step-count stop is gone),
+    // and no UI references it. TaskBudget is the only budget.
+    // NOTE: `stepDelayMs` ("step_delay_ms") below is NOT dead and
+    // is NOT deleted: it is read by AgentPlanExecutor.kt:1218 and
+    // JarvisAgentEngine.kt:4657 and written by the Settings slider
+    // in MainActivity.kt:2181/2658 — it is inter-turn pacing, not a
+    // step count.
 
     // Internal pacing between turns — NOT a step count. The key
     // stays "step_delay_ms" for storage compat; the Settings label

@@ -58,6 +58,11 @@ object JarvisStore {
     const val SEC_EVENT_LOG_INDEX = "event_log_index" // JSONObject {count,firstTsMs,lastTsMs,lastEventId}
     const val SEC_WHITEBOARD = "whiteboard" // JSONObject (whiteboard state)
     const val SEC_PROJECTS_REGISTRY = "projects_registry" // JSONObject {projects:[{name,path}]}
+    // 1.28.0 (F10): the in-flight loop task (goal + startedAtMs) —
+    // written when a loop task starts, cleared on every terminal
+    // exit. A record still present at the next FGS start means the
+    // task died mid-flight (process death).
+    const val SEC_LOOP_TASK = "loop_task" // JSONObject {goal, startedAtMs} or absent
 
     private val lock = Any()
     private var filesDir: File? = null
@@ -66,6 +71,16 @@ object JarvisStore {
     private var loadAttempted = false
     private var dirty = false
     private var lastError: String? = null
+
+    // 1.28.0 (F0): duration of the most recent Store save, in ms.
+    // Set by saveNowLocked (the disk write); read by the
+    // STORE_SAVE_MS diagnostic emitted after the save. Volatile —
+    // saves run on any thread.
+    @Volatile
+    private var lastSaveMs: Long = -1L
+
+    /** Duration (ms) of the most recent Store save, or -1 if none yet. */
+    fun lastSaveMs(): Long = lastSaveMs
 
     /** Load the Store (or migrate once). Call from MainActivity.onCreate
      *  and JarvisForegroundService.onCreate BEFORE the F1 chat restore.
@@ -131,12 +146,25 @@ object JarvisStore {
      *  false when the Store is not loaded or the flush failed — the
      *  in-memory value still holds and the next setSection retries. */
     fun setSection(name: String, value: Any?): Boolean {
+        val ok: Boolean
         synchronized(lock) {
             val secs = sections ?: return false
             if (value == null) secs.remove(name) else secs.put(name, value)
             dirty = true
-            return saveNowLocked()
+            ok = saveNowLocked()
         }
+        // 1.28.0 (F0): STORE_SAVE_MS marker — emitted AFTER the
+        // lock releases. The diagnostics file's cursor mirror
+        // re-enters this Store (JarvisDiagnosticsFile calls
+        // setSection), so emitting under the lock would invert
+        // the lock order (Store lock -> diagnostics file lock
+        // vs diagnostics file lock -> Store lock). The marker is
+        // best-effort: a concurrent save can misattribute the ms
+        // by a few ms; the section name is the caller's.
+        runCatching {
+            JarvisStateRepository.addDiagnostic("store", "STORE_SAVE_MS", "section=$name ms=$lastSaveMs")
+        }
+        return ok
     }
 
     /** Flush the in-memory sections to disk (atomic tmp + rename +
@@ -158,33 +186,41 @@ object JarvisStore {
     private fun saveNowLocked(): Boolean {
         val dir = filesDir ?: return false
         val secs = sections ?: return false
-        return runCatching {
-            val root = JSONObject().apply {
-                put("version", STORE_VERSION)
-                put("sections", secs)
+        val startMs = System.currentTimeMillis()
+        try {
+            return runCatching {
+                val root = JSONObject().apply {
+                    put("version", STORE_VERSION)
+                    put("sections", secs)
+                }
+                val tmp = File(dir, STORE_TMP_NAME)
+                FileOutputStream(tmp).use { out ->
+                    out.write(root.toString().toByteArray(Charsets.UTF_8))
+                    out.fd.sync()
+                }
+                val main = File(dir, STORE_FILE_NAME)
+                val bak = File(dir, STORE_BAK_NAME)
+                if (main.exists()) {
+                    runCatching { bak.delete() }
+                    runCatching { main.renameTo(bak) }
+                }
+                if (!tmp.renameTo(main)) {
+                    // Rename failed — restore the .bak so we never end up
+                    // with neither file.
+                    runCatching { bak.renameTo(main) }
+                    return false
+                }
+                dirty = false
+                true
+            }.getOrElse { e ->
+                lastError = "save_failed:${e.javaClass.simpleName}"
+                false
             }
-            val tmp = File(dir, STORE_TMP_NAME)
-            FileOutputStream(tmp).use { out ->
-                out.write(root.toString().toByteArray(Charsets.UTF_8))
-                out.fd.sync()
-            }
-            val main = File(dir, STORE_FILE_NAME)
-            val bak = File(dir, STORE_BAK_NAME)
-            if (main.exists()) {
-                runCatching { bak.delete() }
-                runCatching { main.renameTo(bak) }
-            }
-            if (!tmp.renameTo(main)) {
-                // Rename failed — restore the .bak so we never end up
-                // with neither file.
-                runCatching { bak.renameTo(main) }
-                return false
-            }
-            dirty = false
-            true
-        }.getOrElse { e ->
-            lastError = "save_failed:${e.javaClass.simpleName}"
-            false
+        } finally {
+            // 1.28.0 (F0): every exit (including the non-local
+            // `return false` on rename failure above) records the
+            // save duration for the STORE_SAVE_MS marker.
+            lastSaveMs = System.currentTimeMillis() - startMs
         }
     }
 

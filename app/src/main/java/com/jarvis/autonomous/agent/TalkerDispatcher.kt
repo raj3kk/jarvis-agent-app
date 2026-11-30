@@ -116,8 +116,16 @@ object TalkerDispatcher {
         }
 
         // 4. EXECUTE_LOOP — a strong work verb, unless the turn is
-        // shaped as a question (question markers win: asking HOW is
-        // chat, even with a verb in it).
+        // shaped as a question. F11 (1.28.0): "kaise + work verb"
+        // ("website kaise banao" / "youtube kaise chalao") is a
+        // command, not a question — the work verb wins over
+        // "kaise" alone. Pure questions ("kaise … hai/hota hai",
+        // "kyun", "matlab", "samjhao") stay TALK: they carry no
+        // work verb ("youtube kaise chalate hain" has none —
+        // "chalate" is not in WORK_VERBS).
+        if (lower.contains("kaise") && WORK_VERBS.any { lower.contains(it) }) {
+            return TalkerDecision.EXECUTE_LOOP
+        }
         if (QUESTION_MARKERS.any { lower.contains(it) }) return TalkerDecision.TALK
         if (WORK_VERBS.any { lower.contains(it) }) return TalkerDecision.EXECUTE_LOOP
 

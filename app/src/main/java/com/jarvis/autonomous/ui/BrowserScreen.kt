@@ -27,6 +27,7 @@ import android.webkit.WebViewClient
 import wendu.dsbridge.DWebView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -45,10 +46,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -391,6 +392,60 @@ class BrowserHostState {
      */
     @Volatile
     var isBrowserTabVisible: Boolean = false
+
+    // 1.28.0 (finding 19): the load-watchdog clock lives HERE,
+    // not in WebViewBrowserScreen's remember state, so it survives
+    // the Browser tab being composed away (tab switch) and back —
+    // the stall timers keep running across composition, and a
+    // reload that never starts is still caught when the tab
+    // returns. The screen touches it only through the methods
+    // below (resetWatchdogClock / noteWatchdogActivity /
+    // markWatchdogReloaded / markWatchdogStalled /
+    // clearWatchdogRetry).
+    /** Last load-activity instant (ms) — reset on every load event. */
+    var watchdogLastActivityMs by mutableStateOf(System.currentTimeMillis())
+        private set
+    /** True once the active tab's load has actually begun. */
+    var watchdogLoadStarted by mutableStateOf(false)
+        private set
+    /** True once the one auto-retry has fired for the current load. */
+    var watchdogReloaded by mutableStateOf(false)
+        private set
+    /** True once the stall error has been shown for the current load. */
+    var watchdogStalled by mutableStateOf(false)
+        private set
+
+    /** Restart the stall timers for a new load event. */
+    fun resetWatchdogClock(started: Boolean) {
+        watchdogLastActivityMs = System.currentTimeMillis()
+        watchdogLoadStarted = started
+        watchdogReloaded = false
+        watchdogStalled = false
+    }
+
+    /** Record load activity (progress / navigation / URL change). */
+    fun noteWatchdogActivity(started: Boolean = true) {
+        watchdogLastActivityMs = System.currentTimeMillis()
+        if (started) watchdogLoadStarted = true
+    }
+
+    /** Mark the one auto-retry as fired (and restart the clock). */
+    fun markWatchdogReloaded() {
+        watchdogReloaded = true
+        watchdogLastActivityMs = System.currentTimeMillis()
+        watchdogLoadStarted = true
+    }
+
+    /** Mark the stall error as shown. */
+    fun markWatchdogStalled() {
+        watchdogStalled = true
+    }
+
+    /** Re-arm the one auto-retry after a finished load. */
+    fun clearWatchdogRetry() {
+        watchdogReloaded = false
+        watchdogStalled = false
+    }
 
     // 1.4.20 (item 3): ONE search rule everywhere. loadUrl /
     // showLoadedPage (and openInBrowser via showLoadedPage) route
@@ -1058,6 +1113,15 @@ object JarvisBackgroundBrowser {
             settings.setSupportZoom(true)
             settings.builtInZoomControls = true
             settings.displayZoomControls = false
+            // 1.28.0 (scroll hardening): declare vertical scrolling
+            // explicitly instead of relying on defaults — the
+            // scrollbar shows and the view scrolls whenever its
+            // content is taller than the viewport. No scrollable
+            // parent or touch interceptor is added anywhere (the
+            // Column stays non-scrollable), so gestures reach the
+            // WebView untouched.
+            isVerticalScrollBarEnabled = true
+            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
             settings.cacheMode = WebSettings.LOAD_DEFAULT
             settings.javaScriptCanOpenWindowsAutomatically = false
             settings.setSupportMultipleWindows(false)
@@ -1858,18 +1922,19 @@ private fun WebViewBrowserScreen(
 ) {
     val context = LocalContext.current
 
-    // 1.27.0 (B2): the first tab exists BEFORE the first
-    // composition reads the active tab id below, so tabKey is
-    // the real tab id from the very first frame — never ""
-    // -> "tab-..." mid-load. The value is unused; the call
-    // itself is the point.
-    @Suppress("UNUSED_VARIABLE")
-    val ensuredFirstTab = remember { JarvisBackgroundBrowser.ensureFirstTab(context) }
-
     // --- ALL state declarations FIRST (kotlin_prepush_checks: every
     // callback below only captures variables declared above). The tab
     // itself is built on JarvisWebView (shared engine); lifecycle and
     // foreground callbacks live inside that composable.
+    //
+    // 1.28.0 (blank-tab fix, step 1): NO WebView/DWebView is ever
+    // constructed inside remember/composition any more. 1.27.0 called
+    // ensureFirstTab() in a remember at the top of this function and
+    // the DWebView constructor stalled on the provider load, so the
+    // first composition never completed and the whole tab — chrome
+    // included — stayed blank (diagnosis M1). The first tab is now
+    // created in the LaunchedEffect below, AFTER the first
+    // composition commits, so the chrome always renders first.
     val host = browserHost ?: remember { BrowserHostState() }
     val hostUrl = host.foregroundUrl
     var urlInput by remember { mutableStateOf(hostUrl ?: "") }
@@ -1880,34 +1945,38 @@ private fun WebViewBrowserScreen(
     var canGoForward by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf("") }
     var statusMessage by remember { mutableStateOf("") }
-    // 1.27.0 (B1/B3): load-watchdog state. lastLoadActivityMs
-    // is the single clock — reset on every load event
-    // (progress change, navigation, tab switch, new tab).
-    // loadStarted is false until the tab's load actually
-    // starts (a fresh tab has no load for ~5 s before the
-    // watchdog fires). watchdogReloaded caps the auto-retry
-    // at one; watchdogStalled marks the error shown after
-    // the retry also stalls.
-    var lastLoadActivityMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    var loadStarted by remember { mutableStateOf(false) }
-    var watchdogReloaded by remember { mutableStateOf(false) }
-    var watchdogStalled by remember { mutableStateOf(false) }
     // Plain holder, not state: the shared WebView instance is read by
     // buttons without needing recomposition.
     val webViewHolder = remember { arrayOfNulls<WebView>(1) }
+    // 1.28.0 (fullscreen, user order): default TRUE — the Browser
+    // tab opens fullscreen. Per-tab remember state, NOT a persisted
+    // pref, so a bad state can never trap the user on a blank
+    // fullscreen after a restart. Exit returns to the chrome layout
+    // below; the bottom nav and the floating "Sun raha hoon" pill
+    // are untouched (the pill is a separate system overlay window).
+    var isFullscreen by remember { mutableStateOf(true) }
+    // Tab strip overlay in fullscreen, behind the tabs button.
+    var showTabStripOverlay by remember { mutableStateOf(false) }
+    // 1.28.0 (step 1): while the first tab is being created the
+    // chrome shows "Browser taiyaar ho raha hai…" instead of a
+    // white area; if creation fails the chrome shows the failure
+    // with a Retry button (step 2). Never a white area, no message.
+    var browserPreparing by remember { mutableStateOf(true) }
+    var browserCreateFailed by remember { mutableStateOf(false) }
+    var createAttempt by remember { mutableIntStateOf(0) }
 
     // 1.27.0 (B1/B3): one place that resets the watchdog clock
     // on a new load event — a fresh navigation, a tab switch,
     // or a new tab all restart the stall timers and re-arm the
     // one auto-retry. `started` is true once the tab's load
     // has actually begun (false for a fresh, never-loaded tab).
+    // 1.28.0 (finding 19): the clock itself lives in
+    // BrowserHostState so it survives composition — this fun is
+    // just the screen-side shorthand.
     // Declared BEFORE navigateTo: a local fun may only be
     // called after its declaration point.
     fun resetWatchdog(started: Boolean) {
-        lastLoadActivityMs = System.currentTimeMillis()
-        loadStarted = started
-        watchdogReloaded = false
-        watchdogStalled = false
+        host.resetWatchdogClock(started)
     }
 
     // --- Helpers (after the state they mutate).
@@ -1935,88 +2004,74 @@ private fun WebViewBrowserScreen(
         }
     }
 
-    // B-M3: the Browser tab's visibility is host state the engine's
-    // background-browse guard reads (W1's part consumes it).
-    DisposableEffect(host) {
-        host.isBrowserTabVisible = true
-        onDispose {
-            host.isBrowserTabVisible = false
+    // 1.28.0 (step 2): one retry path for both failure shapes.
+    // If tab creation itself failed, re-run creation (the
+    // creation effect below re-fires on createAttempt); otherwise
+    // reload the current target (Google for a fresh tab) and
+    // re-arm the watchdog. The error row's Retry button, the
+    // creation-failure view and the fullscreen overlay all call
+    // this. Declared BEFORE TabStripRow and the effects: a local
+    // fun may only be called after its declaration point.
+    fun retryBrowser() {
+        if (browserCreateFailed) {
+            browserCreateFailed = false
+            browserPreparing = true
+            errorMessage = ""
+            createAttempt++
+        } else {
+            errorMessage = ""
+            resetWatchdog(true)
+            val target = if (currentUrl.isBlank()) GOOGLE_HOME_URL else currentUrl
+            webViewHolder[0]?.loadUrl(target)
         }
     }
 
-    // --- Engine-driven URL changes (foreground mode b).
-    LaunchedEffect(hostUrl) {
-        if (hostUrl != null && hostUrl != currentUrl) {
-            urlInput = hostUrl
-            currentUrl = hostUrl
+    // Shared WebView callbacks — one definition, used by both the
+    // fullscreen and the chrome layout (only one JarvisWebView is
+    // ever composed at a time).
+    val onWebProgress: (Int) -> Unit = { value ->
+        progress = value
+        // 1.27.0 (B1/B3): every progress event is load activity —
+        // a moving load never trips the watchdog. A finished load
+        // re-arms the one auto-retry for the next navigation.
+        host.noteWatchdogActivity(started = value > 0)
+        if (value >= 100) {
+            host.clearWatchdogRetry()
+        }
+    }
+    val onWebUrlChanged: (String) -> Unit = { arrived ->
+        currentUrl = arrived
+        urlInput = arrived
+        // 1.27.0: a successful load clears a stale error.
+        errorMessage = ""
+        // 1.27.0 (B1/B3): a finished navigation is load activity
+        // and re-arms the one auto-retry.
+        host.noteWatchdogActivity()
+        host.clearWatchdogRetry()
+        // B-M3: link clicks, redirects, back/forward — every
+        // displayed-page change is recorded in the host.
+        host.reportDisplayedUrl(arrived)
+        val current = webViewHolder[0]
+        if (current != null) {
+            canGoBack = current.canGoBack()
+            canGoForward = current.canGoForward()
         }
     }
 
-    // 1.27.0 (B1/B3): stall watchdog — polls once a second.
-    // A fresh tab with no load after ~5 s, or a mid-load
-    // (progress 1..99) with no activity for ~15 s, reloads
-    // ONCE (Google for a fresh tab, the current URL
-    // otherwise). A stall that survives the one auto-retry
-    // shows a Hinglish error — the Retry button below (and
-    // the Reload button above) loads the target again by
-    // hand. An error already on screen (e.g. a failed load's
-    // specific message) is never overwritten by the generic
-    // stall text.
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(1000)
-            val nowMs = System.currentTimeMillis()
-            if (BrowserWatchdog.shouldReload(
-                    progress = progress,
-                    nowMs = nowMs,
-                    lastActivityMs = lastLoadActivityMs,
-                    loadStarted = loadStarted,
-                    alreadyReloaded = watchdogReloaded
-                )
-            ) {
-                watchdogReloaded = true
-                val target = if (currentUrl.isBlank()) GOOGLE_HOME_URL else currentUrl
-                webViewHolder[0]?.loadUrl(target)
-                lastLoadActivityMs = nowMs
-                loadStarted = true
-            }
-            if (watchdogReloaded && progress in 1..99 &&
-                nowMs - lastLoadActivityMs >= BrowserWatchdog.STALL_TIMEOUT_MS &&
-                !watchdogStalled && errorMessage.isBlank()
-            ) {
-                watchdogStalled = true
-                errorMessage = "Load atak gaya — Reload dabao."
-            }
-        }
-    }
+    // Tab-strip inputs (read once here so both layouts share them).
+    val tabsVersion = JarvisBackgroundBrowser.tabsVersion
+    val browserTabs = remember(tabsVersion) { JarvisBackgroundBrowser.listTabs() }
+    val activeTabId = JarvisBackgroundBrowser.activeTabId()
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color(0xFFFFF8ED))
-            .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        Text(
-            text = "Jarvis Browser — App ke andar",
-            fontSize = 20.sp,
-            fontWeight = FontWeight.Bold,
-            color = Color(0xFFB85C38)
-        )
-        Text(
-            text = "Pages isi app ke andar khulti hain, Chrome me nahi. Bahari browser sirf neeche wale button ko dabane par khulega.",
-            fontSize = 12.sp,
-            color = Color(0xFF8A7A70)
-        )
-
-        // R3.4: tab strip (max 5). Chip = switch to that tab; × =
-        // close it; + = new tab. The chip label is the tab's live
-        // title (or host); the active tab gets a ● prefix. The
-        // WebView below re-keys on the active tab id, so switching
-        // swaps the hosted WebView without reloading the page.
-        val tabsVersion = JarvisBackgroundBrowser.tabsVersion
-        val browserTabs = remember(tabsVersion) { JarvisBackgroundBrowser.listTabs() }
-        val activeTabId = JarvisBackgroundBrowser.activeTabId()
+    // R3.4: tab strip (max 5). Chip = switch to that tab; × =
+    // close it; + = new tab. The chip label is the tab's live
+    // title (or host); the active tab gets a ● prefix. The
+    // WebView below re-keys on the active tab id, so switching
+    // swaps the hosted WebView without reloading the page.
+    // One definition, used by the chrome layout and by the
+    // fullscreen overlay row.
+    @Composable
+    fun TabStripRow() {
         Row(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             modifier = Modifier.fillMaxWidth()
@@ -2085,213 +2140,508 @@ private fun WebViewBrowserScreen(
                 Text("+", fontSize = 14.sp)
             }
         }
+    }
 
-        // URL bar: editable, bare domains get https:// by default.
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            OutlinedTextField(
-                value = urlInput,
-                onValueChange = { urlInput = it },
-                label = { Text("Search ya URL — Google par search hoga") },
-                modifier = Modifier.weight(1f),
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-                keyboardActions = KeyboardActions(onGo = { navigateTo(urlInput) })
+    // B-M3: the Browser tab's visibility is host state the engine's
+    // background-browse guard reads (W1's part consumes it).
+    DisposableEffect(host) {
+        host.isBrowserTabVisible = true
+        onDispose {
+            host.isBrowserTabVisible = false
+        }
+    }
+
+    // --- Engine-driven URL changes (foreground mode b).
+    LaunchedEffect(hostUrl) {
+        if (hostUrl != null && hostUrl != currentUrl) {
+            urlInput = hostUrl
+            currentUrl = hostUrl
+        }
+    }
+
+    // 1.28.0 (step 6): first-composition marker — "Column never
+    // composed" vs "WebView never attached" vs "page never loaded"
+    // are distinguishable from diagnostics.jsonl alone.
+    LaunchedEffect(Unit) {
+        JarvisStateRepository.addDiagnostic(
+            "browser", "BROWSER_TAB_COMPOSED",
+            "Browser tab composed (fullscreen=$isFullscreen)"
+        )
+    }
+
+    // 1.28.0 (step 1): first-tab creation, OFF the composition
+    // path. Runs after the first composition commits, so the
+    // chrome (heading, tab strip, URL bar, buttons, hint, error)
+    // is already on screen before any WebView constructor runs.
+    // NEVER construct a WebView/DWebView inside remember or
+    // composition again: the provider load can stall the main
+    // thread and the first composition never completes (the
+    // 1.27.0 fully-blank tab — diagnosis M1). A tab may already
+    // exist (return visit, or the AndroidView factory's own
+    // runCatching path created one) — then there is nothing to
+    // do. A failure is surfaced in the chrome (step 2), never a
+    // white area with no message.
+    LaunchedEffect(createAttempt) {
+        if (JarvisBackgroundBrowser.listTabs().isNotEmpty()) {
+            browserPreparing = false
+            browserCreateFailed = false
+            return@LaunchedEffect
+        }
+        val startMs = System.currentTimeMillis()
+        JarvisStateRepository.addDiagnostic(
+            "browser", "WEBVIEW_CREATE_START",
+            "First tab creation started"
+        )
+        val created = runCatching {
+            JarvisBackgroundBrowser.ensureFirstTab(context)
+        }.onFailure { e ->
+            JarvisStateRepository.addDiagnostic(
+                "browser", "WEBVIEW_FACTORY_FAILED",
+                "First tab creation failed: ${e.message ?: e.javaClass.simpleName}"
             )
-            Button(onClick = { navigateTo(urlInput) }) {
-                Text("Go")
+        }.getOrNull()
+        val tookMs = System.currentTimeMillis() - startMs
+        JarvisStateRepository.addDiagnostic(
+            "browser", "WEBVIEW_CREATE_END",
+            "First tab creation finished in ${tookMs}ms"
+        )
+        if (created == null) {
+            browserCreateFailed = true
+            browserPreparing = false
+            errorMessage = "Browser nahi khul paya — WebView load nahi hua. Dobara try karo."
+        } else {
+            browserCreateFailed = false
+            browserPreparing = false
+        }
+    }
+
+    // 1.27.0 (B1/B3): stall watchdog — polls once a second.
+    // A fresh tab with no load after ~5 s, or a mid-load
+    // (progress 1..99) with no activity for ~15 s, reloads
+    // ONCE (Google for a fresh tab, the current URL
+    // otherwise). A stall that survives the one auto-retry
+    // shows a Hinglish error — the Retry button (and the Reload
+    // button) loads the target again by hand. An error already
+    // on screen (e.g. a failed load's specific message) is never
+    // overwritten by the generic stall text.
+    // 1.28.0 (finding 19): the error also fires when the reload
+    // itself never starts — progress stays 0 with the one retry
+    // already spent and no activity for 15 s. The clock lives in
+    // BrowserHostState, so this survives the tab being composed
+    // away and back.
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(1000)
+            val nowMs = System.currentTimeMillis()
+            if (BrowserWatchdog.shouldReload(
+                    progress = progress,
+                    nowMs = nowMs,
+                    lastActivityMs = host.watchdogLastActivityMs,
+                    loadStarted = host.watchdogLoadStarted,
+                    alreadyReloaded = host.watchdogReloaded
+                )
+            ) {
+                val target = if (currentUrl.isBlank()) GOOGLE_HOME_URL else currentUrl
+                webViewHolder[0]?.loadUrl(target)
+                host.markWatchdogReloaded()
+            }
+            if (BrowserWatchdog.shouldShowStallError(
+                    progress = progress,
+                    nowMs = nowMs,
+                    lastActivityMs = host.watchdogLastActivityMs,
+                    alreadyReloaded = host.watchdogReloaded
+                ) && !host.watchdogStalled && errorMessage.isBlank()
+            ) {
+                host.markWatchdogStalled()
+                errorMessage = "Load atak gaya — Reload dabao."
             }
         }
+    }
 
-        // Back / forward / reload / share / external (tap-only).
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.fillMaxWidth()
+    if (isFullscreen) {
+        // 1.28.0 (fullscreen, user order): the WebView fills the
+        // whole Scaffold content area (below the status bar, above
+        // the bottom nav) with no 12 dp padding and no chrome rows.
+        // A floating top bar overlays it; the tab strip is an
+        // overlay row behind the tabs button. The bottom nav and
+        // the "Sun raha hoon" pill are untouched.
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0xFFFFF8ED))
         ) {
-            OutlinedButton(
-                enabled = canGoBack,
-                onClick = {
-                    val webView = webViewHolder[0]
-                    if (webView != null && webView.canGoBack()) {
-                        webView.goBack()
+            if (browserCreateFailed) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "Browser nahi khul paya — WebView load nahi hua. Dobara try karo.",
+                        fontSize = 13.sp,
+                        color = Color(0xFFB3261E)
+                    )
+                    OutlinedButton(onClick = { retryBrowser() }) {
+                        Text("Retry", fontSize = 12.sp)
                     }
                 }
-            ) { Text("Back", fontSize = 12.sp) }
-            OutlinedButton(
-                enabled = canGoForward,
-                onClick = {
-                    val webView = webViewHolder[0]
-                    if (webView != null && webView.canGoForward()) {
-                        webView.goForward()
-                    }
+            } else if (browserPreparing) {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "Browser taiyaar ho raha hai…",
+                        fontSize = 13.sp,
+                        color = Color(0xFF3B2F2A)
+                    )
                 }
-            ) { Text("Forward", fontSize = 12.sp) }
-            OutlinedButton(
-                onClick = { webViewHolder[0]?.reload() }
-            ) { Text("Reload", fontSize = 12.sp) }
-            OutlinedButton(
-                onClick = {
-                    val target = normalizeBrowserUrl(currentUrl)
-                    if (target.isEmpty()) {
-                        statusMessage = "Share karne ke liye pehle koi page kholo."
-                    } else {
-                        val send = Intent(Intent.ACTION_SEND).apply {
-                            type = "text/plain"
-                            putExtra(Intent.EXTRA_TEXT, target)
-                        }
-                        runCatching {
-                            context.startActivity(
-                                Intent.createChooser(send, "Page share karo")
-                            )
-                        }.onFailure {
-                            statusMessage = "Share nahi khul paya."
-                        }
-                    }
-                }
-            ) { Text("Share", fontSize = 12.sp) }
-            OutlinedButton(
-                // OFF by default: this is the ONLY path out of the app,
-                // and it fires only on this explicit tap.
-                onClick = {
-                    val target = normalizeBrowserUrl(currentUrl)
-                    if (target.isEmpty()) {
-                        statusMessage = "Bahari browser me kholne ke liye pehle koi page kholo."
-                    } else {
-                        val view = Intent(Intent.ACTION_VIEW, Uri.parse(target)).apply {
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        }
-                        runCatching { context.startActivity(view) }
-                            .onFailure {
-                                statusMessage = "Bahari browser nahi khul paya."
-                            }
-                    }
-                }
-            ) { Text("Bahari browser", fontSize = 12.sp) }
-        }
-
-        // Non-HTTPS warning banner (item 11): shown for real http://
-        // loads only — B-L3 exempts the loopback preview explicitly.
-        if (shouldWarnNonHttps(currentUrl)) {
-            Text(
-                text = "⚠️ Ye page secure nahi hai (http, https nahi) — is par password, OTP ya payment mat daalo.",
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Bold,
-                color = Color(0xFF8D4A2B),
+            } else {
+                // Shared rendering engine — definite height in
+                // fullscreen: fillMaxSize(), never zero (step 5).
+                JarvisWebView(
+                    targetUrl = currentUrl,
+                    tabKey = activeTabId ?: "",
+                    onTitle = { pageTitle = it },
+                    onProgress = onWebProgress,
+                    onUrlChanged = onWebUrlChanged,
+                    onError = { errorMessage = it },
+                    onWebViewReady = { webViewHolder[0] = it },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            // Floating top bar overlaid on the WebView: compact URL
+            // field + Go, Back/Forward/Reload, tabs button, and
+            // exit-fullscreen. Same navigateTo path as the chrome
+            // URL bar; the tab strip becomes an overlay row.
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color(0xFFFFE0B2))
+                    .background(Color(0xFFFFF8ED))
                     .padding(8.dp)
-            )
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    OutlinedTextField(
+                        value = urlInput,
+                        onValueChange = { urlInput = it },
+                        label = { Text("Search ya URL", fontSize = 11.sp) },
+                        modifier = Modifier.weight(1f),
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                        keyboardActions = KeyboardActions(onGo = { navigateTo(urlInput) })
+                    )
+                    Button(onClick = { navigateTo(urlInput) }) {
+                        Text("Go")
+                    }
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    OutlinedButton(
+                        enabled = canGoBack,
+                        onClick = {
+                            val webView = webViewHolder[0]
+                            if (webView != null && webView.canGoBack()) {
+                                webView.goBack()
+                            }
+                        }
+                    ) { Text("Back", fontSize = 12.sp) }
+                    OutlinedButton(
+                        enabled = canGoForward,
+                        onClick = {
+                            val webView = webViewHolder[0]
+                            if (webView != null && webView.canGoForward()) {
+                                webView.goForward()
+                            }
+                        }
+                    ) { Text("Forward", fontSize = 12.sp) }
+                    OutlinedButton(
+                        onClick = { webViewHolder[0]?.reload() }
+                    ) { Text("Reload", fontSize = 12.sp) }
+                    OutlinedButton(
+                        onClick = { showTabStripOverlay = !showTabStripOverlay }
+                    ) { Text("Tabs", fontSize = 12.sp) }
+                    OutlinedButton(
+                        onClick = {
+                            showTabStripOverlay = false
+                            isFullscreen = false
+                        }
+                    ) { Text("Exit", fontSize = 12.sp) }
+                }
+                if (showTabStripOverlay) {
+                    TabStripRow()
+                }
+                if (progress < 100 && currentUrl.isNotBlank()) {
+                    LinearProgressIndicator(
+                        progress = progress / 100f,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                // The creation-failure body above already shows this
+                // message with its own Retry — don't show it twice.
+                if (errorMessage.isNotBlank() && !browserCreateFailed) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            errorMessage, fontSize = 13.sp, color = Color(0xFFB3261E),
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedButton(onClick = { retryBrowser() }) {
+                            Text("Retry", fontSize = 12.sp)
+                        }
+                    }
+                }
+                if (statusMessage.isNotBlank()) {
+                    Text(
+                        statusMessage,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFF2E7D5B)
+                    )
+                }
+            }
         }
-
-        if (pageTitle.isNotBlank()) {
+    } else {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0xFFFFF8ED))
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
             Text(
-                text = pageTitle,
-                fontSize = 14.sp,
+                text = "Jarvis Browser — App ke andar",
+                fontSize = 20.sp,
                 fontWeight = FontWeight.Bold,
-                color = Color(0xFF3B2F2A)
+                color = Color(0xFFB85C38)
             )
-        }
-
-        if (progress < 100 && currentUrl.isNotBlank()) {
-            LinearProgressIndicator(
-                progress = progress / 100f,
-                modifier = Modifier.fillMaxWidth()
+            Text(
+                text = "Pages isi app ke andar khulti hain, Chrome me nahi. Bahari browser sirf neeche wale button ko dabane par khulega.",
+                fontSize = 12.sp,
+                color = Color(0xFF8A7A70)
             )
-        }
 
-        if (errorMessage.isNotBlank()) {
+            TabStripRow()
+
+            // URL bar: editable, bare domains get https:// by default.
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text(
-                    errorMessage, fontSize = 13.sp, color = Color(0xFFB3261E),
-                    modifier = Modifier.weight(1f)
+                OutlinedTextField(
+                    value = urlInput,
+                    onValueChange = { urlInput = it },
+                    label = { Text("Search ya URL — Google par search hoga") },
+                    modifier = Modifier.weight(1f),
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                    keyboardActions = KeyboardActions(onGo = { navigateTo(urlInput) })
                 )
-                // 1.27.0 (B1/B3): manual retry after a stalled or
-                // failed load — reloads the current target (Google
-                // for a fresh tab) and re-arms the watchdog. The
-                // Reload button above does the same; this one sits
-                // next to the error so the user finds it.
+                Button(onClick = { navigateTo(urlInput) }) {
+                    Text("Go")
+                }
+            }
+
+            // Back / forward / reload / share / external (tap-only).
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                OutlinedButton(
+                    enabled = canGoBack,
+                    onClick = {
+                        val webView = webViewHolder[0]
+                        if (webView != null && webView.canGoBack()) {
+                            webView.goBack()
+                        }
+                    }
+                ) { Text("Back", fontSize = 12.sp) }
+                OutlinedButton(
+                    enabled = canGoForward,
+                    onClick = {
+                        val webView = webViewHolder[0]
+                        if (webView != null && webView.canGoForward()) {
+                            webView.goForward()
+                        }
+                    }
+                ) { Text("Forward", fontSize = 12.sp) }
+                OutlinedButton(
+                    onClick = { webViewHolder[0]?.reload() }
+                ) { Text("Reload", fontSize = 12.sp) }
                 OutlinedButton(
                     onClick = {
-                        errorMessage = ""
-                        resetWatchdog(true)
-                        val target = if (currentUrl.isBlank()) GOOGLE_HOME_URL else currentUrl
-                        webViewHolder[0]?.loadUrl(target)
+                        val target = normalizeBrowserUrl(currentUrl)
+                        if (target.isEmpty()) {
+                            statusMessage = "Share karne ke liye pehle koi page kholo."
+                        } else {
+                            val send = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_TEXT, target)
+                            }
+                            runCatching {
+                                context.startActivity(
+                                    Intent.createChooser(send, "Page share karo")
+                                )
+                            }.onFailure {
+                                statusMessage = "Share nahi khul paya."
+                            }
+                        }
                     }
-                ) { Text("Retry", fontSize = 12.sp) }
+                ) { Text("Share", fontSize = 12.sp) }
+                OutlinedButton(
+                    // OFF by default: this is the ONLY path out of the app,
+                    // and it fires only on this explicit tap.
+                    onClick = {
+                        val target = normalizeBrowserUrl(currentUrl)
+                        if (target.isEmpty()) {
+                            statusMessage = "Bahari browser me kholne ke liye pehle koi page kholo."
+                        } else {
+                            val view = Intent(Intent.ACTION_VIEW, Uri.parse(target)).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            runCatching { context.startActivity(view) }
+                                .onFailure {
+                                    statusMessage = "Bahari browser nahi khul paya."
+                                }
+                        }
+                    }
+                ) { Text("Bahari browser", fontSize = 12.sp) }
+                OutlinedButton(
+                    // 1.28.0: back to the default fullscreen layout.
+                    onClick = { isFullscreen = true }
+                ) { Text("Fullscreen", fontSize = 12.sp) }
+            }
+
+            // Non-HTTPS warning banner (item 11): shown for real http://
+            // loads only — B-L3 exempts the loopback preview explicitly.
+            if (shouldWarnNonHttps(currentUrl)) {
+                Text(
+                    text = "⚠️ Ye page secure nahi hai (http, https nahi) — is par password, OTP ya payment mat daalo.",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFF8D4A2B),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color(0xFFFFE0B2))
+                        .padding(8.dp)
+                )
+            }
+
+            if (pageTitle.isNotBlank()) {
+                Text(
+                    text = pageTitle,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFF3B2F2A)
+                )
+            }
+
+            if (progress < 100 && currentUrl.isNotBlank()) {
+                LinearProgressIndicator(
+                    progress = progress / 100f,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            // The creation-failure body below already shows this
+            // message with its own Retry — don't show it twice.
+            if (errorMessage.isNotBlank() && !browserCreateFailed) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        errorMessage, fontSize = 13.sp, color = Color(0xFFB3261E),
+                        modifier = Modifier.weight(1f)
+                    )
+                    // 1.27.0 (B1/B3): manual retry after a stalled or
+                    // failed load — reloads the current target (Google
+                    // for a fresh tab) and re-arms the watchdog. The
+                    // Reload button above does the same; this one sits
+                    // next to the error so the user finds it.
+                    // 1.28.0: retryBrowser also re-runs tab creation
+                    // when creation itself failed.
+                    OutlinedButton(
+                        onClick = { retryBrowser() }
+                    ) { Text("Retry", fontSize = 12.sp) }
+                }
+            }
+            if (statusMessage.isNotBlank()) {
+                Text(
+                    statusMessage,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFF2E7D5B)
+                )
+            }
+            if (currentUrl.isBlank()) {
+                Text(
+                    text = "Upar search ya URL likh kar Go dabao — Google par khulega — ya Jarvis se kaho ki koi page khole.",
+                    fontSize = 13.sp,
+                    color = Color(0xFF3B2F2A)
+                )
+            }
+
+            // Shared rendering engine (the same JarvisWebView the Projects
+            // preview uses). Its update loads ONLY when the target differs
+            // from webView.url — that equality check is the no-reload
+            // mechanism for mode (b), for "Open in Browser", and for tab
+            // returns. Back/forward enablement refreshes from the URL
+            // callback and after each navigation button press below.
+            // R3.4: tabKey = active tab id — switching tabs re-keys the
+            // hosted WebView to the new active tab.
+            // 1.28.0: the WebView attaches only once the first tab
+            // exists — while it is being created the chrome shows the
+            // preparing state, and a creation failure shows the error
+            // with Retry here, never a blank white area. Definite
+            // height in chrome mode: weight(1f), never zero (step 5).
+            if (browserCreateFailed) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "Browser nahi khul paya — WebView load nahi hua. Dobara try karo.",
+                        fontSize = 13.sp,
+                        color = Color(0xFFB3261E)
+                    )
+                    OutlinedButton(onClick = { retryBrowser() }) {
+                        Text("Retry", fontSize = 12.sp)
+                    }
+                }
+            } else if (browserPreparing) {
+                Text(
+                    text = "Browser taiyaar ho raha hai…",
+                    fontSize = 13.sp,
+                    color = Color(0xFF3B2F2A),
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                )
+            } else {
+                JarvisWebView(
+                    targetUrl = currentUrl,
+                    tabKey = activeTabId ?: "",
+                    onTitle = { pageTitle = it },
+                    onProgress = onWebProgress,
+                    onUrlChanged = onWebUrlChanged,
+                    onError = { errorMessage = it },
+                    onWebViewReady = { webViewHolder[0] = it },
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                )
             }
         }
-        if (statusMessage.isNotBlank()) {
-            Text(
-                statusMessage,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Bold,
-                color = Color(0xFF2E7D5B)
-            )
-        }
-        if (currentUrl.isBlank()) {
-            Text(
-                text = "Upar search ya URL likh kar Go dabao — Google par khulega — ya Jarvis se kaho ki koi page khole.",
-                fontSize = 13.sp,
-                color = Color(0xFF3B2F2A)
-            )
-        }
-
-        // Shared rendering engine (the same JarvisWebView the Projects
-        // preview uses). Its update loads ONLY when the target differs
-        // from webView.url — that equality check is the no-reload
-        // mechanism for mode (b), for "Open in Browser", and for tab
-        // returns. Back/forward enablement refreshes from the URL
-        // callback and after each navigation button press below.
-        // R3.4: tabKey = active tab id — switching tabs re-keys the
-        // hosted WebView to the new active tab.
-        JarvisWebView(
-            targetUrl = currentUrl,
-            tabKey = activeTabId ?: "",
-            onTitle = { pageTitle = it },
-            onProgress = {
-                progress = it
-                // 1.27.0 (B1/B3): every progress event is load
-                // activity — a moving load never trips the
-                // watchdog. A finished load re-arms the one
-                // auto-retry for the next navigation.
-                lastLoadActivityMs = System.currentTimeMillis()
-                if (it > 0) loadStarted = true
-                if (it >= 100) {
-                    watchdogReloaded = false
-                    watchdogStalled = false
-                }
-            },
-            onUrlChanged = { arrived ->
-                currentUrl = arrived
-                urlInput = arrived
-                // 1.27.0: a successful load clears a stale error.
-                errorMessage = ""
-                // 1.27.0 (B1/B3): a finished navigation is load
-                // activity and re-arms the one auto-retry.
-                lastLoadActivityMs = System.currentTimeMillis()
-                loadStarted = true
-                watchdogReloaded = false
-                watchdogStalled = false
-                // B-M3: link clicks, redirects, back/forward — every
-                // displayed-page change is recorded in the host.
-                host.reportDisplayedUrl(arrived)
-                val current = webViewHolder[0]
-                if (current != null) {
-                    canGoBack = current.canGoBack()
-                    canGoForward = current.canGoForward()
-                }
-            },
-            onError = { errorMessage = it },
-            onWebViewReady = { webViewHolder[0] = it },
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-        )
     }
 }

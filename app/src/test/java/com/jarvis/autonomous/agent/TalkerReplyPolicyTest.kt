@@ -81,7 +81,12 @@ class TalkerReplyPolicyTest {
         val line = TalkerReplyPolicy.resultLine(result(ExecutorResultStatus.FAILED, "validation fail ho gaya."))
         assertFalse("failure must never claim completion: $line", line.contains("Ho gaya"))
         assertTrue(line.contains("kaam poora nahi ho paya"))
-        assertTrue(line.contains("validation fail ho gaya."))
+        // 1.28.0 (F5/F22): the spoken line never carries the
+        // summary verbatim — it lives in chat only.
+        assertFalse("spoken failure must never repeat the summary: $line", line.contains("validation fail ho gaya."))
+        val chat = TalkerReplyPolicy.resultChatLine(result(ExecutorResultStatus.FAILED, "validation fail ho gaya."))
+        assertTrue("chat failure carries the summary", chat.contains("validation fail ho gaya."))
+        assertTrue(chat.contains("kaam poora nahi ho paya"))
     }
 
     @Test
@@ -89,6 +94,10 @@ class TalkerReplyPolicyTest {
         val line = TalkerReplyPolicy.resultLine(result(ExecutorResultStatus.BLOCKED, "jawab nahi aaya."))
         assertTrue(line.contains("ruk gaya"))
         assertTrue(line.contains("Batao to aage badhaun."))
+        // 1.28.0 (F5/F22): spoken BLOCKED never carries the summary.
+        assertFalse("spoken block must never repeat the summary: $line", line.contains("jawab nahi aaya."))
+        val chat = TalkerReplyPolicy.resultChatLine(result(ExecutorResultStatus.BLOCKED, "jawab nahi aaya."))
+        assertTrue("chat block carries the summary", chat.contains("jawab nahi aaya."))
     }
 
     @Test
@@ -112,11 +121,17 @@ class TalkerReplyPolicyTest {
     }
 
     @Test
-    fun cancelledSupersedeSummaryIsSpoken() {
-        val supersede = TalkerReplyPolicy.supersededLine("nayi website")
-        val line = TalkerReplyPolicy.resultLine(result(ExecutorResultStatus.CANCELLED, supersede))
-        assertEquals(supersede, line)
-        assertTrue(line.contains("Pehla kaam rok diya"))
+    fun cancelledSupersedeSummaryIsChatOnly() {
+        // 1.28.0 (F5/F22): the supersede line is fixed and never
+        // names the new goal; the spoken CANCELLED line is always
+        // the fixed line; the supersede summary lives in chat only.
+        val supersede = TalkerReplyPolicy.supersededLine()
+        assertFalse("supersede line must never name the goal", supersede.contains("nayi website"))
+        assertTrue(supersede.contains("Pehla kaam rok diya"))
+        val spoken = TalkerReplyPolicy.resultLine(result(ExecutorResultStatus.CANCELLED, supersede))
+        assertEquals("Theek hai bhai, ruk gaya.", spoken)
+        val chat = TalkerReplyPolicy.resultChatLine(result(ExecutorResultStatus.CANCELLED, supersede))
+        assertEquals(supersede, chat)
     }
 
     @Test
@@ -229,5 +244,36 @@ class TalkerReplyPolicyTest {
         assertTrue(doneLine.contains("bas, khatm hone wala hai"))
         val mid = planProgress().copy(phase = "")
         assertTrue(TalkerReplyPolicy.progressLine(mid, "Supabase tables").contains("chal raha hai"))
+    }
+
+    // ---- 1.28.0 (F15/F3 + F10) — TALK ack + trivial fast path ----
+
+    @Test
+    fun talkAckIsFixedAndNeverNamesGoal() {
+        val ack = TalkerReplyPolicy.talkAckLine()
+        assertTrue(ack.contains("soch raha hoon"))
+        assertFalse("talk ack must never name a goal", ack.contains("website banao"))
+        assertFalse("talk ack must never claim completion", ack.contains("Ho gaya"))
+    }
+
+    @Test
+    fun trivialRepliesMatchExactOnly() {
+        assertEquals("Haan bhai, sun raha hoon. Batao, kya karna hai?", TalkerReplyPolicy.trivialReplyFor("haan"))
+        assertEquals("Theek hai bhai.", TalkerReplyPolicy.trivialReplyFor("theek hai"))
+        assertEquals("Koi baat nahi bhai, khushi hui.", TalkerReplyPolicy.trivialReplyFor("shukriya"))
+        assertTrue(TalkerReplyPolicy.trivialReplyFor("good morning")!!.contains("Good morning"))
+        assertTrue(TalkerReplyPolicy.trivialReplyFor("kya haal hai")!!.contains("Sab badhiya"))
+        // Exact-match only: longer turns, questions and work never match.
+        assertEquals(null, TalkerReplyPolicy.trivialReplyFor("haan ji"))
+        assertEquals(null, TalkerReplyPolicy.trivialReplyFor("haan, youtube kholo"))
+        assertEquals(null, TalkerReplyPolicy.trivialReplyFor("shukriya, ab whatsapp bhejo"))
+        assertEquals(null, TalkerReplyPolicy.trivialReplyFor("kya haal hai batao"))
+        assertEquals(null, TalkerReplyPolicy.trivialReplyFor("youtube kholo"))
+        assertEquals(null, TalkerReplyPolicy.trivialReplyFor(""))
+    }
+
+    @Test
+    fun trivialReplyTrimsWhitespace() {
+        assertEquals("Theek hai bhai.", TalkerReplyPolicy.trivialReplyFor("  theek hai  "))
     }
 }

@@ -15,6 +15,8 @@ import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.provider.AlarmClock
 import android.provider.ContactsContract
@@ -61,6 +63,27 @@ class JarvisAccessibilityService : AccessibilityService() {
     private val latestNodesMap = mutableMapOf<Int, AccessibilityNodeInfo>()
     private val latestElementsMap = mutableMapOf<Int, ScreenElement>()
 
+    // 1.28.0 (F13): torch state, tracked via CameraManager's
+    // TorchCallback — Android exposes no torch-state query, so
+    // the callback is the only observable state. Registered
+    // lazily on the first toggle (the service may never need
+    // it); unregistered in onDestroy. Null until the first
+    // callback fires (unknown, never treated as on/off).
+    @Volatile
+    private var torchState: Boolean? = null
+
+    @Volatile
+    private var torchCallbackRegistered = false
+
+    private val torchCallback = object : CameraManager.TorchCallback() {
+        override fun onTorchModeChanged(cameraId: String, enabled: Boolean) {
+            torchState = enabled
+        }
+    }
+
+    /** Last torch state reported by the system, or null if unknown. */
+    fun isFlashlightOn(): Boolean? = torchState
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
@@ -78,6 +101,13 @@ class JarvisAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         instance = null
+        if (torchCallbackRegistered) {
+            runCatching {
+                (getSystemService(Context.CAMERA_SERVICE) as? CameraManager)
+                    ?.unregisterTorchCallback(torchCallback)
+            }
+            torchCallbackRegistered = false
+        }
         JarvisStateRepository.setAccessibilityConnected(false)
         super.onDestroy()
     }
@@ -578,6 +608,15 @@ class JarvisAccessibilityService : AccessibilityService() {
     fun toggleFlashlight(enable: Boolean): Boolean {
         return runCatching {
             val camManager = getSystemService(Context.CAMERA_SERVICE) as CameraManager
+            // 1.28.0 (F13): register the torch-state callback once
+            // so isFlashlightOn() reflects the system's state
+            // (including a user quick-settings toggle).
+            if (!torchCallbackRegistered) {
+                runCatching {
+                    camManager.registerTorchCallback(torchCallback, Handler(Looper.getMainLooper()))
+                    torchCallbackRegistered = true
+                }
+            }
             val cameraId = camManager.cameraIdList.firstOrNull() ?: return false
             camManager.setTorchMode(cameraId, enable)
             JarvisStateRepository.addLog("Flashlight set to: $enable")
