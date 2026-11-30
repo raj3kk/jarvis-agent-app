@@ -108,11 +108,63 @@ class TerminalSessionTest {
 
     @Test
     fun `relative rm inside app storage is allowed by the denylist`() {
-        // Boundary, documented on purpose: the denylist blocks only
-        // absolute-root shapes. A relative rm stays inside the app
-        // filesDir the shell starts in — the app UID is the sandbox.
-        assertNull(TerminalSession.blockedReason("rm -rf subdir"))
+        // Boundary, documented on purpose: the denylist blocks
+        // recursive shapes and `..` paths, not plain deletion of
+        // one file inside app storage — the app UID is the sandbox.
+        // (F2, 1.28.0: `rm -rf subdir` USED to be allowed here; it
+        // is now blocked — see `recursive rm of a relative
+        // directory is blocked` below.)
         assertNull(TerminalSession.blockedReason("rm foo.txt"))
+        assertNull(TerminalSession.blockedReason("rm -f foo.txt"))
+    }
+
+    // ---- F2 (1.28.0): denylist bypass forms are blocked ----
+
+    @Test
+    fun `rm -r absolute path is blocked`() {
+        assertNotNull(TerminalSession.blockedReason("rm -r /sdcard/x"))
+        assertNotNull(TerminalSession.blockedReason("rm -r /data"))
+    }
+
+    @Test
+    fun `rm -fr flag order is blocked`() {
+        assertNotNull(TerminalSession.blockedReason("rm -fr /x"))
+        assertNotNull(TerminalSession.blockedReason("rm -fr subdir"))
+    }
+
+    @Test
+    fun `rm -rf relative parent path is blocked`() {
+        assertNotNull(TerminalSession.blockedReason("rm -rf ../x"))
+        assertNotNull(TerminalSession.blockedReason("rm ../x"))
+        assertNotNull(TerminalSession.blockedReason("rm -r a/../b"))
+    }
+
+    @Test
+    fun `rm with IFS trick is blocked`() {
+        assertNotNull(TerminalSession.blockedReason("rm -rf\${IFS}/data"))
+        assertNotNull(TerminalSession.blockedReason("rm\${IFS}-rf\${IFS}/data"))
+        assertNotNull(TerminalSession.blockedReason("rm -r\$IFS/sdcard/x"))
+    }
+
+    @Test
+    fun `bare rm -r directory is blocked`() {
+        assertNotNull(TerminalSession.blockedReason("rm -r somedir"))
+        assertNotNull(TerminalSession.blockedReason("rm -r -f somedir"))
+        assertNotNull(TerminalSession.blockedReason("rm -f -r somedir"))
+        assertNotNull(TerminalSession.blockedReason("rm --recursive somedir"))
+    }
+
+    @Test
+    fun `recursive rm of a relative directory is blocked`() {
+        assertNotNull(TerminalSession.blockedReason("rm -rf subdir"))
+    }
+
+    @Test
+    fun `plain rm and rm -f are allowed`() {
+        assertNull(TerminalSession.blockedReason("rm file.txt"))
+        assertNull(TerminalSession.blockedReason("rm -f file.txt"))
+        // A `..` inside a filename is not a path component.
+        assertNull(TerminalSession.blockedReason("rm foo..txt"))
     }
 
     @Test

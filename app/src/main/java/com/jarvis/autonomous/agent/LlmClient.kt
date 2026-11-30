@@ -9,6 +9,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -82,7 +83,12 @@ class LlmClient(private val prefs: JarvisPreferences) {
         screenImageBase64: String? = null,
         // R1 (N3): the live budget line — the model is told the
         // budget, never a step count. Null = prefs defaults.
-        budgetLine: String? = null
+        budgetLine: String? = null,
+        // 1.28.0 (F12): overall per-turn deadline for the whole
+        // candidate chain (every model + every backoff). The
+        // engine passes ~20 s for chat turns, ~30 s for agent
+        // steps; the default is the agent-step budget.
+        deadlineMs: Long = 30_000L
     ): AgentDecision = withContext(Dispatchers.IO) {
         // 1.20.0: the on-device LOCAL (Gemma) fast path that lived
         // here is deleted — all chat goes through the cloud LLM
@@ -181,7 +187,13 @@ class LlmClient(private val prefs: JarvisPreferences) {
             // and stop the chain early (the loop's RATE_LIMITED
             // path owns the retry budget from there).
             var rate429Count = 0
-            for ((attemptIndex, candidate) in candidates.withIndex()) {
+            // 1.28.0 (F12): the whole chain gets deadlineMs total —
+            // never the sum of each candidate's socket timeout.
+            // withTimeoutOrNull returns null on timeout (a
+            // CancellationException from the caller still rethrows,
+            // and the loop's own throws still propagate).
+            val chainFinished = withTimeoutOrNull(deadlineMs) {
+                for ((attemptIndex, candidate) in candidates.withIndex()) {
                 // attemptStartMs is declared OUTSIDE the try: the
                 // catch below must also see it for the END marker.
                 var attemptStartMs = 0L
@@ -258,6 +270,26 @@ class LlmClient(private val prefs: JarvisPreferences) {
                     }
                     // else: fall through to the next candidate model
                 }
+                }
+                true
+            }
+            if (chainFinished == null) {
+                // 1.28.0 (F12): deadline hit — an ERROR decision
+                // with a friendly reply, never a partial action.
+                runCatching {
+                    JarvisStateRepository.addDiagnostic(
+                        "llm", "LLM_TIMEOUT",
+                        "step=$stepNumber deadlineMs=$deadlineMs"
+                    )
+                }
+                return@withContext AgentDecision(
+                    reply = "Time zyada lag gaya — dobara bolo to phir se koshish karunga.",
+                    thought = "LLM per-turn deadline ($deadlineMs ms) exceeded",
+                    action = "NONE",
+                    askUser = false,
+                    isCompleted = false,
+                    decisionKind = "ERROR"
+                )
             }
             val decision = parseDecisionJson(rawJson ?: throw (lastError ?: IllegalStateException("No model responded")))
             runCatching {
@@ -607,6 +639,152 @@ class LlmClient(private val prefs: JarvisPreferences) {
                 .getJSONArray("parts")
                 .getJSONObject(0)
                 .getString("text")
+        }
+    }
+
+    // ---- 1.28.0 (F15/F2): streaming chat replies, TALK only ----
+    // Gemini :streamGenerateContent, plain prose (NO
+    // responseMimeType application/json — the decision parser is
+    // bypassed entirely), SSE chunks parsed as they arrive.
+    // Each complete sentence goes to [onSentence] the moment it
+    // is complete, so the first spoken word lands seconds before
+    // the full reply exists. Returns the full text. The engine
+    // calls this ONLY for TalkerDecision.TALK turns; any failure
+    // (no key, non-Gemini provider, all candidates failed,
+    // deadline) throws and the engine falls back to the
+    // non-streaming loop, which reports the error honestly.
+    // A dedicated client with a 15 s read timeout bounds a
+    // stalled mid-stream read (the shared client allows 45 s);
+    // the overall [deadlineMs] (~20 s for chat) bounds the
+    // whole candidate chain.
+    private val streamHttpClient = OkHttpClient.Builder()
+        .connectTimeout(25, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .writeTimeout(25, TimeUnit.SECONDS)
+        .build()
+
+    suspend fun streamChatReply(
+        prompt: String,
+        onSentence: suspend (String) -> Unit,
+        deadlineMs: Long = 20_000L
+    ): String = withContext(Dispatchers.IO) {
+        val apiKey = prefs.apiKey
+        if (apiKey.isBlank()) {
+            throw IllegalStateException("API key missing in preferences")
+        }
+        if (prefs.provider != AiProvider.GEMINI) {
+            // Streaming is implemented for Gemini's SSE shape only;
+            // other providers use the non-streaming loop (the
+            // engine falls back on this throw).
+            throw IllegalStateException("Streaming is Gemini-only; provider=${prefs.provider.name}")
+        }
+        val systemInstruction = buildSystemPrompt()
+        val candidates = (listOf(prefs.modelName) + prefs.provider.fallbackModels)
+            .map { it.trim().removePrefix("models/") }
+            .filter { it.isNotBlank() }.distinct()
+        var lastError: Exception? = null
+        var rate429Count = 0
+        val streamed = withTimeoutOrNull(deadlineMs) {
+            for ((attemptIndex, candidate) in candidates.withIndex()) {
+                try {
+                    return@withTimeoutOrNull streamGeminiChat(
+                        apiKey = apiKey,
+                        model = candidate,
+                        systemPrompt = systemInstruction,
+                        userPrompt = prompt,
+                        onSentence = onSentence
+                    )
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (e: Exception) {
+                    lastError = e
+                    if (candidate == candidates.last()) throw e
+                    if (isNonRetryableLlmError(e)) throw e
+                    if (isRateLimitError(e)) {
+                        rate429Count++
+                        if (rate429Count >= 2) throw e
+                        delay(2000L)
+                    }
+                }
+            }
+            throw (lastError ?: IllegalStateException("No model responded"))
+        }
+        return@withContext streamed
+            ?: throw IllegalStateException("LLM stream timeout after ${deadlineMs}ms")
+    }
+
+    /** One streaming Gemini call: reads SSE `data:` lines (bare-JSON
+     *  lines are accepted too — same shape, no prefix) until the
+     *  stream ends, hands each complete sentence to [onSentence]
+     *  as it completes, and returns the full text. Blocking — the
+     *  caller runs it on Dispatchers.IO. */
+    private suspend fun streamGeminiChat(
+        apiKey: String,
+        model: String,
+        systemPrompt: String,
+        userPrompt: String,
+        onSentence: suspend (String) -> Unit
+    ): String {
+        val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:streamGenerateContent?alt=sse"
+        val bodyJson = JSONObject().apply {
+            put("systemInstruction", JSONObject().apply {
+                put("parts", JSONArray().put(JSONObject().put("text", systemPrompt)))
+            })
+            put("contents", JSONArray().put(JSONObject().apply {
+                put("role", "user")
+                put("parts", JSONArray().put(JSONObject().put("text", userPrompt)))
+            }))
+            put("generationConfig", JSONObject().apply {
+                put("temperature", 0.25)
+            })
+        }
+        val req = Request.Builder()
+            .url(url)
+            .addHeader("x-goog-api-key", apiKey)
+            .post(bodyJson.toString().toRequestBody("application/json".toMediaType()))
+            .build()
+        val fullText = StringBuilder()
+        var buffer = ""
+        streamHttpClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                val body = resp.body?.string() ?: ""
+                throw IllegalStateException("HTTP ${resp.code}: ${body.take(400)}")
+            }
+            val source = resp.body?.source()
+                ?: throw IllegalStateException("Empty stream body")
+            while (!source.exhausted()) {
+                val line = source.readUtf8Line() ?: break
+                val data = when {
+                    line.startsWith("data:") -> line.removePrefix("data:").trim()
+                    line.trimStart().startsWith("{") -> line.trim()
+                    else -> continue
+                }
+                if (data.isEmpty() || data == "[DONE]") continue
+                val obj = runCatching { JSONObject(data) }.getOrNull() ?: continue
+                val text = streamChunkText(obj)
+                if (text.isEmpty()) continue
+                fullText.append(text)
+                buffer += text
+                val (done, rest) = splitStreamSentences(buffer)
+                buffer = rest
+                for (sentence in done) onSentence(sentence)
+            }
+        }
+        if (buffer.isNotBlank()) onSentence(buffer.trim())
+        return fullText.toString()
+    }
+
+    /** Text carried by one streamed chunk: all parts[].text joined.
+     *  Usage-only or empty chunks return "". */
+    private fun streamChunkText(obj: JSONObject): String {
+        val candidates = obj.optJSONArray("candidates") ?: return ""
+        if (candidates.length() == 0) return ""
+        val content = candidates.getJSONObject(0).optJSONObject("content") ?: return ""
+        val parts = content.optJSONArray("parts") ?: return ""
+        return buildString {
+            for (i in 0 until parts.length()) {
+                append(parts.getJSONObject(i).optString("text"))
+            }
         }
     }
 

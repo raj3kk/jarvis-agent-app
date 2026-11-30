@@ -248,4 +248,65 @@ class FilePowerTest {
         assertTrue(FilePower.BROWSE_ROOTS.any { it.first == "/sdcard/Android/data" })
         assertTrue(FilePower.BROWSE_ROOTS.any { it.first == "/sdcard/Android/obb" })
     }
+
+    // 1.28.0 (Batch 8, F-B): /system is a browse root, read-only.
+    @Test
+    fun systemRootIsReadOnly() {
+        assertTrue(FilePower.BROWSE_ROOTS.any { it.first == "/system" })
+        assertTrue(FilePower.isSystemPath("/system"))
+        assertTrue(FilePower.isSystemPath("/system/build.prop"))
+        assertFalse(FilePower.isSystemPath("/sdcard"))
+        // Read-only: never a write target, still a blocked target
+        // for write/delete callers.
+        assertFalse(FilePower.isWritablePath("/system/build.prop"))
+        assertTrue(FilePower.isBlockedPath("/system/build.prop"))
+    }
+
+    // 1.28.0 (Batch 8, F-D): chunked append for > 1 MB edits.
+    @Test
+    fun chunkBase64SplitsAtChunkSize() {
+        val payload = "A".repeat(600_000)
+        val chunks = FilePower.chunkBase64(payload, 262_144)
+        assertEquals(3, chunks.size)
+        assertEquals(262_144, chunks[0].length)
+        assertEquals(262_144, chunks[1].length)
+        assertEquals(600_000 - 2 * 262_144, chunks[2].length)
+        assertEquals(payload, chunks.joinToString(""))
+        // Exact multiple: no empty trailing chunk.
+        assertEquals(2, FilePower.chunkBase64("B".repeat(524_288), 262_144).size)
+        // Empty payload: one empty chunk (first-chunk command still runs).
+        assertEquals(listOf(""), FilePower.chunkBase64(""))
+        // Default chunk size is ~256 KB base64.
+        assertEquals(262_144, FilePower.CHUNK_BASE64_SIZE)
+    }
+
+    @Test
+    fun chunkCommandsUseRedirectAndAppend() {
+        val staging = "/data/local/tmp/jarvis-write-1"
+        val first = FilePower.firstChunkCommand(staging, "aGVsbG8=")
+        assertTrue(first.contains("echo 'aGVsbG8=' | base64 -d > '$staging'"))
+        assertFalse(first.contains(">>"))
+        val append = FilePower.appendChunkCommand(staging, "d29ybGQ=")
+        assertTrue(append.contains("echo 'd29ybGQ=' | base64 -d >> '$staging'"))
+        val commit = FilePower.commitStagedWriteCommand(staging, "/sdcard/notes.txt", "644")
+        assertTrue(commit.contains("cp '$staging' '/sdcard/notes.txt'"))
+        assertTrue(commit.contains("chmod 644 '/sdcard/notes.txt'"))
+        assertTrue(commit.contains("rm '$staging'"))
+        // Base64 in, never raw text.
+        assertFalse(first.contains("hello"))
+        assertFalse(append.contains("world"))
+    }
+
+    // 1.28.0 (Batch 8, F-F): APK install command.
+    @Test
+    fun installApkCommandUsesPmInstallReinstall() {
+        assertEquals(
+            "pm install -r '/sdcard/Jarvis/apks/com.example.apk'",
+            FilePower.installApkCommand("/sdcard/Jarvis/apks/com.example.apk")
+        )
+        assertEquals(
+            "pm install -r '/sdcard/it'\\''s.apk'",
+            FilePower.installApkCommand("/sdcard/it's.apk")
+        )
+    }
 }

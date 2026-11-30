@@ -156,6 +156,7 @@ import com.jarvis.autonomous.data.writeBounceReportFile
 import com.jarvis.autonomous.service.JarvisAccessibilityService
 import com.jarvis.autonomous.service.JarvisForegroundService
 import com.jarvis.autonomous.service.JarvisWhiteboardService
+import com.jarvis.autonomous.shizuku.ShizukuGuard
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -284,7 +285,18 @@ class MainActivity : ComponentActivity() {
         // restore below reads the chat history (JarvisPreferences
         // delegates to the Store once migrated). Idempotent; the FGS
         // does the same in its onCreate.
+        // 1.28.0 (F24): the load stays on the main thread — the
+        // first composition reads prefs via isMigrated(), so a
+        // background load would race it into stale legacy reads.
+        // The cost is measured instead (STORE_LOAD_MS).
+        val storeLoadStartMs = System.currentTimeMillis()
         JarvisStore.load(this)
+        runCatching {
+            JarvisStateRepository.addDiagnostic(
+                "store", "STORE_LOAD_MS",
+                "ms=${System.currentTimeMillis() - storeLoadStartMs}"
+            )
+        }
         JarvisEventLog.init(this)
         // 1.4.5 (item 6): seed the Swara ON/OFF flow's single source
         // (repository flow) from prefs at launch, and load the
@@ -418,6 +430,30 @@ class MainActivity : ComponentActivity() {
         // when the mic is live (no mic tap needed). The service
         // branch (ACTION_REFRESH_FGS_TYPES) changes no mic state.
         sendServiceAction(JarvisForegroundService.ACTION_REFRESH_FGS_TYPES)
+        // 1.28.0 (Batch 8 — Shizuku Always-On guard, spec §3):
+        // app-side guard check on every resume. READ-ONLY — no
+        // shell, no prefs writes, no re-apply here: the 15-min
+        // backstop worker owns the two-tick decision and the
+        // re-apply. A non-OK state is visible in diagnostics
+        // immediately instead of waiting for the next worker
+        // tick. Skipped entirely when the user turned the guard
+        // off (disabled = no guard activity, no resume noise).
+        runCatching {
+            val guardPrefs = JarvisPreferences(this)
+            if (guardPrefs.shizukuGuardEnabled) {
+                val guardCheck = ShizukuGuard.checkAppSide(
+                    this, guardPrefs.guardPausedUntilMs
+                )
+                if (guardCheck.state != ShizukuGuard.GuardState.OK) {
+                    JarvisStateRepository.addDiagnostic(
+                        "guard", "GUARD_RESUME_STATE",
+                        "state=${guardCheck.state} " +
+                            "settingOn=${guardCheck.settingOn} " +
+                            "serviceRunning=${guardCheck.serviceRunning}"
+                    )
+                }
+            }
+        }
     }
 
     override fun onPause() {
@@ -3139,7 +3175,7 @@ fun MemoryRoutinesLogsScreen(
 
         // 1.26.0 (power features): Phone Health — the M0 probe.
         // Runs P1–P10 on this phone and shows every result, so the
-        // user can report back whether the 1.27.0 audio engine is
+        // user can report back whether the 1.29.0 audio engine is
         // possible (P2+P3 must both pass). Placed here, right after
         // Diagnostics, because it IS a diagnostic.
         PhoneHealthCard(prefs = prefs)

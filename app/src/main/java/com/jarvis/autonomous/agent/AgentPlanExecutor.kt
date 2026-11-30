@@ -32,6 +32,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.TimeUnit
@@ -110,6 +111,15 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
     // into agent_plan.json on every saveAndPublish.
     private var taskBudget: TaskBudget? = null
 
+    // F1 (1.28.0): steps already asked for their registry gate,
+    // keyed "planId/stepId" — a CONFIRM step is asked once per plan
+    // (a fix retry must not re-ask), while SENSITIVE re-asks every
+    // time (shouldAskForStep returns true regardless of alreadyAsked).
+    // Keyed by planId so a resumed plan does not re-ask a step it
+    // already asked for; entries for finished plans are tiny and
+    // never pruned (≤8 per plan).
+    private val gateAskedSteps = mutableSetOf<String>()
+
     // ---- Outcomes ----
 
     private sealed interface StepOutcome {
@@ -168,16 +178,32 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
         // R1 (N3): fresh per-task budget — the planNext call below
         // is this task's first LLM call.
         taskBudget = TaskBudget()
-        // Q10: a new agent-mode task overwrites agent_plan.json —
-        // one chat line warning if replacing an unfinished plan,
-        // no speak.
+        // F12 (1.28.0, audit 2026-11-30): .bak variant — an
+        // unfinished plan is NEVER silently lost. Before the new plan
+        // overwrites the store, the old plan is copied one-deep to
+        // filesDir/agent_plan.bak (raw file, so it survives whether
+        // the live plan sits in agent_plan.json or the Jarvis Store)
+        // and the chat line says so, offering the old plan back.
+        // Chosen over ask-once: startNewPlan runs right after the
+        // user issued a new command, and blocking that command on a
+        // voice reply (or dropping it on NoReply) is worse than
+        // preserving the old plan with a plain-words note. A restore
+        // path for the .bak is still owed (no reader exists yet).
         val existing = AgentPlanStore.load(context)
         if (existing != null && !existing.completed &&
             existing.steps.any { it.state == PlanState.PENDING || it.state == PlanState.RUNNING || it.state == PlanState.BLOCKED || it.state == PlanState.AWAITING_USER }
         ) {
+            runCatching {
+                File(context.filesDir, "agent_plan.bak").writeText(existing.toJson().toString())
+            }.onFailure { e ->
+                JarvisStateRepository.addDiagnostic(
+                    "plan", "PLAN_BAK_FAIL",
+                    "Purana plan backup nahi ho paya: ${e.javaClass.simpleName}"
+                )
+            }
             JarvisStateRepository.addChatMessage(
                 "Jarvis",
-                "Puraana adhoora plan '${existing.goal.take(60)}' replace ho raha hai — naya plan shuru ho raha hai."
+                "Puraana adhoora plan '${existing.goal.take(60)}' replace ho raha hai — uska backup save kar diya hai. Purana plan wapas chahiye to bolo."
             )
             engine.planPersistChat()
         }
@@ -229,8 +255,13 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
             }
             is LlmClient.PlanResult.Planned -> {
                 // R1 (N3): the planner call counts against the task
-                // LLM budget (1 of 20 default / 40 hard).
-                taskBudget?.noteLlmCall()
+                // LLM budget.
+                // F29 (1.28.0): one planNext is NOT one LLM call — it
+                // retries up to 2 attempts (+1 rate-limit re-plan) ×
+                // up to 4 candidate models, and exposes no attempt
+                // counter, so the budget counts the DOCUMENTED WORST
+                // CASE (PLAN_NEXT_WORST_CASE_LLM_CALLS) instead of 1.
+                repeat(PLAN_NEXT_WORST_CASE_LLM_CALLS) { taskBudget?.noteLlmCall() }
                 val now = System.currentTimeMillis()
                 val steps = result.steps.mapIndexed { i, draft ->
                     PlanStep(
@@ -448,9 +479,9 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
                     AgentRunState.EXECUTING_STEP,
                     "Abhi ${step.title} kar raha hoon…"
                 )
-                // Gate: needsGate steps through the existing
-                // checkExecutionGate (see gateStep).
-                when (val gate = gateStep(current.steps[idx])) {
+                // Gate: the step's ToolRegistry gate is enforced here
+                // (see gateStep) before it executes.
+                when (val gate = gateStep(current.steps[idx], current.planId)) {
                     is GateResult.Abort -> {
                         abortPlan(current, step, "gate decline")
                         return
@@ -905,18 +936,19 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
     }
 
     /**
-     * needsGate steps go through the EXISTING checkExecutionGate —
-     * no second gate implementation. The gate's confirmation
-     * questions are written for phone actions (send/call/pay), so
-     * the synthetic decision carries the step's own text: for a
-     * pay-like step the gate's own sensitive-confirmation question
-     * fires (TYPE_TEXT + pay keyword); other steps pass its
-     * validation as ALLOW. A flagged needsGate step is then asked
-     * with the step's own wording through the SAME askUserVoice
-     * primitive the gate itself uses internally — that ask is the
-     * confirmation, not a second gate.
+     * F1 (1.28.0): ToolRegistry gates are enforced here — the
+     * planner's needsGate flag alone NEVER decides. The engine's
+     * checkExecutionGate still runs first (pay/send-like wording);
+     * then the registry gate decides via the pure
+     * [ToolRegistry.shouldAskForStep]: SENSITIVE always asks (a
+     * GMAIL_SEND / SUPABASE_TABLES step with needsGate=false still
+     * asks), CONFIRM asks once per plan step (gateAskedSteps), SAFE
+     * asks only when the planner flagged needsGate. The destructive
+     * SHELL_APP hard-block stays in executeShellApp as the model
+     * (a CONFIRM ask there is not enough for uninstall/clear/disable
+     * without needsGate).
      */
-    private suspend fun gateStep(step: PlanStep): GateResult {
+    private suspend fun gateStep(step: PlanStep, planId: String): GateResult {
         val payLike = PAY_WORDS.any {
             step.detail.lowercase().contains(it) || step.title.lowercase().contains(it)
         }
@@ -933,16 +965,19 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
             JarvisAgentEngine.GateOutcome.BLOCK_STEP -> return GateResult.Block("Gate ne kaam block kiya: $reason")
             JarvisAgentEngine.GateOutcome.ALLOW -> Unit
         }
-        if (step.needsGate) {
-            return when (val ans = askUserOnce(
-                "'${step.title}' sensitive hai — ${step.detail.take(120)}. Kar dun?"
-            )) {
-                is AskResult.Answered -> if (engine.planIsDecline(ans.answer)) GateResult.Abort else GateResult.Allow
-                is AskResult.Declined -> GateResult.Abort
-                is AskResult.NoReply -> GateResult.Pause("sensitive kaam ka sawal poocha, jawab nahi aaya")
-            }
+        val gate = ToolRegistry.resolve(step.kind)?.gate ?: ToolRegistry.GateLevel.SAFE
+        val askedKey = "$planId/${step.id}"
+        if (!ToolRegistry.shouldAskForStep(gate, step.needsGate, askedKey in gateAskedSteps)) {
+            return GateResult.Allow
         }
-        return GateResult.Allow
+        gateAskedSteps.add(askedKey)
+        return when (val ans = askUserOnce(
+            "'${step.title}' sensitive hai — ${step.detail.take(120)}. Kar dun?"
+        )) {
+            is AskResult.Answered -> if (engine.planIsDecline(ans.answer)) GateResult.Abort else GateResult.Allow
+            is AskResult.Declined -> GateResult.Abort
+            is AskResult.NoReply -> GateResult.Pause("sensitive kaam ka sawal poocha, jawab nahi aaya")
+        }
     }
 
     // ---- Step dispatch (R2.7: ToolRegistry resolve + trajectory) ----
@@ -1637,11 +1672,12 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
     //     (body LAST — it may contain spaces; ';' ends it)
     //   GMAIL_READ: "q=from:x subject:y; max=5"
     //   DRIVE_READ: "file_id=<drive file id>"
-    // GMAIL_SEND is a mutating send: the existing gateStep runs
-    // before executeStep for every step, and PAY_WORDS already
-    // contains "send"/"bhej" — a step whose title/detail says send
-    // gets the gate's sensitive confirmation. No Google token lives
-    // on the phone; every call is hub-signed (GoogleClient).
+    // GMAIL_SEND is a mutating send: gateStep runs before
+    // executeStep for every step, and the ToolRegistry SENSITIVE
+    // gate (F1) asks regardless of the step's wording or needsGate —
+    // PAY_WORDS is only the engine gate's extra net, not the
+    // enforcement. No Google token lives on the phone; every call
+    // is hub-signed (GoogleClient).
     // No Google account -> Blocked with the exact AI Brain path
     // (same wording discipline as the GitHub PAT Blocked message).
 
@@ -1725,18 +1761,60 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
         if (x == null || y == null) {
             return StepOutcome.Failed("SHELL_TAP me x aur y chahiye (x=123 y=456).")
         }
+        // F13 (1.28.0): `input tap` exits 0 even when the coordinates
+        // hit nothing — exit 0 is NOT evidence. Snapshot the screen
+        // BEFORE the tap so the post-tap screen can prove it changed.
+        val acc = JarvisAccessibilityService.instance
+        val preHash = snapshotScreenHash(acc)
+        var via: String? = null
         if (ShizukuManager.state.value is ShizukuManager.ShizukuState.Ready) {
             val r = ShizukuManager.exec(ShellAutomation.tapCommand(x, y))
-            if (r.isSuccess) return StepOutcome.Done("tap ($x,$y)")
+            if (r.isSuccess) via = "shell"
         }
-        val acc = JarvisAccessibilityService.instance
-        if (acc != null && runCatching { acc.tapCoordinates(x, y) }.getOrDefault(false)) {
-            return StepOutcome.Done("tap ($x,$y) (Accessibility se)")
+        if (via == null && acc != null && runCatching { acc.tapCoordinates(x, y) }.getOrDefault(false)) {
+            via = "Accessibility"
         }
-        return StepOutcome.Blocked(
-            "Tap nahi hua — Shizuku ready nahi hai aur Accessibility bhi nahi chal raha. " +
-                "Shizuku server start karo ya Accessibility on karo, phir dobara try karo."
-        )
+        if (via == null) {
+            return StepOutcome.Blocked(
+                "Tap nahi hua — Shizuku ready nahi hai aur Accessibility bhi nahi chal raha. " +
+                    "Shizuku server start karo ya Accessibility on karo, phir dobara try karo."
+            )
+        }
+        // F13: post-action verify — the screen must have changed.
+        // No observation at all is an honest BLOCKED (never DONE);
+        // an unchanged screen is FAILED (retry may land the tap).
+        // StepOutcome has no AMBIGUOUS — BLOCKED is the honest
+        // "may have worked, unproven" outcome (park + user confirms).
+        delay(300L)
+        val postHash = snapshotScreenHash(acc)
+        return when {
+            preHash == null || postHash == null -> StepOutcome.Blocked(
+                "Tap ($x,$y) $via se chala par screen verify nahi ho paya — " +
+                    "Accessibility band hai aur shell dump nahi mila. Phone par dekh kar batao, tap laga ya nahi."
+            )
+            preHash != postHash -> StepOutcome.Done("tap ($x,$y) — screen badla")
+            else -> StepOutcome.Failed(
+                "Tap ($x,$y) chala par screen nahi badla — galat jagah tap hua ho sakta hai ya app respond nahi kar raha."
+            )
+        }
+    }
+
+    /**
+     * F13 (1.28.0): one fingerprint of the current screen for tap
+     * verification. Accessibility snapshot when available (cheap,
+     * in-process — the same formatted-tree hash the engine's
+     * tapActionWithVerify uses); else a shell UI dump via Shizuku
+     * (parsed nodes, so volatile dump metadata cannot fake a
+     * change). Null when neither observation is reachable — the
+     * caller must then park honestly, never claim DONE.
+     */
+    private suspend fun snapshotScreenHash(acc: JarvisAccessibilityService?): Int? {
+        val snap = runCatching { acc?.captureScreenSnapshot() }.getOrNull()
+        if (snap != null) return snap.formattedTree.hashCode()
+        if (ShizukuManager.state.value !is ShizukuManager.ShizukuState.Ready) return null
+        if (ShizukuManager.exec(ShellAutomation.dumpUiCommand()).isFailure) return null
+        val xml = ShizukuManager.exec(ShellAutomation.readUiDumpCommand()).getOrNull() ?: return null
+        return ShellAutomation.parseUiDump(xml).hashCode()
     }
 
     private suspend fun executeShellType(step: PlanStep): StepOutcome {
@@ -1839,24 +1917,44 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
             ?: return StepOutcome.Failed("SHELL_SETTING me setting chahiye (brightness/volume/night/power_saver/dnd/wifi/data/bluetooth/airplane).")
         val value = parseDetailValue(step.detail, "value")
             ?: return StepOutcome.Failed("SHELL_SETTING me value chahiye.")
-        val cmd = when (setting) {
+        // F13 (1.28.0): every setting carries its read-back — the
+        // `settings get` command plus the exact value it must return.
+        // The `cmd`/`svc` routes have no return value of their own
+        // (and `settings put` exits 0 regardless of effect), so the
+        // read-back is the only evidence the setting changed.
+        // Mappings are the platform keys each route persists
+        // (brightness/volume are the system settings the shell routes
+        // write); dnd / night / volume mappings are best-known and
+        // phone-unproven — a mismatch there fails honestly instead of
+        // claiming DONE.
+        val on = value.equals("on", ignoreCase = true)
+        val (cmd, readback) = when (setting) {
             "brightness" -> {
                 val pct = value.toIntOrNull()
                     ?: return StepOutcome.Failed("brightness value 0-100 hona chahiye: $value")
-                ShellAutomation.brightnessCommand(pct)
+                ShellAutomation.brightnessCommand(pct) to
+                    ("settings get system screen_brightness" to (pct.coerceIn(0, 100) * 255 / 100).toString())
             }
             "volume" -> {
                 val level = value.toIntOrNull()
                     ?: return StepOutcome.Failed("volume value 0-15 hona chahiye: $value")
-                ShellAutomation.volumeCommand(3, level)
+                ShellAutomation.volumeCommand(3, level) to
+                    ("settings get system volume_music" to level.coerceIn(0, 15).toString())
             }
-            "night" -> ShellAutomation.nightModeCommand(value.equals("on", ignoreCase = true))
-            "power_saver" -> ShellAutomation.powerSaverCommand(value.equals("on", ignoreCase = true))
-            "dnd" -> ShellAutomation.dndCommand(value.equals("on", ignoreCase = true))
-            "wifi" -> ShellAutomation.wifiCommand(value.equals("on", ignoreCase = true))
-            "data" -> ShellAutomation.mobileDataCommand(value.equals("on", ignoreCase = true))
-            "bluetooth" -> ShellAutomation.bluetoothCommand(value.equals("on", ignoreCase = true))
-            "airplane" -> ShellAutomation.airplaneModeCommand(value.equals("on", ignoreCase = true))
+            "night" -> ShellAutomation.nightModeCommand(on) to
+                ("settings get secure ui_night_mode" to if (on) "1" else "2")
+            "power_saver" -> ShellAutomation.powerSaverCommand(on) to
+                ("settings get global low_power" to if (on) "1" else "0")
+            "dnd" -> ShellAutomation.dndCommand(on) to
+                ("settings get global zen_mode" to if (on) "1" else "0")
+            "wifi" -> ShellAutomation.wifiCommand(on) to
+                ("settings get global wifi_on" to if (on) "1" else "0")
+            "data" -> ShellAutomation.mobileDataCommand(on) to
+                ("settings get global mobile_data" to if (on) "1" else "0")
+            "bluetooth" -> ShellAutomation.bluetoothCommand(on) to
+                ("settings get global bluetooth_on" to if (on) "1" else "0")
+            "airplane" -> ShellAutomation.airplaneModeCommand(on) to
+                ("settings get global airplane_mode_on" to if (on) "1" else "0")
             else -> return StepOutcome.Failed("SHELL_SETTING setting galat hai: $setting")
         }
         if (ShizukuManager.state.value !is ShizukuManager.ShizukuState.Ready) {
@@ -1865,10 +1963,28 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
             )
         }
         val r = ShizukuManager.exec(cmd)
-        return r.fold(
-            onSuccess = { StepOutcome.Done("$setting=$value") },
-            onFailure = { e -> StepOutcome.Failed("$setting=$value fail hua: ${e.message?.take(200)}") }
-        )
+        if (r.isFailure) {
+            return StepOutcome.Failed("$setting=$value fail hua: ${r.exceptionOrNull()?.message?.take(200)}")
+        }
+        // F13: read-back verify — exit 0 is not evidence. Settle
+        // briefly, then read the live value and compare. A mismatch
+        // is FAILED (the setting did not take; retry may fix it). A
+        // missing/unreadable read-back is BLOCKED, never DONE —
+        // StepOutcome has no AMBIGUOUS, and BLOCKED parks honestly
+        // (user confirms on the phone) instead of claiming success.
+        delay(300L)
+        val (getCmd, expected) = readback
+        val actual = ShizukuManager.exec(getCmd).getOrNull()?.trim()
+        return when {
+            actual == null -> StepOutcome.Blocked(
+                "$setting=$value lagaya par verify nahi ho paya (read-back nahi mila) — " +
+                    "phone par check karke batao, setting lagi ya nahi."
+            )
+            actual == expected -> StepOutcome.Done("$setting=$value (read-back OK)")
+            else -> StepOutcome.Failed(
+                "$setting=$value lagaya par setting badli nahi — read-back '$actual' mila, '$expected' chahiye tha."
+            )
+        }
     }
 
     // ---- BROWSER_JOB (1.15.0 R0 Whop browser) ----
@@ -2633,5 +2749,16 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
             "pay", "payment", "upi", "checkout", "place order",
             "confirm order", "buy now", "send", "bhej"
         )
+
+        /**
+         * F29 (1.28.0): planNext worst case — 3 outer iterations (2
+         * parse attempts + 1 rate-limit re-plan, LlmClient.planNext)
+         * × 4 candidate models (Gemini primary + 3 fallbacks,
+         * AiProvider.GEMINI). The planner exposes no attempt
+         * counter, so the budget counts this worst case (12) rather
+         * than 1 call. A first-try success really spends 1 call —
+         * the other 11 are counted, never spent.
+         */
+        private const val PLAN_NEXT_WORST_CASE_LLM_CALLS = 12
     }
 }

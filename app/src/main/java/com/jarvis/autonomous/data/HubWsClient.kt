@@ -155,6 +155,24 @@ class HubWsClient(
 
     private var deviceId: String = ""
 
+    // F17 (1.28.0): the WS client now pulls on MEMORY_PUSH itself
+    // instead of only notifying the Trained tab (the tab only pulls
+    // while it is composed). Own store instances, same shape as
+    // TrainedJarvisScreen's — DocumentMemoryStore reads from disk on
+    // every call and LearnedPatternStore is already owned twice
+    // (engine + Trained tab), so another reader instance is safe.
+    private val pushMemoryClient by lazy { MemoryClient(context.applicationContext) }
+    private val pushDocumentMemory by lazy {
+        DocumentMemoryStore(FileDocumentStorage(context.applicationContext))
+    }
+    private val pushPatternStore by lazy {
+        LearnedPatternStore(
+            if (JarvisStore.isMigrated()) JarvisStorePatternStorage()
+            else FilePatternStorage(context.applicationContext)
+        )
+    }
+    private var memoryPullRunning = false
+
     fun start() {
         if (started) return
         started = true
@@ -366,14 +384,16 @@ class HubWsClient(
                 }
             }
             "MEMORY_PUSH" -> {
-                // R2.4: notice-only event from the hub — ids/counts,
-                // never content (same shape as CAPTCHA_ASSIST). The
-                // phone pulls the rows from /api/memory/list; the
-                // Trained tab observes memoryPushVersion and does the
-                // pull + on-device cache. Nothing here executes
-                // anything and no signature check is needed (a notice,
-                // not a command — a forged notice only triggers a
-                // pull, and the pull itself is device-signed).
+                // R2.4: notice from the hub — ids/counts, never content
+                // (same shape as CAPTCHA_ASSIST). F17 (1.28.0): the
+                // handler no longer stops at the notice — it pulls the
+                // rows from /api/memory/list and caches them on-device
+                // itself (pullMemoriesNow below), because the Trained
+                // tab only pulls while it is composed. The version bump
+                // stays so the tab still shows its status line when
+                // open. No signature check is needed (a notice, not a
+                // command — a forged notice only triggers a pull, and
+                // the pull itself is device-signed).
                 val memoryCount = json.optInt("memory_count", -1)
                 val patternCount = json.optInt("pattern_count", -1)
                 JarvisStateRepository.bumpMemoryPushVersion()
@@ -381,6 +401,7 @@ class HubWsClient(
                     "WS_MEMORY_PUSH",
                     "Memory push aaya (memories=$memoryCount, patterns=$patternCount) — pull hoga"
                 )
+                pullMemoriesNow()
             }
             "LIVE_SCREEN" -> {
                 // R3.1: a live-screen frame arriving at this socket
@@ -398,6 +419,53 @@ class HubWsClient(
             }
             else -> {
                 diag("WS_UNKNOWN", "Hub se anjaan message type")
+            }
+        }
+    }
+
+    /**
+     * F17 (1.28.0): MEMORY_PUSH follow-through — pull the hub rows and
+     * cache them on-device, exactly the calls TrainedJarvisScreen
+     * makes (pullMemories + applyPullToDeviceStores). No duplicated
+     * pull logic. Paired-only: the socket only exists when paired
+     * (start()/connectLoop guard), and the check below repeats that
+     * guard at the call site. A pull already in flight is skipped —
+     * it fetches the newest rows, so it covers this push too.
+     */
+    private fun pullMemoriesNow() {
+        if (!prefs.pairingPaired) {
+            diag("WS_MEMORY_PUSH_UNPAIRED", "Memory push aaya par paired nahi — pull nahi hoga")
+            return
+        }
+        val start = synchronized(this) {
+            if (memoryPullRunning) false else {
+                memoryPullRunning = true
+                true
+            }
+        }
+        if (!start) {
+            diag("WS_MEMORY_PUSH_BUSY", "Memory pull pehle se chal raha — is push ko skip kiya")
+            return
+        }
+        scope.launch {
+            try {
+                when (val pulled = pushMemoryClient.pullMemories()) {
+                    is MemoryClient.PullOutcome.Ok -> {
+                        val cached = pushMemoryClient.applyPullToDeviceStores(
+                            pulled.result, pushDocumentMemory, pushPatternStore
+                        )
+                        diag(
+                            "WS_MEMORY_PULL_OK",
+                            "Hub se ${pulled.result.memories.size} yaadein aayi — " +
+                                "${cached.first} doc aur ${cached.second} instruction phone par save hue"
+                        )
+                    }
+                    is MemoryClient.PullOutcome.Err -> {
+                        diag("WS_MEMORY_PULL_FAIL", "Hub pull nahi hua (${pulled.reason})")
+                    }
+                }
+            } finally {
+                synchronized(this@HubWsClient) { memoryPullRunning = false }
             }
         }
     }

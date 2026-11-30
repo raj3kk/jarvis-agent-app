@@ -73,6 +73,174 @@ class TurnDetectorTest {
         )
     }
 
+    // ---- 1.28.0 (F6): fuzzy R2 dedupe, one-token slack ----
+
+    @Test
+    fun repeatMatchesWithOneDroppedToken() {
+        // Late final dropped "hai" vs the partial-built turn.
+        assertTrue(
+            TurnDetector.isRepeatOfCompletedTurn(
+                "ho raha main yahin hoon", "ho raha hai main yahin hoon",
+                1_000L, 2_000L
+            )
+        )
+    }
+
+    @Test
+    fun repeatMatchesWithOneSubstitutedToken() {
+        // Late final swapped one word ("karo" for "banao").
+        assertTrue(
+            TurnDetector.isRepeatOfCompletedTurn(
+                "website karo abhi", "website banao abhi",
+                1_000L, 2_000L
+            )
+        )
+    }
+
+    @Test
+    fun repeatMatchesWithOneInsertedToken() {
+        // Late final added one word ("abhi") to the turn.
+        assertTrue(
+            TurnDetector.isRepeatOfCompletedTurn(
+                "website banao abhi", "website banao",
+                1_000L, 2_000L
+            )
+        )
+    }
+
+    @Test
+    fun repeatMatchesWithOneTokenDroppedFromCompleted() {
+        // The other direction: the completed turn is the longer
+        // side (late final dropped "abhi").
+        assertTrue(
+            TurnDetector.isRepeatOfCompletedTurn(
+                "website banao", "website banao abhi",
+                1_000L, 2_000L
+            )
+        )
+    }
+
+    @Test
+    fun shortCommandsStayStrictAfterFuzzyDedupe() {
+        // 2-token commands get NO one-token slack: one shared
+        // word must not make two different short commands the
+        // same turn.
+        assertFalse(
+            TurnDetector.isRepeatOfCompletedTurn(
+                "ho gaya", "ho raha hai", 1_000L, 2_000L
+            )
+        )
+        assertFalse(
+            TurnDetector.isRepeatOfCompletedTurn(
+                "website kholo", "website banao", 1_000L, 2_000L
+            )
+        )
+    }
+
+    @Test
+    fun twoTokenDifferenceIsNotRepeat() {
+        // Two words differ — beyond the one-token slack, so this
+        // is a genuine new turn, not a late final.
+        assertFalse(
+            TurnDetector.isRepeatOfCompletedTurn(
+                "youtube band karo abhi", "website banao abhi",
+                1_000L, 2_000L
+            )
+        )
+    }
+
+    // ---- 1.28.0 (F18): partial-keyword barge-in fast path ----
+
+    @Test
+    fun partialBargeInFiresOnLeadingKeyword() {
+        // Partial "ruk ja" mid-speak, loud enough, no echo.
+        assertTrue(
+            BargeInDetector.isPartialBargeIn(
+                "ruk ja", true, "ho raha hai main yahin hoon",
+                -50.0f, -60.0f
+            )
+        )
+    }
+
+    @Test
+    fun partialBargeInFiresOnBareKeyword() {
+        assertTrue(
+            BargeInDetector.isPartialBargeIn(
+                "bas", true, "ho raha hai main yahin hoon",
+                -50.0f, -60.0f
+            )
+        )
+    }
+
+    @Test
+    fun partialBargeInIgnoresNonLeadingKeyword() {
+        // Keyword mid-transcript is not an interruption.
+        assertFalse(
+            BargeInDetector.isPartialBargeIn(
+                "youtube ruk ja", true, "ho raha hai main yahin hoon",
+                -50.0f, -60.0f
+            )
+        )
+    }
+
+    @Test
+    fun partialBargeInIgnoresEcho() {
+        // Jarvis's own spoken line starts with the keyword —
+        // echo, not the user.
+        assertFalse(
+            BargeInDetector.isPartialBargeIn(
+                "ruk gaya", true, "ruk gaya, ab aage badhte hain",
+                -50.0f, -60.0f
+            )
+        )
+    }
+
+    @Test
+    fun partialBargeInNeedsKnownLoudRms() {
+        // Unknown RMS never passes, same as the finals path.
+        assertFalse(
+            BargeInDetector.isPartialBargeIn(
+                "ruk ja", true, "ho raha hai main yahin hoon",
+                null, -60.0f
+            )
+        )
+        // Quiet user (under the 3 dB margin) never passes.
+        assertFalse(
+            BargeInDetector.isPartialBargeIn(
+                "ruk ja", true, "ho raha hai main yahin hoon",
+                -58.0f, -60.0f
+            )
+        )
+    }
+
+    @Test
+    fun partialBargeInNeedsSpeaking() {
+        assertFalse(
+            BargeInDetector.isPartialBargeIn(
+                "ruk ja", false, "ho raha hai main yahin hoon",
+                -50.0f, -60.0f
+            )
+        )
+    }
+
+    @Test
+    fun finalsBargeInUnchangedAfterCoreSplit() {
+        // The 1.28.0 core extraction must not change the finals
+        // path: same gates, same outcome.
+        assertTrue(
+            BargeInDetector.isBargeIn(
+                "ruk ja", true, "ho raha hai main yahin hoon",
+                -50.0f, -60.0f
+            )
+        )
+        assertFalse(
+            BargeInDetector.isBargeIn(
+                "youtube ruk ja", true, "ho raha hai main yahin hoon",
+                -50.0f, -60.0f
+            )
+        )
+    }
+
     // ---- R3: isEchoTranscript, one-token slack ----
 
     @Test

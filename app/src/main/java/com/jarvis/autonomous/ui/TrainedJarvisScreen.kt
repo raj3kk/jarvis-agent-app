@@ -417,13 +417,31 @@ fun TrainedJarvisScreen() {
                         OutlinedButton(
                             onClick = {
                                 if (deleteArmedId == doc.id) {
-                                    val ok = runCatching {
-                                        documentMemory.deleteDocument(doc.id)
-                                    }.getOrDefault(false)
-                                    status = if (ok) "✓ '${doc.title}' hata diya."
-                                    else "Delete nahi ho paya."
+                                    // F3 (1.28.0): local delete first
+                                    // (unchanged), then the hub copy — and
+                                    // the outcome is reported honestly,
+                                    // never claimed.
                                     deleteArmedId = null
-                                    refresh()
+                                    val title = doc.title
+                                    val docId = doc.id
+                                    scope.launch {
+                                        val ok = runCatching {
+                                            documentMemory.deleteDocument(docId)
+                                        }.getOrDefault(false)
+                                        if (!ok) {
+                                            status = "Delete nahi ho paya."
+                                            refresh()
+                                            return@launch
+                                        }
+                                        refresh()
+                                        status = when (val deleted =
+                                            memoryClient.deleteDocumentMemory(title)) {
+                                            is MemoryClient.DeleteResult.Ok ->
+                                                "✓ '$title' hata diya — hub se bhi hata diya."
+                                            is MemoryClient.DeleteResult.Err ->
+                                                "✓ '$title' phone se hata diya, hub se nahi hata (${deleted.reason})."
+                                        }
+                                    }
                                 } else {
                                     deleteArmedId = doc.id
                                 }

@@ -684,6 +684,11 @@ class AlwaysOnMicManager(
             when (val outcome = turnDetector.check(nowMs)) {
                 is TurnOutcome.Complete -> {
                     val text = outcome.text
+                    // 1.28.0 (F0): capture the last-partial stamp
+                    // BEFORE reset() below clears it — the
+                    // TURN_DISPATCHED marker measures dispatch
+                    // against this stamp. Diagnostics-only.
+                    val dispatchLatencyMs = nowMs - turnDetector.lastPartialAtMs()
                     turnDetector.reset()
                     resetTurnAssembly()
                     // 1.4.18: a completed turn consumes any
@@ -711,6 +716,15 @@ class AlwaysOnMicManager(
                         stop()
                         listener.onMicStoppedByUser()
                     } else {
+                        // 1.28.0 (F0): TURN_DISPATCHED latency
+                        // marker — ms from the last partial to
+                        // this dispatch. Diagnostics-only, no
+                        // behaviour change; content-free (no
+                        // transcript text in the marker).
+                        JarvisStateRepository.addDiagnostic(
+                            "stt", "TURN_DISPATCHED",
+                            "Turn dispatched ${dispatchLatencyMs}ms after the last partial."
+                        )
                         listener.onTurnComplete(text)
                     }
                 }
@@ -1294,7 +1308,20 @@ class AlwaysOnMicManager(
      * Returns false only when the transcript was a skipped
      * duplicate (caller then posts no partial line).
      */
-    private fun feedAssembled(text: String, isFinal: Boolean, nowMs: Long): Boolean {
+    private fun feedAssembled(
+        text: String,
+        isFinal: Boolean,
+        nowMs: Long,
+        // 1.28.0 (F21): the wall-clock ms to measure the R2
+        // dedupe window against. Live transcripts pass their
+        // arrival time (== nowMs); the speak-quarantine flush
+        // passes the item's ARRIVAL time — a late final held
+        // through a speak longer than the 4 s window is still
+        // the same utterance, so the window must not expire
+        // while it sits quarantined. [nowMs] still stamps the
+        // TurnDetector silence clock (post-TTS time on flush).
+        dedupeNowMs: Long = nowMs
+    ): Boolean {
         // 1.27.0 (R2): a fed transcript equal to the
         // just-completed turn, on a FRESH assembly, is the same
         // utterance's late onResults — not a new command. The
@@ -1312,7 +1339,7 @@ class AlwaysOnMicManager(
         // execution of a side-effecting command.
         if (completedSegmentsText.isBlank() &&
             TurnDetector.isRepeatOfCompletedTurn(
-                text, lastCompletedTurnText, lastCompletedTurnMs, nowMs
+                text, lastCompletedTurnText, lastCompletedTurnMs, dedupeNowMs
             )
         ) {
             if (isFinal) {
@@ -1463,6 +1490,13 @@ class AlwaysOnMicManager(
             // 1.4.13 (F-E1/F-E5): a new speak supersedes any
             // stopping state left by the previous speak's barge-in.
             speakStopping = false
+            // 1.28.0 (F14): a new speak is a FRESH tail window —
+            // a strike counted against the previous speak's tail
+            // must not leak across speaks and retire the stack
+            // on the next speak's first tail final. (Other
+            // resets — turn complete, loop stop, echo drop,
+            // retire — are unchanged.)
+            consecutiveNonEchoFinals = 0
         } else {
             if (speakingDepth > 0) speakingDepth--
             if (speakingDepth > 0) return
@@ -1495,6 +1529,29 @@ class AlwaysOnMicManager(
                 quarantinedWhileSpeaking.clear()
                 val nowMs = System.currentTimeMillis()
                 for (item in held) {
+                    // 1.28.0 (F20/F21): drop a held item equal to
+                    // the completed turn BEFORE feeding it,
+                    // REGARDLESS of assembly state — a new
+                    // utterance quarantined before the late final
+                    // arrived must not let that final defeat the
+                    // R2 gate by making the assembly non-blank
+                    // first. Compared against the item's ARRIVAL
+                    // time, not flush time (F21): a late final
+                    // held through a speak longer than the 4 s
+                    // window is still the same utterance.
+                    if (TurnDetector.isRepeatOfCompletedTurn(
+                            item.text, lastCompletedTurnText,
+                            lastCompletedTurnMs, item.arrivalMs
+                        )
+                    ) {
+                        if (item.isFinal) {
+                            JarvisStateRepository.addDiagnostic(
+                                "stt", "USER_CMD_DUP",
+                                "Late transcript equal to the just-completed turn dropped in speak-quarantine flush (arrival-time repeat window; command already dispatched)."
+                            )
+                        }
+                        continue
+                    }
                     if (echoFingerprintStack.any { isEchoOfSpoken(item.text, it) }) continue
                     // 1.4.19: same shared wake matcher as the
                     // live path, applied to every held item
@@ -1521,7 +1578,10 @@ class AlwaysOnMicManager(
                             )
                             continue
                         }
-                        feedAssembled(wakeRemainder, item.isFinal, nowMs)
+                        feedAssembled(
+                            wakeRemainder, item.isFinal, nowMs,
+                            dedupeNowMs = item.arrivalMs
+                        )
                         continue
                     }
                     // 1.4.7 (A1): held items go through the same
@@ -1529,7 +1589,10 @@ class AlwaysOnMicManager(
                     // the post-speech turn continues from them
                     // instead of a later live transcript
                     // replacing them.
-                    feedAssembled(item.text, item.isFinal, nowMs)
+                    feedAssembled(
+                        item.text, item.isFinal, nowMs,
+                        dedupeNowMs = item.arrivalMs
+                    )
                 }
             }
         }
@@ -1629,6 +1692,38 @@ class AlwaysOnMicManager(
             }
             return
         }
+        // 1.28.0 (F18): PARTIAL-keyword barge-in fast path — the
+        // finals path above only fires after the recognizer's own
+        // end-of-speech, so "ruk ja" mid-reply waited out the
+        // whole utterance (and, with continuous TTS audio, no
+        // final fires at all until the utterance pauses). A
+        // partial that already leads with a stop keyword — same
+        // leading-keyword + echo-guard + loud-gate as the finals
+        // path (see BargeInDetector.isPartialBargeIn) — cuts
+        // speech immediately. No remainder is seeded from a
+        // partial (partials are revised as speech continues);
+        // the follow-up command forms from the finals that arrive
+        // after the speak stops. speakStopping guards re-fire,
+        // exactly as in the finals path, and the finals path
+        // above stays the confirmed trigger — it is NOT removed.
+        // Phone-prove before relying on this alone: speak a long
+        // reply, say "ruk ja" mid-way, measure stop latency
+        // (target ~1 s).
+        if (!isFinal && !speakStopping && BargeInDetector.isPartialBargeIn(
+                transcript = text,
+                isSpeaking = isSpeaking,
+                spokenText = currentSpokenText,
+                rmsDb = lastRmsDb,
+                rmsBaselineDb = rmsBaselineDb
+            )
+        ) {
+            speakStopping = true
+            stopSpeakingCallback?.stopSpeaking()
+            quarantinedWhileSpeaking.clear()
+            turnDetector.reset()
+            resetTurnAssembly()
+            return
+        }
         // B-C3: ordinary transcripts timestamped while speaking
         // are QUARANTINED (held, never fed to the turn detector
         // mid-TTS) and flushed by setSpeaking(false) on post-TTS
@@ -1638,7 +1733,12 @@ class AlwaysOnMicManager(
             if (quarantinedWhileSpeaking.size >= MAX_QUARANTINED) {
                 quarantinedWhileSpeaking.removeAt(0)
             }
-            quarantinedWhileSpeaking.add(QuarantinedTranscript(text, isFinal))
+            quarantinedWhileSpeaking.add(
+                // 1.28.0 (F21): stamped with ARRIVAL time — the
+                // flush measures the R2 dedupe window against
+                // this, not flush time.
+                QuarantinedTranscript(text, isFinal, System.currentTimeMillis())
+            )
             return
         }
         // 1.4.19 (LOOP WAKE): loop-ON wake matching, AFTER the
@@ -2229,7 +2329,14 @@ class AlwaysOnMicManager(
 }
 
 /** B-C3: one transcript held while Jarvis was speaking. */
-private data class QuarantinedTranscript(val text: String, val isFinal: Boolean)
+/** 1.28.0 (F21): [arrivalMs] is the wall-clock ms the transcript
+ * arrived in handleTranscript — the speak-quarantine flush
+ * measures the R2 dedupe window against arrival, not flush time. */
+private data class QuarantinedTranscript(
+    val text: String,
+    val isFinal: Boolean,
+    val arrivalMs: Long
+)
 
 /** Callbacks from [AlwaysOnMicManager] to the coordinator. All arrive on the main thread. */
 interface AlwaysOnMicListener {

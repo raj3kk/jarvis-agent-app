@@ -214,8 +214,45 @@ object TalkerReplyPolicy {
     /**
      * The Talker's spoken + chat line for a delivered [ExecutorResult].
      * One claim per line; DONE is the only status that may say "ho gaya".
+     *
+     * 1.28.0 (F5/F22): the SPOKEN line never carries a
+     * CANCELLED/non-DONE summary verbatim — a model/system summary
+     * spoken aloud is the echo class (long, technical, or wrong
+     * words in Jarvis's voice). The summary lives in chat via
+     * [resultChatLine]; DONE keeps its summary (a completion claim
+     * plus its result description is the point of DONE).
      */
     fun resultLine(result: ExecutorResult): String {
+        val summary = result.summary.trim()
+            .take(TalkerExecutorProtocol.MAX_SUMMARY_CHARS)
+        val prefix = if (result.isLate) "Der se hi sahi — " else ""
+        return when (result.status) {
+            ExecutorResultStatus.DONE ->
+                prefix + if (summary.isBlank()) "Ho gaya bhai!" else "Ho gaya bhai! $summary"
+            ExecutorResultStatus.FAILED ->
+                prefix + "Bhai, kaam poora nahi ho paya — dobara bolo to phir se koshish karunga."
+            ExecutorResultStatus.BLOCKED ->
+                prefix + "Kaam ruk gaya — tumhare jawab ka intezaar hai. Batao to aage badhaun."
+            ExecutorResultStatus.DECLINED ->
+                "Theek hai, rok diya."
+            ExecutorResultStatus.TIMEOUT ->
+                "Time zyada lag raha hai — kaam chalu hai, main peeche se karwa raha hoon. Ho jayega to bata dunga."
+            ExecutorResultStatus.CANCELLED ->
+                // A non-blank summary means the Talker cancelled
+                // this command to supersede it with new work — but
+                // speech is always the fixed line now; the summary
+                // (which names the new work) lives in chat.
+                "Theek hai bhai, ruk gaya."
+        }
+    }
+
+    /**
+     * 1.28.0 (F5/F22): the CHAT variant of [resultLine] — same
+     * answer, but the summary IS carried (chat is where details
+     * live; speech never repeats it). The engine posts this to
+     * chat and speaks [resultLine].
+     */
+    fun resultChatLine(result: ExecutorResult): String {
         val summary = result.summary.trim()
             .take(TalkerExecutorProtocol.MAX_SUMMARY_CHARS)
         val prefix = if (result.isLate) "Der se hi sahi — " else ""
@@ -235,17 +272,49 @@ object TalkerReplyPolicy {
             ExecutorResultStatus.TIMEOUT ->
                 "Time zyada lag raha hai — kaam chalu hai, main peeche se karwa raha hoon. Ho jayega to bata dunga."
             ExecutorResultStatus.CANCELLED ->
-                // A non-blank summary means the Talker cancelled this
-                // command to supersede it with new work (the summary
-                // names the new work); a blank summary is a plain stop.
                 if (summary.isBlank()) "Theek hai bhai, ruk gaya." else summary
         }
     }
 
-    /** Line spoken when a NEW command supersedes a running one. */
-    fun supersededLine(newGoal: String): String {
-        val goal = newGoal.trim().take(80).ifBlank { "naya kaam" }
-        return "Pehla kaam rok diya, $goal shuru kar raha hoon."
+    /**
+     * Line spoken when a NEW command supersedes a running one.
+     *
+     * 1.28.0 (F5/F22): fixed line, NEVER names the new goal —
+     * hearing your own words back is the repeat bug (R1, same
+     * echo class as the ack). The goal stays visible in the
+     * chat "You" line, never in the spoken line.
+     */
+    fun supersededLine(): String {
+        return "Pehla kaam rok diya, naya kaam shuru kar raha hoon."
+    }
+
+    /**
+     * 1.28.0 (F15/F3): instant spoken ack for a TALK turn,
+     * fired before the cloud loop / streaming chat starts so
+     * the user never waits in silence. Fixed line, never
+     * names the goal (same echo class as the EXECUTE ack).
+     */
+    fun talkAckLine(): String = "Haan bhai, soch raha hoon."
+
+    /**
+     * 1.28.0 (F15/F10): instant templated reply for trivial
+     * turns — greetings / thanks / yes / no — with NO LLM
+     * call and NO loop. Exact-match only on the transliterated
+     * lowercased turn, so nothing shaped like work or a
+     * question ever matches. Returns null when the turn is
+     * not trivial. The caller must NOT call this while a
+     * question is parked (askUser) — a "haan" there is the
+     * answer, not a greeting.
+     */
+    fun trivialReplyFor(turn: String): String? {
+        return when (turn.trim()) {
+            "haan" -> "Haan bhai, sun raha hoon. Batao, kya karna hai?"
+            "theek hai" -> "Theek hai bhai."
+            "shukriya" -> "Koi baat nahi bhai, khushi hui."
+            "good morning" -> "Good morning bhai! Aaj kya karna hai?"
+            "kya haal hai" -> "Sab badhiya bhai! Tum batao, kya haal hai?"
+            else -> null
+        }
     }
 
     /**

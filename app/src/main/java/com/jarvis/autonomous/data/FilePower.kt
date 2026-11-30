@@ -40,11 +40,24 @@ object FilePower {
         "/sdcard/Android/data" to "Android/data",
         "/sdcard/Android/obb" to "Android/obb",
         "/sdcard/Jarvis/Backups" to "Jarvis Backups",
-        "/data/local/tmp" to "Staging (/data/local/tmp)"
+        "/data/local/tmp" to "Staging (/data/local/tmp)",
+        // 1.28.0 (Batch 8, F-B): /system READ-ONLY — list + read
+        // only, never a write target (isWritablePath already refuses
+        // it; isBlockedPath still blocks it as a write/delete target).
+        "/system" to "/system (sirf padhne ke liye)"
     )
 
     /** Max bytes the viewer reads/edits in one go (spec §5.1). */
     const val MAX_EDIT_BYTES = 1_048_576L
+
+    /**
+     * 1.28.0 (Batch 8, F-D): base64 chunk size for large-file
+     * edits. The 1 MB cap is a Binder (~1 MB transaction) limit on
+     * a SINGLE exec() call — so a big edit is split into ~256 KB
+     * base64 chunks, each appended with `>>`, then committed with
+     * the existing cp + chmod --reference + verify path.
+     */
+    const val CHUNK_BASE64_SIZE = 262_144
 
     /** Text extensions the viewer opens (anything else is binary). */
     private val TEXT_EXTENSIONS = setOf(
@@ -84,11 +97,21 @@ object FilePower {
      * /data/data (OS blocks it — offering it would be a lie) and
      * /system (read-only). Jarvis's OWN /data/data is not blocked
      * here — it is not a shell path at all (normal File API).
+     *
+     * NOTE (1.28.0, F-B): /system is blocked as a WRITE/DELETE
+     * target only. Reading /system IS allowed — [isSystemPath]
+     * tells the UI to offer it read-only.
      */
     fun isBlockedPath(path: String): Boolean {
         val p = normalizePath(path)
         return p == "/data/data" || p.startsWith("/data/data/") ||
             p == "/system" || p.startsWith("/system/")
+    }
+
+    /** True for /system itself or anything under it (read-only root). */
+    fun isSystemPath(path: String): Boolean {
+        val p = normalizePath(path)
+        return p == "/system" || p.startsWith("/system/")
     }
 
     /** True when a delete target is safe (never a root / parent dir). */
@@ -122,6 +145,58 @@ object FilePower {
             "cp ${quotePath(stagingPath)} ${quotePath(targetPath)} && " +
             "chmod $originalMode ${quotePath(targetPath)} && " +
             "rm ${quotePath(stagingPath)}"
+
+    /**
+     * 1.28.0 (Batch 8, F-D): split a base64 payload into chunks of
+     * [chunkSize] chars (default [CHUNK_BASE64_SIZE]). Pure — the
+     * caller sends one chunk per exec() call, so no single call
+     * crosses the Binder ~1 MB limit.
+     */
+    fun chunkBase64(base64: String, chunkSize: Int = CHUNK_BASE64_SIZE): List<String> {
+        if (base64.isEmpty()) return listOf("")
+        require(chunkSize > 0) { "chunkSize must be > 0" }
+        val chunks = ArrayList<String>((base64.length + chunkSize - 1) / chunkSize)
+        var i = 0
+        while (i < base64.length) {
+            val end = minOf(i + chunkSize, base64.length)
+            chunks += base64.substring(i, end)
+            i = end
+        }
+        return chunks
+    }
+
+    /**
+     * First chunk of a large edit: creates/truncates the staging
+     * file (`>`, not `>>`). Base64 is safe inside single quotes
+     * (alphabet [A-Za-z0-9+/=]); `base64 -d` ignores the newline
+     * `echo` adds.
+     */
+    fun firstChunkCommand(stagingPath: String, b64Chunk: String): String =
+        "echo '$b64Chunk' | base64 -d > ${quotePath(stagingPath)}"
+
+    /**
+     * Later chunks of a large edit: APPENDS the decoded bytes to
+     * the staging file (`>>`). After the last chunk the caller runs
+     * [commitStagedWriteCommand], then verifies by `stat` like the
+     * one-shot path.
+     */
+    fun appendChunkCommand(stagingPath: String, b64Chunk: String): String =
+        "echo '$b64Chunk' | base64 -d >> ${quotePath(stagingPath)}"
+
+    /** Commit a staged file: cp to target + restore mode + remove staging. */
+    fun commitStagedWriteCommand(stagingPath: String, targetPath: String, originalMode: String): String =
+        "cp ${quotePath(stagingPath)} ${quotePath(targetPath)} && " +
+            "chmod $originalMode ${quotePath(targetPath)} && " +
+            "rm ${quotePath(stagingPath)}"
+
+    /**
+     * 1.28.0 (Batch 8, F-F): install an APK from a backup
+     * (`pm install -r` — the shell holds INSTALL_PACKAGES, so no
+     * app-side install permission is needed). The UI shows the file
+     * name first and asks the user to confirm before running this.
+     */
+    fun installApkCommand(apkPath: String): String =
+        "pm install -r ${quotePath(apkPath)}"
 
     fun copyCommand(src: String, dst: String): String =
         "cp -r ${quotePath(src)} ${quotePath(dst)}"

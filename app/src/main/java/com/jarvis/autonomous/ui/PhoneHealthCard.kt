@@ -40,7 +40,7 @@ import kotlinx.coroutines.launch
  * 1.25.0 Shizuku bridge and shows every result (pass/fail + raw
  * output), so the user can run it and report back.
  *
- * The gate: the 1.27.0 call-audio engine is built ONLY if P2 AND P3
+ * The gate: the 1.29.0 call-audio engine is built ONLY if P2 AND P3
  * pass. P10 (the echo test) is PENDING in 1.26.0 — it IS the audio
  * engine test, so it cannot run before the engine exists; the card
  * says so honestly instead of faking a result.
@@ -72,7 +72,7 @@ fun PhoneHealthCard(prefs: JarvisPreferences) {
             Text("Phone Health — M0 probe", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = Color(0xFFB85C38))
             Text(
                 text = "Ye probe batata hai ki is phone par call-audio tap possible hai ya nahi. " +
-                    "P2 + P3 dono PASS hon to 1.27.0 me audio engine banega. " +
+                    "P2 + P3 dono PASS hon to 1.29.0 me audio engine banega. " +
                     "Probe chalane ke liye Shizuku server chahiye (Permissions tab).",
                 fontSize = 12.sp,
                 color = Color(0xFF8A7A70)
@@ -97,7 +97,7 @@ fun PhoneHealthCard(prefs: JarvisPreferences) {
                         val gate = CallPower.audioGatePassed(r)
                         prefs.m0AudioGatePassed = gate
                         message = if (gate) {
-                            "Gate PASS — P2+P3 dono pass hain. 1.27.0 me audio engine banega. " +
+                            "Gate PASS — P2+P3 dono pass hain. 1.29.0 me audio engine banega. " +
                                 "Result mujhe bhej do (screenshot ya Copy)."
                         } else {
                             "Gate pass nahi hua — neeche dekho kaunsi probe fail hui. " +

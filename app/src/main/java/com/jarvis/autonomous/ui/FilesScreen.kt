@@ -54,11 +54,17 @@ import kotlinx.coroutines.launch
  * Honest limits, shown in the UI:
  * - /data/data is BLOCKED (Permission denied — Android's rule, not
  *   Jarvis's). The tab says so instead of pretending to open it.
- * - Text edit only works for files under 1 MB (MAX_EDIT_BYTES).
+ * - /system is READ-ONLY (1.28.0, F-B): list + read work, edit /
+ *   delete are refused.
+ * - Text edit reads are capped at 1 MB (MAX_EDIT_BYTES — a single
+ *   exec() read cannot carry more across Binder); SAVES above that
+ *   go through chunked append (1.28.0, F-D).
  * - Edits go through /data/local/tmp staging (base64), because the
  *   app cannot write that staging dir itself and the shell cannot
  *   read Jarvis's private filesDir. The original mode is restored
  *   with chmod --reference and the write is verified by stat.
+ * - APK Install (1.28.0, F-F) shows the file name first and asks
+ *   before running `pm install -r`; phone proof is still owed.
  */
 @Composable
 fun FilesScreen() {
@@ -71,8 +77,10 @@ fun FilesScreen() {
     var entries by remember { mutableStateOf<List<FilePower.FileEntry>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
+    var info by remember { mutableStateOf("") }
     var editing by remember { mutableStateOf<EditingFile?>(null) }
     var confirmDelete by remember { mutableStateOf<DeleteTarget?>(null) }
+    var confirmInstall by remember { mutableStateOf<InstallTarget?>(null) }
     var copyMove by remember { mutableStateOf<CopyMoveTarget?>(null) }
     var apkPkg by remember { mutableStateOf("") }
     var apkResult by remember { mutableStateOf("") }
@@ -84,13 +92,20 @@ fun FilesScreen() {
         scope.launch {
             loading = true
             error = ""
-            if (FilePower.isBlockedPath(p)) {
+            info = ""
+            // /data/data stays blocked; /system is allowed READ-ONLY
+            // (1.28.0, F-B) — isWritablePath already refuses it as a
+            // write target, so listing it here cannot edit anything.
+            if (FilePower.isBlockedPath(p) && !FilePower.isSystemPath(p)) {
                 entries = emptyList()
                 error = "BLOCKED: /data/data — dusre apps ka private data shell se bhi nahi khulta " +
                     "(Permission denied). Ye Android ka rule hai, Jarvis ka nahi — is folder ko kholne " +
                     "ka koi tareeka nahi hai."
                 loading = false
                 return@launch
+            }
+            if (FilePower.isSystemPath(p)) {
+                info = "Read-only: /system sirf padhne ke liye hai — edit / delete nahi hoga."
             }
             val r = ShizukuManager.exec(FilePower.listCommand(p))
             r.fold(
@@ -115,7 +130,11 @@ fun FilesScreen() {
             return
         }
         if (entry.sizeBytes > FilePower.MAX_EDIT_BYTES) {
-            error = "File bahut badi hai (${FilePower.humanSize(entry.sizeBytes)}) — edit sirf 1 MB tak ki files ka hota hai."
+            // Read side is still capped (a single exec() read cannot
+            // carry more across Binder); the chunked path (F-D) lifts
+            // the SAVE side only — a 5 MB file still cannot be opened
+            // for editing until a chunked read is built.
+            error = "File bahut badi hai (${FilePower.humanSize(entry.sizeBytes)}) — kholna (read) sirf 1 MB tak hota hai."
             return
         }
         if (!FilePower.isWritablePath(fp)) {
@@ -145,9 +164,36 @@ fun FilesScreen() {
             ) ?: "644"
             val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
             val staging = "/data/local/tmp/jarvis-write-${System.currentTimeMillis()}"
-            val w = ShizukuManager.exec(
-                FilePower.writeTextCommand(staging, b64, e.fullPath, mode), 30_000
-            )
+            // 1.28.0 (Batch 8, F-D): one-shot writes cannot carry
+            // ~1 MB+ across Binder. Small edits use the old path;
+            // large ones split into ~256 KB base64 chunks — first
+            // chunk creates the staging file (>), the rest append
+            // (>>), then the existing cp + chmod --reference commit.
+            val w: Result<String> = if (b64.length <= FilePower.CHUNK_BASE64_SIZE) {
+                ShizukuManager.exec(
+                    FilePower.writeTextCommand(staging, b64, e.fullPath, mode), 30_000
+                )
+            } else {
+                runCatching {
+                    val chunks = FilePower.chunkBase64(b64)
+                    var step = ShizukuManager.exec(
+                        FilePower.firstChunkCommand(staging, chunks[0]), 60_000
+                    )
+                    for (i in 1 until chunks.size) {
+                        if (step.isFailure) break
+                        step = ShizukuManager.exec(
+                            FilePower.appendChunkCommand(staging, chunks[i]), 60_000
+                        )
+                    }
+                    if (step.isSuccess) {
+                        step = ShizukuManager.exec(
+                            FilePower.commitStagedWriteCommand(staging, e.fullPath, mode),
+                            60_000
+                        )
+                    }
+                    step.getOrThrow()
+                }
+            }
             w.fold(
                 onSuccess = {
                     // Verify by stat: size must match the new content.
@@ -164,6 +210,22 @@ fun FilesScreen() {
                     }
                 },
                 onFailure = { ex -> error = "Save nahi hua: ${ex.message?.take(200)}" }
+            )
+            loading = false
+        }
+    }
+
+    // 1.28.0 (Batch 8, F-F): install a backed-up APK. The confirm
+    // dialog (below) shows the file name first; this runs only
+    // after the user confirms. Phone proof is still owed.
+    fun installApk(target: InstallTarget) {
+        scope.launch {
+            loading = true
+            info = ""
+            val r = ShizukuManager.exec(FilePower.installApkCommand(target.fullPath), 60_000)
+            r.fold(
+                onSuccess = { info = "Install ho gaya: ${target.entry.name}" },
+                onFailure = { ex -> error = "Install nahi hua: ${ex.message?.take(200)}" }
             )
             loading = false
         }
@@ -309,6 +371,9 @@ fun FilesScreen() {
         if (error.isNotBlank()) {
             Text(error, fontSize = 12.sp, color = Color(0xFFB85C38))
         }
+        if (info.isNotBlank()) {
+            Text(info, fontSize = 12.sp, color = Color(0xFF2E7D5B))
+        }
 
         LazyColumn(
             modifier = Modifier.weight(1f),
@@ -347,6 +412,8 @@ fun FilesScreen() {
                                 TextButton(onClick = { load(fullPath(entry)) }) { Text("Open", fontSize = 12.sp) }
                             } else if (FilePower.isTextFile(entry.name)) {
                                 TextButton(onClick = { openText(entry) }) { Text("Edit", fontSize = 12.sp) }
+                            } else if (entry.name.endsWith(".apk", ignoreCase = true)) {
+                                TextButton(onClick = { confirmInstall = InstallTarget(entry, fullPath(entry)) }) { Text("Install", fontSize = 12.sp) }
                             }
                             TextButton(onClick = { share(entry) }) { Text("Share", fontSize = 12.sp) }
                             TextButton(onClick = { copyMove = CopyMoveTarget(entry, fullPath(entry), isMove = false) }) { Text("Copy", fontSize = 12.sp) }
@@ -417,6 +484,33 @@ fun FilesScreen() {
         )
     }
 
+    // APK install confirmation (1.28.0, F-F): file name first,
+    // user confirms, then `pm install -r`.
+    val installTarget = confirmInstall
+    if (installTarget != null) {
+        AlertDialog(
+            onDismissRequest = { confirmInstall = null },
+            title = { Text("Install karo?", fontSize = 14.sp) },
+            text = {
+                Text(
+                    text = "Ye APK install hogi:\n${installTarget.entry.name}\n${installTarget.fullPath}\n\n" +
+                        "Package ka naam file se pata chalta hai (aapt phone par nahi hai). " +
+                        "Purani version ho to -r se overwrite hogi.",
+                    fontSize = 13.sp
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = { confirmInstall = null; installApk(installTarget) },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D5B))
+                ) { Text("Install", color = Color.White, fontSize = 12.sp) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmInstall = null }) { Text("Cancel", fontSize = 12.sp) }
+            }
+        )
+    }
+
     // Delete confirmation.
     val deleteTarget = confirmDelete
     if (deleteTarget != null) {
@@ -475,5 +569,7 @@ fun FilesScreen() {
 private data class EditingFile(val entry: FilePower.FileEntry, val fullPath: String, val content: String)
 
 private data class DeleteTarget(val entry: FilePower.FileEntry, val fullPath: String)
+
+private data class InstallTarget(val entry: FilePower.FileEntry, val fullPath: String)
 
 private data class CopyMoveTarget(val entry: FilePower.FileEntry, val fullPath: String, val isMove: Boolean)

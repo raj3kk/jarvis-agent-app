@@ -17,6 +17,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -33,7 +34,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.jarvis.autonomous.data.JarvisPreferences
+import com.jarvis.autonomous.shizuku.ShizukuGuard
 import com.jarvis.autonomous.shizuku.ShizukuManager
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlinx.coroutines.launch
 
 /**
@@ -50,6 +56,12 @@ import kotlinx.coroutines.launch
  * @param onApplied called after a protection run finishes, so the
  * parent screen can re-read the permission states (the Accessibility
  * card above flips to GRANTED when the shell run enabled it).
+ *
+ * 1.28.0 (Batch 8 — Shizuku Always-On guard, spec §3): the card
+ * also shows the guard switch (default ON — turning it OFF stops
+ * all re-enables), the visible re-enable note, the "Guard paused"
+ * state, and the "Extra grants" group (P-09/P-10, listed separately
+ * so a failure there never blocks the core steps).
  */
 @Composable
 fun ShizukuCard(onApplied: () -> Unit = {}) {
@@ -59,6 +71,16 @@ fun ShizukuCard(onApplied: () -> Unit = {}) {
     var running by remember { mutableStateOf(false) }
     var lastSteps by remember { mutableStateOf<List<ShizukuManager.ProtectionStep>?>(null) }
     var lastError by remember { mutableStateOf<String?>(null) }
+    // Guard state — all declared above every callback that uses
+    // them (declaration order). The guard check is app-side only
+    // (no shell), so recomputing it on state/run changes is cheap.
+    val prefs = remember { JarvisPreferences(context) }
+    var guardEnabled by remember { mutableStateOf(prefs.shizukuGuardEnabled) }
+    var guardPausedUntil by remember { mutableStateOf(prefs.guardPausedUntilMs) }
+    var guardLastReapply by remember { mutableStateOf(prefs.guardLastReapplyMs) }
+    val guardCheck = remember(state, guardEnabled, guardPausedUntil, guardLastReapply, lastSteps) {
+        ShizukuGuard.checkAppSide(context, prefs.guardPausedUntilMs)
+    }
 
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -78,6 +100,70 @@ fun ShizukuCard(onApplied: () -> Unit = {}) {
                 fontSize = 12.sp,
                 color = Color(0xFFCFD8DC)
             )
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "Notification listener se Jarvis notification padh sakta hai — content phone par hi rehta hai, kabhi upload nahi hota.",
+                fontSize = 12.sp,
+                color = Color(0xFFCFD8DC)
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            // ---- Accessibility guard (1.28.0, Batch 8, §3.3) ----
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "Accessibility guard — band ho jaye to dobara ON karo",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                    modifier = Modifier.weight(1f)
+                )
+                Switch(
+                    checked = guardEnabled,
+                    onCheckedChange = { on ->
+                        guardEnabled = on
+                        prefs.shizukuGuardEnabled = on
+                        // OFF = guard kabhi dobara ON nahi karega
+                        // (one-tap button aur manual cards chalte
+                        // rahenge).
+                    }
+                )
+            }
+            if (guardPausedUntil > System.currentTimeMillis()) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = ShizukuGuard.GUARD_PAUSED_NOTE,
+                    fontSize = 12.sp,
+                    color = Color(0xFFFFAB00)
+                )
+            }
+            if (guardLastReapply > 0L) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = ShizukuGuard.GUARD_REENABLE_NOTE + " (" +
+                        SimpleDateFormat("dd MMM, HH:mm", Locale.getDefault())
+                            .format(Date(guardLastReapply)) + ")",
+                    fontSize = 12.sp,
+                    color = Color(0xFF2E7D5B)
+                )
+            }
+            when (guardCheck.state) {
+                ShizukuGuard.GuardState.SETTING_OFF -> {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Accessibility OFF hai — Guard do tick (lagbhag 30 min) ke baad dobara ON karega, ya neeche wala button dabao.",
+                        fontSize = 12.sp,
+                        color = Color(0xFFFFAB00)
+                    )
+                }
+                ShizukuGuard.GuardState.SERVICE_ABSENT -> {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Accessibility ON hai, lekin service chal nahi rahi — phone restart karke dekho.",
+                        fontSize = 12.sp,
+                        color = Color(0xFFFFAB00)
+                    )
+                }
+                else -> Unit
+            }
             Spacer(modifier = Modifier.height(6.dp))
             when (val s = state) {
                 is ShizukuManager.ShizukuState.NotInstalled -> {
@@ -218,6 +304,8 @@ fun ShizukuCard(onApplied: () -> Unit = {}) {
                                     }
                                     lastSteps = steps
                                     running = false
+                                    guardPausedUntil = prefs.guardPausedUntilMs
+                                    guardLastReapply = prefs.guardLastReapplyMs
                                     if (steps != null) onApplied()
                                 }
                             },
@@ -258,18 +346,45 @@ fun ShizukuCard(onApplied: () -> Unit = {}) {
             }
             lastSteps?.let { steps ->
                 Spacer(modifier = Modifier.height(8.dp))
-                for (step in steps) {
+                // Core steps first; "Extra grants" (P-09/P-10) listed
+                // separately, so a failure there never blocks the core.
+                val coreSteps = steps.filter { it.group != "extra" }
+                val extraSteps = steps.filter { it.group == "extra" }
+                for (step in coreSteps) {
+                    ProtectionStepLine(step)
+                }
+                if (extraSteps.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = (if (step.ok) "✓ " else "✗ ") + step.title +
-                            " — " + step.detail,
+                        text = "Extra grants",
                         fontSize = 12.sp,
-                        color = if (step.ok) Color(0xFF2E7D5B) else Color(0xFFFFAB00)
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White
                     )
-                    Spacer(modifier = Modifier.height(2.dp))
+                    for (step in extraSteps) {
+                        ProtectionStepLine(step)
+                    }
                 }
             }
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+                text = "Vivo par aur bhi (ye aapke taps hain — Shizuku se nahi hote): Settings → Battery → Background power consumption management → Jarvis → allow; Settings me Autostart → Jarvis ON; recents me Jarvis card ko lock karo. Force Stop ko koi nahi rok sakta — uske baad Jarvis khud kholna padta hai.",
+                fontSize = 12.sp,
+                color = Color(0xFFCFD8DC)
+            )
         }
     }
+}
+
+@Composable
+private fun ProtectionStepLine(step: ShizukuManager.ProtectionStep) {
+    Text(
+        text = (if (step.ok) "✓ " else "✗ ") + step.title +
+            " — " + step.detail,
+        fontSize = 12.sp,
+        color = if (step.ok) Color(0xFF2E7D5B) else Color(0xFFFFAB00)
+    )
+    Spacer(modifier = Modifier.height(2.dp))
 }
 
 private fun openShizukuApp(context: Context) {

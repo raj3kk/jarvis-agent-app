@@ -29,6 +29,16 @@ import org.json.JSONObject
  * key) — without a key the hub answers 402 byok_required. A failed
  * push never blocks the on-device save; the caller reports
  * "phone par save ho gaya, hub sync baad me" honestly.
+ *
+ * 1.28.0 (F3): deleteMemory() — POST /api/memory/delete, device-signed
+ * exactly like storeMemory (same headers, same sortedJson payload).
+ * The hub route does NOT exist yet (server-side, out of scope here),
+ * so a delete call fails honestly until the hub ships it — the caller
+ * must say "phone se hata diya, hub se nahi hata", never claim a hub
+ * delete that did not happen. The hub never stores the phone's local
+ * doc id (storeMemory returns the hub memory_id but nothing persists
+ * it), so deleteDocumentMemory() resolves the hub id by pulling the
+ * list and matching the "[Doc: title]" document row first.
  */
 class MemoryClient(private val context: Context) {
 
@@ -60,6 +70,11 @@ class MemoryClient(private val context: Context) {
     sealed class PullOutcome {
         data class Ok(val result: PullResult) : PullOutcome()
         data class Err(val reason: String) : PullOutcome()
+    }
+
+    sealed class DeleteResult {
+        data class Ok(val memoryId: Long) : DeleteResult()
+        data class Err(val reason: String) : DeleteResult()
     }
 
     companion object {
@@ -103,6 +118,22 @@ class MemoryClient(private val context: Context) {
         /** Pure: build the signed payload for GET /api/memory/list. */
         fun listPayloadRaw(tenantId: String, since: Long, limit: Int): String =
             "memory-list:$tenantId:$since:$limit"
+
+        /**
+         * Pure: find the hub memory id of a "[Doc: title]" document row
+         * in a pull result. Same title regex as applyPullToDeviceStores.
+         * Unit-tested. Returns null when the doc has no hub row (never
+         * pushed, or older than the pull window).
+         */
+        fun findDocumentMemoryId(result: PullResult, title: String): Long? {
+            for (mem in result.memories) {
+                if (mem.kind != "document") continue
+                val pulledTitle = Regex("^\\[Doc: (.*)]\\n")
+                    .find(mem.content)?.groupValues?.getOrNull(1) ?: continue
+                if (pulledTitle == title) return mem.id
+            }
+            return null
+        }
     }
 
     private val httpClient = OkHttpClient.Builder().build()
@@ -164,6 +195,58 @@ class MemoryClient(private val context: Context) {
             return StoreResult.Err(json.optString("error", "hub_error"))
         }
         return StoreResult.Ok(json.optLong("memory_id", 0L), json.optString("kind", kind))
+    }
+
+    /**
+     * Delete one hub memory (F3, 1.28.0). POST /api/memory/delete,
+     * device-signed exactly like storeMemory: same x-device-id /
+     * x-nonce / x-ts / x-signature headers, signature over the
+     * sorted-keys JSON of the body. [memoryId] is the hub id from
+     * storeMemory / pullMemories — NOT the phone's local doc id.
+     * NOTE: the hub route does not exist yet, so until the server
+     * ships it this returns Err (404 / hub_no_reply) — the caller
+     * must report that honestly, never claim a hub delete.
+     */
+    suspend fun deleteMemory(memoryId: Long): DeleteResult {
+        val deviceId = runCatching { PairingManager.deviceId(context) }.getOrNull()
+            ?.takeIf { it.isNotBlank() }
+            ?: return DeleteResult.Err("device_not_paired")
+        val body = JSONObject().apply {
+            put("device_id", deviceId)
+            put("tenant_id", "")
+            put("memory_id", memoryId)
+        }
+        val headers = signedHeaders(DocConfirmClient.sortedJson(body))
+            ?: return DeleteResult.Err("device_not_paired")
+        val request = Request.Builder()
+            .url("${PairingManager.HUB_URL}/api/memory/delete")
+            .apply { headers.forEach { (k, v) -> addHeader(k, v) } }
+            .post(body.toString().toRequestBody("application/json".toMediaType()))
+            .build()
+        val json = execute(request) ?: return DeleteResult.Err("hub_no_reply")
+        if (!json.optBoolean("ok", false)) {
+            return DeleteResult.Err(json.optString("error", "hub_error"))
+        }
+        return DeleteResult.Ok(memoryId)
+    }
+
+    /**
+     * Delete a Trained doc's hub copy by title (F3, 1.28.0). The phone
+     * never persisted the hub memory_id for a doc, so resolve it first:
+     * pull the list (newest 50) and match the "[Doc: title]" document
+     * row, then deleteMemory() that id. Returns Err("hub_memory_not_found")
+     * when the doc has no hub row in the pull window — the caller still
+     * reports "phone se hata diya, hub se nahi hata" in that case.
+     */
+    suspend fun deleteDocumentMemory(title: String): DeleteResult {
+        return when (val pulled = pullMemories()) {
+            is PullOutcome.Err -> DeleteResult.Err(pulled.reason)
+            is PullOutcome.Ok -> {
+                val memoryId = findDocumentMemoryId(pulled.result, title)
+                    ?: return DeleteResult.Err("hub_memory_not_found")
+                deleteMemory(memoryId)
+            }
+        }
     }
 
     /**
