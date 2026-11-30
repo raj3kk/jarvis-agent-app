@@ -663,10 +663,14 @@ class LlmClient(private val prefs: JarvisPreferences) {
         .writeTimeout(25, TimeUnit.SECONDS)
         .build()
 
+    // 1.28.0 (F12 fix): `onSentence` is LAST so the engine can pass
+    // it as a trailing lambda — a trailing lambda binds to the last
+    // parameter, and with `deadlineMs` last the lambda was matched
+    // to the Long (CI compile error, run 46373648876).
     suspend fun streamChatReply(
         prompt: String,
-        onSentence: suspend (String) -> Unit,
-        deadlineMs: Long = 20_000L
+        deadlineMs: Long = 20_000L,
+        onSentence: suspend (String) -> Unit
     ): String = withContext(Dispatchers.IO) {
         val apiKey = prefs.apiKey
         if (apiKey.isBlank()) {
