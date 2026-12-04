@@ -247,6 +247,46 @@ object AgentPlanStore {
     const val FILE_NAME = "agent_plan.json"
     private const val TMP_NAME = "agent_plan.json.tmp"
 
+    /** 1.28.5 (W4): one-deep backup of the unfinished plan that
+     *  startNewPlan overwrote. A raw file, so it survives whether
+     *  the live plan sits in agent_plan.json or the Jarvis Store. */
+    const val BAK_FILE_NAME = "agent_plan.bak"
+
+    /** Read the .bak plan, or null when there is none / it is
+     *  corrupt (logged once as a diagnostic, never a crash). */
+    fun loadBak(context: Context): AgentPlan? {
+        val file = File(context.filesDir, BAK_FILE_NAME)
+        if (!file.exists()) return null
+        val raw = runCatching { file.readText() }.getOrNull() ?: return null
+        val plan = AgentPlan.fromJson(raw)
+        if (plan == null) {
+            JarvisStateRepository.addDiagnostic(
+                "plan", "PLAN_BAK_CORRUPT",
+                "agent_plan.bak corrupt/unparseable hai — purana plan wapas nahi la sakta."
+            )
+        }
+        return plan
+    }
+
+    /** Write the .bak plan. False when the write failed (the caller
+     *  must not overwrite the live plan on a failed backup). */
+    fun saveBak(context: Context, plan: AgentPlan): Boolean {
+        return runCatching {
+            File(context.filesDir, BAK_FILE_NAME).writeText(plan.toJson().toString())
+            true
+        }.onFailure { e ->
+            JarvisStateRepository.addDiagnostic(
+                "plan", "PLAN_BAK_FAIL",
+                "Purana plan backup nahi ho paya: ${e.javaClass.simpleName}"
+            )
+        }.getOrDefault(false)
+    }
+
+    /** Delete the .bak file (after a consumed restore). */
+    fun clearBak(context: Context) {
+        runCatching { File(context.filesDir, BAK_FILE_NAME).delete() }
+    }
+
     // 1.4.22 (item 5d): load() runs on every FGS recreation,
     // demote, plan start and MainActivity resume — a corrupt file
     // must log PLAN_CORRUPT only once per file version, not on

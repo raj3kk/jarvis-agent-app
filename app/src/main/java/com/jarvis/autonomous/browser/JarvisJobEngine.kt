@@ -218,6 +218,25 @@ class JarvisJobEngine(private val ctx: Context) {
                 if (v == null || v === JSONObject.NULL) "" else v.toString()
             }.getOrDefault(t.trim('"'))
         }
+
+        /** 1.28.5 (E5): a browser job must never outrun the plan's
+         *  15-min watchdog silently — the watchdog is checked only
+         *  between plan steps and a BROWSER_JOB is a single step, so
+         *  an uncapped job ran for hours while the plan looked
+         *  stuck. Overall job timeout; the plan still gets its
+         *  watchdog verdict right after the job fails. */
+        const val JOB_TIMEOUT_MS = 600_000L
+        /** 1.28.5 (E5): one `wait` step waits at most 60 s. */
+        const val MAX_WAIT_MS_PER_STEP = 60_000L
+
+        /** Clamp one `wait` step's ms into [0, MAX_WAIT_MS_PER_STEP]. Pure — covered by unit tests. */
+        fun capWaitMs(requestedMs: Long): Long = requestedMs.coerceIn(0L, MAX_WAIT_MS_PER_STEP)
+
+        /** True when an extract decoded value carries no data: blank,
+         *  JS `undefined`, or a JS error object. Pure — covered by
+         *  unit tests. */
+        fun isExtractEmpty(decoded: String): Boolean =
+            decoded.isBlank() || decoded == "undefined" || decoded.startsWith("{\"__err\"")
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -375,15 +394,15 @@ class JarvisJobEngine(private val ctx: Context) {
      * cache (jarvis-frames/). Max 480 px wide — full-size 1920x1080
      * bitmaps OOM the process when taken repeatedly (AutoClip lesson).
      * Returns the absolute file path. The bitmap draw itself hops to the
-     * UI thread; a failed draw returns a 1x1 file path honestly logged,
-     * never a crash.
+     * UI thread. 1.28.5 (E4): a failed draw throws JobFailed — the old
+     * 1x1 blank PNG was saved as "evidence" and the step marked Done.
      */
     private suspend fun captureScreenshot(wv: WebView, key: String): String =
         withContext(Dispatchers.IO) {
             val safeName = sanitizeFrameKey(key)
             val dir = File(ctx.cacheDir, "jarvis-frames").apply { mkdirs() }
             val out = File(dir, safeName)
-            val bmp = suspendCancellableCoroutine<Bitmap> { cont ->
+            val bmp = suspendCancellableCoroutine<Bitmap?> { cont ->
                 mainHandler.post {
                     try {
                         val w = wv.width.coerceAtLeast(1)
@@ -398,12 +417,10 @@ class JarvisJobEngine(private val ctx: Context) {
                         cont.resume(b)
                     } catch (e: Exception) {
                         Log.w(TAG, "screenshot capture failed: ${e.message}")
-                        cont.resume(
-                            Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
-                        )
+                        cont.resume(null)
                     }
                 }
-            }
+            } ?: throw JobFailed("screenshot capture failed — WebView draw nahi ho paya ($key)")
             try {
                 FileOutputStream(out).use { fos ->
                     bmp.compress(Bitmap.CompressFormat.PNG, 90, fos)
@@ -514,6 +531,15 @@ class JarvisJobEngine(private val ctx: Context) {
                 created ?: throw JobFailed("webview init failed")
             }
 
+            // 1.28.5 (E5): the whole step loop runs under one overall
+            // timeout — a job with long waits used to run past the
+            // 15-min plan watchdog (checked only between plan steps)
+            // and sit silent for hours. On timeout the finally below
+            // still destroys the WebView and clears the job, and the
+            // null check after turns it into an honest JobFailed.
+            // (The loop body keeps its indentation — Kotlin does not
+            // care — so the diff stays reviewable.)
+            val finished = withTimeoutOrNull(JOB_TIMEOUT_MS) {
             try {
                 for (i in 0 until steps.length()) {
                     val s = steps.getJSONObject(i)
@@ -620,7 +646,7 @@ class JarvisJobEngine(private val ctx: Context) {
                             if (JarvisBrowserSetup.consumeRenderGone())
                                 throw JobFailed("renderer_gone: browser renderer crash ho gaya ($url)")
                         }
-                        "wait" -> delay(s.optLong("ms", 2000))
+                        "wait" -> delay(capWaitMs(s.optLong("ms", 2000)))
                         "wait_text" -> {
                             val t = s.getString("text").replace("'", "\\'")
                             waitFor(
@@ -663,21 +689,39 @@ class JarvisJobEngine(private val ctx: Context) {
                             val sel = s.getString("selector").replace("'", "\\'")
                             val text = s.getString("text")
                                 .replace("\\", "\\\\").replace("'", "\\'").replace("\n", "\\n")
-                            evalJs(
-                                wv, """
-                                (function(){var el=document.querySelector('$sel');if(!el)return 'no-el';
-                                el.focus();document.execCommand('selectAll',false,null);
-                                document.execCommand('insertText',false,'$text');
-                                el.dispatchEvent(new Event('input',{bubbles:true}));return 'ok';})()
-                                """.trimIndent()
+                            // 1.28.5 (E1): the eval result used to be
+                            // discarded — a missing field returned
+                            // 'no-el' and the step was still marked
+                            // Done ("Form bhar diya" while nothing
+                            // was filled). Only 'ok' passes now.
+                            val typeResult = decodeJsResult(
+                                evalJs(
+                                    wv, """
+                                    (function(){var el=document.querySelector('$sel');if(!el)return 'no-el';
+                                    el.focus();document.execCommand('selectAll',false,null);
+                                    document.execCommand('insertText',false,'$text');
+                                    el.dispatchEvent(new Event('input',{bubbles:true}));return 'ok';})()
+                                    """.trimIndent()
+                                )
                             )
+                            if (typeResult != "ok") {
+                                throw JobFailed("type failed: field nahi mila ($sel)")
+                            }
                             delay(1000)
                         }
                         "js" -> evalJs(wv, s.getString("code"))
                         "extract" -> {
                             val key = s.getString("key")
-                            val r = evalJs(wv, s.getString("code"))
-                            extracted.put(key, decodeJsResult(r))
+                            val value = decodeJsResult(evalJs(wv, s.getString("code")))
+                            // 1.28.5 (E2): a missing element used to
+                            // store "" as a success and the plan
+                            // finished Done with blank data. Empty /
+                            // undefined / JS-error values fail now,
+                            // unless the step explicitly allows empty.
+                            if (isExtractEmpty(value) && !s.optBoolean("allowEmpty", false)) {
+                                throw JobFailed("extract empty: '$key' — element/data nahi mila")
+                            }
+                            extracted.put(key, value)
                         }
                         "screenshot" -> {
                             val key = s.optString("key", "frame_$i.png")
@@ -744,6 +788,14 @@ class JarvisJobEngine(private val ctx: Context) {
                 if (ownsWebView) mainHandler.post { wv.destroy() }
                 setCurrentJob(null)
                 Log.i(TAG, "job done: $jobDesc")
+            }
+            true
+            }
+            if (finished == null) {
+                throw JobFailed(
+                    "job timeout: ${JOB_TIMEOUT_MS / 1000}s se zyada lag gaya — " +
+                        "plan watchdog ke andar poora nahi hua, isliye ruk gaya."
+                )
             }
             // Success: the progress file is cleared (a re-run starts
             // fresh) and the real result contract is returned — the

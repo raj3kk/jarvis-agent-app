@@ -126,4 +126,32 @@ class TaskBudgetTest {
         assertEquals(20, TaskBudgetDefaults.LLM_CALLS_DEFAULT)
         assertEquals(40, TaskBudgetDefaults.LLM_CALLS_HARD)
     }
+
+    // ---- 1.28.5 (NS-2) — deadline extension by the dead interval ----
+
+    @Test
+    fun restoreWithDeadIntervalExtendsDeadline() {
+        val start = 1_000_000L
+        val b = TaskBudget(startedAtMs = start)
+        b.noteLlmCall()
+        // Kill at minute 5, revive at minute 20: dead interval 15 min.
+        val deadMs = 15 * 60_000L
+        val restored = TaskBudget.restore(b.snapshot(), deadMs)
+        // Counters continue, deadline moved by the dead interval:
+        // at start+20min the watchdog has NOT fired (new deadline
+        // is start+30min); it fires at start+30min.
+        assertEquals(1, restored.llmCallsUsed)
+        assertFalse(restored.watchdogExpired(nowMs = start + 20 * 60_000L))
+        assertFalse(restored.watchdogExpired(nowMs = start + 29 * 60_000L))
+        assertTrue(restored.watchdogExpired(nowMs = start + 30 * 60_000L))
+    }
+
+    @Test
+    fun restoreWithNegativeDeadIntervalClampsToZero() {
+        val start = 1_000_000L
+        val b = TaskBudget(startedAtMs = start)
+        val restored = TaskBudget.restore(b.snapshot(), -5_000L)
+        assertFalse(restored.watchdogExpired(nowMs = start + 14 * 60_000L))
+        assertTrue(restored.watchdogExpired(nowMs = start + 15 * 60_000L))
+    }
 }

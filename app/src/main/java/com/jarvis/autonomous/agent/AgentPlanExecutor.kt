@@ -32,7 +32,6 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.File
 import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.TimeUnit
@@ -187,20 +186,17 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
         // Chosen over ask-once: startNewPlan runs right after the
         // user issued a new command, and blocking that command on a
         // voice reply (or dropping it on NoReply) is worse than
-        // preserving the old plan with a plain-words note. A restore
-        // path for the .bak is still owed (no reader exists yet).
+        // preserving the old plan with a plain-words note.
+        // 1.28.5 (W4): the restore path exists now — see
+        // restoreBakPlan ("purana plan wapas lao").
         val existing = AgentPlanStore.load(context)
         if (existing != null && !existing.completed &&
             existing.steps.any { it.state == PlanState.PENDING || it.state == PlanState.RUNNING || it.state == PlanState.BLOCKED || it.state == PlanState.AWAITING_USER }
         ) {
-            runCatching {
-                File(context.filesDir, "agent_plan.bak").writeText(existing.toJson().toString())
-            }.onFailure { e ->
-                JarvisStateRepository.addDiagnostic(
-                    "plan", "PLAN_BAK_FAIL",
-                    "Purana plan backup nahi ho paya: ${e.javaClass.simpleName}"
-                )
-            }
+            // 1.28.5 (W4): the write goes through AgentPlanStore
+            // (shared with restoreBakPlan) — same one-deep file,
+            // same PLAN_BAK_FAIL diagnostic on failure.
+            AgentPlanStore.saveBak(context, existing)
             JarvisStateRepository.addChatMessage(
                 "Jarvis",
                 "Puraana adhoora plan '${existing.goal.take(60)}' replace ho raha hai — uska backup save kar diya hai. Purana plan wapas chahiye to bolo."
@@ -296,6 +292,67 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
         }
     }
 
+    /** 1.28.5 (W4): "purana plan wapas lao" — restore the one-deep
+     *  .bak plan that startNewPlan saved when it overwrote an
+     *  unfinished plan. The chat line in startNewPlan promises
+     *  exactly this; before this fix saying it did nothing.
+     *  Swap semantics: when the LIVE plan is also unfinished it
+     *  goes to .bak first, so restoring never silently loses it
+     *  — a second "wapas lao" swaps back. When the live plan is
+     *  done/absent the .bak is consumed (deleted). Refuses while
+     *  a task runs (never clobber a running plan) and when there
+     *  is no unfinished backup. Resumes through the normal path
+     *  (verify-before-re-run + NS-2 deadline extension). */
+    suspend fun restoreBakPlan() {
+        val context = engine.planContext()
+        if (engine.isTaskRunning()) {
+            val line = "Abhi ek kaam chal raha hai — pehle use rukne do, phir purana plan wapas launga."
+            JarvisStateRepository.addChatMessage("Jarvis", line)
+            engine.planPersistChat()
+            runCatching { engine.planSpeak(line) }
+            return
+        }
+        val bak = AgentPlanStore.loadBak(context)
+        if (bak == null || bak.completed || bak.steps.none {
+                it.state == PlanState.PENDING || it.state == PlanState.RUNNING ||
+                    it.state == PlanState.BLOCKED || it.state == PlanState.AWAITING_USER
+            }
+        ) {
+            val line = "Koi purana adhoora plan backup me nahi hai."
+            JarvisStateRepository.addChatMessage("Jarvis", line)
+            engine.planPersistChat()
+            runCatching { engine.planSpeak(line) }
+            return
+        }
+        val live = AgentPlanStore.load(context)
+        val liveUnfinished = live != null && !live.completed && live.planId != bak.planId &&
+            live.steps.any {
+                it.state == PlanState.PENDING || it.state == PlanState.RUNNING ||
+                    it.state == PlanState.BLOCKED || it.state == PlanState.AWAITING_USER
+            }
+        if (liveUnfinished) {
+            // The swap must not lose the live plan: if its backup
+            // write fails, abort the restore (honest line) instead
+            // of overwriting it.
+            if (!AgentPlanStore.saveBak(context, live)) {
+                val line = "Purana plan wapas nahi la paya — backup save nahi ho paya."
+                JarvisStateRepository.addChatMessage("Jarvis", line)
+                engine.planPersistChat()
+                runCatching { engine.planSpeak(line) }
+                return
+            }
+        } else {
+            AgentPlanStore.clearBak(context)
+        }
+        AgentPlanStore.save(context, bak)
+        publish(bak)
+        val line = "Purana plan wapas la raha hoon — '${bak.goal.take(60)}'."
+        JarvisStateRepository.addChatMessage("Jarvis", line)
+        engine.planPersistChat()
+        runCatching { engine.planSpeak(line) }
+        resumePersistedPlan()
+    }
+
     /** Resume after service recreation / app kill (called from
      *  FGS onCreate via engine.resumePersistedPlanIfAny). Silent
      *  when there is nothing resumable. */
@@ -313,10 +370,24 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
         // (capped 12, as today) so the resumed plan never re-asks.
         engine.planRestoreClarifications(loaded.answeredClarifications)
         // R1 (N3): restore the task budget from the persisted plan
-        // — counters continue, the deadline does NOT reset.
-        taskBudget = loaded.budget?.let { TaskBudget.restore(it) } ?: TaskBudget(
-            startedAtMs = loaded.createdAtMs
+        // — counters continue. 1.28.5 (NS-2): the deadline DOES
+        // extend, by the dead interval (now - updatedAtMs) — the
+        // time Jarvis was dead. A kill at minute 5 + revive at
+        // minute 15+ used to leave ~0 min, so the resumed plan
+        // instantly failed "15 minute ho gaye". updatedAtMs is
+        // refreshed on every step save (updateStep), so it is the
+        // last-live time; 0 (very old plans) means no extension.
+        val nowMs = System.currentTimeMillis()
+        val deadMs = if (loaded.updatedAtMs > 0) (nowMs - loaded.updatedAtMs).coerceAtLeast(0L) else 0L
+        taskBudget = loaded.budget?.let { TaskBudget.restore(it, deadMs) } ?: TaskBudget(
+            startedAtMs = loaded.createdAtMs + deadMs
         )
+        if (deadMs > 0) {
+            JarvisStateRepository.addDiagnostic(
+                "plan", "RESUME_DEADLINE_EXTENDED",
+                "Plan resume: deadline ${deadMs / 1000}s badhaya (Jarvis ${deadMs / 1000}s band tha) — '${loaded.goal.take(60)}'."
+            )
+        }
         // A RUNNING (or captcha-waiting AWAITING_USER) step is
         // demoted to PENDING with attempts preserved and evidence
         // appended — never blindly re-run.
@@ -631,7 +702,13 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
                             saveAndPublish(current)
                             // Same idx — one re-run.
                         } else {
-                            escalateToMain(
+                            // 1.28.5 (E7): the park message must be
+                            // honest — escalateToMain returns whether
+                            // the packet actually reached Main. A
+                            // failed escalate used to tell the user
+                            // "Main ko bhej diya hai" for a fix that
+                            // was never sent.
+                            val escalated = escalateToMain(
                                 plan = current,
                                 triedKinds = listOf(step.kind),
                                 error = outcome.reason,
@@ -639,7 +716,11 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
                             )
                             parkBlocked(
                                 current, step,
-                                "'${step.title}' nahi ho paya (${outcome.reason.take(150)}). Main ko bhej diya hai — fix banega to bataunga."
+                                if (escalated) {
+                                    "'${step.title}' nahi ho paya (${outcome.reason.take(150)}). Main ko bhej diya hai — fix banega to bataunga."
+                                } else {
+                                    "'${step.title}' nahi ho paya (${outcome.reason.take(150)}). Main ko bhejne me nakaam raha (offline ho sakta hai) — dobara bolo to phir koshish karunga."
+                                }
                             )
                             return
                         }
@@ -672,6 +753,16 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
             demoteRunningStep(current)
             JarvisStateRepository.setAgentState(AgentRunState.IDLE, "Plan error — stopped")
             JarvisStateRepository.setCurrentGoal("")
+            // 1.28.5 (E8): the plan used to die with a generic
+            // spoken line while the actual reason lived only in
+            // diagnostics. The spoken line stays generic, but chat
+            // carries the sanitised reason (150 chars, as the
+            // diagnostic does) so the user learns why it stopped.
+            JarvisStateRepository.addChatMessage(
+                "Jarvis",
+                "Plan me error aa gaya (${(e.message ?: e.javaClass.simpleName).take(150)}) — dobara bolo to phir se koshish karunga."
+            )
+            engine.planPersistChat()
             runCatching {
                 engine.planSpeak("Plan me ek error aa gaya, isliye ruk gaya — dobara bolo to phir se koshish karunga.")
             }
@@ -737,10 +828,30 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
         allDone: Boolean,
         refs: List<EvidenceRef> = emptyList()
     ) {
-        lastFinishedPlan = plan
+        // 1.28.5 (W2): a non-DONE finish used to strand unstarted
+        // steps as PENDING inside a completed plan — never
+        // resumable, never named, so the user re-said everything
+        // and done steps re-ran. Mark them SKIPPED (as abortPlan
+        // does) and name them in the summary, so the plan ends in
+        // an honest state and the user knows exactly what did not
+        // run. The plan stays terminal (completed=true).
+        val now = System.currentTimeMillis()
+        val justSkipped = if (!allDone) {
+            plan.steps.filter { it.state == PlanState.PENDING || it.state == PlanState.RUNNING }
+        } else emptyList()
+        val effectivePlan = if (justSkipped.isNotEmpty()) {
+            plan.copy(
+                steps = plan.steps.map {
+                    if (it.state == PlanState.PENDING || it.state == PlanState.RUNNING) {
+                        it.copy(state = PlanState.SKIPPED, updatedAtMs = now)
+                    } else it
+                }
+            )
+        } else plan
+        lastFinishedPlan = effectivePlan
         val context = engine.planContext()
-        val done = plan.steps.filter { it.state == PlanState.DONE }
-        val failed = plan.steps.filter { it.state == PlanState.FAILED || it.state == PlanState.BLOCKED }
+        val done = effectivePlan.steps.filter { it.state == PlanState.DONE }
+        val failed = effectivePlan.steps.filter { it.state == PlanState.FAILED || it.state == PlanState.BLOCKED }
         val summary = buildString {
             if (allDone) {
                 append("Plan poora ho gaya — ")
@@ -749,6 +860,7 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
                 append("Plan ruk gaya — ")
                 failed.forEach { append("${it.title} nahi hua (${it.evidence.take(120)}). ") }
                 if (done.isNotEmpty()) append("Ho gaya: ${done.joinToString(", ") { it.title }}. ")
+                if (justSkipped.isNotEmpty()) append("Shuru nahi hue: ${justSkipped.joinToString(", ") { it.title }}. ")
                 append("Jo kaam ruka hai uske liye upar wali detail dekho, phir dobara bolo.")
             }
         }
@@ -757,10 +869,10 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
         runCatching {
             engine.planMemoryIndex().indexTurn(
                 System.currentTimeMillis().toString(),
-                ChatSummary.summarize(plan.goal, summary)
+                ChatSummary.summarize(effectivePlan.goal, summary)
             )
         }
-        val completedPlan = plan.copy(
+        val completedPlan = effectivePlan.copy(
             completed = true,
             currentStepId = null,
             updatedAtMs = System.currentTimeMillis(),
@@ -867,14 +979,17 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
      *  Never throws, never blocks the park — a failed escalate is
      *  just a diagnostic; the PARK itself is the user-visible
      *  outcome. Packet carries goal + tried kinds + error only —
-     *  never the user's personal content. */
+     *  never the user's personal content. 1.28.5 (E7): returns
+     *  whether the packet actually reached Main, so the caller
+     *  can tell the user honestly instead of always claiming
+     *  "Main ko bhej diya hai". */
     private suspend fun escalateToMain(
         plan: AgentPlan,
         triedKinds: List<String>,
         error: String,
         need: String
-    ) {
-        runCatching {
+    ): Boolean {
+        return runCatching {
             val result = HubGithubClient.escalate(
                 engine.planContext(),
                 goal = plan.goal,
@@ -888,7 +1003,8 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
                     "Main ko escalate nahi ho paya: ${result.message.take(120)}"
                 )
             }
-        }
+            result is HubGithubClient.EscalateResult.Ok
+        }.getOrDefault(false)
     }
 
     /** Cancellation demotion: RUNNING -> PENDING (attempts kept).
@@ -2237,6 +2353,37 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
                 stillMissing.add(refId)
                 continue
             }
+            // 1.28.5 (W6): the fix re-run used to bypass the gate
+            // and the budget entirely — a Talker-verification fix
+            // re-ran GITHUB_PUSH / SUPABASE_TABLES / VERCEL_DEPLOY
+            // with zero confirmation and zero watchdog, each Vercel
+            // fix burning a fresh deploy against the 100/day cap.
+            // Route it through both: an expired watchdog or an
+            // exhausted work-unit budget leaves the ref
+            // STILL_MISSING, and a gate decline (Abort/Pause/Block)
+            // does the same — never a blind re-run.
+            val fixBudget = taskBudget
+            if (fixBudget != null &&
+                (fixBudget.watchdogExpired() || fixBudget.workUnitsDone >= TaskBudgetDefaults.WORK_UNITS_HARD)
+            ) {
+                JarvisStateRepository.addDiagnostic(
+                    "plan", "FIX_BUDGET_STOP",
+                    "Fix re-run roka — budget khatm ('${step.title}')."
+                )
+                stillMissing.add(refId)
+                continue
+            }
+            when (val gate = gateStep(step, current.planId)) {
+                is GateResult.Allow -> Unit
+                else -> {
+                    JarvisStateRepository.addDiagnostic(
+                        "plan", "FIX_GATE_STOP",
+                        "Fix re-run roka — gate ne mana kiya ('${step.title}': ${gate::class.simpleName})."
+                    )
+                    stillMissing.add(refId)
+                    continue
+                }
+            }
             val outcome = runCatching { executeStep(step, current) }.getOrElse { e ->
                 StepOutcome.Failed(
                     "fix error: ${(e.message ?: e.javaClass.simpleName).take(100)}"
@@ -2244,6 +2391,7 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
             }
             when (outcome) {
                 is StepOutcome.Done -> {
+                    fixBudget?.noteWorkUnitDone()
                     current = updateStep(current, step.id) {
                         it.copy(state = PlanState.DONE, evidence = outcome.evidence)
                     }

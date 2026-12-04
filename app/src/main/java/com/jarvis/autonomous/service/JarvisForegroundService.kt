@@ -914,6 +914,15 @@ class JarvisForegroundService : Service() {
                         "(${e.javaClass.simpleName}: ${e.message ?: ""}) — " +
                         "continuing without foreground state."
                 )
+                // 1.28.5 (NS-6): same once-per-day surfacing as the
+                // startForegroundSafe path (deduped by kind + day).
+                ChainFailureSurfacer.surface(
+                    this,
+                    ChainFailureSurfacer.KIND_FGS_START_FAILED,
+                    "Jarvis foreground start fail",
+                    "Jarvis foreground me start nahi ho pa raha — battery exemption allow karo " +
+                        "(Settings → Battery → Jarvis → Unrestricted), warna mic aur notification band ho jayenge."
+                )
             } else {
                 runCatching {
                     com.jarvis.autonomous.data.JarvisDiagnosticsFile.appendCrash("main", e)
@@ -928,6 +937,21 @@ class JarvisForegroundService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // 1.28.5 (NS-1 — zombie-service re-promotion): a service
+        // running WITHOUT foreground state (onCreate's
+        // startForegroundSafe failed, e.g. battery exemption
+        // revoked) has lastFgsTypes == null. Any intent delivery
+        // — the backstop's bare intent, the boot receiver's, a
+        // re-pair — is a chance to re-promote: retry here, before
+        // the action dispatch, so the service cannot stay a
+        // zombie while intents keep arriving. When foreground
+        // state is healthy (lastFgsTypes != null) this is a
+        // no-op. The retry is best-effort: a still-denied start
+        // just re-records FGS_START_FAILED and the next tick
+        // retries (NS-6 surfaces it once per day).
+        if (lastFgsTypes == null) {
+            refreshForegroundTypes()
+        }
         // 1.4.4 SERVICE-side bounce report (UI-independent — this
         // is the path that works when NO launch ever reaches UI):
         // every service start re-runs previous-bounce detection on
@@ -1415,6 +1439,16 @@ class JarvisForegroundService : Service() {
                 JarvisStateRepository.addDiagnostic(
                     "nav", "FGS_START_FAILED",
                     "JarvisForegroundService foreground start failed even with specialUse-only (${it.javaClass.simpleName}) — service continues without foreground state."
+                )
+                // 1.28.5 (NS-6): the user never learns why the mic /
+                // notification silently vanish — surface it once per
+                // day (notification + chat line naming the fix).
+                ChainFailureSurfacer.surface(
+                    this,
+                    ChainFailureSurfacer.KIND_FGS_START_FAILED,
+                    "Jarvis foreground start fail",
+                    "Jarvis foreground me start nahi ho pa raha — battery exemption allow karo " +
+                        "(Settings → Battery → Jarvis → Unrestricted), warna mic aur notification band ho jayenge."
                 )
             }
             // 1.4.13 G8 note: total failure leaves NO foreground

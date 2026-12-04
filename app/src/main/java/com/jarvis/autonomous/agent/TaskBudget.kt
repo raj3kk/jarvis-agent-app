@@ -153,9 +153,14 @@ class TaskBudget(
 
     companion object {
         /** Restore from a persisted plan (resume path) — counters
-         *  continue, the deadline does NOT reset. */
-        fun restore(state: TaskBudgetState): TaskBudget {
-            val budget = TaskBudget(startedAtMs = state.startedAtMs)
+         *  continue. 1.28.5 (NS-2): [deadIntervalMs] extends the
+         *  deadline by the time Jarvis was dead (now - updatedAtMs
+         *  at resume); 0 keeps the original deadline. Without the
+         *  extension a kill at minute 5 + revive at minute 15+
+         *  left ~0 min and the resumed plan instantly failed
+         *  "15 minute ho gaye" without doing any further work. */
+        fun restore(state: TaskBudgetState, deadIntervalMs: Long = 0L): TaskBudget {
+            val budget = TaskBudget(startedAtMs = state.startedAtMs + deadIntervalMs.coerceAtLeast(0L))
             budget.llmCallsUsed = state.llmCallsUsed
             budget.workUnitsDone = state.workUnitsDone
             budget.fixAttempts.putAll(state.fixAttempts)

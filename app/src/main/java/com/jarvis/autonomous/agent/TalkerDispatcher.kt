@@ -256,4 +256,27 @@ object TalkerDispatcher {
         val lower = text.lowercase().trim()
         return lower.contains("phir se use karo")
     }
+
+    // ---- 1.28.5 (W4): "purana plan wapas lao" ----
+    // Pure phrase helper so the engine call site stays one line
+    // and the phrases are unit-tested (same shape as the memory
+    // meta-turns above). Detection runs in the engine BEFORE
+    // Talker classification, after macros — a restore turn is
+    // not work, and must never dispatch as a new plan.
+    private val RESTORE_BAK_PLAN_PHRASES = listOf(
+        "purana plan wapas lao", "purana plan wapas chahiye",
+        "puraana plan wapas lao", "puraana plan wapas chahiye",
+        "old plan wapas lao", "backup plan wapas lao",
+        "pichla plan wapas lao", "pehla wala plan wapas lao"
+    )
+
+    /** True when the turn asks for the backed-up unfinished plan
+     *  ("purana plan wapas lao"). Question-shaped turns ("purana
+     *  plan wapas kya hota hai") are chat, not a restore. */
+    fun isRestoreBakPlanTurn(text: String): Boolean {
+        val lower = text.lowercase().trim()
+        if (lower.isEmpty()) return false
+        if (QUESTION_MARKERS.any { lower.contains(it) }) return false
+        return RESTORE_BAK_PLAN_PHRASES.any { lower.contains(it) }
+    }
 }
