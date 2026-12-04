@@ -316,6 +316,17 @@ class JarvisAgentEngine(
     private val unannouncedResultIds = mutableSetOf<String>()
     private var executorTurnAlreadyPosted: Boolean = false
 
+    // 1.28.3 (B-F1): one-deep parked TALK turn — a turn refused
+    // with the busy line is parked here instead of dropped, and
+    // auto-answered when the running work ends (the busy line
+    // promises it). TTL ~5 min, one slot; a newer turn supersedes
+    // the parked one with one chat line.
+    private val parkedTalkSlot = ParkedTurnSlot()
+    // 1.28.3 (A-F4): the blind-agent line is posted once per
+    // process run — the first loop turn that finds no
+    // Accessibility service says so in chat, then stays quiet.
+    private var blindAgentLinePosted = false
+
     // 1.9.0 (v2) Talker/Executor — progress, verification, learning.
     // learnedPatternStore is the NEW on-device pattern/instruction
     // store (DESIGN §5.1): same I1 filesDir/device-memory/ root, new
@@ -1825,6 +1836,12 @@ class JarvisAgentEngine(
                 durationMs = now - cmd.issuedAtMs
             )
         )
+        // 1.28.3 (B-F1): a terminal result may be the last thing a
+        // parked TALK turn was waiting for — replay it if the
+        // engine is idle now. The job may still be winding down;
+        // the idle check inside decides, and the job-completion
+        // net re-checks when it actually ends.
+        maybeReplayParkedTurn()
     }
 
     /** Engine accessor for AgentPlanExecutor terminal sites. */
@@ -1932,7 +1949,10 @@ class JarvisAgentEngine(
         val job = scope.launch { block() }
         activeTaskJob = job
         job.invokeOnCompletion { cause ->
-            if (activeExecutorCommand?.id != cmd.id) return@invokeOnCompletion
+            // 1.28.3 (B-F1): the guard below skips only the
+            // reporting — the replay after it runs for every job
+            // completion, reported or not.
+            if (activeExecutorCommand?.id == cmd.id) {
             when {
                 cause is CancellationException ->
                     reportExecutorOutcome(ExecutorResultStatus.CANCELLED, "", "")
@@ -1959,6 +1979,10 @@ class JarvisAgentEngine(
                 // still arrive from the Executor's own terminal sites.
                 else -> Unit
             }
+            }
+            // 1.28.3 (B-F1): the executor job is over — answer a
+            // parked TALK turn if the engine is idle now.
+            maybeReplayParkedTurn()
         }
     }
 
@@ -1977,6 +2001,52 @@ class JarvisAgentEngine(
         return memoryContext
     }
 
+    /**
+     * 1.28.3 (B-F1): answer a TALK turn the normal way — the spoken
+     * ack first (~300 ms), then the streaming chat turn, or the
+     * loop when the turn mentions the screen / is offline. Shared
+     * by the TALK branch and the parked-turn replay, so a replayed
+     * turn sounds exactly like a fresh one.
+     */
+    private fun answerTalkTurn(goal: String, docContext: String, recallHitCount: Int) {
+        // 1.28.0 (F15/F3): spoken TALK ack — the user hears Jarvis
+        // within ~300 ms, before the cloud work starts. Fixed line,
+        // never the goal. Fire-and-forget: the stream / loop speaks
+        // behind it through the same queue. Not spoken offline — the
+        // loop's offline warning follows instead.
+        if (isOnline()) {
+            scope.launch { speak(TalkerReplyPolicy.talkAckLine()) }
+        }
+        // 1.28.0 (F15/F2): plain chat streams (sentences spoken as
+        // they arrive); a turn that mentions the screen, or an
+        // offline turn, takes the loop (it needs the snapshot /
+        // the offline gate).
+        if (!isOnline() || mentionsScreen(goal)) {
+            launchLoopTurn(goal, docContext, recallHitCount)
+        } else {
+            launchStreamingChatTurn(goal, docContext, recallHitCount)
+        }
+    }
+
+    /**
+     * 1.28.3 (B-F1): if a TALK turn was parked while work ran and
+     * the engine is idle now, answer it. Called from every terminal
+     * site (the executor outcome funnel, the executor job-completion
+     * net, the plain-loop job completions). The idle check is the
+     * whole safety: a replay never starts while anything runs, so
+     * it can be called from any of those sites without racing the
+     * work that just ended. A timed-out command whose job has
+     * ended counts as idle (a late result may still arrive; the
+     * speak queue serialises it behind the replayed turn).
+     */
+    private fun maybeReplayParkedTurn() {
+        if (talkerBus.pendingCommands().isNotEmpty()) return
+        if (activeExecutorCommand != null && !executorTimedOut) return
+        if (isTaskRunning()) return
+        val parked = parkedTalkSlot.takeIfFresh(System.currentTimeMillis()) ?: return
+        answerTalkTurn(parked.goal, parked.docContext, parked.recallHitCount)
+    }
+
     /** Launch the autonomous loop as a plain (non-Executor) turn —
      *  the pre-1.8.0 path for chat turns that miss the local reply. */
     private fun launchLoopTurn(goal: String, docContext: String, recallHitCount: Int) {
@@ -1992,12 +2062,19 @@ class JarvisAgentEngine(
             )
         )
         activeTaskJob?.cancel()
-        activeTaskJob = scope.launch {
+        val job = scope.launch {
             // 1.28.0 (F15/F7): a loop launched from the TALK
             // branch is a pure chat turn — the loop skips the
             // screen snapshot + screen tree for it.
             runAutonomousLoop(goal, memoryContext, isChatTurn = true)
         }
+        // 1.28.3 (B-F1): when this plain chat loop ends, answer a
+        // parked TALK turn if the engine is idle now. Only the job
+        // that is STILL current may replay — a superseding turn
+        // replaces activeTaskJob first, so a cancelled job's
+        // completion never replays over the new work.
+        job.invokeOnCompletion { if (activeTaskJob === job) maybeReplayParkedTurn() }
+        activeTaskJob = job
     }
 
     /**
@@ -2036,7 +2113,7 @@ class JarvisAgentEngine(
             )
         )
         activeTaskJob?.cancel()
-        activeTaskJob = scope.launch {
+        val streamJob = scope.launch {
             persistLoopTaskRecord(goal)
             postYouLineOnce(goal)
             persistChat()
@@ -2095,6 +2172,10 @@ class JarvisAgentEngine(
                 runAutonomousLoop(goal, memoryContext, isChatTurn = true)
             }
         }
+        // 1.28.3 (B-F1): same replay hook as launchLoopTurn — only
+        // the job that is STILL current may replay.
+        streamJob.invokeOnCompletion { if (activeTaskJob === streamJob) maybeReplayParkedTurn() }
+        activeTaskJob = streamJob
     }
 
     // 1.20.0: the Talker's on-device fast reply (tryTalkerLocalReply,
@@ -3384,9 +3465,18 @@ class JarvisAgentEngine(
                     // (activeExecutorCommand stays set until its
                     // terminal result). Launching the loop here
                     // would cancel that still-running job.
+                    // 1.28.3 (B-F2): the guard is not just the bus
+                    // and the executor command — a plain chat-loop
+                    // turn sets activeTaskJob but no executor
+                    // command, so a second TALK used to silently
+                    // cancel the first loop. isTaskRunning() closes
+                    // that blind spot; the running goal then comes
+                    // from the repository (set by the loop itself).
                     val running = talkerBus.pendingCommands().firstOrNull()
                         ?: activeExecutorCommand
-                    if (running != null) {
+                    val busyGoal = running?.goal
+                        ?: if (isTaskRunning()) JarvisStateRepository.currentGoal.value else null
+                    if (busyGoal != null) {
                         // 1.27.0 (R1): chat names the running goal,
                         // speech never does.
                         // 1.28.0 (F26): the new turn's "You" line is
@@ -3398,33 +3488,32 @@ class JarvisAgentEngine(
                         // would swallow this turn's line.
                         JarvisStateRepository.addChatMessage("You", effectiveGoal)
                         persistChat()
+                        // 1.28.3 (B-F1): park the refused turn
+                        // instead of dropping it — the busy line
+                        // promises "uske baad tumhari baat ka jawab
+                        // dunga", and the park makes it true. One
+                        // slot: a newer turn supersedes the parked
+                        // one, with one chat line saying so.
+                        val superseded = parkedTalkSlot.park(
+                            ParkedTalkTurn(
+                                effectiveGoal, docContext, recallHits.size,
+                                System.currentTimeMillis()
+                            )
+                        )
                         val busy = TalkerReplyPolicy.busyLine()
                         JarvisStateRepository.addChatMessage(
-                            "Jarvis", TalkerReplyPolicy.busyChatLine(running.goal)
+                            "Jarvis", TalkerReplyPolicy.busyChatLine(busyGoal)
                         )
+                        if (superseded) {
+                            JarvisStateRepository.addChatMessage(
+                                "Jarvis",
+                                "Pehla wala sawaal reh gaya — naya wala yaad rakh liya, uska jawab dunga."
+                            )
+                        }
                         persistChat()
                         speak(busy, alreadyPostedToChat = true)
                     } else {
-                        // 1.28.0 (F15/F3): spoken TALK ack — the
-                        // user hears Jarvis within ~300 ms, before
-                        // the cloud work starts. Fixed line, never
-                        // the goal. Fire-and-forget: the stream /
-                        // loop speaks behind it through the same
-                        // queue. Not spoken offline — the loop's
-                        // offline warning follows instead.
-                        if (isOnline()) {
-                            scope.launch { speak(TalkerReplyPolicy.talkAckLine()) }
-                        }
-                        // 1.28.0 (F15/F2): plain chat streams
-                        // (sentences spoken as they arrive); a turn
-                        // that mentions the screen, or an offline
-                        // turn, takes the loop (it needs the
-                        // snapshot / the offline gate).
-                        if (!isOnline() || mentionsScreen(effectiveGoal)) {
-                            launchLoopTurn(effectiveGoal, docContext, recallHits.size)
-                        } else {
-                            launchStreamingChatTurn(effectiveGoal, docContext, recallHits.size)
-                        }
+                        answerTalkTurn(effectiveGoal, docContext, recallHits.size)
                     }
                 }
                 return
@@ -4277,6 +4366,21 @@ class JarvisAgentEngine(
                         hasSensitivePaymentPrompt = false,
                         formattedTree = "Accessibility Service is NOT enabled yet. Only conversational chat, OPEN_APP, or hardware actions are available."
                     )
+                }
+
+                // 1.28.3 (A-F4): the loop runs blind when the
+                // Accessibility service is absent — say so once per
+                // process run instead of silently running blind. A
+                // pure chat turn that skips the snapshot by design
+                // (skipSnapshot) is not blind; only a turn that
+                // NEEDED a snapshot and got none counts.
+                if (!skipSnapshot && accService == null && !blindAgentLinePosted) {
+                    blindAgentLinePosted = true
+                    JarvisStateRepository.addChatMessage(
+                        "Jarvis",
+                        "Screen nahi dekh pa raha hoon — Accessibility band hai, Guard dobara ON karega."
+                    )
+                    persistChat()
                 }
 
                 // 1.4.25-PRO Step 1B (1f): pre-action music state for
