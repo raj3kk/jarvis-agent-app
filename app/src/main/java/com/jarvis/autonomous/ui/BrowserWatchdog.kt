@@ -16,16 +16,22 @@ package com.jarvis.autonomous.ui
  * - a mid-load (progress 1..99) with no progress event for
  *   [STALL_TIMEOUT_MS] — the load started and then died
  *   silently (no onPageFinished, no onReceivedError);
+ * - 1.28.1 (F1/G3): a navigation whose load never starts at all
+ *   (progress pinned at 0 with [loadStarted] true and no progress
+ *   event for [STALL_TIMEOUT_MS]) — the old progress-in-1..99
+ *   check left this stuck silently forever: `navigateTo` set
+ *   `loadStarted = true` on the *intent* to load, and neither
+ *   branch could ever fire. A navigation with no progress event
+ *   for 15 s IS a stall, whatever the flag says.
  * - 1.28.0 (finding 19): a load that never starts even AFTER
  *   the one auto-retry (progress stays 0 with [alreadyReloaded]
  *   true and no activity for [STALL_TIMEOUT_MS]) — the reload
  *   itself never started, so the screen must show the stall
  *   error instead of a white page with no message.
- * A finished load (progress 100) never reloads, a blank tab
- * (progress 0 with a started load) is not a stall for the
- * reload decision, and [alreadyReloaded] caps the auto-retry
- * at one — after that the screen shows the Hinglish error and
- * the user retries by hand (Retry / Reload).
+ * A finished load (progress 100) never reloads, and
+ * [alreadyReloaded] caps the auto-retry at one — after that the
+ * screen shows the Hinglish error and the user retries by hand
+ * (Retry / Reload).
  */
 object BrowserWatchdog {
     /** Mid-load silence before the one auto-retry. */
@@ -45,7 +51,17 @@ object BrowserWatchdog {
         return if (!loadStarted) {
             nowMs - lastActivityMs >= FRESH_TAB_TIMEOUT_MS
         } else {
-            progress in 1..99 && nowMs - lastActivityMs >= STALL_TIMEOUT_MS
+            // 1.28.1 (F1/G3): progress 0 with a started load IS a
+            // stall once 15 s pass with no progress event — a
+            // navigation whose load never starts (loadUrl issued,
+            // no onProgressChanged ever) used to sit here forever:
+            // the old `progress in 1..99` check never fired for
+            // progress 0, and the fresh-tab branch never fired
+            // for loadStarted == true. There is no legitimate
+            // "blank tab with a started load" state any more — a
+            // fresh tab has loadStarted == false, and a real load
+            // emits a progress event within seconds.
+            progress in 0..99 && nowMs - lastActivityMs >= STALL_TIMEOUT_MS
         }
     }
 
