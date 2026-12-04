@@ -64,6 +64,125 @@ class SkillsClientTest {
         assertEquals("scheduling", result.skills[0].id)
     }
 
+    // ---- 1.30.0 (S3): full-manifest parse ----
+
+    private val fullManifestJson = JSONObject(
+        """
+        {
+          "ok": true, "plan_tier": "pro", "count": 1,
+          "skills": [{
+            "id": "cat-email-management", "name": "email-management",
+            "description": "Read, search, draft and send email.",
+            "category": "communication", "tier": "free", "installed": true,
+            "manifest": {
+              "format": "anthropic", "name": "email-management",
+              "description": "Read, search, draft and send email.",
+              "version": "1.0.0", "trigger": "email",
+              "steps": [{"action": "follow-skill-instructions"}],
+              "allowed_tools": ["gmail-messages", "gmail-send"],
+              "instructions": "Email management playbook. Search first, draft, then send only after approval.",
+              "args": {"type": "object", "properties": {
+                "action": {"type": "string", "enum": ["search", "draft", "send", "summarize"]},
+                "query": {"type": "string"},
+                "to": {"type": "string"},
+                "subject": {"type": "string"}
+              }},
+              "gate": "approval"
+            }
+          }]
+        }
+        """.trimIndent()
+    )
+
+    @Test
+    fun parseCatalogJsonReadsFullManifest() {
+        val result = SkillsClient.parseCatalogJson(fullManifestJson)
+        assertEquals(1, result.skills.size)
+        val skill = result.skills[0]
+        assertEquals("cat-email-management", skill.id)
+        assertEquals("email", skill.trigger)
+        assertEquals("approval", skill.gate)
+        assertEquals("1.0.0", skill.version)
+        assertTrue(skill.instructions.startsWith("Email management playbook"))
+        assertEquals(listOf("gmail-messages", "gmail-send"), skill.allowedTools)
+        assertEquals(listOf("follow-skill-instructions"), skill.steps)
+        assertTrue(skill.installed)
+        // Args survive as raw JSON; the property names are what the UI shows.
+        // Sorted (not schema order) — org.json does not preserve key order.
+        assertEquals(
+            listOf("action", "query", "subject", "to"),
+            SkillsClient.argNames(skill)
+        )
+    }
+
+    @Test
+    fun parseCatalogJsonGateUnknownReadsAsNone() {
+        val json = JSONObject(
+            """{"ok":true,"plan_tier":"pro","skills":[{
+              "id": "x", "name": "x", "installed": true,
+              "manifest": {"trigger": "x", "gate": "something-new", "version": "2.0.0"}
+            }]}"""
+        )
+        val skill = SkillsClient.parseCatalogJson(json).skills[0]
+        assertEquals("none", skill.gate)
+        assertEquals("2.0.0", skill.version)
+        assertEquals("x", skill.trigger)
+    }
+
+    @Test
+    fun parseCatalogJsonMissingManifestKeepsFlatFields() {
+        // A row with no manifest at all still parses (old shape):
+        // manifest fields default, flat fields survive.
+        val skill = SkillsClient.parseCatalogJson(catalogJson).skills[0]
+        assertEquals("", skill.trigger)
+        assertEquals("none", skill.gate)
+        assertEquals("1.0.0", skill.version)
+        assertTrue(skill.allowedTools.isEmpty())
+        assertTrue(skill.instructions.isEmpty())
+        assertTrue(SkillsClient.argNames(skill).isEmpty())
+    }
+
+    @Test
+    fun normalizeGateAcceptsKnownGatesOnly() {
+        assertEquals("none", SkillsClient.normalizeGate(""))
+        assertEquals("none", SkillsClient.normalizeGate("NONE"))
+        assertEquals("confirm", SkillsClient.normalizeGate("confirm"))
+        assertEquals("confirm", SkillsClient.normalizeGate(" Confirm "))
+        assertEquals("approval", SkillsClient.normalizeGate("APPROVAL"))
+        assertEquals("none", SkillsClient.normalizeGate("admin-only"))
+    }
+
+    @Test
+    fun parseInstallJsonCarriesFullManifest() {
+        val json = JSONObject(
+            """
+            {
+              "ok": true, "skill_id": "cat-email-management", "deduped": false,
+              "skill": {
+                "id": "cat-email-management", "name": "email-management",
+                "description": "Read, search, draft and send email.",
+                "category": "communication", "tier": "free", "installed": true,
+                "manifest": {
+                  "version": "1.0.0", "trigger": "email",
+                  "steps": [{"action": "follow-skill-instructions"}],
+                  "allowed_tools": ["gmail-messages", "gmail-send"],
+                  "instructions": "Email management playbook.",
+                  "args": {"type": "object", "properties": {"action": {"type": "string"}}},
+                  "gate": "approval"
+                }
+              }
+            }
+            """.trimIndent()
+        )
+        val out = SkillsClient.parseInstallJson(json)
+        assertTrue(out is SkillsClient.InstallOutcome.Ok)
+        val skill = (out as SkillsClient.InstallOutcome.Ok).skill
+        assertEquals("email", skill.trigger)
+        assertEquals("approval", skill.gate)
+        assertEquals(listOf("gmail-messages", "gmail-send"), skill.allowedTools)
+        assertEquals(listOf("action"), SkillsClient.argNames(skill))
+    }
+
     @Test
     fun parseInstallJsonSuccess() {
         val json = JSONObject(

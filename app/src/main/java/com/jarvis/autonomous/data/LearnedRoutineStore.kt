@@ -129,6 +129,74 @@ object RoutineNormalization {
         tokens(normalized).filter { it !in FILLER_WORDS }.sorted()
 }
 
+/**
+ * 1.30.0 (S7) — paraphrase-tolerant trigger match, as a pure
+ * function so the planner can call it directly and the JVM tests
+ * can cover it without a Context.
+ *
+ * Score: Jaccard similarity over the SIGNIFICANT tokens of the
+ * phrase and the trigger (lowercased, filler/stop words dropped,
+ * order-insensitive): |A ∩ B| / |A ∪ B|. A routine matches when
+ * the score is >= [FUZZY_THRESHOLD] (0.60).
+ *
+ * The threshold is chosen so the old safety example still holds:
+ * "play lofi" vs "play lofi and message mom" scores 2/4 = 0.50
+ * (the extra words pull the union up) and does NOT fire — a phrase
+ * that only overlaps a routine still falls through to the LLM
+ * loop, which is the safe path for a different task. A true
+ * paraphrase ("please play some lofi music" vs trigger "play
+ * lofi") scores 2/3 = 0.67 and fires.
+ *
+ * Single-token identity is already covered by the exact match in
+ * the store; the fuzzy step never fires on a lone shared word
+ * (Jaccard < 0.60 whenever either side has 2+ significant tokens
+ * and only one overlaps).
+ */
+object RoutineFuzzyMatcher {
+    const val FUZZY_THRESHOLD = 0.60
+
+    // Stop words dropped ONLY for the fuzzy score, never from the
+    // stored trigger. Extends the close-match filler set (already
+    // dropped by sortedSignificantTokens) with conjunctions /
+    // quantifiers / politeness words that carry no task meaning
+    // ("and"/"aur", "some", "kindly", "kripya", "thoda"). The
+    // close-match rule keeps its own, smaller set.
+    private val FUZZY_STOPWORDS = setOf(
+        "and", "aur", "some", "kindly", "kripya", "thoda"
+    )
+
+    /** Significant tokens for fuzzy scoring: normalized, filler-free, de-duplicated. */
+    fun significantTokens(normalized: String): Set<String> =
+        RoutineNormalization.sortedSignificantTokens(normalized)
+            .filter { it !in FUZZY_STOPWORDS }
+            .toSet()
+
+    /** Jaccard similarity of the two phrases' significant tokens (0.0–1.0). */
+    fun score(phrase: String, trigger: String): Double {
+        val a = significantTokens(RoutineNormalization.normalize(phrase))
+        val b = significantTokens(RoutineNormalization.normalize(trigger))
+        if (a.isEmpty() || b.isEmpty()) return 0.0
+        val intersection = a.intersect(b).size.toDouble()
+        val union = a.union(b).size.toDouble()
+        return if (union == 0.0) 0.0 else intersection / union
+    }
+
+    /** Best-scoring routine at or above the threshold, or null. Ties keep the earliest. */
+    fun bestMatch(phrase: String, routines: List<LearnedRoutine>): LearnedRoutine? {
+        if (routines.isEmpty()) return null
+        var best: LearnedRoutine? = null
+        var bestScore = 0.0
+        for (routine in routines) {
+            val s = score(phrase, routine.trigger)
+            if (s >= FUZZY_THRESHOLD && s > bestScore) {
+                best = routine
+                bestScore = s
+            }
+        }
+        return best
+    }
+}
+
 class LearnedRoutineStore(context: Context) {
 
     private val prefs: SharedPreferences = context.applicationContext
@@ -207,16 +275,19 @@ class LearnedRoutineStore(context: Context) {
     // ------------------------------------------------------------------
 
     /**
-     * MATCHING RULE (exact, then close — nothing fuzzier):
+     * MATCHING RULE (exact, then close, then fuzzy — 1.30.0 S7):
      * 1. EXACT: normalized phrase == stored normalized trigger.
      * 2. CLOSE: same significant words in ANY order — the sorted
      *    significant-token lists are equal (filler words such as
      *    "please"/"bhai"/"jarvis" ignored). This is word-order
      *    insensitive equality, NOT a subset or similarity match.
-     * Deliberately NO partial / substring / fuzzy matching: a phrase
-     * that only overlaps a routine ("play lofi" vs "play lofi and
-     * message mom") must NOT replay that routine — it falls through
-     * to the LLM loop, which is the safe path for a different task.
+     * 3. FUZZY (1.30.0, S7): Jaccard similarity of the significant
+     *    tokens >= 0.60 (RoutineFuzzyMatcher). A paraphrase fires
+     *    ("please play some lofi music" vs "play lofi" = 0.67);
+     *    a phrase that only overlaps a routine still does NOT fire
+     *    ("play lofi" vs "play lofi and message mom" = 0.50) — it
+     *    falls through to the LLM loop, which is the safe path for
+     *    a different task.
      * The input phrase is normalized inside, so callers may pass raw
      * user text; normalization is idempotent.
      */
@@ -228,6 +299,23 @@ class LearnedRoutineStore(context: Context) {
      */
     fun findRoutine(phrase: String): LearnedRoutine? =
         findMatchedRoutine(phrase)?.takeIf { isSkillEnabled(it.id) }
+
+    /**
+     * 1.30.0 (S7) — the planner-callable fuzzy matcher: the best
+     * paraphrase match for [phrase] across the stored routines, or
+     * null. Applies the same disabled-skill gate as [findRoutine]:
+     * a matched routine whose manifest is disabled returns null.
+     * Pure matching lives in [RoutineFuzzyMatcher] (JVM-testable
+     * without a Context); this is the store-backed entry point.
+     */
+    fun findFuzzyRoutine(phrase: String): LearnedRoutine? =
+        fuzzyBest(phrase)?.takeIf { isSkillEnabled(it.id) }
+
+    private fun fuzzyBest(phrase: String): LearnedRoutine? {
+        val normalized = RoutineNormalization.normalize(phrase)
+        if (normalized.isBlank()) return null
+        return RoutineFuzzyMatcher.bestMatch(normalized, loadRoutines())
+    }
 
     private fun findMatchedRoutine(phrase: String): LearnedRoutine? {
         val normalized = RoutineNormalization.normalize(phrase)
@@ -243,7 +331,9 @@ class LearnedRoutineStore(context: Context) {
                 return routine
             }
         }
-        return null
+        // 1.30.0 (S7): paraphrase step — token-overlap (Jaccard
+        // >= 0.60). Runs last so exact/close keep their priority.
+        return RoutineFuzzyMatcher.bestMatch(normalized, all)
     }
 
     // ------------------------------------------------------------------

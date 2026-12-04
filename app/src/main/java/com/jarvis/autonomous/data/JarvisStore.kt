@@ -63,6 +63,14 @@ object JarvisStore {
     // exit. A record still present at the next FGS start means the
     // task died mid-flight (process death).
     const val SEC_LOOP_TASK = "loop_task" // JSONObject {goal, startedAtMs} or absent
+    // 1.30.0 (S1): the installed CATALOG skills' full manifests,
+    // synced from the hub (SkillsClient.syncInstalled) so the
+    // planner can read them offline. JSONObject {syncedAtMs, skills:
+    // [{id,name,description,category,tier,trigger,instructions,
+    // allowedTools,steps,gate,argsJson,version,enabled}]}. Owned by
+    // InstalledSkills (data/InstalledSkills.kt) — the Store only
+    // holds the section; it never interprets it.
+    const val SEC_INSTALLED_SKILLS = "installed_skills"
 
     private val lock = Any()
     private var filesDir: File? = null

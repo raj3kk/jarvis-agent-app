@@ -13,8 +13,12 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.jarvis.autonomous.data.AgentPlanStore
+import com.jarvis.autonomous.data.EventSyncClient
+import com.jarvis.autonomous.data.FilePower
+import com.jarvis.autonomous.data.HubWsClient
 import com.jarvis.autonomous.data.JarvisPreferences
 import com.jarvis.autonomous.data.JarvisStateRepository
+import com.jarvis.autonomous.data.LocalScheduler
 import com.jarvis.autonomous.data.PlanState
 import com.jarvis.autonomous.shizuku.ShizukuGuard
 import com.jarvis.autonomous.shizuku.ShizukuManager
@@ -68,6 +72,8 @@ class JarvisBackstopWorker(
 
     companion object {
         const val UNIQUE_NAME = "jarvis-backstop"
+        /** T-5 (1.30.0): a BLOCKED plan is "long-parked" after this long. */
+        const val BLOCKED_NUDGE_AFTER_MS = 6L * 60 * 60 * 1000
     }
 
     override suspend fun doWork(): Result {
@@ -101,6 +107,41 @@ class JarvisBackstopWorker(
             // guard protects the service whether or not work is
             // waiting). Same 15-min schedule, no new worker.
             runGuardTick()
+            // 1.30.0 (NS-3): retry a latched Hub WS terminal stop
+            // at most once per hour (fresh HELLO). No-op when the
+            // service is down (no client instance exists) — the
+            // auto-start above revives the service first, and its
+            // fresh client starts clean.
+            runCatching { HubWsClient.instance?.retryTerminalStopIfDue() }
+            if (isNetworkAvailable()) {
+                // 1.30.0 (F16): event-sync trigger — the sender
+                // existed with zero callers; the 15-min tick with
+                // the network up is the Wi-Fi/idle-ish trigger
+                // (the FGS start is the other one).
+                runCatching {
+                    when (val result = EventSyncClient(applicationContext).syncPendingEvents()) {
+                        is EventSyncClient.SyncOutcome.Ok ->
+                            JarvisStateRepository.addDiagnostic(
+                                "backstop", "EVENT_SYNC", "sent=${result.sent}"
+                            )
+                        is EventSyncClient.SyncOutcome.Err ->
+                            JarvisStateRepository.addDiagnostic(
+                                "backstop", "EVENT_SYNC_FAIL", result.reason.take(80)
+                            )
+                        is EventSyncClient.SyncOutcome.NothingPending -> Unit
+                    }
+                }
+                // 1.30.0 (G13/A1): local due-job catch-up — claim
+                // due local jobs and hand each command to the FGS.
+                // The claim is at-most-once (see LocalScheduler).
+                runCatching { fireDueLocalJobs() }
+                // 1.30.0 (A4): trash cleanup — 24 h + 200 MB cap.
+                runCatching { runTrashCleanup() }
+            }
+            // 1.30.0 (T-5, backstop-tick half): ONE re-ask nudge
+            // per day when a plan has sat BLOCKED for a long time.
+            // The park-time notification itself is the parent's job.
+            runCatching { maybeNudgeBlockedPlan() }
             Result.success()
         } catch (e: Exception) {
             // A backstop must never crash-loop: the next tick retries.
@@ -358,6 +399,103 @@ class JarvisBackstopWorker(
             } else {
                 "Shell FGS restart FAIL — service wapas nahi aayi (phone proof P-K3 dekho)."
             }
+        )
+    }
+
+    /**
+     * G13/A1 (1.30.0): claim due local jobs and hand each command
+     * to the FGS via ACTION_TEXT_COMMAND. checkDueJobs() already
+     * claimed them (at-most-once) — a denied FGS start here loses
+     * that firing (diagnostic names the id so the user can re-say
+     * it); it never double-fires.
+     */
+    private fun fireDueLocalJobs() {
+        val due = LocalScheduler.checkDueJobs(applicationContext)
+        for (job in due) {
+            val intent = Intent(applicationContext, JarvisForegroundService::class.java).apply {
+                action = JarvisForegroundService.ACTION_TEXT_COMMAND
+                putExtra(JarvisForegroundService.EXTRA_COMMAND_TEXT, job.command)
+            }
+            val started = runCatching {
+                ContextCompat.startForegroundService(applicationContext, intent)
+                true
+            }.getOrDefault(false)
+            JarvisStateRepository.addDiagnostic(
+                "scheduler",
+                if (started) "LOCAL_JOB_FIRED" else "LOCAL_JOB_START_FAILED",
+                "job=${job.id} — " + if (started) {
+                    "command FGS ko bheja"
+                } else {
+                    "FGS start deny hua (job claim ho chuka hai — dobara bolo to phir se schedule hoga)"
+                }
+            )
+        }
+    }
+
+    /**
+     * A4 (1.30.0): trash cleanup — list JarvisTrash/ through the
+     * Shizuku shell (the app's own File API cannot see it the same
+     * way), plan with FilePower.planTrashCleanup (24 h + 200 MB,
+     * oldest first), delete the planned files for real. Entries
+     * whose names do not parse as trash names are never deleted
+     * (the cleanup cannot age them). A missing trash dir (ls
+     * fails) is a clean no-op — nothing was ever trashed.
+     */
+    private suspend fun runTrashCleanup() {
+        val out = ShizukuManager.exec(
+            FilePower.listCommand(FilePower.TRASH_DIR), 30_000
+        ).getOrNull() ?: return
+        val now = System.currentTimeMillis()
+        val files = FilePower.parseLsOutput(out).mapNotNull { entry ->
+            if (entry.name.contains('/')) return@mapNotNull null
+            val trashedAt = FilePower.parseTrashFileName(entry.name) ?: return@mapNotNull null
+            FilePower.TrashFile(entry.name, entry.sizeBytes, trashedAt)
+        }
+        val toDelete = FilePower.planTrashCleanup(files, now)
+        for (file in toDelete) {
+            val path = "${FilePower.TRASH_DIR}/${file.name}"
+            val ok = ShizukuManager.exec(FilePower.deleteCommand(path), 30_000).isSuccess
+            if (ok) {
+                JarvisStateRepository.addDiagnostic(
+                    "trash", "TRASH_CLEANED", "file=${file.name.take(80)}"
+                )
+            }
+        }
+    }
+
+    /**
+     * T-5 (1.30.0, backstop-tick half): when a plan has sat
+     * BLOCKED for a long time (parked 6+ h by its oldest BLOCKED
+     * step, else the plan's own updatedAtMs), post ONE re-ask
+     * nudge — notification ONLY, via
+     * ChainFailureSurfacer.notifyOnly (same once-per-day-per-kind
+     * dedupe as surface(), no second chat line: the park itself
+     * already posted one). The kind carries the plan id, so each
+     * parked plan nudges at most once a day. AWAITING_USER
+     * (captcha wait) is NOT nudged here: that wait has its own
+     * 60 s countdown card. Plans with no usable timestamp are
+     * never nudged (a nudge must prove the park is long, not
+     * guess it).
+     */
+    private fun maybeNudgeBlockedPlan() {
+        val plan = runCatching { AgentPlanStore.load(applicationContext) }.getOrNull() ?: return
+        if (plan.completed) return
+        val blocked = plan.steps.filter { it.state == PlanState.BLOCKED }
+        if (blocked.isEmpty()) return
+        val parkedAtMs = blocked.mapNotNull { it.updatedAtMs.takeIf { t -> t > 0L } }.minOrNull()
+            ?: plan.updatedAtMs.takeIf { it > 0L } ?: return
+        if (System.currentTimeMillis() - parkedAtMs < BLOCKED_NUDGE_AFTER_MS) return
+        val goal = plan.goal.take(120)
+        ChainFailureSurfacer.notifyOnly(
+            applicationContext,
+            "plan_parked_nudge_${plan.planId}",
+            "Jarvis — kaam ruka hua hai",
+            "Kaam ruka hua hai — $goal — lambe time se BLOCKED hai. " +
+                "App kholo aur batao: aage badhaun ya chhod dun?"
+        )
+        JarvisStateRepository.addDiagnostic(
+            "plan", "BLOCKED_NUDGE",
+            "goal=${goal.take(80)} parkedMs=${System.currentTimeMillis() - parkedAtMs}"
         )
     }
 

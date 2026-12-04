@@ -2,15 +2,21 @@ package com.jarvis.autonomous.agent
 
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.media.AudioManager
 import android.net.ConnectivityManager
+import android.os.BatteryManager
 import android.os.SystemClock
 import android.provider.Settings
 import android.net.NetworkCapabilities
+import com.jarvis.autonomous.data.AgentPlanStore
 import com.jarvis.autonomous.data.AgentRunState
 import com.jarvis.autonomous.data.AiProvider
 import com.jarvis.autonomous.data.ChatSummary
+import com.jarvis.autonomous.data.CronJobClient
 import com.jarvis.autonomous.data.FilePatternStorage
+import com.jarvis.autonomous.data.GoogleClient
 import com.jarvis.autonomous.data.HubWsClient
 import com.jarvis.autonomous.data.JarvisEventLog
 import com.jarvis.autonomous.data.JarvisPreferences
@@ -18,6 +24,8 @@ import com.jarvis.autonomous.data.JarvisStateRepository
 import com.jarvis.autonomous.data.JarvisStore
 import com.jarvis.autonomous.data.JarvisStorePatternStorage
 import com.jarvis.autonomous.data.LicenceKeyStore
+import com.jarvis.autonomous.data.LocalScheduler
+import com.jarvis.autonomous.data.SkillsClient
 import com.jarvis.autonomous.data.DocumentMemoryStore
 import com.jarvis.autonomous.data.DocumentSearch
 import com.jarvis.autonomous.data.DocumentText
@@ -58,6 +66,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.withTimeoutOrNull
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -470,6 +483,21 @@ class JarvisAgentEngine(
     // cancel.
     private var parkedQuestion: String? = null
 
+    // 1.30.0 (T-3/T-4): the goal the parked question belongs to.
+    // Null = a LOOP question (the next turn's answer goes to the
+    // loop); non-null = a PLAN NeedInfo question (the answer
+    // re-triggers planning for this goal). Persisted with the
+    // question itself (AgentPlanStore parked_question.json) so a
+    // kill while waiting loses neither.
+    private var parkedQuestionGoal: String? = null
+
+    // 1.30.0 (T-4): which task the parked question belongs to —
+    // "plan" (NeedInfo) or "loop" (askUser). The answer re-routes
+    // differently: a plan answer re-plans for the goal, a loop
+    // answer re-launches the loop for the goal. Persisted with
+    // the question (same file).
+    private var parkedQuestionKind: String? = null
+
     /** URLs deferred by the B-M3 visibility check (never auto-loaded). */
 
     /** Clears ALL per-attempt state (A-C7): routine buffer, browser
@@ -483,7 +511,11 @@ class JarvisAgentEngine(
         // 1.28.0 (F15/F10): a parked question dies with the task
         // (cancel / supersede / new loop entry). The park branch
         // sets it AFTER this call, so the order is safe.
+        // 1.30.0 (T-3): the persisted copy dies with it too.
         parkedQuestion = null
+        parkedQuestionGoal = null
+        parkedQuestionKind = null
+        runCatching { AgentPlanStore.clearParkedQuestion(context) }
         // 1.28.0 (F10): every task boundary (loop entry, terminal
         // exit, cancel, supersede) clears the in-flight record —
         // a record still present at the next FGS start means the
@@ -498,12 +530,41 @@ class JarvisAgentEngine(
     // (which posts one chat line). A superseding turn overwrites
     // it; a terminal exit clears it via clearTaskScopedState().
     private fun persistLoopTaskRecord(goal: String) {
+        // 1.30.0 (P2.1): the record now carries the last step
+        // summary + trajectory, updated as the loop progresses
+        // (updateLoopTaskRecord), so a kill mid-task resumes with
+        // context instead of restarting from scratch.
+        loopTaskStartedAtMs = System.currentTimeMillis()
         runCatching {
             JarvisStore.setSection(
                 JarvisStore.SEC_LOOP_TASK,
                 JSONObject().apply {
                     put("goal", goal.take(300))
-                    put("startedAtMs", System.currentTimeMillis())
+                    put("startedAtMs", loopTaskStartedAtMs)
+                    put("lastStepSummary", "")
+                    put("trajectory", JSONArray())
+                }
+            )
+        }
+    }
+
+    // 1.30.0 (P2.1): the run's start epoch, kept so
+    // updateLoopTaskRecord rewrites the record with the same start.
+    private var loopTaskStartedAtMs: Long = 0L
+
+    /** 1.30.0 (P2.1): re-persist the loop-task record with the
+     *  latest completed step + trajectory (called after every
+     *  executed step). Best-effort — a Store failure never fails
+     *  the step. */
+    private fun updateLoopTaskRecord(goal: String, lastStepSummary: String, trajectory: List<String>) {
+        runCatching {
+            JarvisStore.setSection(
+                JarvisStore.SEC_LOOP_TASK,
+                JSONObject().apply {
+                    put("goal", goal.take(300))
+                    put("startedAtMs", loopTaskStartedAtMs)
+                    put("lastStepSummary", lastStepSummary.take(300))
+                    put("trajectory", JSONArray(trajectory.takeLast(8)))
                 }
             )
         }
@@ -2206,12 +2267,32 @@ class JarvisAgentEngine(
      *  mic-restore block: resumes a persisted plan after service
      *  recreation / app kill. Never throws — the executor's resume
      *  is defensive and a failure is a diagnostic, not a crash. */
+    /** Public entry called on FGS start (onCreate). Used by the
+     *  service to restart any plan that was running at kill time.
+     *  1.30.0 (P2.1): this is the ONLY resume trigger — one
+     *  coroutine, sequential: plan first (precedence), then the
+     *  loop task only if no task is running, then a surviving
+     *  parked question re-ask only if still nothing is running.
+     *  A separate loop-resume call would race the plan resume's
+     *  planLaunch and cancel it, so none exists. */
     fun resumePersistedPlanIfAny() {
         scope.launch {
             runCatching { planExecutor.resumePersistedPlan() }.onFailure { e ->
                 JarvisStateRepository.addDiagnostic(
                     "plan", "RESUME_ERROR",
                     "Plan resume fail hua: ${e.javaClass.simpleName}: ${(e.message ?: "").take(120)}"
+                )
+            }
+            runCatching { resumeLoopTaskIfAny() }.onFailure { e ->
+                JarvisStateRepository.addDiagnostic(
+                    "loop", "LOOP_RESUME_FAIL",
+                    "resumeLoopTaskIfAny fail: ${e.javaClass.simpleName}: ${(e.message ?: "").take(100)}"
+                )
+            }
+            runCatching { reaskSurvivingParkedQuestion() }.onFailure { e ->
+                JarvisStateRepository.addDiagnostic(
+                    "plan", "PARKED_REASK_FAIL",
+                    "reaskSurvivingParkedQuestion fail: ${e.javaClass.simpleName}"
                 )
             }
         }
@@ -2304,6 +2385,243 @@ class JarvisAgentEngine(
         isYesReply(reply) || isAffirmativeReply(reply.lowercase())
     internal fun planMemoryIndex(): MemoryIndex = memoryIndex
     internal fun planDocumentMemory(): DocumentMemoryStore = documentMemory
+
+    // ---- 1.30.0 (T-3/T-4): parked-question bridges (plan ↔ engine) ----
+
+    /** 1.30.0 (T-3): park a NeedInfo question with the goal it
+     *  belongs to — in memory AND persisted (parked_question.json)
+     *  so a kill while waiting loses neither. */
+    internal fun planParkQuestion(question: String, goal: String) {
+        parkedQuestion = question
+        parkedQuestionGoal = goal
+        parkedQuestionKind = "plan"
+        runCatching {
+            AgentPlanStore.saveParkedQuestion(context, question, goal, "plan")
+        }
+    }
+
+    /** 1.30.0 (T-3/T-4): drop the parked question — in memory and
+     *  persisted — on answer / topic change / cancel / task end. */
+    internal fun dropParkedQuestion() {
+        parkedQuestion = null
+        parkedQuestionGoal = null
+        parkedQuestionKind = null
+        runCatching { AgentPlanStore.clearParkedQuestion(context) }
+    }
+
+    /** 1.30.0 (T-3): a loop askUser park — same persistence, the
+     *  loop's goal saved too so the answer can re-launch the loop
+     *  for it (T-4). */
+    internal fun planParkLoopQuestion(question: String, goal: String) {
+        parkedQuestion = question
+        parkedQuestionGoal = goal
+        parkedQuestionKind = "loop"
+        runCatching {
+            AgentPlanStore.saveParkedQuestion(context, question, goal, "loop")
+        }
+    }
+
+    /** 1.30.0 (A1): the "mere kaam" summary — one chat message
+     *  listing everything Jarvis owes the user: the running plan
+     *  (or loop task), the queue, parked questions, scheduled
+     *  jobs (local + hub cron), and any escalation record. Local
+     *  sections never wait on the hub: the hub list is fetched
+     *  with a 10 s cap and degrades to one line on failure. */
+    private suspend fun buildMyWorkSummary(): String {
+        val lines = ArrayList<String>()
+        lines.add("Tumhare kaam:")
+        val plan = runCatching { AgentPlanStore.load(context) }.getOrNull()
+        if (plan != null) {
+            val state = if (isTaskRunning() &&
+                lastExecutorWorkKind == ExecutorWorkKind.PLAN
+            ) "chal raha hai" else "ruka hua"
+            lines.add("• Plan: ${plan.goal.take(80)} — $state")
+            if (plan.escalatedAtMs > 0) {
+                lines.add("  Escalation: ${plan.escalationNeed.take(100)}")
+            }
+        }
+        val loopRec = JarvisStore.getSection(JarvisStore.SEC_LOOP_TASK) as? JSONObject
+        val loopGoal = loopRec?.optString("goal", "") ?: ""
+        if (loopGoal.isNotBlank()) {
+            lines.add("• Loop kaam: ${loopGoal.take(80)}")
+        }
+        val queue = runCatching { AgentPlanStore.loadQueue(context) }.getOrDefault(emptyList())
+        queue.forEachIndexed { i, goal -> lines.add("• Queue ${i + 1}: ${goal.take(80)}") }
+        val parked = runCatching { AgentPlanStore.loadParkedQuestion(context) }.getOrNull()
+        if (parked != null) {
+            lines.add("• Sawal ka jawab chahiye: ${parked.question.take(100)}")
+        }
+        val local = runCatching { LocalScheduler.listScheduled(context) }.getOrDefault(emptyList())
+        val enabledLocal = local.filter { it.enabled }
+        if (enabledLocal.isNotEmpty()) {
+            lines.add("• Phone par scheduled (${enabledLocal.size}):")
+            enabledLocal.take(5).forEach { job ->
+                val whenText = if (job.cronExpr != null) "har ${job.cronExpr}" else formatIst(job.triggerAtMs)
+                lines.add("  – ${job.label.take(60)} — $whenText")
+            }
+        }
+        val hubJobs = withTimeoutOrNull(10_000) {
+            runCatching { CronJobClient.listJobs(context) }.getOrNull()
+        }
+        when (hubJobs) {
+            is CronJobClient.ListResult.Ok -> {
+                val enabled = hubJobs.jobs.filter { it.enabled }
+                if (enabled.isNotEmpty()) {
+                    lines.add("• Hub par scheduled (${enabled.size}):")
+                    enabled.take(5).forEach { job ->
+                        lines.add("  – ${job.command.take(60)} — ${job.cronExpr}")
+                    }
+                }
+            }
+            is CronJobClient.ListResult.Err -> {
+                lines.add("• Hub scheduled kaam nahi mile: ${hubJobs.message.take(80)}")
+            }
+            null -> lines.add("• Hub scheduled kaam nahi mile (timeout).")
+        }
+        if (lines.size == 1) lines.add("Kuch bhi pending nahi hai — sab clear hai.")
+        return lines.joinToString("\n")
+    }
+
+    /** 1.30.0 (A1/T-1): epoch ms → IST date/time, e.g.
+     *  "05 Dec, 09:30". */
+    private fun formatIst(ms: Long): String {
+        val sdf = SimpleDateFormat("dd MMM, HH:mm", Locale("en", "IN"))
+        sdf.timeZone = TimeZone.getTimeZone("Asia/Kolkata")
+        return sdf.format(Date(ms))
+    }
+
+    // ---- 1.30.0 (T-1): planner context bridges (plan ↔ engine) ----
+
+    /** 1.30.0 (T-1): the phone context the planner was blind to —
+     *  IST date/time, network, battery, foreground app, memory
+     *  summaries for the goal. Best-effort: any failing piece is
+     *  skipped, never fails the plan. */
+    internal fun planContextBlock(goal: String): String {
+        val parts = ArrayList<String>()
+        val now = SimpleDateFormat("EEEE, dd MMM yyyy, HH:mm", Locale("en", "IN")).apply {
+            timeZone = TimeZone.getTimeZone("Asia/Kolkata")
+        }.format(Date(System.currentTimeMillis()))
+        parts.add("Aaj: $now (IST)")
+        parts.add("Internet: " + if (isOnline()) "online" else "OFFLINE")
+        runCatching {
+            val bm = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
+            val pct = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1
+            if (pct >= 0) {
+                val intent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+                val status = intent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+                val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+                    status == BatteryManager.BATTERY_STATUS_FULL
+                parts.add("Battery: $pct%${if (charging) " (charging)" else ""}")
+            }
+        }
+        runCatching {
+            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
+            val fg = am?.runningAppProcesses
+                ?.firstOrNull { it.importance == android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND }
+                ?.processName
+            if (!fg.isNullOrBlank() && fg != context.packageName) {
+                parts.add("Foreground app: $fg")
+            }
+        }
+        runCatching {
+            val mem = memoryIndex.search(goal)
+            if (mem.isNotEmpty()) {
+                val top = mem.take(3).joinToString("; ") { it.take(120) }
+                parts.add("Yaad rakha (memory): $top")
+            }
+        }
+        return parts.joinToString("\n")
+    }
+
+    /** 1.30.0 (S2): the installed-skills prompt context for one
+     *  goal — the skills child's prompt API (keyword-overlap
+     *  matching, one line per skill, ~2000 chars cap). Empty
+     *  when no skill matches or the catalog is empty. */
+    internal fun planSkillsContext(goal: String): String {
+        return runCatching {
+            SkillsClient.promptContextForInstalled(context, goal)
+        }.getOrDefault("")
+    }
+
+    /** The line the user sees when a loop task died mid-flight and
+     *  cannot be resumed (no record, or a task is already running).
+     *  This is the same line the FGS used to post from its own
+     *  SEC_LOOP_TASK death-line block — that block is deleted in
+     *  1.30.0 and the resume function owns the line now. */
+    private fun postLoopDeathLine(goal: String) {
+        val line = if (goal.isBlank()) {
+            "Pichla kaam beech me ruk gaya tha — dobara bolo to phir se kar dunga."
+        } else {
+            "Pichla kaam — ${goal.take(200)} — beech me ruk gaya tha, dobara bolo to phir se kar dunga."
+        }
+        JarvisStateRepository.addChatMessage("Jarvis", line)
+        planPersistChat()
+        JarvisStateRepository.addDiagnostic("loop", "LOOP_TASK_DIED", "goal=${goal.take(80)}")
+    }
+
+    /** 1.30.0 (P2.1): resume a loop task that died mid-flight.
+     *  Runs ONLY from resumePersistedPlanIfAny (one coroutine,
+     *  sequential: plan first, loop only if no task is running) —
+     *  never from a separate FGS call, or the two planLaunch calls
+     *  would race and cancel each other. Clear-before-launch: the
+     *  record is removed before the loop starts, so a crash during
+     *  resume never re-posts or re-resumes. */
+    fun resumeLoopTaskIfAny() {
+        val record = JarvisStore.getSection(JarvisStore.SEC_LOOP_TASK) as? JSONObject ?: return
+        val goal = record.optString("goal", "")
+        val lastSummary = record.optString("lastStepSummary", "")
+        val traj = mutableListOf<String>()
+        val trajArr = record.optJSONArray("trajectory")
+        if (trajArr != null) {
+            for (i in 0 until trajArr.length()) {
+                trajArr.optString(i, "").takeIf { it.isNotBlank() }?.let { traj.add(it) }
+            }
+        }
+        runCatching { JarvisStore.setSection(JarvisStore.SEC_LOOP_TASK, null) }
+        if (goal.isBlank()) {
+            postLoopDeathLine("")
+            return
+        }
+        if (isTaskRunning()) {
+            // A plan just resumed above — the loop waits. The death
+            // line is NOT posted here: the plan is running, the user
+            // sees its progress; the loop's goal is named in the
+            // diagnostic for the next turn.
+            JarvisStateRepository.addDiagnostic(
+                "loop", "LOOP_TASK_DEFERRED",
+                "loop goal='${goal.take(80)}' deferred — plan running"
+            )
+            return
+        }
+        val parkedQ = AgentPlanStore.loadParkedQuestion(context)?.takeIf { it.kind == "loop" }?.question
+        JarvisStateRepository.addChatMessage(
+            "Jarvis",
+            "Pichla kaam dobara shuru kar raha hoon — '${goal.take(80)}'." +
+                if (lastSummary.isNotBlank()) " (${lastSummary.take(100)})" else ""
+        )
+        planPersistChat()
+        val seeded = ArrayList<String>(traj)
+        if (parkedQ != null) {
+            seeded.add("Pichli baar sawal poochha tha (jawab nahi mila): $parkedQ")
+        }
+        planLaunch { runAutonomousLoop(goal, seededPreviousActions = seeded) }
+    }
+
+    /** 1.30.0 (T-3): re-ask a parked question that survived a
+     *  kill (persisted file, no task running to own it). The
+     *  question stays parked — the next user turn answers it. */
+    private fun reaskSurvivingParkedQuestion() {
+        if (isTaskRunning()) return
+        val parked = AgentPlanStore.loadParkedQuestion(context) ?: return
+        parkedQuestion = parked.question
+        parkedQuestionGoal = parked.goal.ifBlank { null }
+        parkedQuestionKind = parked.kind.ifBlank { null }
+        JarvisStateRepository.addChatMessage(
+            "Jarvis",
+            "Pehle sawal ka jawab abhi bhi chahiye: ${parked.question.take(200)}"
+        )
+        planPersistChat()
+    }
 
     /** R2.4: the Trained tab caches hub pulls into the same pattern
      *  store the engine reads (never a second instance). */
@@ -3209,6 +3527,21 @@ class JarvisAgentEngine(
                 scope.launch { planExecutor.restoreBakPlan() }
                 return
             }
+            // 1.30.0 (A1): "mere kaam" — the user's view of
+            // everything pending: running/queued/parked plans,
+            // scheduled jobs, escalations. A meta-turn, never
+            // work — answered from stored state, no LLM call.
+            if (TalkerDispatcher.isMyWorkTurn(lower)) {
+                scope.launch {
+                    val summary = runCatching { buildMyWorkSummary() }
+                        .getOrElse { "Kaam ki list nahi mil payi — dobara bolo." }
+                    JarvisStateRepository.addChatMessage("You", trimmed)
+                    JarvisStateRepository.addChatMessage("Jarvis", summary)
+                    persistChat()
+                    speak(summary, alreadyPostedToChat = true)
+                }
+                return
+            }
             // Memory-first (1.4.0): a learned routine replays
             // before any no-AI routine or LLM planning. On ANY
             // mismatch the replay aborts into the LLM loop inside
@@ -3250,36 +3583,16 @@ class JarvisAgentEngine(
         }
         if (!isOnline() && tryDocumentRecall(effectiveGoal, docHits)) return
 
-        // 1.28.0 (F15/F10): trivial turns get an instant templated
-        // reply — no LLM call, no loop. Exact-match only on the
-        // transliterated raw turn, so nothing shaped like work or
-        // a question ever matches; a matched routine wins over
-        // the trivial path. While a question is parked (askUser),
-        // the turn is the ANSWER, not a greeting — it is recorded
-        // as a clarification and the turn goes to the loop.
-        if (matchedRoutine == null) {
-            val parked = parkedQuestion
-            if (parked != null) {
-                parkedQuestion = null
-                planRecordClarification("Sawal: $parked | Jawab: $trimmed")
-            } else {
-                TalkerReplyPolicy.trivialReplyFor(lower)?.let { reply ->
-                    postYouLineOnce(effectiveGoal)
-                    persistChat()
-                    JarvisStateRepository.addChatMessage("Jarvis", reply)
-                    persistChat()
-                    scope.launch { speak(reply, alreadyPostedToChat = true) }
-                    return
-                }
-            }
-        }
-
         // 1.8.0 Talker/Executor: the Talker classifies every turn
         // BEFORE any LLM call, network, or phone action. The ack is
         // templated (no LLM) and is posted + spoken before the
         // Executor starts, so the user never waits in silence.
         // Routines / learned replays already returned above — this
         // block only sees turns that need the loop, a plan, or chat.
+        // 1.30.0 (T-4): classification runs BEFORE the parked
+        // handling below — the turn's intent decides what a parked
+        // question means (answer vs new command vs cancel), not
+        // the other way round.
         val turnReceivedMs = System.currentTimeMillis()
         val talkerDecision = TalkerDispatcher.classify(
             // 1.28.0 (F7): the busy flag is not just the bus —
@@ -3294,6 +3607,53 @@ class JarvisAgentEngine(
             // still routes to EXECUTE_PLAN.
             TurnDetector.transliterateDevanagariKeywords(effectiveGoal.lowercase())
         )
+
+        // 1.28.0 (F15/F10): trivial turns get an instant templated
+        // reply — no LLM call, no loop. Exact-match only on the
+        // transliterated raw turn, so nothing shaped like work or
+        // a question ever matches; a matched routine wins over
+        // the trivial path.
+        // 1.30.0 (T-4): while a question is parked (askUser /
+        // NeedInfo), the turn is judged AFTER classification:
+        // a new command / cancel / status question drops the park
+        // WITHOUT recording (the turn is not an answer); a TALK
+        // turn IS the answer — recorded as a clarification, the
+        // trivial check skipped (a "haan" here is the answer),
+        // and the parked task re-launched for its original goal.
+        var planRelaunchGoal: String? = null
+        var loopRelaunchGoal: String? = null
+        if (matchedRoutine == null && parkedQuestion != null) {
+            val parked = parkedQuestion!!
+            val parkedGoal = parkedQuestionGoal
+            val parkedKind = parkedQuestionKind
+            when (talkerDecision) {
+                TalkerDispatcher.TalkerDecision.CANCEL_TASK,
+                TalkerDispatcher.TalkerDecision.EXECUTE_PLAN,
+                TalkerDispatcher.TalkerDecision.EXECUTE_LOOP,
+                TalkerDispatcher.TalkerDecision.STATUS_QUERY -> {
+                    dropParkedQuestion()
+                }
+                TalkerDispatcher.TalkerDecision.TALK -> {
+                    dropParkedQuestion()
+                    planRecordClarification("Sawal: $parked | Jawab: $trimmed")
+                    if (parkedKind == "plan" && parkedGoal != null) {
+                        planRelaunchGoal = parkedGoal
+                    } else if (parkedKind == "loop" && parkedGoal != null) {
+                        loopRelaunchGoal = parkedGoal
+                    }
+                }
+            }
+        } else if (matchedRoutine == null) {
+            TalkerReplyPolicy.trivialReplyFor(lower)?.let { reply ->
+                postYouLineOnce(effectiveGoal)
+                persistChat()
+                JarvisStateRepository.addChatMessage("Jarvis", reply)
+                persistChat()
+                scope.launch { speak(reply, alreadyPostedToChat = true) }
+                return
+            }
+        }
+
         when (talkerDecision) {
             TalkerDispatcher.TalkerDecision.STATUS_QUERY -> {
                 val cmd = talkerBus.pendingCommands().firstOrNull()
@@ -3360,6 +3720,23 @@ class JarvisAgentEngine(
                     ExecutorWorkKind.PLAN
                 } else {
                     ExecutorWorkKind.LOOP
+                }
+                // 1.30.0 (P2.3): a plan already running queues the
+                // new goal instead of superseding it — the user
+                // asked for it, the running plan finishes first,
+                // then the queued goal starts (finishPlan dequeues).
+                // A full queue (2) falls through to supersede.
+                if (workKind == ExecutorWorkKind.PLAN && isTaskRunning() &&
+                    lastExecutorWorkKind == ExecutorWorkKind.PLAN
+                ) {
+                    if (planExecutor.queuePlanGoal(effectiveGoal)) {
+                        val ack = "Pehla plan chal raha hai — ye uske baad karunga."
+                        JarvisStateRepository.addChatMessage("You", effectiveGoal)
+                        JarvisStateRepository.addChatMessage("Jarvis", ack)
+                        persistChat()
+                        scope.launch { speak(ack, alreadyPostedToChat = true) }
+                        return
+                    }
                 }
                 // 1.9.0 (v2, DESIGN §5.3): index-only pattern /
                 // instruction lookup BEFORE submit — guidance rides
@@ -3459,6 +3836,63 @@ class JarvisAgentEngine(
                 return
             }
             TalkerDispatcher.TalkerDecision.TALK -> {
+                // 1.30.0 (T-4): a parked plan/loop answer re-routes
+                // here — the turn classified TALK, but it IS the
+                // answer (the clarification is already recorded
+                // above, and the planner reads it via
+                // planAnsweredClarifications). The You line is the
+                // answer text; the work re-runs for the ORIGINAL
+                // goal, through the bus like any EXECUTE turn (so
+                // status queries see it).
+                if (planRelaunchGoal != null || loopRelaunchGoal != null) {
+                    val relaunchGoal = planRelaunchGoal ?: loopRelaunchGoal!!
+                    val relaunchKind = if (planRelaunchGoal != null) {
+                        ExecutorWorkKind.PLAN
+                    } else {
+                        ExecutorWorkKind.LOOP
+                    }
+                    val cmd = ExecutorCommand(
+                        kind = ExecutorCommandKind.EXECUTE_TASK,
+                        workKind = relaunchKind,
+                        goal = relaunchGoal,
+                        params = emptyMap()
+                    )
+                    when (talkerBus.submit(cmd)) {
+                        TalkerExecutorBus.SubmitResult.INVALID -> {
+                            scope.launch {
+                                speak(TalkerReplyPolicy.invalidCommandLine(cmd.validate()))
+                            }
+                            return
+                        }
+                        TalkerExecutorBus.SubmitResult.DUPLICATE_ID -> {
+                            scope.launch { speak("Ye kaam pehle se chal raha hai — dobara bhejne ki zaroorat nahi.") }
+                            return
+                        }
+                        TalkerExecutorBus.SubmitResult.ACCEPTED -> Unit
+                    }
+                    supersedeRunningCommand()
+                    lastDeliveredCommand = cmd
+                    lastExecutorWorkKind = relaunchKind
+                    val ack = "Samajh gaya — '${relaunchGoal.take(80)}' dobara shuru kar raha hoon."
+                    JarvisStateRepository.addChatMessage("You", effectiveGoal)
+                    JarvisStateRepository.addChatMessage("Jarvis", ack)
+                    persistChat()
+                    executorTurnAlreadyPosted = true
+                    scope.launch { speak(ack, alreadyPostedToChat = true) }
+                    if (relaunchKind == ExecutorWorkKind.PLAN) {
+                        launchExecutorCommand(cmd) {
+                            planExecutor.startNewPlan(relaunchGoal, "", "", docContext)
+                        }
+                    } else {
+                        val memoryContext = buildMemoryContext(
+                            relaunchGoal, docContext, recallHits.size
+                        )
+                        launchExecutorCommand(cmd) {
+                            runAutonomousLoop(relaunchGoal, memoryContext)
+                        }
+                    }
+                    return
+                }
                 scope.launch {
                     // 1.20.0: no on-device fast reply any more — a
                     // TALK turn goes straight to the cloud (the
@@ -3926,6 +4360,76 @@ class JarvisAgentEngine(
                 prefs.addMemory(step.input ?: step.target)
                 true
             }
+            // 1.30.0 (S8): the vocabulary the recorder can emit but
+            // the replayer could not execute — every one reuses the
+            // same primitive the autonomous loop uses for the same
+            // action (no second implementation).
+            "TAP" -> {
+                // target = element text (or "x,y" coordinates).
+                val coords = step.target.split(",").mapNotNull { it.trim().toIntOrNull() }
+                if (coords.size == 2) {
+                    acc?.tapCoordinates(coords[0], coords[1]) ?: false
+                } else if (acc == null || step.target.isBlank()) {
+                    false
+                } else {
+                    // Text match on a fresh snapshot, clickable
+                    // first — the same node the loop would tap.
+                    val snap = runCatching { acc.captureScreenSnapshot() }.getOrNull()
+                        ?: return false
+                    val needle = step.target.lowercase()
+                    val el = snap.elements.firstOrNull {
+                        (it.text.lowercase().contains(needle) ||
+                            it.contentDesc.lowercase().contains(needle)) && it.isClickable
+                    } ?: snap.elements.firstOrNull {
+                        it.text.lowercase().contains(needle) ||
+                            it.contentDesc.lowercase().contains(needle)
+                    } ?: return false
+                    acc.tapNode(el.id)
+                }
+            }
+            "TYPE" -> {
+                val text = step.input ?: step.target
+                if (text.isBlank()) false
+                else acc?.typeText(null, text, pressEnter = false) ?: false
+            }
+            "CALL" -> {
+                val (ok, _) = acc?.makePhoneCallWithReason(step.target) ?: (false to "dial_failed")
+                ok
+            }
+            "GMAIL" -> {
+                // target = recipient; input = "subject|body" or
+                // just the body. Same client the plan executor
+                // uses for GMAIL_SEND.
+                val to = step.target
+                if (to.isBlank()) {
+                    false
+                } else {
+                    val raw = step.input.orEmpty()
+                    val (subject, body) = if (raw.contains("|")) {
+                        val idx = raw.indexOf("|")
+                        raw.substring(0, idx).trim() to raw.substring(idx + 1).trim()
+                    } else {
+                        "" to raw
+                    }
+                    when (GoogleClient.gmailSend(context, to, subject, body)) {
+                        is GoogleClient.SendResult.Ok -> true
+                        is GoogleClient.SendResult.Err -> false
+                    }
+                }
+            }
+            "BUILD" -> {
+                // target = project name — re-create + validate the
+                // same way the loop's CREATE_PROJECT does.
+                val name = step.target.ifBlank { "jarvis-site" }
+                runCatching {
+                    ProjectStore.createProject(context, name, null)
+                    val v = ProjectStore.validateProject(context, name)
+                    lastBuildValidation = v
+                    lastBuildWritten = v.ok
+                    lastBuildProject = name
+                    v.ok
+                }.getOrDefault(false)
+            }
             else -> false
         }
     }
@@ -4234,7 +4738,11 @@ class JarvisAgentEngine(
         // TALK branch (launchLoopTurn / the streaming fallback) —
         // a pure chat turn. Work turns (EXECUTE_LOOP, quick-path
         // fallback, learned replay) pass false (the default).
-        isChatTurn: Boolean = false
+        isChatTurn: Boolean = false,
+        // 1.30.0 (P2.1): trajectory seeded by a resume — the steps
+        // the task had already done before the kill, so the
+        // planner re-plans from where it got to, not from scratch.
+        seededPreviousActions: List<String> = emptyList()
     ) {
         var currentGoal = initialGoal
         loopUserCommand = initialGoal
@@ -4279,6 +4787,10 @@ class JarvisAgentEngine(
         JarvisStateRepository.setCurrentGoal(currentGoal)
 
         val previousActions = mutableListOf<String>()
+        // 1.30.0 (P2.1): a resume seeds the trajectory (steps
+        // already done + the unanswered question) — the planner
+        // sees where the task got to before the kill.
+        previousActions.addAll(seededPreviousActions)
         // R1 (N3): the loop is budget-gated, not step-counted. The
         // budget is per-run and in-memory (a LOOP task has no
         // persisted plan file — only PLAN tasks record budget in
@@ -4481,7 +4993,11 @@ class JarvisAgentEngine(
                     budgetLine = budget.summaryForPrompt(),
                     // 1.28.0 (F12): per-turn deadline — ~20 s for
                     // chat turns, ~30 s for agent steps.
-                    deadlineMs = if (isChatTurn) 20_000L else 30_000L
+                    deadlineMs = if (isChatTurn) 20_000L else 30_000L,
+                    // 1.30.0 (S2): installed skills for this goal
+                    // (keyword-overlap, ~2000 chars) — the planner
+                    // sees what the phone can already do.
+                    skillsContext = planSkillsContext(currentGoal)
                 )
                 val llmMs = System.currentTimeMillis() - llmStartMs
 
@@ -4607,7 +5123,12 @@ class JarvisAgentEngine(
                     // the next user turn is its answer (or a topic
                     // change, which moots it). Set AFTER
                     // clearTaskScopedState above so it survives.
-                    parkedQuestion = decision.reply.ifBlank { "Sawal ka jawab chahiye." }.take(300)
+                    // 1.30.0 (T-3): parked + PERSISTED — a kill
+                    // while waiting no longer loses the question.
+                    planParkLoopQuestion(
+                        decision.reply.ifBlank { "Sawal ka jawab chahiye." }.take(300),
+                        currentGoal
+                    )
                     JarvisStateRepository.setAgentState(
                         AgentRunState.IDLE,
                         "Paused — sawal ka jawab chahiye"
@@ -4676,6 +5197,9 @@ class JarvisAgentEngine(
                     val actionResult = executeDecisionAction(decision, accService)
                     stepResult = actionResult
                     previousActions.add("Step $step: ${actionResult.summary}")
+                    // 1.30.0 (P2.1): keep the loop-task record current
+                    // so a kill resumes with this step's context.
+                    updateLoopTaskRecord(currentGoal, "Step $step: ${actionResult.summary}", previousActions)
                     // 1.11.0-PRO (self-extension, DESIGN §1): same
                     // detector call in the loop-action failure path.
                     // Only an UNKNOWN_ACTION failure can trigger it

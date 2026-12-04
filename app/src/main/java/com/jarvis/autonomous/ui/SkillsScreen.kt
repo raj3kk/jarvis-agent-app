@@ -14,8 +14,13 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -29,6 +34,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.jarvis.autonomous.data.InstalledSkills
+import com.jarvis.autonomous.data.LearnedRoutineStore
+import com.jarvis.autonomous.data.LocalSkillManifest
 import com.jarvis.autonomous.data.SkillsClient
 import kotlinx.coroutines.launch
 
@@ -45,11 +53,23 @@ import kotlinx.coroutines.launch
  * Installing a skill records it in D1 (skill_catalog_installs);
  * the skill itself runs through the hub — this screen is the
  * browse + install surface, not an executor.
+ *
+ * 1.30.0 (S1/S5/S10): after a successful install the full manifest
+ * is persisted locally (InstalledSkills.persistOne) and a sync
+ * runs, so the planner can read installed skills offline. Each
+ * installed card shows its trigger + args (S10) and its gate, with
+ * a local disable toggle and a local-only uninstall (S5 — the hub
+ * has NO uninstall route yet, so the hub install row survives and
+ * the screen says so). The bottom section lists the phone's own
+ * learned skills (same store as the Trained tab 9) with the same
+ * enable/delete controls, so the two skills lists in the app are
+ * one list seen from two tabs, cross-linked in text.
  */
 @Composable
 fun SkillsScreen() {
     val context = LocalContext.current
     val skillsClient = remember { SkillsClient }
+    val routineStore = remember { LearnedRoutineStore(context) }
     val scope = rememberCoroutineScope()
 
     var skills by remember { mutableStateOf<List<SkillsClient.CatalogSkill>>(emptyList()) }
@@ -58,6 +78,18 @@ fun SkillsScreen() {
     var busy by remember { mutableStateOf(false) }
     var installingId by remember { mutableStateOf<String?>(null) }
     var loaded by remember { mutableStateOf(false) }
+    // 1.30.0 (S5/S10): the phone's own learned skills (same store
+    // as Trained tab 9) + the locally-disabled catalog skill ids.
+    var localSkills by remember { mutableStateOf<List<LocalSkillManifest>>(emptyList()) }
+    var disabledCatalogIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+    fun refreshLocal() {
+        InstalledSkills.init(context.applicationContext)
+        localSkills = routineStore.loadSkillManifests()
+        disabledCatalogIds = skills
+            .filter { it.installed && !InstalledSkills.isEnabled(it.id) }
+            .map { it.id }.toSet()
+    }
 
     fun refresh() {
         scope.launch {
@@ -73,10 +105,12 @@ fun SkillsScreen() {
                         "${result.result.skills.size} skills — ${result.result.skills.count { it.installed }} installed hain."
                     }
                     loaded = true
+                    refreshLocal()
                 }
                 is SkillsClient.CatalogOutcome.Err -> {
                     status = result.message
                     loaded = true
+                    refreshLocal()
                 }
             }
             busy = false
@@ -93,6 +127,14 @@ fun SkillsScreen() {
                 is SkillsClient.InstallOutcome.Ok -> {
                     skills = skills.map {
                         if (it.id == skill.id) it.copy(installed = true) else it
+                    }
+                    // 1.30.0 (S1): persist the full manifest locally
+                    // right away, then sync — the planner must see
+                    // the skill without waiting for the next sync.
+                    InstalledSkills.persistOne(context.applicationContext, result.skill)
+                    scope.launch {
+                        skillsClient.syncInstalled(context.applicationContext)
+                        refreshLocal()
                     }
                     status = if (result.deduped) {
                         "✓ '${skill.name}' pehle se installed tha."
@@ -113,6 +155,44 @@ fun SkillsScreen() {
                 }
             }
             installingId = null
+        }
+    }
+
+    /**
+     * 1.30.0 (S5) — LOCAL-ONLY uninstall. The hub has no uninstall
+     * route (SkillsClient.HUB_UNINSTALL_AVAILABLE == false), so this
+     * removes the skill from the phone's persisted list and the card
+     * flips back to Install — but the hub's install row survives,
+     * and a Free plan's burned slot stays burned server-side until
+     * the hub route lands. The status line says exactly that.
+     */
+    fun uninstall(skill: SkillsClient.CatalogSkill) {
+        val removed = InstalledSkills.remove(skill.id)
+        if (removed) {
+            skills = skills.map {
+                if (it.id == skill.id) it.copy(installed = false) else it
+            }
+            disabledCatalogIds = disabledCatalogIds - skill.id
+            status = "✓ '${skill.name}' phone se hata diya. Hub par uninstall ka route abhi nahi hai, " +
+                "isliye hub par install record reh sakta hai — Free plan ka slot hub par bhara dikhega."
+        } else {
+            status = "'${skill.name}' phone par saved nahi tha — hub par install record ho sakta hai, " +
+                "use hatane ke liye hub uninstall route chahiye (abhi nahi hai)."
+        }
+    }
+
+    /** 1.30.0 (S5) — local disable/enable toggle for an installed catalog skill. */
+    fun toggleCatalogEnabled(skill: SkillsClient.CatalogSkill, enabled: Boolean) {
+        InstalledSkills.setEnabled(skill.id, enabled)
+        disabledCatalogIds = if (enabled) {
+            disabledCatalogIds - skill.id
+        } else {
+            disabledCatalogIds + skill.id
+        }
+        status = if (enabled) {
+            "✓ '${skill.name}' dobara chalu kar diya."
+        } else {
+            "'${skill.name}' band kar diya — ab ye skill nahi chalegi, delete nahi hui."
         }
     }
 
@@ -166,6 +246,7 @@ fun SkillsScreen() {
         }
         for (skill in skills) {
             val installing = installingId == skill.id
+            val disabled = skill.id in disabledCatalogIds
             Card(
                 colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF8F0)),
                 modifier = Modifier.fillMaxWidth()
@@ -209,15 +290,67 @@ fun SkillsScreen() {
                             color = Color(0xFF8A7A70)
                         )
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (skill.installed) {
+                    if (skill.installed) {
+                        // 1.30.0 (S10): what to say to invoke it +
+                        // what it takes — mirrors the Trained tab's
+                        // "Say: ..." line. Shown once the full
+                        // manifest is parsed (S3); blank before that.
+                        if (skill.trigger.isNotBlank()) {
                             Text(
-                                text = "Installed ✓",
+                                text = "Say: \"${skill.trigger}\"",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp,
+                                color = Color(0xFFB85C38)
+                            )
+                        }
+                        val argNames = SkillsClient.argNames(skill)
+                        if (argNames.isNotEmpty()) {
+                            Text(
+                                text = "Args: ${argNames.joinToString(", ")}",
+                                fontSize = 12.sp,
+                                color = Color(0xFF8A7A70)
+                            )
+                        }
+                        Text(
+                            text = when (skill.gate) {
+                                "approval" -> "Gate: approval — bhejne se pehle approval card aayega."
+                                "confirm" -> "Gate: confirm — pehle dikha kar poochhega."
+                                else -> "Gate: none — seedha chalegi (read-only)."
+                            },
+                            fontSize = 12.sp,
+                            color = Color(0xFF8A7A70)
+                        )
+                        if (skill.allowedTools.isNotEmpty()) {
+                            Text(
+                                text = "Tools: ${skill.allowedTools.joinToString(", ")}",
+                                fontSize = 12.sp,
+                                color = Color(0xFF8A7A70)
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = if (disabled) "Band hai" else "Installed ✓",
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = Color(0xFF5C7A4A)
+                                color = if (disabled) Color(0xFF8A7A70) else Color(0xFF5C7A4A)
                             )
-                        } else {
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = { toggleCatalogEnabled(skill, disabled) },
+                                enabled = !busy && installingId == null
+                            ) {
+                                Text(if (disabled) "Chalu karo" else "Band karo")
+                            }
+                            OutlinedButton(
+                                onClick = { uninstall(skill) },
+                                enabled = !busy && installingId == null
+                            ) {
+                                Text("Uninstall")
+                            }
+                        }
+                    } else {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
                                 onClick = { install(skill) },
                                 enabled = !busy && installingId == null
@@ -225,6 +358,81 @@ fun SkillsScreen() {
                                 Text(if (installing) "Install ho raha hai…" else "Install")
                             }
                         }
+                    }
+                }
+            }
+        }
+
+        // 1.30.0 (S5) — the phone's OWN learned skills, same store as
+        // the "Learned Skills" card on the Memory & Logs tab (3): one
+        // list seen from two tabs. Same enable/delete controls here,
+        // so the two lists can never drift apart again. (The other
+        // side's header points back here via onOpenSkillsTab.)
+        Text(
+            text = "Phone par seekhi hui skills",
+            fontSize = 16.sp,
+            fontWeight = FontWeight.Bold,
+            color = Color(0xFFB85C38)
+        )
+        Text(
+            text = "Ye skills sirf is phone par rehti hain — kahin upload nahi hoti. " +
+                "Yehi list Memory & Logs tab me bhi hai — dono jagah se band/delete kar sakte ho.",
+            fontSize = 12.sp,
+            color = Color(0xFF8A7A70)
+        )
+        if (localSkills.isEmpty()) {
+            Text(
+                text = "Abhi koi skill seekhi nahi — koi kaam dobara karne par Jarvis use seekh lega.",
+                fontSize = 13.sp,
+                color = Color(0xFF8A7A70)
+            )
+        }
+        for (local in localSkills) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF8F0)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "Say: \"${local.displayName}\"",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp,
+                            color = Color(0xFFB85C38)
+                        )
+                        if (local.origin == "self_extended") {
+                            Text(
+                                text = "Jarvis ne khud joda",
+                                fontSize = 11.sp,
+                                color = Color(0xFF2E7D5B)
+                            )
+                        }
+                        Text(
+                            text = "Used ${local.useCount} times",
+                            fontSize = 11.sp,
+                            color = Color(0xFF8A7A70)
+                        )
+                    }
+                    Switch(
+                        checked = local.enabled,
+                        onCheckedChange = { checked ->
+                            routineStore.setSkillEnabled(local.id, checked)
+                            localSkills = routineStore.loadSkillManifests()
+                        }
+                    )
+                    IconButton(onClick = {
+                        routineStore.deleteSkill(local.id)
+                        localSkills = routineStore.loadSkillManifests()
+                    }) {
+                        Icon(Icons.Default.Delete, contentDescription = "Delete", tint = Color(0xFFFF5252))
                     }
                 }
             }

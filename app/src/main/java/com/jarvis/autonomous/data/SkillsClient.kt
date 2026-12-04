@@ -40,6 +40,15 @@ import org.json.JSONObject
  * surfaced verbatim (never a fake success), and an idempotent repeat
  * is "already installed" (deduped:true), not an error. No new
  * permission, no secret on the phone (device-signed only).
+ *
+ * 1.30.0 (S1/S3/S4): the catalog list already returns FULL manifests
+ * (nested `manifest` per row) — [CatalogSkill] now parses them whole
+ * (instructions, allowed_tools, steps, gate, trigger, args, version)
+ * instead of dropping them, and [syncInstalled] persists the
+ * installed manifests locally (JarvisStore SEC_INSTALLED_SKILLS via
+ * [InstalledSkills]) after install + on FGS start, so the planner
+ * can read them offline. Hub uninstall does NOT exist yet — see
+ * [HUB_UNINSTALL_AVAILABLE].
  */
 object SkillsClient {
 
@@ -49,13 +58,38 @@ object SkillsClient {
         .writeTimeout(25, TimeUnit.SECONDS)
         .build()
 
+    /**
+     * One catalog row. The hub list endpoint returns each row with
+     * its FULL manifest nested under `manifest` (hub
+     * listCatalogSkills, skills-catalog.ts) — name, description,
+     * version, trigger, steps, allowed_tools, instructions, args
+     * and gate. 1.30.0 (S3): all of those are parsed here now; before
+     * 1.30.0 only the six flat fields below survived and the rest was
+     * silently dropped at parse time, so an installed skill could
+     * never be shown or run from its manifest.
+     *
+     * `argsJson` is the raw `args` JSON-schema object as a string
+     * ("" when the manifest carries none) — kept as text so this
+     * data class stays free of org.json in its equals/hashCode.
+     * `gate` is normalised to "none" | "confirm" | "approval"
+     * (anything else reads as "none" — see [normalizeGate]).
+     * `steps` holds the step ACTION names in order
+     * (e.g. ["follow-skill-instructions"]).
+     */
     data class CatalogSkill(
         val id: String,
         val name: String,
         val description: String,
         val category: String,
         val tier: String,
-        val installed: Boolean
+        val installed: Boolean,
+        val trigger: String = "",
+        val instructions: String = "",
+        val allowedTools: List<String> = emptyList(),
+        val steps: List<String> = emptyList(),
+        val gate: String = "none",
+        val argsJson: String = "",
+        val version: String = "1.0.0"
     )
 
     data class CatalogResult(
@@ -85,6 +119,89 @@ object SkillsClient {
     fun installPayloadRaw(tenantId: String, skillId: String): String =
         "catalog-install:$tenantId:$skillId"
 
+    /** Gate values the hub may send (skills-catalog.ts SkillGate). */
+    fun normalizeGate(raw: String): String = when (raw.trim().lowercase()) {
+        "confirm", "approval" -> raw.trim().lowercase()
+        else -> "none"
+    }
+
+    /**
+     * The `args` schema's top-level property names, sorted — what
+     * the Skills UI shows as "Args: action, query, …". Sorted (not
+     * schema order) because org.json does not preserve key order.
+     * Empty when the skill carries no args schema.
+     */
+    fun argNames(skill: CatalogSkill): List<String> {
+        if (skill.argsJson.isBlank()) return emptyList()
+        return runCatching {
+            val args = JSONObject(skill.argsJson)
+            val props = args.optJSONObject("properties") ?: return emptyList()
+            val names = ArrayList<String>()
+            val keys = props.keys()
+            while (keys.hasNext()) names.add(keys.next())
+            names.sorted()
+        }.getOrDefault(emptyList())
+    }
+
+    /**
+     * Parse one catalog row (list endpoint) or one `skill` object
+     * (install endpoint) into a [CatalogSkill], reading the full
+     * manifest when present. Manifest fields live under the nested
+     * `manifest` object; a flat row (old shape / defensive) is also
+     * accepted. Tolerates missing fields throughout.
+     */
+    fun parseCatalogSkill(row: JSONObject, installedFallback: Boolean = false): CatalogSkill? {
+        val id = row.optString("id", "")
+        if (id.isBlank()) return null
+        val manifest = row.optJSONObject("manifest")
+        // Manifest-first, row-flat as fallback (name/description/
+        // category/tier also ride top-level on the list rows).
+        fun str(vararg keys: String): String {
+            for (key in keys) {
+                val fromManifest = manifest?.optString(key, "") ?: ""
+                if (fromManifest.isNotBlank()) return fromManifest
+                val fromRow = row.optString(key, "")
+                if (fromRow.isNotBlank()) return fromRow
+            }
+            return ""
+        }
+        val allowedTools = ArrayList<String>()
+        val toolsArr = manifest?.optJSONArray("allowed_tools")
+            ?: row.optJSONArray("allowed_tools")
+        if (toolsArr != null) {
+            for (i in 0 until toolsArr.length()) {
+                val tool = toolsArr.optString(i, "")
+                if (tool.isNotBlank()) allowedTools.add(tool)
+            }
+        }
+        val steps = ArrayList<String>()
+        val stepsArr = manifest?.optJSONArray("steps") ?: row.optJSONArray("steps")
+        if (stepsArr != null) {
+            for (i in 0 until stepsArr.length()) {
+                val stepObj = stepsArr.optJSONObject(i)
+                val action = stepObj?.optString("action", "")
+                    ?: stepsArr.optString(i, "")
+                if (!action.isNullOrBlank()) steps.add(action)
+            }
+        }
+        val argsObj = manifest?.optJSONObject("args") ?: row.optJSONObject("args")
+        return CatalogSkill(
+            id = id,
+            name = str("name"),
+            description = str("description"),
+            category = row.optString("category", ""),
+            tier = row.optString("tier", "free").ifBlank { "free" },
+            installed = row.optBoolean("installed", installedFallback),
+            trigger = str("trigger"),
+            instructions = str("instructions"),
+            allowedTools = allowedTools,
+            steps = steps,
+            gate = normalizeGate(str("gate")),
+            argsJson = argsObj?.toString() ?: "",
+            version = str("version").ifBlank { "1.0.0" }
+        )
+    }
+
     /** Parse the GET /api/skills/catalog body. Tolerates missing fields. */
     fun parseCatalogJson(json: JSONObject): CatalogResult {
         val planTier = json.optString("plan_tier", "")
@@ -93,18 +210,7 @@ object SkillsClient {
         if (arr != null) {
             for (i in 0 until arr.length()) {
                 val o = arr.optJSONObject(i) ?: continue
-                val id = o.optString("id", "")
-                if (id.isBlank()) continue
-                skills.add(
-                    CatalogSkill(
-                        id = id,
-                        name = o.optString("name", ""),
-                        description = o.optString("description", ""),
-                        category = o.optString("category", ""),
-                        tier = o.optString("tier", "free"),
-                        installed = o.optBoolean("installed", false)
-                    )
-                )
+                parseCatalogSkill(o)?.let { skills.add(it) }
             }
         }
         return CatalogResult(skills, planTier, json.optInt("count", skills.size))
@@ -115,15 +221,19 @@ object SkillsClient {
     fun parseInstallJson(json: JSONObject): InstallOutcome {
         if (json.optBoolean("ok", false)) {
             val skillObj = json.optJSONObject("skill")
+            // 1.30.0 (S3): the install response carries the full
+            // skill item WITH its manifest — parse it whole so the
+            // caller can persist the manifest immediately (S1).
             val skill = if (skillObj != null) {
-                CatalogSkill(
-                    id = skillObj.optString("id", json.optString("skill_id", "")),
-                    name = skillObj.optString("name", ""),
-                    description = skillObj.optString("description", ""),
-                    category = skillObj.optString("category", ""),
-                    tier = skillObj.optString("tier", "free"),
-                    installed = true
-                )
+                parseCatalogSkill(skillObj, installedFallback = true)
+                    ?: CatalogSkill(
+                        id = skillObj.optString("id", json.optString("skill_id", "")),
+                        name = skillObj.optString("name", ""),
+                        description = skillObj.optString("description", ""),
+                        category = skillObj.optString("category", ""),
+                        tier = skillObj.optString("tier", "free"),
+                        installed = true
+                    )
             } else {
                 CatalogSkill(
                     id = json.optString("skill_id", ""),
@@ -262,6 +372,63 @@ object SkillsClient {
         return parseInstallJson(json)
     }
 
+    /**
+     * 1.30.0 (S5) — the hub has NO uninstall route: a grep of the
+     * server tree (skills-catalog.ts, skills.ts, hub.ts, 2026-12-05)
+     * finds no POST /api/skills/catalog/uninstall — only the word
+     * "uninstall" inside one skill's instructions text. Catalog
+     * uninstall is therefore LOCAL-ONLY on the phone (see
+     * InstalledSkills.remove + SkillsScreen); the hub keeps the
+     * install row, so a Free plan's 1-install slot stays burned
+     * server-side until the hub route lands (audit S5, server-side
+     * owed item). Flip this to true only when the route is live on
+     * the hub AND a client call for it exists.
+     */
+    const val HUB_UNINSTALL_AVAILABLE = false
+
+    sealed interface SyncOutcome {
+        data class Ok(val installed: List<CatalogSkill>, val syncedAtMs: Long) : SyncOutcome
+        data class Err(val message: String) : SyncOutcome
+    }
+
+    /**
+     * 1.30.0 (S1) — pull the FULL manifests of the installed catalog
+     * skills and persist them locally (JarvisStore
+     * SEC_INSTALLED_SKILLS via InstalledSkills). The catalog list
+     * endpoint already returns every row with its full manifest
+     * nested under `manifest`, so no separate detail endpoint is
+     * needed: one listCatalog call carries everything.
+     *
+     * Call after an install AND on foreground-service start (see
+     * [syncInstalledOnServiceStart]). Never throws: a failed sync
+     * returns Err and the last good local copy stays in place, so
+     * InstalledSkills.snapshot() keeps working offline.
+     */
+    suspend fun syncInstalled(context: Context): SyncOutcome {
+        return runCatching {
+            when (val result = listCatalog(context)) {
+                is CatalogOutcome.Ok -> {
+                    val installed = result.result.skills.filter { it.installed }
+                    val nowMs = System.currentTimeMillis()
+                    InstalledSkills.persist(context, installed, nowMs)
+                    SyncOutcome.Ok(installed, nowMs)
+                }
+                is CatalogOutcome.Err -> SyncOutcome.Err(result.message)
+            }
+        }.getOrElse { e ->
+            SyncOutcome.Err("Sync nahi hua (${e.javaClass.simpleName}) — purani list hi rahegi.")
+        }
+    }
+
+    /**
+     * 1.30.0 (S1) — the callable entry point for FGS start. The
+     * parent wires this into JarvisForegroundService.onCreate (this
+     * file must NOT touch the service itself). Best-effort: a failed
+     * sync is an Err, never a crash, never a block on service start.
+     */
+    suspend fun syncInstalledOnServiceStart(context: Context): SyncOutcome =
+        syncInstalled(context)
+
     private fun mapError(json: JSONObject): String {
         val error = json.optString("error", "")
         val detail = json.optString("detail", "")
@@ -274,5 +441,92 @@ object SkillsClient {
             else -> "Fail: $error"
         }
         return if (detail.isNotBlank() && base.startsWith("Fail:")) "$base — ${detail.take(120)}" else base
+    }
+
+    // ---- 1.30.0 (S2): planner prompt context (pure, no network) ----
+    //
+    // The install→run path's last link: the planner prompt must
+    // contain the installed skills' text, or the 42 hub skills stay
+    // decorative on the phone (FULL_FUNCTIONAL_AUDIT S1–S3). These
+    // functions are PURE — they read only the local
+    // InstalledSkills snapshot (synced by syncInstalled, persisted
+    // in the JarvisStore) — no network, no LLM, never throw (empty
+    // string when nothing is installed / nothing matches).
+
+    /** Max prompt chars the skills section may add. */
+    const val PROMPT_CONTEXT_MAX_CHARS = 2000
+
+    /** One installed skill as one prompt line:
+     *  `- <name>: <when-to-use>. Instructions: <playbook>.
+     *  Tools: <a, b>. Gate: <gate>.` */
+    fun promptLineForSkill(skill: InstalledSkill): String {
+        val whenToUse = skill.trigger.ifBlank { skill.description }.take(120)
+        val playbook = skill.instructions.take(200)
+        val tools = if (skill.allowedTools.isEmpty()) "any" else skill.allowedTools.joinToString(", ")
+        val line = buildString {
+            append("- ${skill.name}: $whenToUse.")
+            if (playbook.isNotBlank()) append(" Instructions: $playbook")
+            append(" Tools: $tools. Gate: ${skill.gate.ifBlank { "none" }}.")
+        }
+        return line
+    }
+
+    /** The installed-skills prompt context for ONE goal.
+     *  Keyword-overlap matching on the goal vs the skill's
+     *  trigger + name + description (goal words of 3+ chars);
+     *  a skill matches when any goal word appears. Matched
+     *  skills sort by overlap (best first), one line each,
+     *  capped at [PROMPT_CONTEXT_MAX_CHARS]. Empty when no
+     *  skill matches or nothing is installed. Locally disabled
+     *  skills are excluded — the planner must never offer one. */
+    fun promptContextForInstalled(context: Context, goal: String): String {
+        InstalledSkills.init(context)
+        val installed = InstalledSkills.snapshot()
+            .filter { InstalledSkills.isEnabled(it.id) }
+        if (installed.isEmpty()) return ""
+        if (goal.isBlank()) return promptContextAllInstalled(context)
+        return buildPromptContext(rankSkillsForGoal(goal, installed))
+    }
+
+    /** Pure matcher (JVM unit-test seam — no Android, no
+     *  network): the goal's words (3+ chars) vs each skill's
+     *  trigger + name + description; matches sort by overlap,
+     *  best first. Blank goal = all skills, hub order. A
+     *  non-blank goal with no 3+ char word matches nothing —
+     *  it must NOT fall back to the full catalog. */
+    internal fun rankSkillsForGoal(goal: String, skills: List<InstalledSkill>): List<InstalledSkill> {
+        if (goal.isBlank()) return skills
+        val goalWords = goal.lowercase()
+            .split(Regex("[^a-z0-9]+"))
+            .filter { it.length >= 3 }
+            .toSet()
+        if (goalWords.isEmpty()) return emptyList()
+        return skills.mapNotNull { skill ->
+            val hay = "${skill.trigger} ${skill.name} ${skill.description}".lowercase()
+            val score = goalWords.count { hay.contains(it) }
+            if (score > 0) skill to score else null
+        }.sortedByDescending { it.second }.map { it.first }
+    }
+
+    /** Every installed skill, one line each, same cap — the
+     *  no-goal form (chat path / "mere kaam" debugging). */
+    fun promptContextAllInstalled(context: Context): String {
+        InstalledSkills.init(context)
+        val installed = InstalledSkills.snapshot()
+            .filter { InstalledSkills.isEnabled(it.id) }
+        return buildPromptContext(installed)
+    }
+
+    private fun buildPromptContext(skills: List<InstalledSkill>): String {
+        if (skills.isEmpty()) return ""
+        val lines = ArrayList<String>()
+        var used = 0
+        for (skill in skills) {
+            val line = promptLineForSkill(skill)
+            if (used + line.length + 1 > PROMPT_CONTEXT_MAX_CHARS) break
+            lines.add(line)
+            used += line.length + 1
+        }
+        return lines.joinToString("\n")
     }
 }

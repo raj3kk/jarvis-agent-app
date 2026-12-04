@@ -68,6 +68,25 @@ internal object ChainFailureSurfacer {
         }
     }
 
+    /**
+     * 1.30.0 (T-5 / NOTIFY tool): notification WITHOUT the chat
+     * line — same once-per-day-per-kind dedupe as [surface], for
+     * callers that already posted their own chat line (a parked
+     * plan's Talker report) or that post one notification per call
+     * (NOTIFY, with a unique kind per call so it never dedupes).
+     * Never throws.
+     */
+    fun notifyOnly(context: Context, kind: String, title: String, text: String) {
+        runCatching {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val today = dayKey(System.currentTimeMillis())
+            val last = prefs.getLong(KEY_PREFIX + kind, -1L)
+            if (!shouldNotify(last, today)) return
+            prefs.edit().putLong(KEY_PREFIX + kind, today).apply()
+            postNotification(context, title, text)
+        }
+    }
+
     private fun postNotification(context: Context, title: String, text: String) {
         runCatching {
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE)

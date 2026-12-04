@@ -216,4 +216,28 @@ class TalkerDispatcherTest {
         assertFalse(TalkerDispatcher.isRestoreBakPlanTurn("ek website banao"))
         assertFalse(TalkerDispatcher.isRestoreBakPlanTurn("namaste"))
     }
+
+    // ---- 1.30.0 (A1) — "mere kaam" ----
+
+    @Test
+    fun myWorkTurnDetectsPhrases() {
+        assertTrue(TalkerDispatcher.isMyWorkTurn("mere kaam dikhao"))
+        assertTrue(TalkerDispatcher.isMyWorkTurn("mere kaam kya hain"))
+        assertTrue(TalkerDispatcher.isMyWorkTurn("mere scheduled kaam"))
+        assertTrue(TalkerDispatcher.isMyWorkTurn("mere reminders"))
+        assertTrue(TalkerDispatcher.isMyWorkTurn("mere alarms"))
+        assertTrue(TalkerDispatcher.isMyWorkTurn("kaam ki list"))
+        assertTrue(TalkerDispatcher.isMyWorkTurn("mere kaam"))
+    }
+
+    @Test
+    fun myWorkTurnRejectsChat() {
+        // NO question-marker guard here by design ("mere kaam kya
+        // hain" IS the view request) — but turns without any
+        // "mere kaam" phrase stay chat.
+        assertFalse(TalkerDispatcher.isMyWorkTurn("aaj kaam kaisa chal raha hai"))
+        assertFalse(TalkerDispatcher.isMyWorkTurn("kaam karo"))
+        assertFalse(TalkerDispatcher.isMyWorkTurn("namaste"))
+        assertFalse(TalkerDispatcher.isMyWorkTurn(""))
+    }
 }

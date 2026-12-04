@@ -201,6 +201,12 @@ class MainActivity : ComponentActivity() {
         cb?.onReceiveValue(uris.toTypedArray())
     }
 
+    // F24 (1.30.0): Store-ready gate for the first UI paint —
+    // JarvisMainApp is composed only after the background Store
+    // load below completes (see onCreate). The loading gate in
+    // setContent reads this; nothing else reads it.
+    private val storeReadyState = mutableStateOf(false)
+
     companion object {
         /** R3.3: overlay panel action (add_doc / add_image / add_link). */
         const val EXTRA_OVERLAY_ACTION = "extra_overlay_action"
@@ -280,54 +286,60 @@ class MainActivity : ComponentActivity() {
         // 1.4.4 per-launch guard window: reset HOME/BACK blocking
         // for THIS launch (see LaunchSession.onActivityLaunch).
         LaunchSession.onActivityLaunch()
-        // R2.6 (1.17.0-PRO): the Jarvis Store is the single on-device
-        // file — load (or one-time migrate) it BEFORE the F1 chat
-        // restore below reads the chat history (JarvisPreferences
-        // delegates to the Store once migrated). Idempotent; the FGS
-        // does the same in its onCreate.
-        // 1.28.0 (F24): the load stays on the main thread — the
-        // first composition reads prefs via isMigrated(), so a
-        // background load would race it into stale legacy reads.
-        // The cost is measured instead (STORE_LOAD_MS).
-        val storeLoadStartMs = System.currentTimeMillis()
-        JarvisStore.load(this)
-        runCatching {
-            JarvisStateRepository.addDiagnostic(
-                "store", "STORE_LOAD_MS",
-                "ms=${System.currentTimeMillis() - storeLoadStartMs}"
-            )
-        }
+        // F24 (1.30.0): the Jarvis Store load is OFF the main
+        // thread now — the old code loaded it synchronously here
+        // (first-launch-after-upgrade ANR risk on a large history).
+        // The load runs on a background thread; the first UI paint
+        // of JarvisMainApp is gated on storeReadyState (see
+        // setContent), and the Store-dependent restores below
+        // (Swara flag, chat restore, plan seed) run in the same
+        // post-load callback, since they read prefs via
+        // isMigrated(). The FGS loads the Store itself the same
+        // way (idempotent), so starting the service below does not
+        // wait on this load.
+        Thread {
+            val storeLoadStartMs = System.currentTimeMillis()
+            JarvisStore.load(this)
+            runCatching {
+                JarvisStateRepository.addDiagnostic(
+                    "store", "STORE_LOAD_MS",
+                    "ms=${System.currentTimeMillis() - storeLoadStartMs}"
+                )
+            }
+            runOnUiThread {
+                // 1.4.5 (item 6): seed the Swara ON/OFF flow's single source
+                // (repository flow) from prefs at launch.
+                JarvisStateRepository.setSwaraEnabled(JarvisPreferences(this).swaraEnabled)
+                // 1.15.0 memory-loss fix (F1): restore the saved chat history
+                // ONCE at process start, before any UI turn or persist can run.
+                // Same background-thread pattern as diagnostics; the
+                // repository's AtomicBoolean makes the restore exactly-once
+                // even if the service restores too.
+                Thread {
+                    runCatching {
+                        val saved = JarvisPreferences(this).getSavedChatHistory()
+                        JarvisStateRepository.restoreChatHistory(saved)
+                    }
+                }.start()
+                // 1.4.21 Agent Mode: seed the plan card from the persisted
+                // plan file so it is correct even before the service resume
+                // runs (same background-thread pattern as diagnostics).
+                Thread {
+                    runCatching {
+                        AgentPlanStore.load(this)?.let { JarvisStateRepository.setPlanState(it.toView()) }
+                    }
+                }.start()
+                storeReadyState.value = true
+            }
+        }.start()
         JarvisEventLog.init(this)
-        // 1.4.5 (item 6): seed the Swara ON/OFF flow's single source
-        // (repository flow) from prefs at launch, and load the
-        // PERSISTED diagnostics into the in-memory mirror on a
-        // background thread — a fresh post-bounce launch previously
-        // showed an empty Diagnostics section (mirror starts empty)
-        // until NEW entries arrived, looking evidence-free.
-        JarvisStateRepository.setSwaraEnabled(JarvisPreferences(this).swaraEnabled)
+        // 1.4.5 (item 6): load the PERSISTED diagnostics into the
+        // in-memory mirror on a background thread — a fresh
+        // post-bounce launch previously showed an empty Diagnostics
+        // section (mirror starts empty) until NEW entries arrived,
+        // looking evidence-free.
         Thread {
             runCatching { JarvisStateRepository.loadPersistedDiagnostics() }
-        }.start()
-        // 1.15.0 memory-loss fix (F1): restore the saved chat history
-        // ONCE at process start, before any UI turn or persist can run
-        // — the old code restored only inside runAutonomousLoop, so the
-        // first Talker turn after a relaunch overwrote the saved history
-        // on disk before any restore ran. Same background-thread pattern
-        // as diagnostics; the repository's AtomicBoolean makes the
-        // restore exactly-once even if the service restores too.
-        Thread {
-            runCatching {
-                val saved = JarvisPreferences(this).getSavedChatHistory()
-                JarvisStateRepository.restoreChatHistory(saved)
-            }
-        }.start()
-        // 1.4.21 Agent Mode: seed the plan card from the persisted
-        // plan file so it is correct even before the service resume
-        // runs (same background-thread pattern as diagnostics).
-        Thread {
-            runCatching {
-                AgentPlanStore.load(this)?.let { JarvisStateRepository.setPlanState(it.toView()) }
-            }
         }.start()
         // 1.4.4 out-of-app report: detection + file write ALSO run
         // here on a background thread — NOT only from the Command
@@ -396,6 +408,13 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
                 ) {
+                    // F24 (1.30.0): the app UI paints only after the
+                    // background Store load completes — composing
+                    // JarvisMainApp earlier would read prefs via a
+                    // not-yet-loaded Store (stale legacy reads).
+                    // The gate below is the loading screen, not the
+                    // app: brand mark + progress, no plain text.
+                    if (storeReadyState.value) {
                     JarvisMainApp(
                         onStartVoice = { sendServiceAction(JarvisForegroundService.ACTION_START_LISTENING) },
                         onStopMic = { sendServiceAction(JarvisForegroundService.ACTION_STOP_LISTENING) },
@@ -412,6 +431,33 @@ class MainActivity : ComponentActivity() {
                             sendServiceAction(JarvisForegroundService.ACTION_REFRESH_OVERLAY)
                         }
                     )
+                    } else {
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Text(
+                                    text = "Jarvis",
+                                    fontSize = 28.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFFB85C38)
+                                )
+                                LinearProgressIndicator(
+                                    modifier = Modifier.fillMaxWidth(0.5f),
+                                    color = Color(0xFFB85C38)
+                                )
+                                Text(
+                                    text = "Taiyaar ho raha hai…",
+                                    fontSize = 14.sp,
+                                    color = Color(0xFF3B2F2A)
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -725,7 +771,8 @@ fun JarvisMainApp(
                     onRunRoutineNow = { prompt ->
                         selectedTab = 0
                         onSendTextCommand(prompt)
-                    }
+                    },
+                    onOpenSkillsTab = { selectedTab = 10 }
                 )
 
                 4 -> ProjectsScreen(browserHost)
@@ -3014,7 +3061,11 @@ fun SettingToggleRow(
 @Composable
 fun MemoryRoutinesLogsScreen(
     prefs: JarvisPreferences,
-    onRunRoutineNow: (String) -> Unit
+    onRunRoutineNow: (String) -> Unit,
+    // 1.30.0 (S5): reverse cross-link — the Learned Skills card
+    // points at the Skills tab (hub catalog), mirroring the
+    // Skills tab's "Trained tab (9)" line.
+    onOpenSkillsTab: (() -> Unit)? = null
 ) {
     var memories by remember { mutableStateOf(prefs.getMemories()) }
     var newMemoryText by remember { mutableStateOf("") }
@@ -3255,6 +3306,15 @@ fun MemoryRoutinesLogsScreen(
                     "Ye skills sirf is phone par rehti hain — kahin upload nahi hoti. Band ki hui skill dobara nahi chalegi.",
                     fontSize = 11.sp, color = Color(0xFF8A7A70)
                 )
+                // 1.30.0 (S5): reverse cross-link — hub ki skills
+                // Skills tab (10) me hain, yehi list wahan bhi dikhti hai.
+                if (onOpenSkillsTab != null) {
+                    Text(
+                        "Hub ki skills Skills tab me dekho — wahan se install / band kar sakte ho.",
+                        fontSize = 12.sp, color = Color(0xFF2E7D5B),
+                        modifier = Modifier.clickable { onOpenSkillsTab() }
+                    )
+                }
                 if (skills.isEmpty()) {
                     Text(
                         "Abhi koi skill seekhi nahi — koi kaam dobara karne par Jarvis use seekh lega.",

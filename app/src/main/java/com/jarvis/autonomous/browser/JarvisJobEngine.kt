@@ -8,6 +8,7 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.webkit.JavascriptInterface
+import android.webkit.URLUtil
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
@@ -50,7 +51,13 @@ import kotlin.coroutines.resume
  * - Step language (JSON `steps[]`, from the Executor's BROWSER_JOB
  *   step): goto / wait / wait_text / assert_text / click_text
  *   (text-matched, never selectors) / type (execCommand insertText +
- *   bubbling input event) / js / extract / screenshot / upload.
+ *   bubbling input event) / js / extract / screenshot / upload /
+ *   download (direct URL via DownloadManager, or click a selector
+ *   and await the engine WebView's DownloadListener) / scroll /
+ *   select / click_selector / check (1.30.0 Batch 2 — G3/G5).
+ * - Resume (W9, 1.30.0): after a kill, ONLY a completed `goto`
+ *   replays (a fresh WebView has no page); every other completed
+ *   step is skipped, never re-executed — no double-submit.
  * - Desktop mode by default ([JarvisBrowserSetup]); renderer death is
  *   a `JobFailed("renderer_gone")`, never an app crash; camera/mic/
  *   geolocation are silently denied.
@@ -130,7 +137,8 @@ class JarvisJobEngine(private val ctx: Context) {
         /** Actions the step language accepts. Unknown actions fail the job, never skip. */
         val ACTIONS = setOf(
             "goto", "wait", "wait_text", "assert_text", "click_text",
-            "type", "js", "extract", "screenshot", "upload"
+            "type", "js", "extract", "screenshot", "upload",
+            "download", "scroll", "select", "click_selector", "check"
         )
 
         /**
@@ -171,6 +179,45 @@ class JarvisJobEngine(private val ctx: Context) {
                             throw JobFailed("step $i (extract): code missing")
                     }
                     "screenshot", "upload" -> Unit
+                    // 1.30.0 (G3): download by direct URL, or by
+                    // clicking a selector and awaiting the engine
+                    // WebView's DownloadListener. At least one of
+                    // the two is required; when both are given the
+                    // URL wins.
+                    "download" -> {
+                        if (s.optString("url").isBlank() &&
+                            s.optString("selector").isBlank()
+                        ) throw JobFailed("step $i (download): url or selector missing")
+                    }
+                    // 1.30.0 (G5): scroll needs exactly one target —
+                    // an absolute y, a relative dy, a selector to
+                    // scroll into view, or to=top/bottom.
+                    "scroll" -> {
+                        if (!s.has("y") && !s.has("dy") &&
+                            s.optString("selector").isBlank() &&
+                            s.optString("to").isBlank()
+                        ) throw JobFailed("step $i (scroll): y, dy, selector or to missing")
+                    }
+                    // 1.30.0 (G5): select sets the value and fires
+                    // input + change (frameworks listen to those).
+                    "select" -> {
+                        if (s.optString("selector").isBlank())
+                            throw JobFailed("step $i (select): selector missing")
+                        if (!s.has("value"))
+                            throw JobFailed("step $i (select): value missing")
+                    }
+                    // 1.30.0 (G5): click by CSS selector — the
+                    // escape hatch for icon-only buttons and
+                    // div-clickables that click_text never matches.
+                    "click_selector" ->
+                        if (s.optString("selector").isBlank())
+                            throw JobFailed("step $i (click_selector): selector missing")
+                    // 1.30.0 (G5): checkbox/radio. `checked`
+                    // defaults to true; already-correct state is a
+                    // no-op, never a second click.
+                    "check" ->
+                        if (s.optString("selector").isBlank())
+                            throw JobFailed("step $i (check): selector missing")
                     else -> throw JobFailed("step $i: unknown action: $action")
                 }
             }
@@ -237,6 +284,21 @@ class JarvisJobEngine(private val ctx: Context) {
          *  unit tests. */
         fun isExtractEmpty(decoded: String): Boolean =
             decoded.isBlank() || decoded == "undefined" || decoded.startsWith("{\"__err\"")
+
+        /** 1.30.0 (E3): a `js` step result that proves nothing — JS
+         *  null (decodes to ""), JS `undefined`, or the `{__err}`
+         *  object evalJs returns for a thrown exception. Same rule
+         *  as [isExtractEmpty]: a js step whose result is empty
+         *  fails instead of counting as Done. Pure — covered by
+         *  unit tests. */
+        fun isJsResultEmpty(decoded: String): Boolean = isExtractEmpty(decoded)
+
+        /** 1.30.0 (W9): only a `goto` replays after a kill — it
+         *  restores the page a fresh WebView lacks. Every other
+         *  completed step is skipped, never re-executed, so a kill
+         *  mid-submit cannot double-submit. Pure — covered by unit
+         *  tests. */
+        fun replaysOnResume(action: String): Boolean = action == "goto"
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -289,6 +351,20 @@ class JarvisJobEngine(private val ctx: Context) {
     @Volatile
     private var dsBridgeJsSource: String? = null
 
+    // -- download state (1.30.0 G3) -------------------------------------
+    // The engine WebView's DownloadListener (set in makeWebView) fills
+    // these in; a `download` step with a selector awaits the latch.
+    // The latch is armed fresh per step, so a download from an earlier
+    // navigation can never release a later step's wait.
+    @Volatile
+    private var engineUserAgent: String = ""
+    @Volatile
+    private var downloadLatch: CountDownLatch? = null
+    @Volatile
+    private var lastDownloadId: Long? = null
+    @Volatile
+    private var lastDownloadName: String? = null
+
     private fun loadDsBridgeJs(): String {
         dsBridgeJsSource?.let { return it }
         val source = runCatching {
@@ -338,10 +414,25 @@ class JarvisJobEngine(private val ctx: Context) {
         wv.settings.domStorageEnabled = true
         wv.settings.mediaPlaybackRequiresUserGesture = false
         JarvisBrowserSetup.applyDesktopMode(wv)
+        engineUserAgent = wv.settings.userAgentString ?: ""
         // DSBridge: the ONE Java API object, namespace "JarvisBridge".
         wv.addJavascriptObject(JsApi(), "JarvisBridge")
         wv.webViewClient = JarvisBrowserSetup.renderGoneClient()
         wv.webChromeClient = JarvisBrowserSetup.silentDenyChromeClient()
+        // 1.30.0 (G3): the headless engine WebView had NO
+        // DownloadListener, so a click on a download link saved
+        // nothing. The listener enqueues via the same FileHost the
+        // visible tab uses (DownloadManager → Downloads/Jarvis/ —
+        // no new permission). A `download` step with a selector
+        // awaits it via downloadLatch below.
+        wv.setDownloadListener { url, userAgent, contentDisposition, mimeType, contentLength ->
+            val id = JarvisBrowserFileHost.download(
+                ctx.applicationContext, url, userAgent, contentDisposition, mimeType, contentLength
+            )
+            lastDownloadId = id
+            lastDownloadName = URLUtil.guessFileName(url, contentDisposition, mimeType)
+            downloadLatch?.countDown()
+        }
         return wv
     }
 
@@ -433,6 +524,37 @@ class JarvisJobEngine(private val ctx: Context) {
         }
 
     /**
+     * Enqueues a download via [JarvisBrowserFileHost] on the main
+     * thread — the FileHost shows Toasts, so calling it from the
+     * step loop (Dispatchers.IO) would throw. Returns the
+     * DownloadManager id, or null when the request could not be
+     * enqueued. 1.30.0 (G3).
+     *
+     * HONEST LIMIT: DownloadManager uses its own network stack
+     * WITHOUT the WebView's cookies — a direct-URL download of a
+     * login-gated file fails server-side (401 / login redirect).
+     * For authenticated files use the selector form (the click goes
+     * through the WebView, cookies included).
+     */
+    private suspend fun enqueueDownload(
+        url: String,
+        userAgent: String,
+        contentDisposition: String,
+        mimeType: String,
+        contentLength: Long
+    ): Long? =
+        suspendCancellableCoroutine { cont ->
+            mainHandler.post {
+                cont.resume(
+                    JarvisBrowserFileHost.download(
+                        ctx.applicationContext, url, userAgent,
+                        contentDisposition, mimeType, contentLength
+                    )
+                )
+            }
+        }
+
+    /**
      * Runs all steps; returns `{"ok":true,"steps":N,"finalUrl":"...",
      * "extract":{...},"frames":[...]}`. Must be called off the main thread.
      * Per-step progress is persisted ([JarvisBrowserJobStore]) — a kill
@@ -516,6 +638,9 @@ class JarvisJobEngine(private val ctx: Context) {
                 suspendCancellableCoroutine { cont ->
                     mainHandler.post {
                         externalWebView.addJavascriptObject(JsApi(), "JarvisBridge")
+                        // 1.30.0 (G3): direct-URL downloads from a
+                        // foreground-driven job send the tab's UA.
+                        engineUserAgent = externalWebView.settings.userAgentString ?: ""
                         cont.resume(Unit)
                     }
                 }
@@ -544,12 +669,25 @@ class JarvisJobEngine(private val ctx: Context) {
                 for (i in 0 until steps.length()) {
                     val s = steps.getJSONObject(i)
                     val action = s.optString("action")
-                    // Resume: steps before the replay point are already
-                    // done (their extracts are restored above) — skip
-                    // them, do not re-click/re-type. Steps from the last
-                    // completed goto onward REPLAY (fresh WebView = no
-                    // page state), so they are executed, not skipped.
+                    // Resume (W9, 1.30.0): steps before the replay
+                    // point are already done (their extracts are
+                    // restored above) — skip them, do not
+                    // re-click/re-type. And a completed step AT or
+                    // AFTER the replay point replays ONLY when it is
+                    // a `goto` (a fresh WebView has no page, so the
+                    // last page load must re-run). Every other
+                    // completed step is SKIPPED, never re-executed —
+                    // the old rule replayed click/type/submit after
+                    // the last goto, so a kill mid-submit submitted
+                    // twice. `completed` here only holds steps from
+                    // a previous run: each index is visited once,
+                    // and a step is added to `completed` only after
+                    // it executes below.
                     if (i < resumeFrom) {
+                        onStep?.invoke(i, "$action:skipped")
+                        continue
+                    }
+                    if (i in completed && !replaysOnResume(action)) {
                         onStep?.invoke(i, "$action:skipped")
                         continue
                     }
@@ -709,7 +847,21 @@ class JarvisJobEngine(private val ctx: Context) {
                             }
                             delay(1000)
                         }
-                        "js" -> evalJs(wv, s.getString("code"))
+                        "js" -> {
+                            // 1.30.0 (E3): the result used to be
+                            // discarded — a JS error or `undefined`
+                            // counted as Done. Null/undefined/error
+                            // results fail now, unless the step
+                            // explicitly allows undefined
+                            // (fire-and-forget side-effect JS, e.g.
+                            // a bare element.click() — which returns
+                            // undefined — now belongs in
+                            // click_selector instead).
+                            val decoded = decodeJsResult(evalJs(wv, s.getString("code")))
+                            if (isJsResultEmpty(decoded) && !s.optBoolean("allowUndefined", false)) {
+                                throw JobFailed("js failed: result empty/undefined ya JS error (${decoded.take(120)})")
+                            }
+                        }
                         "extract" -> {
                             val key = s.getString("key")
                             val value = decodeJsResult(evalJs(wv, s.getString("code")))
@@ -758,6 +910,171 @@ class JarvisJobEngine(private val ctx: Context) {
                             if (!JarvisUploadBridge.awaitFile(90000))
                                 throw JobFailed("needs_foreground: upload needs the app open (file picker)")
                             delay(2000)
+                        }
+                        // ---- 1.30.0 Batch 2 (G3/G5) ----
+                        "download" -> {
+                            // Two forms (validateSteps enforces at
+                            // least one; url wins when both given).
+                            // The downloaded path is stored under
+                            // `key` (default "download") so a later
+                            // goto/upload step can use it.
+                            val key = s.optString("key", "download")
+                            val fileName: String
+                            if (s.optString("url").isNotBlank()) {
+                                // (a) Direct URL — resolve
+                                // {{placeholders}} like goto, then
+                                // enqueue via DownloadManager. No
+                                // WebView round-trip, so it works
+                                // headless and foreground alike.
+                                // See enqueueDownload for the cookie
+                                // limit on login-gated files.
+                                val url = resolveGotoUrl(s.getString("url"), extracted)
+                                val id = enqueueDownload(url, engineUserAgent, "", "", 0L)
+                                    ?: throw JobFailed("download failed: enqueue nahi hua ($url)")
+                                fileName = URLUtil.guessFileName(url, null, null)
+                                Log.i(TAG, "download enqueued: $fileName (id=$id)")
+                            } else {
+                                // (b) Selector — click the element
+                                // and await the engine WebView's
+                                // DownloadListener (set in
+                                // makeWebView). The latch is armed
+                                // fresh per step, BEFORE the click.
+                                val sel = s.getString("selector").replace("'", "\\'")
+                                val clickJs = "(function(){var el=document.querySelector('$sel');if(!el)return 'no-el';el.click();return 'clicked';})()"
+                                if (!ownsWebView) {
+                                    // External tab: the tab's own
+                                    // DownloadListener (BrowserScreen)
+                                    // owns the download — click and
+                                    // trust it; the engine listener
+                                    // is not attached to that
+                                    // WebView, so there is nothing
+                                    // to await and no file name to
+                                    // report (folder only).
+                                    val r = decodeJsResult(evalJs(wv, clickJs))
+                                    if (r != "clicked")
+                                        throw JobFailed("download failed: element nahi mila ($sel)")
+                                    fileName = ""
+                                } else {
+                                    val latch = CountDownLatch(1)
+                                    downloadLatch = latch
+                                    lastDownloadName = null
+                                    val r = decodeJsResult(evalJs(wv, clickJs))
+                                    if (r != "clicked")
+                                        throw JobFailed("download failed: element nahi mila ($sel)")
+                                    if (!latch.await(30, TimeUnit.SECONDS))
+                                        throw JobFailed("download failed: download shuru nahi hua ($sel)")
+                                    fileName = lastDownloadName ?: ""
+                                }
+                            }
+                            extracted.put(
+                                key,
+                                if (fileName.isNotBlank()) "Downloads/Jarvis/$fileName"
+                                else "Downloads/Jarvis/"
+                            )
+                            delay(500)
+                        }
+                        "scroll" -> {
+                            // One target only (validateSteps enforces
+                            // at least one): absolute y, relative dy,
+                            // a selector to scroll into view, or
+                            // to=top/bottom. IIFE form — evalJs wraps
+                            // the code as an expression, so bare
+                            // statements would be a syntax error.
+                            val code = when {
+                                s.has("y") -> "(function(){window.scrollTo(0,${s.optLong("y")});return 'scrolled';})()"
+                                s.has("dy") -> "(function(){window.scrollBy(0,${s.optLong("dy")});return 'scrolled';})()"
+                                s.optString("to").isNotBlank() -> when (s.optString("to").lowercase()) {
+                                    "top" -> "(function(){window.scrollTo(0,0);return 'scrolled';})()"
+                                    "bottom" -> "(function(){window.scrollTo(0,document.body.scrollHeight);return 'scrolled';})()"
+                                    else -> throw JobFailed("scroll failed: to must be top/bottom, got '${s.optString("to")}'")
+                                }
+                                else -> {
+                                    val sel = s.getString("selector").replace("'", "\\'")
+                                    "(function(){var el=document.querySelector('$sel');if(!el)return 'no-el';el.scrollIntoView();return 'scrolled';})()"
+                                }
+                            }
+                            val r = decodeJsResult(evalJs(wv, code))
+                            if (r == "no-el")
+                                throw JobFailed("scroll failed: element nahi mila (${s.optString("selector")})")
+                            if (r.startsWith("{\"__err\""))
+                                throw JobFailed("scroll failed: $r")
+                            delay(500)
+                        }
+                        "select" -> {
+                            // Set the value, verify it stuck (a
+                            // <select> with no such option silently
+                            // keeps its old value), then fire input +
+                            // change so frameworks notice.
+                            val sel = s.getString("selector").replace("'", "\\'")
+                            val value = s.optString("value")
+                                .replace("\\", "\\\\").replace("'", "\\'")
+                            val r = decodeJsResult(
+                                evalJs(
+                                    wv, """
+                                    (function(){var el=document.querySelector('$sel');if(!el)return 'no-el';
+                                    el.value='$value';
+                                    if(el.value!=='$value')return 'bad-value';
+                                    el.dispatchEvent(new Event('input',{bubbles:true}));
+                                    el.dispatchEvent(new Event('change',{bubbles:true}));return 'ok';})()
+                                    """.trimIndent()
+                                )
+                            )
+                            if (r != "ok") {
+                                throw JobFailed(
+                                    "select failed: " + if (r == "no-el")
+                                        "element nahi mila ($sel)"
+                                    else "value '${s.optString("value")}' option me nahi hai ($sel)"
+                                )
+                            }
+                            delay(500)
+                        }
+                        "click_selector" -> {
+                            // click_text's escape hatch: icon-only
+                            // buttons, div-clickables, any element a
+                            // text match never finds. Polls like
+                            // click_text (the element may render late).
+                            val sel = s.getString("selector").replace("'", "\\'")
+                            val timeout = s.optLong("timeout_ms", 15000)
+                            val clicked = withTimeoutOrNull(timeout) {
+                                while (true) {
+                                    val r = evalJs(
+                                        wv,
+                                        "(function(){var el=document.querySelector('$sel');if(!el)return false;el.click();return true;})()",
+                                        8000
+                                    )
+                                    if (r == "true") return@withTimeoutOrNull true
+                                    delay(800)
+                                }
+                                @Suppress("UNREACHABLE_CODE") false
+                            } ?: throw JobFailed("click_selector not found: $sel")
+                            if (!clicked) throw JobFailed("click_selector failed: $sel")
+                            delay(1500)
+                        }
+                        "check" -> {
+                            // Checkbox/radio: click only when the
+                            // state is wrong — a real click fires the
+                            // page's handlers; setting .checked
+                            // directly would not. Already-correct
+                            // state is a no-op, never a second click.
+                            val sel = s.getString("selector").replace("'", "\\'")
+                            val want = s.optBoolean("checked", true)
+                            val r = decodeJsResult(
+                                evalJs(
+                                    wv, """
+                                    (function(){var el=document.querySelector('$sel');if(!el)return 'no-el';
+                                    if(el.checked!==$want){el.click();}
+                                    return el.checked===$want?'ok':'mismatch';})()
+                                    """.trimIndent()
+                                )
+                            )
+                            if (r != "ok") {
+                                throw JobFailed(
+                                    "check failed: " + if (r == "no-el")
+                                        "element nahi mila ($sel)"
+                                    else "checkbox state set nahi hui ($sel)"
+                                )
+                            }
+                            delay(500)
                         }
                         else -> throw JobFailed("unknown action: $action")
                     }

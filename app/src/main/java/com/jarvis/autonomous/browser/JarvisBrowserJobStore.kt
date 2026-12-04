@@ -28,7 +28,10 @@ import java.io.File
  * has no page, so the last page load must re-run; steps before it
  * stay done (their extracts are already saved). Steps after the last
  * goto replay because their page state (typed text, clicked state)
- * died with the old WebView. A job whose steps are ALL complete
+ * died with the old WebView — EXCEPT completed mutating steps
+ * (1.30.0 W9): the engine skips every completed non-`goto` step
+ * after the replay point, never re-executing it, so a kill
+ * mid-submit cannot double-submit. A job whose steps are ALL complete
  * returns immediately with the saved result (killed between the last
  * step and the executor recording Done).
  *
@@ -127,6 +130,13 @@ object JarvisBrowserJobStore {
      * First step index to EXECUTE given the saved completed set.
      * Pure — no Android calls. `steps.length()` = nothing left to do
      * (all steps complete; the caller returns the saved result).
+     *
+     * 1.30.0 (W9): this is only the REPLAY POINT (last completed
+     * goto). The engine does NOT re-execute every step from here:
+     * completed non-`goto` steps after this point are skipped
+     * ([JarvisJobEngine.replaysOnResume]) — only the goto itself
+     * re-runs, to restore the page. That is what stops a kill
+     * mid-submit from submitting twice.
      */
     fun resumeStartIndex(steps: JSONArray, completed: Set<Int>): Int {
         if (steps.length() == 0) return 0

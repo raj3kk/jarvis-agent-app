@@ -15,6 +15,8 @@ import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -30,6 +32,10 @@ import com.jarvis.autonomous.data.AiProvider
 import com.jarvis.autonomous.data.HubWsClient
 import com.jarvis.autonomous.data.JarvisEventLog
 import com.jarvis.autonomous.data.JarvisPreferences
+import com.jarvis.autonomous.data.ChatSummary
+import com.jarvis.autonomous.data.EventSyncClient
+import com.jarvis.autonomous.data.MemoryIndex
+import com.jarvis.autonomous.data.SkillsClient
 import com.jarvis.autonomous.data.JarvisStateRepository
 import com.jarvis.autonomous.data.JarvisStore
 import com.jarvis.autonomous.data.PlanState
@@ -443,62 +449,43 @@ class JarvisForegroundService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        // R2.6 (1.17.0-PRO): load (or one-time migrate) the Jarvis
-        // Store BEFORE the F1 chat restore below and BEFORE the engine
-        // is built (the engine picks its pattern storage from
-        // isMigrated()). Idempotent; MainActivity does the same.
-        // 1.28.0 (F24): the load stays on the main thread — the
-        // engine picks its pattern storage from isMigrated() at
-        // construction below, so the load must complete first.
-        // The cost is measured instead (STORE_LOAD_MS).
-        val storeLoadStartMs = System.currentTimeMillis()
-        JarvisStore.load(this)
-        runCatching {
-            JarvisStateRepository.addDiagnostic(
-                "store", "STORE_LOAD_MS",
-                "ms=${System.currentTimeMillis() - storeLoadStartMs}"
-            )
-        }
-        JarvisEventLog.init(this)
-        // 1.15.0 memory-loss fix (F1): the service can run without the
-        // Activity (mic loop, boot) — restore the saved chat history
-        // once at service start too, on a background thread, so a
-        // mic/captcha line can never persist before a restore. The
-        // repository's AtomicBoolean makes this exactly-once per
-        // process even when MainActivity restores as well.
-        Thread {
-            runCatching {
-                val saved = JarvisPreferences(this).getSavedChatHistory()
-                JarvisStateRepository.restoreChatHistory(saved)
-            }
-            // 1.28.0 (F10): a loop task that died mid-flight
-            // (process death) leaves its record in the Store — post
-            // ONE chat line about it, then clear the record so it
-            // never re-posts. Runs AFTER the restore above (the
-            // restore replaces a 0–1-line history, which would wipe
-            // this line) and persists the line the same way the
-            // engine's persistChat does.
-            runCatching {
-                val record = JarvisStore.getSection(JarvisStore.SEC_LOOP_TASK)
-                    as? org.json.JSONObject
-                if (record != null) {
-                    val goal = record.optString("goal", "").take(200)
-                    JarvisStore.setSection(JarvisStore.SEC_LOOP_TASK, null)
-                    val line = if (goal.isBlank()) {
-                        "Pichla kaam beech me ruk gaya tha — dobara bolo to phir se kar dunga."
-                    } else {
-                        "Pichla kaam — $goal — beech me ruk gaya tha, dobara bolo to phir se kar dunga."
+        // F24 (1.30.0): the Jarvis Store load is OFF the main thread
+        // now — the old code loaded it synchronously here
+        // (first-launch-after-upgrade ANR risk on a large history).
+        // The load runs on a background thread below; service init
+        // that depends on it (the engine picks its pattern storage
+        // from isMigrated()) is deferred to finishServiceInit(),
+        // posted back to the main thread so every Android object is
+        // still constructed on the main thread, just later. The
+        // foreground promotion + wake lock below run FIRST (the FGS
+        // start timeout), so the service is foregrounded before the
+        // load finishes. onStartCommand drops commands until the
+        // engine exists (see the guard there).
+        // G10 (1.30.0): wire the rolling-summary hook early — chat
+        // can be added before init finishes, and the hook is what
+        // summarises turns that fall off the 80-turn cap
+        // (MemoryIndex + ChatSummary.summarize, ON-DEVICE only).
+        JarvisStateRepository.chatTrimHook = { dropped ->
+            serviceScope.launch(Dispatchers.IO) {
+                runCatching {
+                    val index = MemoryIndex(this@JarvisForegroundService)
+                    var indexed = 0
+                    for ((i, entry) in dropped.withIndex()) {
+                        val summary = ChatSummary.summarize(entry.message, "")
+                        if (summary.isNotBlank()) {
+                            index.indexTurn("chat-${entry.id}-$i", summary)
+                            indexed++
+                        }
                     }
-                    JarvisStateRepository.addChatMessage("Jarvis", line)
-                    JarvisPreferences(this).saveChatHistory(
-                        JarvisStateRepository.chatHistory.value
-                    )
-                    JarvisStateRepository.addDiagnostic(
-                        "loop", "LOOP_TASK_DIED", "goal=${goal.take(80)}"
-                    )
+                    if (indexed > 0) {
+                        JarvisStateRepository.addDiagnostic(
+                            "memory", "CHAT_TRIM_SUMMARISED",
+                            "purane $indexed chat turns ka summary on-device save hua"
+                        )
+                    }
                 }
             }
-        }.start()
+        }
         // 1.4.2: a startup crash used to die silently (no record of
         // WHICH init step failed — the likely "home redirect" cause).
         // Record the failure to the persisted diagnostics file first,
@@ -525,6 +512,88 @@ class JarvisForegroundService : Service() {
 
         acquirePartialWakeLock()
 
+        JarvisEventLog.init(this)
+        // F24 (1.30.0): Store load on a background thread (see the
+        // header comment). The F1 chat restore runs here too — it
+        // reads getSavedChatHistory(), which depends on
+        // isMigrated(), so it must run AFTER the load, not
+        // concurrently with it as before. finishServiceInit() is
+        // posted to the main thread after the load completes.
+        Thread {
+            val storeLoadStartMs = System.currentTimeMillis()
+            JarvisStore.load(this)
+            runCatching {
+                JarvisStateRepository.addDiagnostic(
+                    "store", "STORE_LOAD_MS",
+                    "ms=${System.currentTimeMillis() - storeLoadStartMs}"
+                )
+            }
+            runCatching {
+                val saved = JarvisPreferences(this).getSavedChatHistory()
+                JarvisStateRepository.restoreChatHistory(saved)
+            }
+            Handler(Looper.getMainLooper()).post { finishServiceInit() }
+        }.start()
+        } catch (e: Exception) {
+            handleServiceCreateFailure(e)
+        }
+    }
+
+    /**
+     * 1.22.0 (shared by onCreate + finishServiceInit): a
+     * foreground-service type error must NOT bounce the launch
+     * loop — the service survives without foreground state and the
+     * mic restore retries on the next open. Every other exception
+     * keeps the 1.4.2 behaviour (record + rethrow).
+     */
+    private fun handleServiceCreateFailure(e: Exception) {
+            // 1.22.0: a foreground-service type error must NOT bounce
+            // the launch loop. The 2026-11-25 report shows the app
+            // crashing 4 times in 9 seconds because onCreate rethrew
+            // this exact error on every START_STICKY restart. Record
+            // it as FGS_START_FAILED (naming this service) and return
+            // normally — the service survives without foreground state
+            // and the mic restore retries on the next open. It is
+            // deliberately NOT written to the crash file: it is a
+            // survived failure, not a crash, so the next launch must
+            // not read it as a previous-session bounce. Every other
+            // exception keeps the 1.4.2 behaviour (record + rethrow).
+            if (isForegroundServiceTypeError(e)) {
+                JarvisStateRepository.addDiagnostic(
+                    "nav", "FGS_START_FAILED",
+                    "JarvisForegroundService onCreate: foreground start failed " +
+                        "(${e.javaClass.simpleName}: ${e.message ?: ""}) — " +
+                        "continuing without foreground state."
+                )
+                // 1.28.5 (NS-6): same once-per-day surfacing as the
+                // startForegroundSafe path (deduped by kind + day).
+                ChainFailureSurfacer.surface(
+                    this,
+                    ChainFailureSurfacer.KIND_FGS_START_FAILED,
+                    "Jarvis foreground start fail",
+                    "Jarvis foreground me start nahi ho pa raha — battery exemption allow karo " +
+                        "(Settings → Battery → Jarvis → Unrestricted), warna mic aur notification band ho jayenge."
+                )
+            } else {
+                runCatching {
+                    com.jarvis.autonomous.data.JarvisDiagnosticsFile.appendCrash("main", e)
+                }
+                JarvisStateRepository.addDiagnostic(
+                    "nav", "STARTUP_CRASH",
+                    "Foreground service onCreate failed: ${e.javaClass.simpleName}: ${e.message ?: ""}"
+                )
+                throw e
+            }
+    }
+
+    /**
+     * F24 (1.30.0): the Store-dependent half of onCreate — runs on
+     * the main thread AFTER the background Store load completes
+     * (posted from the load thread). Everything the engine, voice
+     * and mic managers need from the Store is ready here.
+     */
+    private fun finishServiceInit() {
+        try {
         agentEngine = JarvisAgentEngine(
             context = this,
             prefs = prefs,
@@ -895,45 +964,71 @@ class JarvisForegroundService : Service() {
         // 1.4.3 home-redirect gate: service lifecycle marker
         // (persisted — survives process death like all markers).
         JarvisStateRepository.addDiagnostic("nav", "SVC_CREATE", "Foreground service created.")
+        triggerEventSync()
+        triggerSkillsSync()
         } catch (e: Exception) {
-            // 1.22.0: a foreground-service type error must NOT bounce
-            // the launch loop. The 2026-11-25 report shows the app
-            // crashing 4 times in 9 seconds because onCreate rethrew
-            // this exact error on every START_STICKY restart. Record
-            // it as FGS_START_FAILED (naming this service) and return
-            // normally — the service survives without foreground state
-            // and the mic restore retries on the next open. It is
-            // deliberately NOT written to the crash file: it is a
-            // survived failure, not a crash, so the next launch must
-            // not read it as a previous-session bounce. Every other
-            // exception keeps the 1.4.2 behaviour (record + rethrow).
-            if (isForegroundServiceTypeError(e)) {
-                JarvisStateRepository.addDiagnostic(
-                    "nav", "FGS_START_FAILED",
-                    "JarvisForegroundService onCreate: foreground start failed " +
-                        "(${e.javaClass.simpleName}: ${e.message ?: ""}) — " +
-                        "continuing without foreground state."
-                )
-                // 1.28.5 (NS-6): same once-per-day surfacing as the
-                // startForegroundSafe path (deduped by kind + day).
-                ChainFailureSurfacer.surface(
-                    this,
-                    ChainFailureSurfacer.KIND_FGS_START_FAILED,
-                    "Jarvis foreground start fail",
-                    "Jarvis foreground me start nahi ho pa raha — battery exemption allow karo " +
-                        "(Settings → Battery → Jarvis → Unrestricted), warna mic aur notification band ho jayenge."
-                )
-            } else {
-                runCatching {
-                    com.jarvis.autonomous.data.JarvisDiagnosticsFile.appendCrash("main", e)
+            handleServiceCreateFailure(e)
+        }
+    }
+
+    /**
+     * S1 (1.30.0): installed-skills sync trigger — the planner
+     * reads the local InstalledSkills snapshot (offline-safe), so
+     * the sync runs on every service start. Same best-effort
+     * shape as triggerEventSync: a failed sync leaves the last
+     * good local copy in place and never blocks service start.
+     */
+    private fun triggerSkillsSync() {
+        if (!isNetworkAvailable()) return
+        serviceScope.launch {
+            runCatching {
+                when (val result = SkillsClient.syncInstalledOnServiceStart(applicationContext)) {
+                    is SkillsClient.SyncOutcome.Ok ->
+                        JarvisStateRepository.addDiagnostic(
+                            "skills", "SKILLS_SYNC",
+                            "installed=${result.installed.size}"
+                        )
+                    is SkillsClient.SyncOutcome.Err ->
+                        JarvisStateRepository.addDiagnostic(
+                            "skills", "SKILLS_SYNC_FAIL", result.message.take(80)
+                        )
                 }
-                JarvisStateRepository.addDiagnostic(
-                    "nav", "STARTUP_CRASH",
-                    "Foreground service onCreate failed: ${e.javaClass.simpleName}: ${e.message ?: ""}"
-                )
-                throw e
             }
         }
+    }
+
+    /**
+     * F16 (1.30.0): event-sync trigger — the sender
+     * (EventSyncClient.syncPendingEvents) existed with zero callers.
+     * This is the service-start trigger; the backstop tick is the
+     * second trigger. Best-effort, counts only in diagnostics.
+     */
+    private fun triggerEventSync() {
+        if (!isNetworkAvailable()) return
+        serviceScope.launch {
+            runCatching {
+                when (val result = EventSyncClient(applicationContext).syncPendingEvents()) {
+                    is EventSyncClient.SyncOutcome.Ok ->
+                        JarvisStateRepository.addDiagnostic(
+                            "sync", "EVENT_SYNC", "sent=${result.sent}"
+                        )
+                    is EventSyncClient.SyncOutcome.Err ->
+                        JarvisStateRepository.addDiagnostic(
+                            "sync", "EVENT_SYNC_FAIL", result.reason.take(80)
+                        )
+                    is EventSyncClient.SyncOutcome.NothingPending -> Unit
+                }
+            }
+        }
+    }
+
+    /** F16 (1.30.0): true when an active network with internet capability exists. */
+    private fun isNetworkAvailable(): Boolean {
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return false
+        val network = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(network) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -952,6 +1047,14 @@ class JarvisForegroundService : Service() {
         if (lastFgsTypes == null) {
             refreshForegroundTypes()
         }
+        // F24 (1.30.0): service init is deferred until the
+        // background Store load completes — a command arriving
+        // before finishServiceInit() ran would hit uninitialized
+        // lateinits. START_STICKY redelivers nothing, but the
+        // caller (Activity onResume / backstop / user tap) re-sends
+        // on the next interaction; dropping here is strictly safer
+        // than crashing the service.
+        if (!::agentEngine.isInitialized) return START_STICKY
         // 1.4.4 SERVICE-side bounce report (UI-independent — this
         // is the path that works when NO launch ever reaches UI):
         // every service start re-runs previous-bounce detection on
@@ -2123,9 +2226,18 @@ class JarvisForegroundService : Service() {
         if (::micManager.isInitialized) {
             micManager.shutdown()
         }
+        // F24 (1.30.0): destroy can land before finishServiceInit
+        // ran (service killed during the Store load) — the
+        // lateinits below are guarded, as micManager already was.
         serviceScope.cancel()
-        voiceManager.shutdown()
-        agentEngine.cancelActiveTask("Foreground service destroyed.")
+        if (::voiceManager.isInitialized) voiceManager.shutdown()
+        if (::agentEngine.isInitialized) {
+            agentEngine.cancelActiveTask("Foreground service destroyed.")
+        }
+        // G10 (1.30.0): the trim hook holds this service (via its
+        // scope) — clear it so a dead service is never retained by
+        // the repository singleton.
+        JarvisStateRepository.chatTrimHook = null
         runCatching {
             if (wakeLock?.isHeld == true) wakeLock?.release()
         }

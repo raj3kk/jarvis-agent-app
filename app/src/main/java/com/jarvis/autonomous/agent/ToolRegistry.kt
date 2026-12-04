@@ -131,6 +131,49 @@ object ToolRegistry {
             description = "Setting/toggle badlo: brightness, volume, night mode, power saver, DND, wifi, data, bluetooth, airplane.",
             args = listOf("setting", "value"),
             gate = GateLevel.CONFIRM
+        ),
+        // 1.30.0 (G1): the planner prompt used to hardcode only 6
+        // tools while this registry held 14 — the new kinds below
+        // close the remaining gaps so the planner can emit every
+        // tool the Executor can run. Gate levels follow the same
+        // rule as the entries above: reads are SAFE, state-changing
+        // writes are CONFIRM, anything touching mail/money is
+        // SENSITIVE (enforced in gateStep, not by needsGate).
+        ToolEntry(
+            name = "CALENDAR_LIST",
+            description = "Calendar ke aane wale events dekho (hub OAuth, read-only).",
+            args = listOf("max_results"),
+            gate = GateLevel.SAFE
+        ),
+        ToolEntry(
+            name = "CALENDAR_CREATE",
+            description = "Calendar me event banao (summary, start/end RFC 3339, description).",
+            args = listOf("summary", "start", "end", "description"),
+            gate = GateLevel.CONFIRM
+        ),
+        ToolEntry(
+            name = "DRIVE_UPLOAD",
+            description = "Google Drive par file upload karo (name, mime_type, content_base64; max 1 MB).",
+            args = listOf("name", "mime_type", "content_base64"),
+            gate = GateLevel.CONFIRM
+        ),
+        ToolEntry(
+            name = "NOTIFY",
+            description = "User ko ek notification dikhao (title, text) — kaam poora hone ya rukne par.",
+            args = listOf("title", "text"),
+            gate = GateLevel.SAFE
+        ),
+        ToolEntry(
+            name = "SCHEDULE_CREATE",
+            description = "Kaam schedule karo: cron expression ya ek baar ka time (command, cron|when, label).",
+            args = listOf("command", "cron", "when", "label"),
+            gate = GateLevel.CONFIRM
+        ),
+        ToolEntry(
+            name = "SCHEDULE_LIST",
+            description = "Schedule kiye hue kaam ki list dekho (read-only).",
+            args = listOf(),
+            gate = GateLevel.SAFE
         )
     )
 

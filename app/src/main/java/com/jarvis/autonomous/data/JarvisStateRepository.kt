@@ -590,9 +590,30 @@ object JarvisStateRepository {
 
     fun addChatMessage(sender: String, message: String) {
         if (message.isBlank()) return
-        val updated = (_chatHistory.value + ChatEntry(sender = sender, message = message)).takeLast(80)
-        _chatHistory.value = updated
+        val combined = _chatHistory.value + ChatEntry(sender = sender, message = message)
+        // G10 (1.30.0): rolling summary — the turns that fall off
+        // the 80-turn cap are summarised BEFORE they are dropped
+        // (see chatTrimHook, wired by the FGS: MemoryIndex +
+        // ChatSummary.summarize, ON-DEVICE only, never pushed to
+        // the hub). The hook runs best-effort and must never break
+        // the chat write itself.
+        val dropped = if (combined.size > 80) combined.take(combined.size - 80) else emptyList()
+        _chatHistory.value = combined.takeLast(80)
+        if (dropped.isNotEmpty()) {
+            runCatching { chatTrimHook?.invoke(dropped) }
+        }
     }
+
+    /**
+     * G10 (1.30.0): rolling-summary hook — invoked with the chat
+     * turns that just fell off the 80-turn cap, BEFORE they are
+     * gone. Set once by the foreground service (it owns the
+     * Context for MemoryIndex); null until then, in which case
+     * trimming behaves exactly as before. The hook must dispatch
+     * its own indexing off the calling thread (indexTurn does
+     * disk I/O) and must never throw.
+     */
+    var chatTrimHook: ((List<ChatEntry>) -> Unit)? = null
 
     // 1.15.0 memory-loss fix (F1): restore exactly once per process,
     // guarded by a dedicated flag — NOT by the in-memory size. The old
@@ -612,12 +633,26 @@ object JarvisStateRepository {
         val current = _chatHistory.value
         if (current.size <= 1) {
             _chatHistory.value = saved
+            // G10 (1.30.0): a restore that itself drops turns
+            // (saved history longer than the cap) summarises the
+            // dropped ones through the same hook as addChatMessage.
+            if (entries.size > 80) {
+                runCatching { chatTrimHook?.invoke(entries.take(entries.size - 80)) }
+            }
             return
         }
         // Merge: saved first, then lines added pre-restore (usually
         // the greeting + one fresh turn), deduped, capped at 80.
-        val merged = (saved + current).distinct().takeLast(80)
-        _chatHistory.value = merged
+        // G10: the merge can also drop turns (saved + fresh > 80)
+        // — the dropped head of the merged list goes through the
+        // same hook, computed here from the merged list itself.
+        val mergedAll = (saved + current).distinct()
+        val mergedDropped =
+            if (mergedAll.size > 80) mergedAll.take(mergedAll.size - 80) else emptyList()
+        _chatHistory.value = mergedAll.takeLast(80)
+        if (mergedDropped.isNotEmpty()) {
+            runCatching { chatTrimHook?.invoke(mergedDropped) }
+        }
     }
 
     fun addLog(log: String) {

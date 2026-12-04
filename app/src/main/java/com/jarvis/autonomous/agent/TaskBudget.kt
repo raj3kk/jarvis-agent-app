@@ -10,9 +10,10 @@ import org.json.JSONObject
  * step-count stop (`maxAutonomousSteps`, "Step N/M") is gone; budgets
  * below replace it.
  *
- * ⚠️ NEEDS THE USER'S WORD — the numbers below are PLAN DEFAULTS from
- * REDESIGN_PLAN.md §9.3, NOT user-confirmed values. They are flagged
- * here (code comment), in JarvisPreferences, and in APP_NOTES.md.
+ * 1.30.0 (F23 — CEO decision 2026-12-05): defaults KEEP —
+ * 10 units / 20 LLM calls per task. Conservative by design; raise
+ * only if the user hits the limit in practice. The numbers below
+ * are the confirmed defaults.
  * Do NOT silently keep any 5-call stop: the hub's 5-calls/turn cap
  * does NOT apply to the phone path — the phone calls Gemini/Groq
  * DIRECTLY via LlmClient (BYOK; LlmClient.kt documents there is NO
@@ -45,18 +46,32 @@ object TaskBudgetDefaults {
 }
 
 /** Persisted budget snapshot — lives in agent_plan.json (§9.3:
- *  "Record budget state in the persisted plan"). */
+ *  "Record budget state in the persisted plan"). 1.30.0 (W5):
+ *  execution counters ride in the same snapshot so a resumed plan
+ *  keeps counting instead of restarting from zero. */
 data class TaskBudgetState(
     val startedAtMs: Long,
     val llmCallsUsed: Int,
     val workUnitsDone: Int,
-    val fixAttempts: Map<String, Int>
+    val fixAttempts: Map<String, Int>,
+    val stepsExecuted: Int = 0,
+    val stepsSkipped: Int = 0,
+    val stepsFailed: Int = 0,
+    val filesWritten: Int = 0,
+    val shellCalls: Int = 0,
+    val networkCalls: Int = 0
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("startedAtMs", startedAtMs)
         put("llmCallsUsed", llmCallsUsed)
         put("workUnitsDone", workUnitsDone)
         put("fixAttempts", JSONObject(fixAttempts))
+        put("stepsExecuted", stepsExecuted)
+        put("stepsSkipped", stepsSkipped)
+        put("stepsFailed", stepsFailed)
+        put("filesWritten", filesWritten)
+        put("shellCalls", shellCalls)
+        put("networkCalls", networkCalls)
     }
 
     companion object {
@@ -76,7 +91,13 @@ data class TaskBudgetState(
                     startedAtMs = obj.optLong("startedAtMs", 0L),
                     llmCallsUsed = obj.optInt("llmCallsUsed", 0),
                     workUnitsDone = obj.optInt("workUnitsDone", 0),
-                    fixAttempts = fixes
+                    fixAttempts = fixes,
+                    stepsExecuted = obj.optInt("stepsExecuted", 0),
+                    stepsSkipped = obj.optInt("stepsSkipped", 0),
+                    stepsFailed = obj.optInt("stepsFailed", 0),
+                    filesWritten = obj.optInt("filesWritten", 0),
+                    shellCalls = obj.optInt("shellCalls", 0),
+                    networkCalls = obj.optInt("networkCalls", 0)
                 ).takeIf { it.startedAtMs > 0 }
             } catch (e: Exception) {
                 null
@@ -100,6 +121,31 @@ class TaskBudget(
     var workUnitsDone: Int = 0
         private set
     private val fixAttempts = mutableMapOf<String, Int>()
+
+    // 1.30.0 (W5): execution counters — the executor records what
+    // actually ran, so a plan can be audited after the fact and a
+    // resumed plan keeps counting. Counters are diagnostic only:
+    // they never stop a task by themselves (the LLM/work-unit
+    // budgets above are the only stops).
+    var stepsExecuted: Int = 0
+        private set
+    var stepsSkipped: Int = 0
+        private set
+    var stepsFailed: Int = 0
+        private set
+    var filesWritten: Int = 0
+        private set
+    var shellCalls: Int = 0
+        private set
+    var networkCalls: Int = 0
+        private set
+
+    fun noteStepExecuted() { stepsExecuted++ }
+    fun noteStepSkipped() { stepsSkipped++ }
+    fun noteStepFailed() { stepsFailed++ }
+    fun noteFileWritten() { filesWritten++ }
+    fun noteShellCall() { shellCalls++ }
+    fun noteNetworkCall() { networkCalls++ }
 
     /** True when the 15-min watchdog has fired. */
     fun watchdogExpired(nowMs: Long = System.currentTimeMillis()): Boolean =
@@ -137,6 +183,14 @@ class TaskBudget(
 
     fun fixAttemptsUsed(unitId: String): Int = fixAttempts[unitId] ?: 0
 
+    /** 1.30.0 (W5): a user re-engagement restarts the fix budget
+     *  for one unit — the executor calls this when the user
+     *  explicitly answers a parked question ("dobara try karo").
+     *  Extension attempts are tracked separately (the executor's
+     *  extendedAfterExtension set), so this never re-opens an
+     *  extension. */
+    fun resetFixAttempts(unitId: String) { fixAttempts.remove(unitId) }
+
     /** One line for the LLM prompt so the model knows the remaining
      *  budget — it must never be told a step count exists. */
     fun summaryForPrompt(nowMs: Long = System.currentTimeMillis()): String =
@@ -144,11 +198,22 @@ class TaskBudget(
             "work units done $workUnitsDone of $workUnitsHard; " +
             "watchdog ${(nowMs - startedAtMs) / 60_000L} of $watchdogMinutes min used"
 
+    /** One line for diagnostics / chat: what the task actually did. */
+    fun countersLine(): String =
+        "steps ok=$stepsExecuted skipped=$stepsSkipped failed=$stepsFailed; " +
+            "files=$filesWritten shell=$shellCalls net=$networkCalls"
+
     fun snapshot(): TaskBudgetState = TaskBudgetState(
         startedAtMs = startedAtMs,
         llmCallsUsed = llmCallsUsed,
         workUnitsDone = workUnitsDone,
-        fixAttempts = fixAttempts.toMap()
+        fixAttempts = fixAttempts.toMap(),
+        stepsExecuted = stepsExecuted,
+        stepsSkipped = stepsSkipped,
+        stepsFailed = stepsFailed,
+        filesWritten = filesWritten,
+        shellCalls = shellCalls,
+        networkCalls = networkCalls
     )
 
     companion object {
@@ -164,6 +229,12 @@ class TaskBudget(
             budget.llmCallsUsed = state.llmCallsUsed
             budget.workUnitsDone = state.workUnitsDone
             budget.fixAttempts.putAll(state.fixAttempts)
+            budget.stepsExecuted = state.stepsExecuted
+            budget.stepsSkipped = state.stepsSkipped
+            budget.stepsFailed = state.stepsFailed
+            budget.filesWritten = state.filesWritten
+            budget.shellCalls = state.shellCalls
+            budget.networkCalls = state.networkCalls
             return budget
         }
     }
