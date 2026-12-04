@@ -1271,6 +1271,13 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
         var attempt = 0
         var rateLimitRetried = false
         // 1.30.0 (E6): the whole retry chain gets deadlineMs total.
+        // Established pattern (decideNextStep, F12): the chain
+        // writes its result into an outer var — a return@withContext
+        // inside withTimeoutOrNull is a non-local return from a
+        // non-inline lambda and does not compile, and returning the
+        // value through the lambda would widen its type (the while
+        // loop's normal value is Unit).
+        var chainResult: PlanResult? = null
         val chainDone = withTimeoutOrNull(deadlineMs) {
         while (attempt < 2) {
             attempt++
@@ -1341,7 +1348,8 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
                         "totalMs=${System.currentTimeMillis() - planStartMs} kind=OK"
                     )
                 }
-                return@withContext planned
+                chainResult = planned
+                break
             } catch (e: PlanParseException) {
                 if (attempt >= 2) {
                     JarvisStateRepository.addDiagnostic("llm", "PLAN_PARSE", (e.message ?: "").take(200))
@@ -1351,9 +1359,10 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
                             "totalMs=${System.currentTimeMillis() - planStartMs} kind=PARSE_ERROR"
                         )
                     }
-                    return@withContext PlanResult.Failed(
+                    chainResult = PlanResult.Failed(
                         "Plan JSON dobara bhi gadbad aaya (${(e.message ?: "").take(150)}). Goal dobara simple shabdon me bolo."
                     )
+                    break
                 }
                 // else: one re-plan retry.
             } catch (ce: CancellationException) {
@@ -1380,7 +1389,8 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
                         "totalMs=${System.currentTimeMillis() - planStartMs} kind=ERROR"
                     )
                 }
-                return@withContext PlanResult.Failed("Planner error: $detail")
+                chainResult = PlanResult.Failed("Planner error: $detail")
+                break
             }
         }
         } // withTimeoutOrNull (E6)
@@ -1398,13 +1408,13 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
                 "Planner ko jawab dene me ${deadlineMs / 1000} second se zyada lag gaya — dobara koshish karo."
             )
         }
-        runCatching {
-            JarvisStateRepository.addDiagnostic(
-                "llm", "PLAN_LLM_END",
-                "totalMs=${System.currentTimeMillis() - planStartMs} kind=ERROR"
-            )
-        }
-        PlanResult.Failed("Planner se plan nahi bana — dobara koshish karo.")
+        // E6: the chain's own value (Plan or Failed) — the OK /
+        // PARSE_ERROR / ERROR diagnostics were already logged inside
+        // the chain, so nothing is logged again here. The ?: fallback
+        // is unreachable in practice (every chain path sets
+        // chainResult) but keeps the function total.
+        return@withContext chainResult
+            ?: PlanResult.Failed("Planner se plan nahi bana — dobara koshish karo.")
     }
 
     private fun buildPlanPrompt(
