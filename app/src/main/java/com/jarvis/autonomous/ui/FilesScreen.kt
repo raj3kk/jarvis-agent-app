@@ -38,12 +38,20 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
+import com.jarvis.autonomous.browser.BrowserDownload
+import com.jarvis.autonomous.browser.BrowserDownloadStatus
+import com.jarvis.autonomous.browser.openDownload
+import com.jarvis.autonomous.browser.queryJarvisDownloads
+import com.jarvis.autonomous.browser.removeDownload
 import com.jarvis.autonomous.data.FilePower
 import com.jarvis.autonomous.data.JarvisPreferences
 import com.jarvis.autonomous.data.ShellAutomation
 import com.jarvis.autonomous.shizuku.ShizukuManager
 import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * 1.26.0 (power features) — Files tab (tab 11): browse /sdcard,
@@ -84,6 +92,23 @@ fun FilesScreen() {
     var copyMove by remember { mutableStateOf<CopyMoveTarget?>(null) }
     var apkPkg by remember { mutableStateOf("") }
     var apkResult by remember { mutableStateOf("") }
+    // 1.28.4 (G6): browser downloads (DownloadManager, no Shizuku
+    // needed — this section works even when Shizuku is not ready).
+    var downloads by remember { mutableStateOf<List<BrowserDownload>>(emptyList()) }
+    var showDownloads by remember { mutableStateOf(false) }
+    var confirmDownloadDelete by remember { mutableStateOf<BrowserDownload?>(null) }
+    var downloadsError by remember { mutableStateOf("") }
+
+    fun loadDownloads() {
+        scope.launch {
+            downloads = withContext(Dispatchers.IO) {
+                runCatching { queryJarvisDownloads(context) }.getOrElse {
+                    downloadsError = "Downloads nahi mile: ${it.message?.take(150)}"
+                    emptyList()
+                }
+            }
+        }
+    }
 
     fun fullPath(entry: FilePower.FileEntry): String =
         if (path == "/") "/${entry.name}" else "$path/${entry.name}"
@@ -316,7 +341,18 @@ fun FilesScreen() {
         }
     }
 
-    LaunchedEffect(Unit) { load(path) }
+    LaunchedEffect(Unit) { load(path); loadDownloads() }
+
+    // 1.28.4 (G6): while the downloads section is open, refresh
+    // every 2 s so a running download's progress moves without a
+    // manual Refresh. The effect restarts (and the loop cancels)
+    // when the section closes.
+    LaunchedEffect(showDownloads) {
+        while (showDownloads) {
+            loadDownloads()
+            delay(2000)
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -331,6 +367,71 @@ fun FilesScreen() {
             fontSize = 12.sp,
             color = Color(0xFF8A7A70)
         )
+
+        // 1.28.4 (G6): browser downloads (Downloads/Jarvis/).
+        // Works without Shizuku — DownloadManager only. Open
+        // plays/views the finished file; Delete asks first.
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF1DC))
+        ) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Downloads (${downloads.size})",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp,
+                        color = Color(0xFFB85C38),
+                        modifier = Modifier.weight(1f).padding(top = 10.dp)
+                    )
+                    TextButton(onClick = {
+                        showDownloads = !showDownloads
+                        if (showDownloads) loadDownloads()
+                    }) { Text(if (showDownloads) "Chhupao" else "Dikhao", fontSize = 12.sp) }
+                    TextButton(onClick = { loadDownloads() }) { Text("Refresh", fontSize = 12.sp) }
+                }
+                Text(
+                    text = "Browser se download ki hui files (Downloads/Jarvis/).",
+                    fontSize = 12.sp,
+                    color = Color(0xFF8A7A70)
+                )
+                if (downloadsError.isNotBlank()) {
+                    Text(downloadsError, fontSize = 12.sp, color = Color(0xFFB85C38))
+                }
+                if (showDownloads) {
+                    if (downloads.isEmpty()) {
+                        Text(
+                            "Abhi koi download nahi hai — Browser tab se koi file download karo.",
+                            fontSize = 12.sp,
+                            color = Color(0xFF8A7A70)
+                        )
+                    }
+                    downloads.forEach { dl ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    dl.title,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFF3B2F2A)
+                                )
+                                Text(dl.statusLabel, fontSize = 11.sp, color = Color(0xFF8A7A70))
+                            }
+                            if (dl.status == BrowserDownloadStatus.SUCCESSFUL) {
+                                TextButton(onClick = {
+                                    if (!openDownload(context, dl)) {
+                                        downloadsError = "File khul nahi payi: ${dl.title}"
+                                    }
+                                }) { Text("Open", fontSize = 12.sp) }
+                            }
+                            TextButton(onClick = { confirmDownloadDelete = dl }) {
+                                Text("Delete", fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+            }
+        }
 
         // Path bar + up.
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -561,6 +662,36 @@ fun FilesScreen() {
             },
             dismissButton = {
                 TextButton(onClick = { copyMove = null }) { Text("Cancel", fontSize = 12.sp) }
+            }
+        )
+    }
+
+    // 1.28.4 (G6): download delete confirmation — DownloadManager
+    // removes the entry AND the file, so it asks first like every
+    // other delete in this tab.
+    val dlDeleteTarget = confirmDownloadDelete
+    if (dlDeleteTarget != null) {
+        AlertDialog(
+            onDismissRequest = { confirmDownloadDelete = null },
+            title = { Text("Delete karo?", fontSize = 14.sp) },
+            text = {
+                Text(
+                    text = "${dlDeleteTarget.title} delete ho jayega — file bhi hat jayegi, wapas nahi aayega.",
+                    fontSize = 13.sp
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        confirmDownloadDelete = null
+                        removeDownload(context, dlDeleteTarget.id)
+                        loadDownloads()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB85C38))
+                ) { Text("Delete", color = Color.White, fontSize = 12.sp) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDownloadDelete = null }) { Text("Cancel", fontSize = 12.sp) }
             }
         )
     }

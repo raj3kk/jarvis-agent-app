@@ -42,6 +42,11 @@ data class AgentDecision(
     val browserUrl: String = "",
     val browserSpeakSummary: Boolean = true,
     val browserShowPage: Boolean = false,
+    // 1.28.4 (G1): PASTE_CLIPBOARD target — "BROWSER" (open a copied
+    // link), "TYPE" (type the copied text into the focused field),
+    // "AUTO" (default: a link opens, other text is typed). Blank
+    // from the model parses to "AUTO" (see parseDecisionJson).
+    val pasteTarget: String = "",
     val askUser: Boolean = false,
     // 1.4.23-PRO Item 2 (C3): isCompleted defaults FALSE. A step
     // without an explicit completion flag must NOT end the task —
@@ -419,6 +424,7 @@ class LlmClient(private val prefs: JarvisPreferences) {
             - "NAVIGATE": System navigation. Fill `navTarget` ("BACK", "HOME", "RECENTS", "NOTIFICATIONS", "QUICK_SETTINGS", "SCREENSHOT"). HOME ONLY when the user explicitly asked to go home or the plan genuinely needs the launcher — NEVER as a generic first action before opening an app (use OPEN_APP directly to launch apps). A HOME press backgrounds Jarvis, so it must never appear in a plan unless the user asked for it.
             - "MEDIA_CONTROL": Control music/video playback in background. Fill `text` ("PLAY_PAUSE", "NEXT", "PREVIOUS").
             - "COPY_CLIPBOARD": Copy text to system clipboard. Fill `text`.
+            - "PASTE_CLIPBOARD": Paste the text currently on the system clipboard — read it, never invent it. Fill `pasteTarget`: "BROWSER" to open a copied link in the in-app browser, "TYPE" to type the copied text into the currently focused field, or "AUTO" (default) to let Jarvis decide (a link opens, other text is typed).
             - "WAIT": Wait 2 seconds for screen/app loading.
             - "FLASHLIGHT": Turn torch on/off. Fill `enableFlag` (true/false).
             - "VOLUME": Set media volume percentage. Fill `volumePercent` (0 to 100).
@@ -433,7 +439,7 @@ class LlmClient(private val prefs: JarvisPreferences) {
             {
               "reply": "Short natural spoken response in ${prefs.languageMode} — talk exactly like a close playful friend, concisely: 1-2 short sentences for EVERY reply (not just progress updates), never a lecture, never 'As an AI'; concise but complete — never drop file names, preview lines, or details the user asked for",
               "thought": "Your internal reasoning for this turn",
-              "action": "NONE | OPEN_APP | YOUTUBE_SEARCH | YOUTUBE_PLAY | WHATSAPP_SEND | OPEN_URL | OPEN_BROWSER | REPLY_NOTIFICATION | TAP_NODE | TAP_XY | LONG_PRESS_XY | TYPE_TEXT | SCROLL | NAVIGATE | MEDIA_CONTROL | COPY_CLIPBOARD | WAIT | FLASHLIGHT | VOLUME | CALL | SET_ALARM | SAVE_MEMORY | CREATE_PROJECT | WRITE_PROJECT_FILE",
+              "action": "NONE | OPEN_APP | YOUTUBE_SEARCH | YOUTUBE_PLAY | WHATSAPP_SEND | OPEN_URL | OPEN_BROWSER | REPLY_NOTIFICATION | TAP_NODE | TAP_XY | LONG_PRESS_XY | TYPE_TEXT | SCROLL | NAVIGATE | MEDIA_CONTROL | COPY_CLIPBOARD | PASTE_CLIPBOARD | WAIT | FLASHLIGHT | VOLUME | CALL | SET_ALARM | SAVE_MEMORY | CREATE_PROJECT | WRITE_PROJECT_FILE",
               "appName": "",
               "nodeId": -1,
               "x": -1,
@@ -454,6 +460,7 @@ class LlmClient(private val prefs: JarvisPreferences) {
               "browserUrl": "",
               "browserSpeakSummary": true,
               "browserShowPage": false,
+              "pasteTarget": "AUTO",
               "askUser": false,
               "isCompleted": false
             }
@@ -1071,7 +1078,7 @@ class LlmClient(private val prefs: JarvisPreferences) {
             "WHATSAPP_SEND", "OPEN_URL", "OPEN_BROWSER", "REPLY_NOTIFICATION",
             "TAP_NODE", "TAP_XY", "LONG_PRESS_XY", "TYPE_TEXT", "SCROLL",
             "NAVIGATE", "MEDIA_CONTROL", "COPY_CLIPBOARD", "WAIT",
-            "FLASHLIGHT", "VOLUME", "CALL", "SET_ALARM", "SAVE_MEMORY",
+            "PASTE_CLIPBOARD", "FLASHLIGHT", "VOLUME", "CALL", "SET_ALARM", "SAVE_MEMORY",
             "CREATE_PROJECT", "WRITE_PROJECT_FILE"
         )
         if (action !in knownActions) throw DecisionParseException("Unknown action: $action")
@@ -1089,6 +1096,11 @@ class LlmClient(private val prefs: JarvisPreferences) {
         val memoryNote = obj.optString("memoryNote", "")
         val fileContent = obj.optString("fileContent", "")
         val browserUrl = obj.optString("browserUrl", "")
+        // 1.28.4 (G1): blank from the model means AUTO — the
+        // engine resolves it from the clipboard text (a link
+        // opens, other text is typed). A stray value fails
+        // validation below instead of silently changing meaning.
+        val pasteTarget = obj.optString("pasteTarget", "AUTO").uppercase()
         fun need(cond: Boolean, msg: String) {
             if (!cond) throw DecisionParseException(msg)
         }
@@ -1122,6 +1134,12 @@ class LlmClient(private val prefs: JarvisPreferences) {
                 "MEDIA_CONTROL text invalid"
             )
             "COPY_CLIPBOARD" -> need(text.isNotBlank(), "COPY_CLIPBOARD text blank")
+            // 1.28.4 (G1): blank was normalised to AUTO above, so
+            // only a genuinely stray value fails here.
+            "PASTE_CLIPBOARD" -> need(
+                pasteTarget in setOf("AUTO", "BROWSER", "TYPE"),
+                "PASTE_CLIPBOARD pasteTarget invalid"
+            )
             "VOLUME" -> need(volumePercent in 0..100, "VOLUME out of range — rejected, never coerced")
             "CALL" -> need(contact.isNotBlank(), "CALL contact blank")
             "SET_ALARM" -> need(
@@ -1154,6 +1172,7 @@ class LlmClient(private val prefs: JarvisPreferences) {
             browserUrl = obj.optString("browserUrl", ""),
             browserSpeakSummary = obj.optBoolean("browserSpeakSummary", true),
             browserShowPage = obj.optBoolean("browserShowPage", false),
+            pasteTarget = pasteTarget,
             askUser = obj.optBoolean("askUser", false),
             // A-H1 (1.4.25-PRO Step 1A): isCompleted defaults FALSE
             // for EVERY action, NONE included. A step without an

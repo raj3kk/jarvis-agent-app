@@ -1,6 +1,8 @@
 package com.jarvis.autonomous.ui
 
 import android.annotation.SuppressLint
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -23,6 +25,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
+import android.webkit.WebView.HitTestResult
 import android.webkit.WebViewClient
 import wendu.dsbridge.DWebView
 import androidx.compose.foundation.background
@@ -35,11 +38,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -290,6 +295,18 @@ fun browserTargetForInput(raw: String): String {
         return normalizeBrowserUrl(trimmed)
     }
     return GOOGLE_SEARCH_URL + URLEncoder.encode(trimmed, "UTF-8")
+}
+
+/**
+ * 1.28.4 (G2) — what a long-press hit on a link / image. One of
+ * the two URLs is always non-blank; an image link carries the
+ * IMAGE url only — HitTestResult does not expose the anchor href,
+ * so "open image link in new tab" is honestly unavailable (the
+ * menu offers the image actions instead).
+ */
+data class BrowserLongPressTarget(val linkUrl: String?, val imageUrl: String?) {
+    val isLink: Boolean get() = !linkUrl.isNullOrBlank()
+    val isImage: Boolean get() = !imageUrl.isNullOrBlank()
 }
 
 /** Host of a URL with or without a scheme ("example.com:8080/x" ->
@@ -699,6 +716,13 @@ object JarvisBackgroundBrowser {
     }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var foregroundCallbacks: ForegroundCallbacks? = null
+    // 1.28.4 (G2): the Browser tab sets this to receive long-press
+    // hits from the tab WebViews (copy link / open in new tab /
+    // download / save image / share). Null when no screen is
+    // listening — a hit then does nothing (the native text menu
+    // still works for plain text).
+    @Volatile
+    var onLongPress: ((BrowserLongPressTarget) -> Unit)? = null
     private var pendingExtraction: PendingExtraction? = null
     // B-M3: background browses are serialised. Without this, two
     // concurrent browse() calls shared one WebView and one pending
@@ -1203,6 +1227,30 @@ object JarvisBackgroundBrowser {
             // set per tab here so every tab downloads the same way.
             setDownloadListener { url, userAgent, contentDisposition, mimeType, contentLength ->
                 JarvisBrowserFileHost.download(appContext, url, userAgent, contentDisposition, mimeType, contentLength)
+            }
+            // 1.28.4 (G2): long-press on a link / image reports the
+            // hit to the Browser tab's menu. The listener fires on
+            // the UI thread, so the composable can update state
+            // directly. Text selection keeps the WebView's native
+            // menu (return false for text / unknown hits); links
+            // and images consume the event (return true).
+            setOnLongClickListener {
+                val hit = hitTestResult ?: return@setOnLongClickListener false
+                val target = when (hit.type) {
+                    HitTestResult.SRC_ANCHOR_TYPE ->
+                        BrowserLongPressTarget(linkUrl = hit.extra, imageUrl = null)
+                    HitTestResult.IMAGE_TYPE ->
+                        BrowserLongPressTarget(linkUrl = null, imageUrl = hit.extra)
+                    HitTestResult.SRC_IMAGE_ANCHOR_TYPE ->
+                        BrowserLongPressTarget(linkUrl = null, imageUrl = hit.extra)
+                    else -> null
+                }
+                if (target == null || target.linkUrl.isNullOrBlank() && target.imageUrl.isNullOrBlank()) {
+                    false
+                } else {
+                    JarvisBackgroundBrowser.onLongPress?.invoke(target)
+                    true
+                }
             }
         }
         return created
@@ -2029,6 +2077,16 @@ private fun WebViewBrowserScreen(
     var browserPreparing by remember { mutableStateOf(true) }
     var browserCreateFailed by remember { mutableStateOf(false) }
     var createAttempt by remember { mutableIntStateOf(0) }
+    // 1.28.4 (G2): the long-press target the menu dialog shows
+    // (null = no menu). Set by the JarvisBackgroundBrowser
+    // onLongPress callback wired below.
+    var longPressTarget by remember { mutableStateOf<BrowserLongPressTarget?>(null) }
+    // 1.28.4 (G4): find-in-page bar state. findMatchText is
+    // "3/12" while matches exist, "0 matches" when none, "" when
+    // no search is active.
+    var showFindBar by remember { mutableStateOf(false) }
+    var findQuery by remember { mutableStateOf("") }
+    var findMatchText by remember { mutableStateOf("") }
 
     // 1.27.0 (B1/B3): one place that resets the watchdog clock
     // on a new load event — a fresh navigation, a tab switch,
@@ -2129,6 +2187,42 @@ private fun WebViewBrowserScreen(
                 "Unconditional Google load on fresh tab (F6)"
             )
         }
+    }
+
+    // 1.28.4 (G2): copy a link / image URL from the long-press
+    // menu. Foreground clipboard write — no permission needed.
+    // The menu closes on every outcome; the status line says what
+    // happened instead of leaving the user guessing.
+    fun copyTextToClipboard(text: String, label: String) {
+        runCatching {
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newPlainText("JarvisLink", text))
+            statusMessage = "$label copy ho gaya."
+        }.onFailure {
+            statusMessage = "Copy nahi hua."
+        }
+        longPressTarget = null
+    }
+
+    // 1.28.4 (G4): run the current find query on the active tab's
+    // WebView. A blank query clears the highlights instead of
+    // searching for nothing.
+    fun applyFindQuery() {
+        val webView = webViewHolder[0] ?: return
+        if (findQuery.isBlank()) {
+            webView.clearMatches()
+            findMatchText = ""
+        } else {
+            webView.findAllAsync(findQuery)
+        }
+    }
+
+    // 1.28.4 (G4): close the find bar and clear the highlights.
+    fun closeFindBar() {
+        webViewHolder[0]?.clearMatches()
+        findQuery = ""
+        findMatchText = ""
+        showFindBar = false
     }
 
     // Shared WebView callbacks — one definition, used by both the
@@ -2298,6 +2392,44 @@ private fun WebViewBrowserScreen(
         onDispose {
             host.isBrowserTabVisible = false
         }
+    }
+
+    // 1.28.4 (G2): the tab WebViews report long-press hits here;
+    // cleared on dispose so a dead screen never gets a menu.
+    DisposableEffect(Unit) {
+        JarvisBackgroundBrowser.onLongPress = { longPressTarget = it }
+        onDispose { JarvisBackgroundBrowser.onLongPress = null }
+    }
+
+    // 1.28.4 (G4): attach the find listener when the bar opens —
+    // match counts arrive here ("3/12", or "0 matches").
+    LaunchedEffect(showFindBar) {
+        val webView = webViewHolder[0]
+        if (showFindBar && webView != null) {
+            webView.setFindListener { activeMatchOrdinal, numberOfMatches, isDoneCounting ->
+                if (isDoneCounting) {
+                    findMatchText = if (numberOfMatches == 0) {
+                        "0 matches"
+                    } else {
+                        "${activeMatchOrdinal + 1}/$numberOfMatches"
+                    }
+                }
+            }
+        }
+    }
+
+    // 1.28.4 (G4): debounce the query — typing does not re-search
+    // per keystroke. A blank query clears the highlights.
+    LaunchedEffect(findQuery) {
+        if (!showFindBar) return@LaunchedEffect
+        delay(300)
+        applyFindQuery()
+    }
+
+    // 1.28.4 (G4): a tab switch ends the find session — the new
+    // tab's WebView has no matches to highlight.
+    LaunchedEffect(activeTabId) {
+        if (showFindBar) closeFindBar()
     }
 
     // --- Engine-driven URL changes (foreground mode b).
@@ -2539,6 +2671,9 @@ private fun WebViewBrowserScreen(
                 OutlinedButton(
                     onClick = { showTabStripOverlay = !showTabStripOverlay }
                 ) { Text("Tabs", fontSize = 12.sp) }
+                OutlinedButton(
+                    onClick = { showFindBar = !showFindBar }
+                ) { Text("Find", fontSize = 12.sp) }
                 if (isFullscreen) {
                     OutlinedButton(
                         onClick = {
@@ -2601,6 +2736,41 @@ private fun WebViewBrowserScreen(
                             }
                         }
                     ) { Text("Bahari browser", fontSize = 12.sp) }
+                }
+            }
+            // 1.28.4 (G4): find-in-page bar — in flow, below the
+            // buttons, never an overlay over the page. ↑ = previous
+            // match, ↓ = next match, ✕ closes and clears highlights.
+            if (showFindBar) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    OutlinedTextField(
+                        value = findQuery,
+                        onValueChange = { findQuery = it },
+                        label = { Text("Page me dhoondho", fontSize = 11.sp) },
+                        modifier = Modifier.weight(1f),
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { applyFindQuery() })
+                    )
+                    if (findMatchText.isNotBlank()) {
+                        Text(
+                            findMatchText,
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(top = 14.dp)
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { webViewHolder[0]?.findNext(false) }
+                    ) { Text("↑", fontSize = 12.sp) }
+                    OutlinedButton(
+                        onClick = { webViewHolder[0]?.findNext(true) }
+                    ) { Text("↓", fontSize = 12.sp) }
+                    OutlinedButton(
+                        onClick = { closeFindBar() }
+                    ) { Text("✕", fontSize = 12.sp) }
                 }
             }
             if (progress < 100 && currentUrl.isNotBlank()) {
@@ -2712,5 +2882,98 @@ private fun WebViewBrowserScreen(
                     .fillMaxWidth()
             )
         }
+    }
+
+    // 1.28.4 (G2): long-press menu for links / images. An image
+    // link carries the IMAGE url only (HitTestResult does not
+    // expose the anchor href), so it offers the image actions —
+    // "open image link in new tab" is honestly unavailable.
+    // "Open in new tab" uses the normal tab mechanism: the new tab
+    // becomes active and the AndroidView update loads the URL (no
+    // direct loadUrl call, so no double load). Downloads reuse
+    // JarvisBrowserFileHost.download (DownloadManager →
+    // Downloads/Jarvis/).
+    val lpTarget = longPressTarget
+    if (lpTarget != null) {
+        val lpLink = lpTarget.linkUrl ?: ""
+        val lpImage = lpTarget.imageUrl ?: ""
+        AlertDialog(
+            onDismissRequest = { longPressTarget = null },
+            title = {
+                Text(
+                    if (lpTarget.isImage) "Image" else "Link",
+                    fontSize = 14.sp
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        (if (lpTarget.isImage) lpImage else lpLink).take(120),
+                        fontSize = 12.sp
+                    )
+                    if (lpTarget.isLink) {
+                        TextButton(onClick = { copyTextToClipboard(lpLink, "Link") }) {
+                            Text("Copy link", fontSize = 13.sp)
+                        }
+                        TextButton(onClick = {
+                            longPressTarget = null
+                            scope.launch {
+                                val result = createTabOffMainThread {
+                                    JarvisBackgroundBrowser.newTab(context)
+                                }
+                                if (result.tab == null) {
+                                    statusMessage = "Naya tab nahi khul paya — 5 tabs max ho sakta hai."
+                                } else {
+                                    currentUrl = lpLink
+                                    urlInput = lpLink
+                                    userNavigated = true
+                                    resetWatchdog(false)
+                                }
+                            }
+                        }) {
+                            Text("Open in new tab", fontSize = 13.sp)
+                        }
+                        TextButton(onClick = {
+                            longPressTarget = null
+                            JarvisBrowserFileHost.download(context, lpLink, "", "", "", -1L)
+                        }) {
+                            Text("Download link", fontSize = 13.sp)
+                        }
+                    }
+                    if (lpTarget.isImage) {
+                        TextButton(onClick = {
+                            longPressTarget = null
+                            JarvisBrowserFileHost.download(context, lpImage, "", "", "", -1L)
+                        }) {
+                            Text("Save image", fontSize = 13.sp)
+                        }
+                        TextButton(onClick = {
+                            longPressTarget = null
+                            val send = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_TEXT, lpImage)
+                            }
+                            runCatching {
+                                context.startActivity(
+                                    Intent.createChooser(send, "Image share karo")
+                                )
+                            }.onFailure {
+                                statusMessage = "Share nahi khul paya."
+                            }
+                        }) {
+                            Text("Share image", fontSize = 13.sp)
+                        }
+                        TextButton(onClick = { copyTextToClipboard(lpImage, "Image URL") }) {
+                            Text("Copy image URL", fontSize = 13.sp)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { longPressTarget = null }) {
+                    Text("Band karo", fontSize = 12.sp)
+                }
+            }
+        )
     }
 }
