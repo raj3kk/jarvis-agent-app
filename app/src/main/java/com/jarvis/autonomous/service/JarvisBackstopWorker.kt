@@ -1,7 +1,10 @@
 package com.jarvis.autonomous.service
 
+import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.util.Log
 import androidx.core.content.ContextCompat
 import androidx.work.CoroutineWorker
@@ -79,29 +82,18 @@ class JarvisBackstopWorker(
                     "backstop", "BACKSTOP_FIRED",
                     "Pending plan mila — foreground service dobara start ho rahi hai."
                 )
-                try {
-                    val intent = Intent(applicationContext, JarvisForegroundService::class.java)
-                    ContextCompat.startForegroundService(applicationContext, intent)
-                } catch (e: Exception) {
-                    // Background FGS start denied (no battery exemption, OEM
-                    // restriction, or rate limit) — record it honestly and
-                    // let the next 15-min tick retry. Never crash the worker.
-                    Log.w(TAG, "backstop FGS start denied: ${e.message}")
-                    JarvisStateRepository.addDiagnostic(
-                        "backstop", "BACKSTOP_DENIED",
-                        "Foreground service start deny hua (${e.javaClass.simpleName}) — " +
-                            "battery exemption allow karo, warna backstop kaam nahi karega."
-                    )
-                    // 1.28.0 (Batch 8, §4.2): the shell FGS restart is
-                    // PROOF-GATED and ships DISABLED (default OFF).
-                    // It is attempted ONLY here — when the normal
-                    // app-side start was just denied, i.e. an
-                    // observed "service down" signal — never blindly
-                    // every tick (there is no app-side running flag
-                    // to check against, and the service file is not
-                    // this batch's to change).
-                    tryShellFgsRestart()
-                }
+                tryStartForegroundService()
+            } else {
+                // 1.28.3 (A-F1): auto-on — on EVERY tick, not only
+                // when a plan is pending: if the service is down
+                // AND the network is available AND auto-start is
+                // on, start the FGS. This is the "internet on →
+                // Jarvis on" trigger. Zero new wake-ups (the tick
+                // already exists). Guarantee is "within ~15 min of
+                // internet return", not "instant" (WorkManager
+                // floor; no CONNECTIVITY_ACTION receiver exists
+                // for targetSdk 34).
+                tryAutoStartService()
             }
             // 1.28.0 (Batch 8, §3.2.3): the Accessibility guard runs
             // AFTER the unfinished-plan check, on EVERY tick — even
@@ -115,6 +107,82 @@ class JarvisBackstopWorker(
             Log.w(TAG, "backstop error: ${e.message}")
             Result.success()
         }
+    }
+
+    /**
+     * 1.28.3 (A-F1): the shared FGS start attempt — the same
+     * denied handling as the pending-plan path (diagnostic +
+     * proof-gated shell restart, next tick retries). Never throws.
+     */
+    private suspend fun tryStartForegroundService() {
+        try {
+            val intent = Intent(applicationContext, JarvisForegroundService::class.java)
+            ContextCompat.startForegroundService(applicationContext, intent)
+        } catch (e: Exception) {
+            // Background FGS start denied (no battery exemption, OEM
+            // restriction, or rate limit) — record it honestly and
+            // let the next 15-min tick retry. Never crash the worker.
+            Log.w(TAG, "backstop FGS start denied: ${e.message}")
+            JarvisStateRepository.addDiagnostic(
+                "backstop", "BACKSTOP_DENIED",
+                "Foreground service start deny hua (${e.javaClass.simpleName}) — " +
+                    "battery exemption allow karo, warna backstop kaam nahi karega."
+            )
+            // 1.28.0 (Batch 8, §4.2): the shell FGS restart is
+            // PROOF-GATED and ships DISABLED (default OFF). It is
+            // attempted ONLY here — when the normal app-side start
+            // was just denied, i.e. an observed "service down"
+            // signal — never blindly every tick.
+            tryShellFgsRestart()
+        }
+    }
+
+    /**
+     * 1.28.3 (A-F1): start the service when it is down, the
+     * network is available, and the user left auto-start on.
+     * No-op otherwise. The gate is the user's auto-start switch
+     * (autoStartOnBoot, default ON) — the same switch the boot
+     * receiver honours. After a manual Force Stop WorkManager
+     * itself is stopped, so this tick cannot revive that case
+     * (standard Android); it revives ordinary kills only.
+     */
+    private suspend fun tryAutoStartService() {
+        val prefs = JarvisPreferences(applicationContext)
+        val shouldStart = BackstopAutoStartPolicy.shouldStart(
+            serviceRunning = isForegroundServiceRunning(),
+            networkAvailable = isNetworkAvailable(),
+            autoStartOn = prefs.autoStartOnBoot
+        )
+        if (!shouldStart) return
+        Log.i(TAG, "auto-start: service down + network available — starting foreground service")
+        JarvisStateRepository.addDiagnostic(
+            "backstop", "BACKSTOP_AUTOSTART",
+            "Service band thi, internet available — foreground service dobara start ho rahi hai."
+        )
+        tryStartForegroundService()
+    }
+
+    /**
+     * True when this app's foreground service is currently running.
+     * ActivityManager.getRunningServices is deprecated since API 26,
+     * but on API 26+ it still returns the app's OWN services, which
+     * is exactly what this check needs.
+     */
+    private fun isForegroundServiceRunning(): Boolean {
+        val am = applicationContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            ?: return false
+        @Suppress("DEPRECATION")
+        return am.getRunningServices(Int.MAX_VALUE)
+            .any { it.service.className == JarvisForegroundService::class.java.name }
+    }
+
+    /** True when an active network with internet capability exists. */
+    private fun isNetworkAvailable(): Boolean {
+        val cm = applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return false
+        val network = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(network) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
     }
 
     /**
