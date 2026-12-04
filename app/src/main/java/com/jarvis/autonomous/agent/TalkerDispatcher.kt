@@ -279,4 +279,24 @@ object TalkerDispatcher {
         if (QUESTION_MARKERS.any { lower.contains(it) }) return false
         return RESTORE_BAK_PLAN_PHRASES.any { lower.contains(it) }
     }
+
+    // ---- 1.30.0 (A1): "mere kaam" ----
+    // The user's view of everything Jarvis owes him: running /
+    // queued / parked plans, scheduled jobs, escalations. A
+    // meta-turn, not work — handled in the engine before
+    // classification. NO question-marker guard here: "mere kaam
+    // kya hain" contains "kya hai" but IS the view request, so
+    // the marker rule would misroute it to chat.
+    private val MY_WORK_PHRASES = listOf(
+        "mere kaam", "mere kaam dikhao", "kaam ki list",
+        "mere scheduled kaam", "mere reminders", "mere alarms",
+        "my work", "mere pending kaam", "mere tasks"
+    )
+
+    /** True when the turn asks for the "mere kaam" view. */
+    fun isMyWorkTurn(text: String): Boolean {
+        val lower = text.lowercase().trim()
+        if (lower.isEmpty()) return false
+        return MY_WORK_PHRASES.any { lower.contains(it) }
+    }
 }

@@ -50,6 +50,106 @@ object FilePower {
     /** Max bytes the viewer reads/edits in one go (spec §5.1). */
     const val MAX_EDIT_BYTES = 1_048_576L
 
+    // ---- A4 (1.30.0): 24 h undo window for AGENT deletes ----
+    // An autonomous agent that deletes the wrong file must be
+    // recoverable: agent deletes move the file to JarvisTrash/
+    // instead of deleting it, and the backstop worker deletes it
+    // for real after 24 h (or earlier when the trash exceeds
+    // 200 MB — oldest first). ONLY agent deletes go through the
+    // trash: files the user deletes by hand in the Files tab keep
+    // using deleteCommand() directly (FilesScreen.delete is
+    // untouched). isSafeDeleteTarget stays the gate for the move
+    // itself; the trash dir itself is never a delete target.
+    // There is no agent-delete call site in the tree today (the
+    // only deleteCommand caller is FilesScreen.delete, i.e. the
+    // user path) — the executor's future file-delete tool calls
+    // trashMoveCommand() instead of deleteCommand().
+    /** Agent-trash dir (a normal writable /sdcard path). */
+    const val TRASH_DIR = "/sdcard/JarvisTrash"
+    /** A trashed file is deleted for real after this long. */
+    const val TRASH_RETENTION_MS = 24L * 60 * 60 * 1000
+    /** Trash cap — oldest-first eviction above this size. */
+    const val TRASH_MAX_BYTES = 200L * 1024 * 1024
+
+    /** One trashed file, as the backstop cleanup lists it. */
+    data class TrashFile(
+        val name: String,
+        val sizeBytes: Long,
+        val trashedAtMs: Long
+    )
+
+    /**
+     * Trash path for [originalPath] trashed at [trashedAtMs]:
+     * `<TRASH_DIR>/<ms>_<path-hash>_<basename>`. The hash keeps
+     * two same-named files from different dirs distinct; the ms
+     * prefix is the age the cleanup reads (see
+     * [parseTrashFileName]). A file trashed twice in the same
+     * millisecond from the same path collides — harmless in
+     * practice (the first move already removed the source, so a
+     * second delete of the same path finds nothing to move).
+     */
+    fun trashPathFor(originalPath: String, trashedAtMs: Long): String {
+        val clean = normalizePath(originalPath)
+        val base = clean.substringAfterLast('/').takeIf { it.isNotBlank() } ?: "file"
+        val hash = Integer.toHexString(clean.hashCode())
+        return "$TRASH_DIR/${trashedAtMs}_${hash}_$base"
+    }
+
+    /**
+     * Trash time (ms) encoded in a trash file name, or null when
+     * the name is not a trash name (foreign file — the cleanup
+     * never deletes what it cannot age).
+     */
+    fun parseTrashFileName(name: String): Long? {
+        val first = name.substringBefore('_', "")
+        if (first.isEmpty()) return null
+        return first.toLongOrNull()?.takeIf { it > 0 }
+    }
+
+    /** True for the trash dir itself or anything under it. */
+    fun isTrashPath(path: String): Boolean {
+        val p = normalizePath(path)
+        return p == TRASH_DIR || p.startsWith("$TRASH_DIR/")
+    }
+
+    /**
+     * Move [originalPath] to the trash (creates the trash dir
+     * first). The caller MUST have passed [isSafeDeleteTarget]
+     * and MUST NOT call this on a path already under
+     * [TRASH_DIR] (trash never re-trashes — the cleanup deletes
+     * trashed files for real with [deleteCommand]).
+     */
+    fun trashMoveCommand(originalPath: String, trashedAtMs: Long): String =
+        "mkdir -p ${quotePath(TRASH_DIR)} && " +
+            "mv ${quotePath(normalizePath(originalPath))} ${quotePath(trashPathFor(originalPath, trashedAtMs))}"
+
+    /**
+     * Pure: which trashed files to delete for real — everything
+     * older than [TRASH_RETENTION_MS], plus oldest-first eviction
+     * while the remainder exceeds [TRASH_MAX_BYTES]. Entries are
+     * never reordered by the caller: expired first, then evicted
+     * oldest-first. Files with an unparseable age are not passed
+     * in (the caller drops them — see [parseTrashFileName]).
+     */
+    fun planTrashCleanup(
+        files: List<TrashFile>,
+        nowMs: Long,
+        retentionMs: Long = TRASH_RETENTION_MS,
+        maxBytes: Long = TRASH_MAX_BYTES
+    ): List<TrashFile> {
+        val expired = files.filter { nowMs - it.trashedAtMs > retentionMs }
+        val remaining = files - expired.toSet()
+        val oldestFirst = remaining.sortedBy { it.trashedAtMs }
+        var total = oldestFirst.sumOf { it.sizeBytes }
+        val evicted = ArrayList<TrashFile>()
+        for (file in oldestFirst) {
+            if (total <= maxBytes) break
+            evicted += file
+            total -= file.sizeBytes
+        }
+        return expired + evicted
+    }
+
     /**
      * 1.28.0 (Batch 8, F-D): base64 chunk size for large-file
      * edits. The 1 MB cap is a Binder (~1 MB transaction) limit on
@@ -120,6 +220,9 @@ object FilePower {
         if (p.isEmpty() || p == "/" || p == "/sdcard" || p == "/data/local/tmp") return false
         if (p == "/sdcard/Android" || p == "/sdcard/Android/data" || p == "/sdcard/Android/obb") return false
         if (p == "/sdcard/Jarvis" || p == "/sdcard/Jarvis/Backups") return false
+        // A4 (1.30.0): the trash dir itself is never a delete
+        // target (its contents are managed by the 24 h cleanup).
+        if (p == TRASH_DIR) return false
         return isWritablePath(p)
     }
 

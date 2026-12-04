@@ -126,11 +126,30 @@ class HubWsClient(
         private const val HELLO_TIMEOUT_MS = 30_000L
         private const val STEP_TIMEOUT_MS = 180_000L
         private val BACKOFF_MS = longArrayOf(5_000L, 10_000L, 20_000L, 30_000L)
+        /**
+         * NS-3 (1.30.0): a latched terminal stop is retried at most
+         * once per hour (backstop tick) — never a tight loop.
+         */
+        private const val TERMINAL_RETRY_MIN_MS = 3_600_000L
         private const val APP_VERSION = "1.7.0"
         private const val CAPTCHA_NOTIFICATION_ID = 9101
     }
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    // NS-3 (1.30.0): stop() cancels this scope, so a later
+    // restart on the SAME instance must recreate it first
+    // (ensureScope, called from start()) — otherwise the
+    // connect loop launches into a cancelled scope and silently
+    // never runs.
+    private var scopeJob = SupervisorJob()
+    private var scope = CoroutineScope(scopeJob + Dispatchers.IO)
+
+    /** Recreate the IO scope after stop() cancelled it. */
+    private fun ensureScope() {
+        if (scopeJob.isCancelled) {
+            scopeJob = SupervisorJob()
+            scope = CoroutineScope(scopeJob + Dispatchers.IO)
+        }
+    }
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(25, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.SECONDS) // WS stays open; app-level JSON PING keeps it alive
@@ -153,6 +172,22 @@ class HubWsClient(
     @Volatile
     private var terminalStop = false
 
+    /**
+     * NS-3 (1.30.0): when the last terminal stop latched. The
+     * backstop retries a terminal stop once per hour with a fresh
+     * HELLO; this timestamp is the rate-limit clock. A retry that
+     * fails terminal again re-latches with a fresh timestamp, so
+     * the next retry is an hour after THAT failure.
+     */
+    @Volatile
+    private var lastTerminalStopAtMs: Long = 0L
+
+    /** Latch a terminal stop and stamp the retry clock. */
+    private fun markTerminalStop() {
+        terminalStop = true
+        lastTerminalStopAtMs = System.currentTimeMillis()
+    }
+
     private var deviceId: String = ""
 
     // F17 (1.28.0): the WS client now pulls on MEMORY_PUSH itself
@@ -174,6 +209,7 @@ class HubWsClient(
     private var memoryPullRunning = false
 
     fun start() {
+        ensureScope()
         if (started) return
         started = true
         stopRequested = false
@@ -192,6 +228,13 @@ class HubWsClient(
 
     fun stop() {
         stopRequested = true
+        // NS-3 (1.30.0): reset `started` so a later start() on
+        // this instance can actually run (the old code set it
+        // true once and never reset it anywhere — a stopped
+        // client could never be re-started while the service
+        // lived). The scope is cancelled here and recreated by
+        // ensureScope() on the next start().
+        started = false
         reconnectJob?.cancel()
         pingJob?.cancel()
         helloWatchdogJob?.cancel()
@@ -200,6 +243,43 @@ class HubWsClient(
         webSocket = null
         scope.cancel()
         setStatus(WsState.OFFLINE, detail = "Band hai")
+    }
+
+    /**
+     * NS-3 (1.30.0): recover a terminal stop while the service
+     * lives — callable from re-pair success
+     * (`HubWsClient.instance?.resetTerminalStop()`) and from the
+     * backstop tick via [retryTerminalStopIfDue]. Restarts the
+     * connect loop with a fresh HELLO whenever the loop is not
+     * currently running (terminal stop latched, or start()
+     * returned early before pairing and pairing has since
+     * succeeded). No-op while the loop is alive, and no-op after
+     * stop() was requested. Never throws.
+     */
+    fun resetTerminalStop() {
+        if (stopRequested) return
+        if (reconnectJob?.isActive == true) return
+        terminalStop = false
+        started = false
+        attempt = 0
+        ensureScope()
+        diag("WS_TERMINAL_RESET", "Terminal stop reset — dobara connect ho raha hai")
+        runCatching { start() }
+    }
+
+    /**
+     * NS-3 (1.30.0): backstop-tick entry point — retry a latched
+     * terminal stop at most once per hour. Returns true when a
+     * retry was started. A retry that fails terminal again
+     * re-latches with a fresh timestamp (see [markTerminalStop]),
+     * so the next retry is an hour after THAT failure, never a
+     * tight loop.
+     */
+    fun retryTerminalStopIfDue(nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (!terminalStop) return false
+        if (nowMs - lastTerminalStopAtMs < TERMINAL_RETRY_MIN_MS) return false
+        resetTerminalStop()
+        return true
     }
 
     // ---- Connection loop ----
@@ -253,7 +333,7 @@ class HubWsClient(
                 val code = response?.code ?: -1
                 if (code == 403) {
                     // Hub: device_not_paired — pairing dobara karo, retry loop nahi.
-                    terminalStop = true
+                    markTerminalStop()
                     setStatus(WsState.NOT_PAIRED, detail = "Paired nahi hai (hub ne mana kiya)")
                     diag("WS_NOT_PAIRED", "Hub upgrade 403 device_not_paired")
                 }
@@ -268,7 +348,7 @@ class HubWsClient(
                 }
                 if (code == 4401) {
                     // DO: unauthorized (bad signature / replay / wrong device / hello timeout).
-                    terminalStop = true
+                    markTerminalStop()
                     setStatus(WsState.UNAUTH, detail = "Pairing dobara karo")
                     diag("WS_UNAUTH", "Socket 4401 unauthorized ($how)")
                 } else if (!terminalStop) {
@@ -337,7 +417,7 @@ class HubWsClient(
                             // Same key again — confirm, nothing to do.
                         }
                         else -> {
-                            terminalStop = true
+                            markTerminalStop()
                             setStatus(WsState.UNAUTH, detail = "Hub key badli — dobara pair karo")
                             diag("WS_HUB_KEY_CHANGED", "Hub key_id badla — re-pair chahiye")
                             runCatching { webSocket?.close(1000, "hub_key_changed") }
@@ -514,6 +594,12 @@ class HubWsClient(
             } else {
                 sendStepResult(jobId, true, "Task finished")
             }
+            // 1.30.0 (G13): the hub job ran — a local twin with the
+            // same id must NOT re-claim it in the backstop due-check.
+            // No-op (false) when no local twin exists. Runs for the
+            // timeout branch too: the hub-side job is consumed
+            // either way, so the twin must not fire again.
+            runCatching { LocalScheduler.recordExternalFired(context, jobId) }
         }
     }
 

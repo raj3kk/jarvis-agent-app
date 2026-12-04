@@ -154,4 +154,73 @@ class TaskBudgetTest {
         assertFalse(restored.watchdogExpired(nowMs = start + 14 * 60_000L))
         assertTrue(restored.watchdogExpired(nowMs = start + 15 * 60_000L))
     }
+
+    // ---- 1.30.0 (W5) — execution counters ----
+
+    @Test
+    fun countersAccumulateAndRenderOneLine() {
+        val budget = TaskBudget()
+        budget.noteStepExecuted()
+        budget.noteStepExecuted()
+        budget.noteStepSkipped()
+        budget.noteStepFailed()
+        budget.noteFileWritten()
+        budget.noteShellCall()
+        budget.noteShellCall()
+        budget.noteNetworkCall()
+        assertEquals(2, budget.stepsExecuted)
+        assertEquals(1, budget.stepsSkipped)
+        assertEquals(1, budget.stepsFailed)
+        assertEquals(1, budget.filesWritten)
+        assertEquals(2, budget.shellCalls)
+        assertEquals(1, budget.networkCalls)
+        assertEquals(
+            "steps ok=2 skipped=1 failed=1; files=1 shell=2 net=1",
+            budget.countersLine()
+        )
+    }
+
+    @Test
+    fun countersSurviveASnapshotRestoreRoundTrip() {
+        val budget = TaskBudget()
+        budget.noteStepExecuted()
+        budget.noteStepFailed()
+        budget.noteFileWritten()
+        val restored = TaskBudget.restore(budget.snapshot())
+        assertEquals(1, restored.stepsExecuted)
+        assertEquals(1, restored.stepsFailed)
+        assertEquals(1, restored.filesWritten)
+        assertEquals(0, restored.stepsSkipped)
+        assertEquals(
+            "steps ok=1 skipped=0 failed=1; files=1 shell=0 net=0",
+            restored.countersLine()
+        )
+    }
+
+    @Test
+    fun oldStateWithoutCountersRestoresAsZero() {
+        // Back-compat: a pre-1.30.0 snapshot has no counter keys —
+        // optInt defaults must read 0, never crash.
+        val state = TaskBudgetState(
+            startedAtMs = System.currentTimeMillis(),
+            llmCallsUsed = 0,
+            workUnitsDone = 0,
+            fixAttempts = emptyMap()
+        )
+        val json = JSONObject(state.toJson().toString())
+        val parsed = TaskBudgetState.fromJson(json)!!
+        val restored = TaskBudget.restore(parsed)
+        assertEquals("steps ok=0 skipped=0 failed=0; files=0 shell=0 net=0", restored.countersLine())
+    }
+
+    @Test
+    fun resetFixAttemptsReopensTheFixBudgetForOneUnit() {
+        val budget = TaskBudget(fixAttemptsPerUnit = 2)
+        assertTrue(budget.noteFixAttempt("u1"))
+        assertTrue(budget.noteFixAttempt("u1"))
+        assertFalse(budget.noteFixAttempt("u1"))
+        budget.resetFixAttempts("u1")
+        assertEquals(0, budget.fixAttemptsUsed("u1"))
+        assertTrue(budget.noteFixAttempt("u1"))
+    }
 }

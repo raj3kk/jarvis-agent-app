@@ -48,7 +48,12 @@ enum class PlanState {
     /** 3c: a browser step is waiting on the user (captcha assist).
      *  Persisted like RUNNING; resume demotes it to PENDING with
      *  verify-before-re-run (never blindly re-run). */
-    AWAITING_USER
+    AWAITING_USER,
+    /** 1.30.0 (E10): the step ran but fetched NOTHING (empty inbox,
+     *  file with no readable content). Terminal like DONE for the
+     *  loop (advance, never re-run), but finishPlan never counts
+     *  it as a completed unit. */
+    EMPTY
 }
 
 data class PlanStep(
@@ -169,7 +174,16 @@ data class AgentPlan(
     /** R2.7 (ToolRegistry): persisted per-step trajectory — tool
      *  name + outcome + verdict, NO args, NO content (mini-swe
      *  shape). Absent on old plans — fromJson defaults to empty. */
-    val trajectory: List<PlanTrajectoryEntry> = emptyList()
+    val trajectory: List<PlanTrajectoryEntry> = emptyList(),
+    /** 1.30.0 (G14): two-way escalation record — when a fix was
+     *  escalated to Main, the plan records WHEN + WHAT was asked,
+     *  so the Talker / "mere kaam" view can say "Main ko bheja
+     *  hua hai". The round-trip (hub job-status route → resume
+     *  offer) is server-side owed; until it exists, this record
+     *  plus the Talker line is the whole feature. 0 = never
+     *  escalated. Absent on old plans. */
+    val escalatedAtMs: Long = 0L,
+    val escalationNeed: String = ""
 ) {
     fun toView(): PlanView = PlanView(
         planId = planId,
@@ -193,6 +207,8 @@ data class AgentPlan(
         if (trajectory.isNotEmpty()) {
             put("trajectory", JSONArray(trajectory.map { it.toJson() }))
         }
+        if (escalatedAtMs > 0) put("escalatedAtMs", escalatedAtMs)
+        if (escalationNeed.isNotBlank()) put("escalationNeed", escalationNeed)
     }
 
     companion object {
@@ -234,7 +250,9 @@ data class AgentPlan(
                     steps = steps,
                     completed = obj.optBoolean("completed", false),
                     budget = com.jarvis.autonomous.agent.TaskBudgetState.fromJson(obj.optJSONObject("budget")),
-                    trajectory = trajectory
+                    trajectory = trajectory,
+                    escalatedAtMs = obj.optLong("escalatedAtMs", 0L),
+                    escalationNeed = obj.optString("escalationNeed", "")
                 )
             } catch (e: Exception) {
                 null
@@ -285,6 +303,231 @@ object AgentPlanStore {
     /** Delete the .bak file (after a consumed restore). */
     fun clearBak(context: Context) {
         runCatching { File(context.filesDir, BAK_FILE_NAME).delete() }
+    }
+
+    // ---- 1.30.0 (G15): plan versions ----
+    //
+    // The last 3 versions per goal, in filesDir/agent_plan_versions.json
+    // (raw file, like .bak — NOT a Jarvis Store section, so no
+    // cross-owner file conflict). Each version records the goal, the
+    // full steps, the outcome, and why it changed. Written on every
+    // terminal transition (finish / abort / supersede) by the
+    // executor; read by the "mere kaam" view / diagnostics. A corrupt
+    // versions file is treated as empty (never a crash).
+
+    const val VERSIONS_FILE_NAME = "agent_plan_versions.json"
+    const val MAX_VERSIONS_PER_GOAL = 3
+    const val MAX_VERSIONS_TOTAL = 12
+
+    data class PlanVersion(
+        val goal: String,
+        val planId: String,
+        val savedAtMs: Long,
+        val outcome: String,
+        val reason: String,
+        val plan: AgentPlan?
+    )
+
+    fun saveVersion(context: Context, plan: AgentPlan, outcome: String, reason: String) {
+        runCatching {
+            val versions = loadVersions(context).toMutableList()
+            versions.add(
+                PlanVersion(
+                    goal = plan.goal,
+                    planId = plan.planId,
+                    savedAtMs = System.currentTimeMillis(),
+                    outcome = outcome,
+                    reason = reason.take(300),
+                    plan = plan
+                )
+            )
+            // Keep the last 3 per goal (newest first within a goal),
+            // cap 12 total.
+            val grouped = versions.groupBy { it.goal }
+            val pruned = grouped.flatMap { (_, list) -> list.takeLast(MAX_VERSIONS_PER_GOAL) }
+                .sortedBy { it.savedAtMs }.takeLast(MAX_VERSIONS_TOTAL)
+            val arr = JSONArray()
+            for (v in pruned) {
+                arr.put(JSONObject().apply {
+                    put("goal", v.goal)
+                    put("planId", v.planId)
+                    put("savedAtMs", v.savedAtMs)
+                    put("outcome", v.outcome)
+                    put("reason", v.reason)
+                    v.plan?.let { put("plan", it.toJson()) }
+                })
+            }
+            val dir = context.filesDir
+            val tmp = File(dir, "$VERSIONS_FILE_NAME.tmp")
+            FileOutputStream(tmp).use { out ->
+                out.write(arr.toString().toByteArray(Charsets.UTF_8))
+                out.fd.sync()
+            }
+            val target = File(dir, VERSIONS_FILE_NAME)
+            if (!tmp.renameTo(target)) {
+                target.delete()
+                tmp.renameTo(target)
+            }
+        }.onFailure { e ->
+            JarvisStateRepository.addDiagnostic(
+                "plan", "PLAN_VERSION_FAIL",
+                "Plan version save fail hua: ${e.javaClass.simpleName}"
+            )
+        }
+    }
+
+    fun loadVersions(context: Context): List<PlanVersion> {
+        val file = File(context.filesDir, VERSIONS_FILE_NAME)
+        if (!file.exists()) return emptyList()
+        val raw = runCatching { file.readText() }.getOrNull() ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            val out = ArrayList<PlanVersion>()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val planObj = o.optJSONObject("plan")
+                out.add(
+                    PlanVersion(
+                        goal = o.optString("goal", ""),
+                        planId = o.optString("planId", ""),
+                        savedAtMs = o.optLong("savedAtMs", 0L),
+                        outcome = o.optString("outcome", ""),
+                        reason = o.optString("reason", ""),
+                        plan = planObj?.let { AgentPlan.fromJson(it.toString()) }
+                    )
+                )
+            }
+            out
+        }.getOrDefault(emptyList())
+    }
+
+    // ---- 1.30.0 (P2.3): small plan queue ----
+    //
+    // Max 2 waiting goals, in filesDir/agent_plan_queue.json. When
+    // a plan is already running, a new plan command queues instead
+    // of superseding ("ye karke ye karna"). Persisted so a kill
+    // does not lose the queued goals. The executor dequeues one
+    // goal on every terminal finish (finishPlan only — never on a
+    // user decline / abort, and never on a park).
+
+    const val QUEUE_FILE_NAME = "agent_plan_queue.json"
+    const val MAX_QUEUED_PLANS = 2
+
+    fun loadQueue(context: Context): List<String> {
+        val file = File(context.filesDir, QUEUE_FILE_NAME)
+        if (!file.exists()) return emptyList()
+        val raw = runCatching { file.readText() }.getOrNull() ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            val out = ArrayList<String>()
+            for (i in 0 until arr.length()) {
+                arr.optString(i, "").takeIf { it.isNotBlank() }?.let { out.add(it) }
+            }
+            out
+        }.getOrDefault(emptyList())
+    }
+
+    private fun saveQueue(context: Context, queue: List<String>) {
+        runCatching {
+            val dir = context.filesDir
+            val tmp = File(dir, "$QUEUE_FILE_NAME.tmp")
+            FileOutputStream(tmp).use { out ->
+                out.write(JSONArray(queue).toString().toByteArray(Charsets.UTF_8))
+                out.fd.sync()
+            }
+            val target = File(dir, QUEUE_FILE_NAME)
+            if (!tmp.renameTo(target)) {
+                target.delete()
+                tmp.renameTo(target)
+            }
+        }.onFailure { e ->
+            JarvisStateRepository.addDiagnostic(
+                "plan", "PLAN_QUEUE_FAIL",
+                "Plan queue save fail hua: ${e.javaClass.simpleName}"
+            )
+        }
+    }
+
+    /** False when the queue is already full (max 2) — the caller
+     *  then supersedes instead of queuing. */
+    fun enqueuePlanGoal(context: Context, goal: String): Boolean {
+        val queue = loadQueue(context).toMutableList()
+        if (queue.size >= MAX_QUEUED_PLANS) return false
+        queue.add(goal)
+        saveQueue(context, queue)
+        return true
+    }
+
+    /** Removes + returns the oldest queued goal, or null when empty. */
+    fun dequeuePlanGoal(context: Context): String? {
+        val queue = loadQueue(context).toMutableList()
+        if (queue.isEmpty()) return null
+        val next = queue.removeAt(0)
+        saveQueue(context, queue)
+        return next
+    }
+
+    // ---- 1.30.0 (T-3): parked-question persistence ----
+    //
+    // A parked question (loop askUser / plan NeedInfo) used to live
+    // in memory only — a kill while waiting lost it forever. It now
+    // persists in filesDir/parked_question.json {question, goal,
+    // kind, savedAtMs} so the next service start re-asks it. The
+    // engine clears it on every answer / topic change / cancel /
+    // task boundary (same lifetime as the in-memory field).
+
+    const val PARKED_QUESTION_FILE_NAME = "parked_question.json"
+
+    data class ParkedQuestion(
+        val question: String,
+        val goal: String,
+        val kind: String
+    )
+
+    fun saveParkedQuestion(context: Context, question: String, goal: String, kind: String) {
+        runCatching {
+            val obj = JSONObject().apply {
+                put("question", question.take(300))
+                put("goal", goal.take(300))
+                put("kind", kind)
+                put("savedAtMs", System.currentTimeMillis())
+            }
+            val dir = context.filesDir
+            val tmp = File(dir, "$PARKED_QUESTION_FILE_NAME.tmp")
+            FileOutputStream(tmp).use { out ->
+                out.write(obj.toString().toByteArray(Charsets.UTF_8))
+                out.fd.sync()
+            }
+            val target = File(dir, PARKED_QUESTION_FILE_NAME)
+            if (!tmp.renameTo(target)) {
+                target.delete()
+                tmp.renameTo(target)
+            }
+        }.onFailure { e ->
+            JarvisStateRepository.addDiagnostic(
+                "plan", "PARKED_Q_FAIL",
+                "Parked question save fail hua: ${e.javaClass.simpleName}"
+            )
+        }
+    }
+
+    fun loadParkedQuestion(context: Context): ParkedQuestion? {
+        val file = File(context.filesDir, PARKED_QUESTION_FILE_NAME)
+        if (!file.exists()) return null
+        val raw = runCatching { file.readText() }.getOrNull() ?: return null
+        return runCatching {
+            val o = JSONObject(raw)
+            val q = o.optString("question", "")
+            if (q.isBlank()) null else ParkedQuestion(
+                question = q,
+                goal = o.optString("goal", ""),
+                kind = o.optString("kind", "")
+            )
+        }.getOrNull()
+    }
+
+    fun clearParkedQuestion(context: Context) {
+        runCatching { File(context.filesDir, PARKED_QUESTION_FILE_NAME).delete() }
     }
 
     // 1.4.22 (item 5d): load() runs on every FGS recreation,

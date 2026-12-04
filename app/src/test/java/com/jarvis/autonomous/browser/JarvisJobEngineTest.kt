@@ -39,6 +39,131 @@ class JarvisJobEngineTest {
         JarvisJobEngine.validateSteps(steps)
     }
 
+    // ---- 1.30.0 Batch 2 (G3/G5) — new actions validate ----
+
+    @Test
+    fun `new batch2 actions pass validation`() {
+        val steps = JSONArray(
+            """[
+            {"action":"goto","url":"https://example.com"},
+            {"action":"download","url":"https://example.com/file.pdf"},
+            {"action":"download","selector":"a.dl"},
+            {"action":"download","url":"https://example.com/f.pdf","selector":"a.dl","key":"manual"},
+            {"action":"scroll","y":800},
+            {"action":"scroll","dy":-300},
+            {"action":"scroll","selector":"#footer"},
+            {"action":"scroll","to":"bottom"},
+            {"action":"select","selector":"select#country","value":"IN"},
+            {"action":"click_selector","selector":"button.icon-btn"},
+            {"action":"check","selector":"input#agree"},
+            {"action":"check","selector":"input#optout","checked":false}
+            ]"""
+        )
+        // Must not throw.
+        JarvisJobEngine.validateSteps(steps)
+        assertTrue(JarvisJobEngine.ACTIONS.containsAll(
+            listOf("download", "scroll", "select", "click_selector", "check")
+        ))
+    }
+
+    @Test
+    fun `download without url or selector fails validation`() {
+        val steps = JSONArray(
+            """[{"action":"goto","url":"https://example.com"},{"action":"download"}]"""
+        )
+        val err = assertThrows(JarvisJobEngine.JobFailed::class.java) {
+            JarvisJobEngine.validateSteps(steps)
+        }
+        assertTrue(err.message!!.contains("url or selector missing"))
+    }
+
+    @Test
+    fun `scroll without target fails validation`() {
+        val steps = JSONArray(
+            """[{"action":"goto","url":"https://example.com"},{"action":"scroll"}]"""
+        )
+        val err = assertThrows(JarvisJobEngine.JobFailed::class.java) {
+            JarvisJobEngine.validateSteps(steps)
+        }
+        assertTrue(err.message!!.contains("y, dy, selector or to missing"))
+    }
+
+    @Test
+    fun `select without selector or value fails validation`() {
+        val noSelector = JSONArray(
+            """[{"action":"goto","url":"https://example.com"},{"action":"select","value":"IN"}]"""
+        )
+        assertThrows(JarvisJobEngine.JobFailed::class.java) {
+            JarvisJobEngine.validateSteps(noSelector)
+        }
+        val noValue = JSONArray(
+            """[{"action":"goto","url":"https://example.com"},{"action":"select","selector":"select#country"}]"""
+        )
+        assertThrows(JarvisJobEngine.JobFailed::class.java) {
+            JarvisJobEngine.validateSteps(noValue)
+        }
+    }
+
+    @Test
+    fun `click_selector without selector fails validation`() {
+        val steps = JSONArray(
+            """[{"action":"goto","url":"https://example.com"},{"action":"click_selector"}]"""
+        )
+        assertThrows(JarvisJobEngine.JobFailed::class.java) {
+            JarvisJobEngine.validateSteps(steps)
+        }
+    }
+
+    @Test
+    fun `check without selector fails validation`() {
+        val steps = JSONArray(
+            """[{"action":"goto","url":"https://example.com"},{"action":"check"}]"""
+        )
+        assertThrows(JarvisJobEngine.JobFailed::class.java) {
+            JarvisJobEngine.validateSteps(steps)
+        }
+    }
+
+    // ---- 1.30.0 (E3) — js result emptiness ----
+
+    @Test
+    fun `isJsResultEmpty rejects blank undefined and error objects`() {
+        assertTrue(JarvisJobEngine.isJsResultEmpty(""))
+        assertTrue(JarvisJobEngine.isJsResultEmpty("   "))
+        assertTrue(JarvisJobEngine.isJsResultEmpty("undefined"))
+        assertTrue(JarvisJobEngine.isJsResultEmpty("{\"__err\":\"boom\"}"))
+    }
+
+    @Test
+    fun `isJsResultEmpty accepts real values`() {
+        assertTrue(!JarvisJobEngine.isJsResultEmpty("hello"))
+        assertTrue(!JarvisJobEngine.isJsResultEmpty("0"))
+        assertTrue(!JarvisJobEngine.isJsResultEmpty("false"))
+        assertTrue(!JarvisJobEngine.isJsResultEmpty("{\"price\": 99}"))
+    }
+
+    // ---- 1.30.0 (W9) — resume replay rule ----
+
+    @Test
+    fun `replaysOnResume only replays goto`() {
+        assertTrue(JarvisJobEngine.replaysOnResume("goto"))
+        for (a in listOf(
+            "wait", "wait_text", "assert_text", "click_text", "type",
+            "js", "extract", "screenshot", "upload", "download",
+            "scroll", "select", "click_selector", "check"
+        )) {
+            assertTrue(!JarvisJobEngine.replaysOnResume(a))
+        }
+    }
+
+    // ---- 1.30.0 (E5) — timeouts present, not duplicated ----
+
+    @Test
+    fun `job timeout and wait cap constants are present`() {
+        assertEquals(600_000L, JarvisJobEngine.JOB_TIMEOUT_MS)
+        assertEquals(60_000L, JarvisJobEngine.MAX_WAIT_MS_PER_STEP)
+    }
+
     @Test
     fun `empty steps pass validation`() {
         JarvisJobEngine.validateSteps(JSONArray())

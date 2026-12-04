@@ -14,6 +14,7 @@ import com.jarvis.autonomous.data.GoogleClient
 import com.jarvis.autonomous.data.JarvisEventLog
 import com.jarvis.autonomous.data.JarvisStateRepository
 import com.jarvis.autonomous.data.LearnedStep
+import com.jarvis.autonomous.data.LocalScheduler
 import com.jarvis.autonomous.data.PlanState
 import com.jarvis.autonomous.data.PlanStep
 import com.jarvis.autonomous.data.PlanTrajectoryEntry
@@ -21,18 +22,24 @@ import com.jarvis.autonomous.data.ProjectPreviewServer
 import com.jarvis.autonomous.data.ProjectStore
 import com.jarvis.autonomous.data.ShellAutomation
 import com.jarvis.autonomous.service.JarvisAccessibilityService
+import com.jarvis.autonomous.service.ChainFailureSurfacer
 import com.jarvis.autonomous.shizuku.ShizukuManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
+import java.time.Instant
+import java.time.LocalDateTime
+import java.time.ZoneId
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
@@ -119,6 +126,18 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
     // never pruned (≤8 per plan).
     private val gateAskedSteps = mutableSetOf<String>()
 
+    // 1.30.0 (W8): mutating kinds are NON-RESUMABLE — a step of
+    // one of these kinds that was RUNNING at kill time is demoted
+    // to BLOCKED on resume (the user decides whether to re-run),
+    // never blindly re-executed. Everything else (reads, BUILD
+    // overwrites, NOTIFY) demotes to PENDING with
+    // verify-before-re-run.
+    private val MUTATING_NON_RESUMABLE_KINDS = setOf(
+        "GMAIL_SEND", "SHELL_TAP", "SHELL_TYPE", "SHELL_APP", "SHELL_SETTING",
+        "BROWSER_JOB", "DRIVE_UPLOAD", "CALENDAR_CREATE", "GITHUB_PUSH",
+        "VERCEL_DEPLOY", "SUPABASE_TABLES", "SCHEDULE_CREATE"
+    )
+
     // ---- Outcomes ----
 
     private sealed interface StepOutcome {
@@ -133,6 +152,12 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
         /** Decline (incl. gate ABORT_TASK) — abortPlan already ran
          *  inside the step; runPlan must just stop, never park/re-ask. */
         data object Aborted : StepOutcome
+        /** 1.30.0 (E10): the step ran fine but fetched NOTHING
+         *  (empty inbox, file with no readable content). A distinct
+         *  outcome — NOT Done — so finishPlan never counts it as a
+         *  completed unit, and the summary says plainly that
+         *  nothing was found. */
+        data class Empty(val evidence: String) : StepOutcome
     }
 
     private sealed interface AskResult {
@@ -197,6 +222,13 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
             // (shared with restoreBakPlan) — same one-deep file,
             // same PLAN_BAK_FAIL diagnostic on failure.
             AgentPlanStore.saveBak(context, existing)
+            // 1.30.0 (G15): the overwritten plan also gets a
+            // version record (outcome "superseded") — the .bak is
+            // one-deep, versions keep the last 3 per goal.
+            AgentPlanStore.saveVersion(
+                context, existing, "superseded",
+                "replaced by new plan '${goal.take(60)}'"
+            )
             JarvisStateRepository.addChatMessage(
                 "Jarvis",
                 "Puraana adhoora plan '${existing.goal.take(60)}' replace ho raha hai — uska backup save kar diya hai. Purana plan wapas chahiye to bolo."
@@ -233,8 +265,32 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
         when (val result = engine.planLlm().planNext(
             planGoal,
             engine.planAnsweredClarifications().toList(),
-            recentChat
+            recentChat,
+            // 1.30.0 (S2/T-1): installed-skills text + phone
+            // context ride the planner prompt (engine-supplied).
+            skillsContext = engine.planSkillsContext(goal),
+            contextBlock = engine.planContextBlock(goal)
         )) {
+            is LlmClient.PlanResult.NeedInfo -> {
+                // G2 (1.30.0): the planner needs ONE missing detail
+                // before it can plan — ask the user, park the
+                // question with the goal, and let the answer
+                // re-trigger planning (engine.planParkQuestion).
+                // The detail is never invented, the plan is never
+                // half-built on a guess.
+                val question = result.question
+                JarvisStateRepository.addChatMessage("Jarvis", question)
+                engine.planPersistChat()
+                engine.planParkQuestion(question, goal)
+                engine.planSpeak(question)
+                engine.planReportExecutorResult(
+                    ExecutorResultStatus.BLOCKED,
+                    question.take(300),
+                    "planner needInfo", speakResult = false, chatResult = false
+                )
+                JarvisStateRepository.setAgentState(AgentRunState.IDLE, "Paused — sawal ka jawab chahiye")
+                JarvisStateRepository.setCurrentGoal("")
+            }
             is LlmClient.PlanResult.Failed -> {
                 JarvisStateRepository.addChatMessage("Jarvis", result.reason)
                 engine.planPersistChat()
@@ -250,6 +306,24 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
                 JarvisStateRepository.setCurrentGoal("")
             }
             is LlmClient.PlanResult.Planned -> {
+                // W1 (1.30.0): validate EVERY step's detail BEFORE
+                // any step runs — a bad step anywhere rejects the
+                // whole plan upfront (no half-done work, no pushed
+                // commit for a doomed plan).
+                val invalid = validatePlanDetails(result.steps)
+                if (invalid != null) {
+                    val line = "Plan nahi bana — $invalid. Goal dobara simple shabdon me bolo."
+                    JarvisStateRepository.addChatMessage("Jarvis", line)
+                    engine.planPersistChat()
+                    engine.planSpeak(line)
+                    engine.planReportExecutorResult(
+                        ExecutorResultStatus.FAILED,
+                        line.take(300), "plan validation failed", speakResult = false, chatResult = false
+                    )
+                    JarvisStateRepository.setAgentState(AgentRunState.IDLE, "Plan nahi bana")
+                    JarvisStateRepository.setCurrentGoal("")
+                    return
+                }
                 // R1 (N3): the planner call counts against the task
                 // LLM budget.
                 // F29 (1.28.0): one planNext is NOT one LLM call — it
@@ -290,6 +364,173 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
                 runPlan(plan)
             }
         }
+    }
+
+    /**
+     * P2.3 (1.30.0): queue one plan goal (max 2 waiting). Called
+     * by the engine when a plan is already running — the new
+     * command chains instead of superseding ("ye karke ye karna").
+     * Returns false when the queue is full — the caller then
+     * supersedes instead.
+     */
+    fun queuePlanGoal(goal: String): Boolean =
+        AgentPlanStore.enqueuePlanGoal(engine.planContext(), goal)
+
+    /**
+     * P2.3 (1.30.0): start the next queued goal after a terminal
+     * finish. Called from finishPlan only — never on a user
+     * decline / abort, never on a park. The new plan chains
+     * inside the current job (startNewPlan → runPlan, same
+     * coroutine), never a fresh launch. No-op when empty.
+     */
+    private suspend fun dequeueAndStartNext() {
+        val next = AgentPlanStore.dequeuePlanGoal(engine.planContext()) ?: return
+        JarvisStateRepository.addChatMessage(
+            "Jarvis",
+            "Queue wala kaam shuru kar raha hoon — '${next.take(60)}'."
+        )
+        engine.planPersistChat()
+        startNewPlan(next)
+    }
+
+    /**
+     * W1 (1.30.0): validate EVERY step's detail BEFORE runPlan
+     * runs any step — using the executors' own parsers (the same
+     * parseDetailValue/parseDetailRest each executor runs, plus
+     * JarvisJobEngine.validateSteps for BROWSER_JOB). A plan with
+     * a bad step 4 used to run BUILD + GitHub push first and only
+     * then fail: half-done work + a pushed commit for a doomed
+     * plan. Now the whole plan is rejected upfront with the first
+     * problem named. Returns the problem, or null when every step
+     * parses. A "?" sentinel is missing, never a value.
+     */
+    private fun validatePlanDetails(drafts: List<LlmClient.PlanStepDraft>): String? {
+        for ((i, draft) in drafts.withIndex()) {
+            val n = i + 1
+            val detail = draft.detail
+            val problem: String? = when (draft.kind) {
+                "BUILD" -> {
+                    val project = parseDetailValue(detail, "project")?.takeUnless { it == "?" }
+                        ?: engine.planLastBuildProject().takeIf { it.isNotBlank() }
+                    if (project.isNullOrBlank()) "kaam $n (BUILD): project= naam nahi diya gaya" else null
+                }
+                "GITHUB_PUSH" -> {
+                    val repo = parseDetailValue(detail, "repo")?.takeUnless { it == "?" }
+                    if (repo.isNullOrBlank()) "kaam $n (GITHUB_PUSH): repo= naam nahi diya gaya" else null
+                }
+                "SUPABASE_TABLES", "VERCEL_DEPLOY" -> {
+                    val project = parseDetailValue(detail, "project")?.takeUnless { it == "?" }
+                    if (project.isNullOrBlank()) "kaam $n (${draft.kind}): project= naam nahi diya gaya" else null
+                }
+                "HTTP_CHECK" -> {
+                    val url = parseDetailValue(detail, "url")
+                    when {
+                        url.isNullOrBlank() -> "kaam $n (HTTP_CHECK): url= nahi diya gaya"
+                        !url.startsWith("http://") && !url.startsWith("https://") ->
+                            "kaam $n (HTTP_CHECK): url http(s) se shuru nahi hota: $url"
+                        else -> null
+                    }
+                }
+                "GMAIL_SEND" -> {
+                    val to = parseDetailValue(detail, "to")
+                    when {
+                        to.isNullOrBlank() -> "kaam $n (GMAIL_SEND): to= (email) nahi diya gaya"
+                        !to.contains("@") -> "kaam $n (GMAIL_SEND): to= email nahi lagta: $to"
+                        else -> null
+                    }
+                }
+                "GMAIL_READ" -> null
+                "DRIVE_READ" -> {
+                    if (parseDetailValue(detail, "file_id").isNullOrBlank()) {
+                        "kaam $n (DRIVE_READ): file_id nahi diya gaya"
+                    } else null
+                }
+                "DRIVE_UPLOAD" -> {
+                    when {
+                        parseDetailValue(detail, "name").isNullOrBlank() ->
+                            "kaam $n (DRIVE_UPLOAD): name nahi diya gaya"
+                        parseDetailRest(detail, "content_base64").isNullOrBlank() ->
+                            "kaam $n (DRIVE_UPLOAD): content_base64 nahi diya gaya"
+                        else -> null
+                    }
+                }
+                "CALENDAR_LIST" -> null
+                "CALENDAR_CREATE" -> {
+                    when {
+                        parseDetailRest(detail, "summary").isNullOrBlank() ->
+                            "kaam $n (CALENDAR_CREATE): summary nahi diya gaya"
+                        parseDetailValue(detail, "start").isNullOrBlank() ->
+                            "kaam $n (CALENDAR_CREATE): start nahi diya gaya"
+                        parseDetailValue(detail, "end").isNullOrBlank() ->
+                            "kaam $n (CALENDAR_CREATE): end nahi diya gaya"
+                        else -> null
+                    }
+                }
+                "BROWSER_JOB" -> {
+                    val stepsJson = parseDetailRest(detail, "steps")
+                    if (stepsJson == null) {
+                        "kaam $n (BROWSER_JOB): steps=<JSON array> nahi diya gaya"
+                    } else {
+                        val steps = runCatching { JSONArray(stepsJson) }.getOrNull()
+                        if (steps == null) {
+                            "kaam $n (BROWSER_JOB): steps JSON parse nahi hua"
+                        } else {
+                            runCatching { JarvisJobEngine.validateSteps(steps) }
+                                .exceptionOrNull()?.let { e ->
+                                    "kaam $n (BROWSER_JOB): ${e.message ?: "steps galat hain"}"
+                                }
+                        }
+                    }
+                }
+                "SHELL_TAP" -> {
+                    val x = parseDetailValue(detail, "x")?.toIntOrNull()
+                    val y = parseDetailValue(detail, "y")?.toIntOrNull()
+                    if (x == null || y == null) "kaam $n (SHELL_TAP): x aur y (numbers) chahiye" else null
+                }
+                "SHELL_TYPE" -> {
+                    if (parseDetailRest(detail, "text").isNullOrBlank()) {
+                        "kaam $n (SHELL_TYPE): text nahi diya gaya"
+                    } else null
+                }
+                "SHELL_SCREENSHOT" -> null
+                "SHELL_APP" -> {
+                    val action = parseDetailValue(detail, "action")?.lowercase()
+                    val pkg = parseDetailValue(detail, "package")
+                    when {
+                        action.isNullOrBlank() -> "kaam $n (SHELL_APP): action nahi diya gaya"
+                        action !in setOf("launch", "install", "enable", "disable", "uninstall", "clear", "force-stop") ->
+                            "kaam $n (SHELL_APP): action galat hai: $action"
+                        pkg.isNullOrBlank() -> "kaam $n (SHELL_APP): package nahi diya gaya"
+                        !ShellAutomation.isValidPackage(pkg) -> "kaam $n (SHELL_APP): package galat hai: $pkg"
+                        else -> null
+                    }
+                }
+                "SHELL_SETTING" -> {
+                    if (parseDetailValue(detail, "setting").isNullOrBlank()) {
+                        "kaam $n (SHELL_SETTING): setting nahi diya gaya"
+                    } else null
+                }
+                "NOTIFY" -> {
+                    if (parseDetailRest(detail, "text").isNullOrBlank()) {
+                        "kaam $n (NOTIFY): text nahi diya gaya"
+                    } else null
+                }
+                "SCHEDULE_CREATE" -> {
+                    when {
+                        parseDetailRest(detail, "command").isNullOrBlank() ->
+                            "kaam $n (SCHEDULE_CREATE): command nahi diya gaya"
+                        parseDetailValue(detail, "cron").isNullOrBlank() &&
+                            parseDetailValue(detail, "when").isNullOrBlank() ->
+                            "kaam $n (SCHEDULE_CREATE): cron= ya when= chahiye"
+                        else -> null
+                    }
+                }
+                "SCHEDULE_LIST" -> null
+                else -> "kaam $n: kind unknown hai: ${draft.kind}"
+            }
+            if (problem != null) return problem
+        }
+        return null
     }
 
     /** 1.28.5 (W4): "purana plan wapas lao" — restore the one-deep
@@ -389,21 +630,35 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
             )
         }
         // A RUNNING (or captcha-waiting AWAITING_USER) step is
-        // demoted to PENDING with attempts preserved and evidence
-        // appended — never blindly re-run.
+        // demoted — never blindly re-run. 1.30.0 (W8): a RUNNING
+        // MUTATING step (send / tap / type / submit / install /
+        // push / deploy / upload / create) is demoted to BLOCKED,
+        // not PENDING — re-executing it blindly would duplicate
+        // the side effect (double email, double submit, double
+        // install). The BLOCKED branch asks the user once on
+        // resume whether to re-run it. Read-only steps (and BUILD,
+        // which overwrites the same files) demote to PENDING as
+        // before, with verify-before-re-run.
         var plan = loaded
         val running = plan.steps.firstOrNull { it.state == PlanState.RUNNING || it.state == PlanState.AWAITING_USER }
         if (running != null) {
+            val mutating = running.state == PlanState.RUNNING &&
+                running.kind in MUTATING_NON_RESUMABLE_KINDS
             val note = if (running.state == PlanState.AWAITING_USER) {
                 "captcha wait ke dauraan ruk gaya — verifying before re-running"
+            } else if (mutating) {
+                "Blocked: '${running.title}' beech me ruk gaya tha (${running.kind}) — dobara chalane se duplicate ho sakta hai (double email/submit/install). Dobara chalau ya chhod dun?"
             } else {
                 "interrupted by kill — verifying before re-running"
             }
             plan = updateStep(plan, running.id) {
                 it.copy(
-                    state = PlanState.PENDING,
-                    evidence = (it.evidence + " | $note")
-                        .trim().trimStart('|').trim()
+                    state = if (mutating) PlanState.BLOCKED else PlanState.PENDING,
+                    evidence = if (mutating) {
+                        note
+                    } else {
+                        (it.evidence + " | $note").trim().trimStart('|').trim()
+                    }
                 )
             }.copy(currentStepId = null)
             AgentPlanStore.save(context, plan)
@@ -469,7 +724,7 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
                 }
                 val step = current.steps[idx]
                 when (step.state) {
-                    PlanState.DONE, PlanState.SKIPPED -> {
+                    PlanState.DONE, PlanState.SKIPPED, PlanState.EMPTY -> {
                         idx++
                         continue
                     }
@@ -497,7 +752,16 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
                                     return
                                 }
                                 engine.planRecordClarification("Q: $question -> A: ${ans.answer}")
-                                current = updateStep(current, step.id) { it.copy(state = PlanState.PENDING) }
+                                // 1.30.0 (W5): a user re-engagement is
+                                // a fresh engagement — the fix budget
+                                // restarts for this step (fix counter
+                                // cleared, attempts back to 0), so an
+                                // explicit "dobara try karo" is never
+                                // refused by a stale cap.
+                                budget.resetFixAttempts(step.id)
+                                current = updateStep(current, step.id) {
+                                    it.copy(state = PlanState.PENDING, attempts = 0)
+                                }
                                 saveAndPublish(current)
                                 continue
                             }
@@ -537,6 +801,25 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
                         }
                         else -> Unit // not complete — execute it (attempts + 1 below)
                     }
+                }
+                // 1.30.0 (W5): PlanStep.attempts IS read now — a step
+                // that already ran 1 + 2 fix times never runs a 4th
+                // time. Terminal Failed (not a park — parking would
+                // loop on the next resume, since the cap would fire
+                // again). A user re-engagement resets the count in
+                // the BLOCKED branch above, so this only fires for
+                // retries the user never asked for.
+                if (current.steps[idx].attempts >= 1 + TaskBudgetDefaults.FIX_ATTEMPTS_PER_UNIT) {
+                    current = updateStep(current, step.id) {
+                        it.copy(
+                            state = PlanState.FAILED,
+                            evidence = "'${step.title}' 2 baar fix ho chuka hai — aur retry nahi karunga."
+                        )
+                    }
+                    saveAndPublish(current)
+                    budget.noteStepFailed()
+                    finishPlan(current, allDone = false)
+                    return
                 }
                 // Mark RUNNING before executing (write point 2).
                 current = updateStep(current, step.id) {
@@ -584,12 +867,15 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
                     current, idx, phase = "START",
                     etaSeconds = planEtaSeconds(stepDurationsMs, current.steps.size - idx)
                 )
-                when (val outcome = executeStep(current.steps[idx], current)) {
+                when (val outcome = executeStepTimed(current.steps[idx], current, budget)) {
                     is StepOutcome.Done -> {
                         stepDurationsMs.add(System.currentTimeMillis() - stepStartMs)
                         // R1 (N3): one finished work unit against
                         // the task budget.
                         budget.noteWorkUnitDone()
+                        // 1.30.0 (W5): execution counters.
+                        budget.noteStepExecuted()
+                        if (step.kind == "BUILD") budget.noteFileWritten()
                         current = updateStep(current, step.id) {
                             it.copy(state = PlanState.DONE, evidence = outcome.evidence)
                         }
@@ -611,6 +897,15 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
                         idx++
                     }
                     is StepOutcome.Failed -> {
+                        // 1.30.0 (W5): execution counters.
+                        budget.noteStepFailed()
+                        // 1.30.0 (W7): visual proof — capture a
+                        // screenshot now (failure state) and carry
+                        // its path in every downstream reason line
+                        // (extension, escalate, park).
+                        val failure = runCatching { captureFailureScreenshot(current) }.getOrNull()
+                            ?.let { shot -> StepOutcome.Failed(outcome.reason + " | screenshot: $shot") }
+                            ?: outcome
                         // 1.11.0-PRO (self-extension, DESIGN §1 trigger
                         // point): after a unit Failed — BEFORE
                         // parkBlocked/finishPlan decides — try the
@@ -620,22 +915,29 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
                         // scope. Goal text is NEVER passed (S8): the
                         // detector works from step kind/action/reason
                         // only, so goalText stays "".
-                        // R1 (N3): the extension attempt IS fix
-                        // attempt 1 for this unit (max 2 per unit).
-                        if (step.id !in extendedAfterExtension && budget.noteFixAttempt(step.id)) {
+                        // 1.30.0 (W5): the extension attempt is NOT
+                        // a fix attempt — extension and fix have
+                        // SEPARATE counters. The extension runs at
+                        // most once per step (extendedAfterExtension);
+                        // the fix budget below counts only real
+                        // re-executions (max 2 per unit).
+                        if (step.id !in extendedAfterExtension) {
                             var retryOutcome: StepOutcome? = null
                             val extOutcome = engine.planMaybeExtend(
                                 failure = ExecutorFailure(
                                     stepKind = step.kind,
                                     action = step.kind,
-                                    reason = outcome.reason,
+                                    reason = failure.reason,
                                     goalText = "",
                                     planId = current.planId
                                 ),
                                 runId = current.planId,
                                 hasRealInput = true,
                                 retryOriginal = {
-                                    retryOutcome = executeStep(current.steps[idx], current)
+                                    // W3: the retry is timed too — a
+                                    // hung retry must not outlive the
+                                    // watchdog either.
+                                    retryOutcome = executeStepTimed(current.steps[idx], current, budget)
                                     retryOutcome is StepOutcome.Done
                                 },
                                 stepRunner = { skillStep ->
@@ -708,22 +1010,54 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
                             // failed escalate used to tell the user
                             // "Main ko bhej diya hai" for a fix that
                             // was never sent.
+                            val need = "'${step.title}' 2 baar fix nahi ho paya — is kaam ke liye code/capability chahiye."
                             val escalated = escalateToMain(
                                 plan = current,
                                 triedKinds = listOf(step.kind),
-                                error = outcome.reason,
-                                need = "'${step.title}' 2 baar fix nahi ho paya — is kaam ke liye code/capability chahiye."
+                                error = failure.reason,
+                                need = need
                             )
+                            // 1.30.0 (G14): a successful escalate is
+                            // RECORDED on the plan (when + what) —
+                            // the Talker / "mere kaam" view can say
+                            // "Main ko bheja hua hai". The round-trip
+                            // (hub job-status route → resume offer)
+                            // is server-side owed; until it exists,
+                            // this record + the Talker line is the
+                            // whole feature — no silent auto-resume.
+                            if (escalated) {
+                                current = current.copy(
+                                    escalatedAtMs = System.currentTimeMillis(),
+                                    escalationNeed = need
+                                )
+                                saveAndPublish(current)
+                            }
                             parkBlocked(
                                 current, step,
                                 if (escalated) {
-                                    "'${step.title}' nahi ho paya (${outcome.reason.take(150)}). Main ko bhej diya hai — fix banega to bataunga."
+                                    "'${step.title}' nahi ho paya (${failure.reason.take(150)}). Main ko bhej diya hai — fix banega to bataunga."
                                 } else {
-                                    "'${step.title}' nahi ho paya (${outcome.reason.take(150)}). Main ko bhejne me nakaam raha (offline ho sakta hai) — dobara bolo to phir koshish karunga."
+                                    "'${step.title}' nahi ho paya (${failure.reason.take(150)}). Main ko bhejne me nakaam raha (offline ho sakta hai) — dobara bolo to phir koshish karunga."
                                 }
                             )
                             return
                         }
+                    }
+                    is StepOutcome.Empty -> {
+                        // 1.30.0 (E10): the step ran but fetched
+                        // nothing — mark EMPTY (not DONE), advance,
+                        // and never count it as a completed unit.
+                        // No work-unit charge: nothing was delivered.
+                        current = updateStep(current, step.id) {
+                            it.copy(state = PlanState.EMPTY, evidence = outcome.evidence)
+                        }
+                        saveAndPublish(current)
+                        JarvisStateRepository.addChatMessage(
+                            "Jarvis",
+                            "○ ${step.title} — ${outcome.evidence.take(200)}"
+                        )
+                        engine.planPersistChat()
+                        idx++
                     }
                     is StepOutcome.Blocked -> {
                         // The question was already asked inside the
@@ -839,6 +1173,8 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
         val justSkipped = if (!allDone) {
             plan.steps.filter { it.state == PlanState.PENDING || it.state == PlanState.RUNNING }
         } else emptyList()
+        // 1.30.0 (W5): execution counters.
+        justSkipped.forEach { taskBudget?.noteStepSkipped() }
         val effectivePlan = if (justSkipped.isNotEmpty()) {
             plan.copy(
                 steps = plan.steps.map {
@@ -852,14 +1188,19 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
         val context = engine.planContext()
         val done = effectivePlan.steps.filter { it.state == PlanState.DONE }
         val failed = effectivePlan.steps.filter { it.state == PlanState.FAILED || it.state == PlanState.BLOCKED }
+        // 1.30.0 (E10): EMPTY steps are never counted as done —
+        // they are named separately in the summary, honestly.
+        val empty = effectivePlan.steps.filter { it.state == PlanState.EMPTY }
         val summary = buildString {
             if (allDone) {
                 append("Plan poora ho gaya — ")
                 append(done.joinToString("; ") { "${it.title}: ${it.evidence.take(120)}" })
+                if (empty.isNotEmpty()) append(" Kuch nahi mila: ${empty.joinToString(", ") { it.title }}.")
             } else {
                 append("Plan ruk gaya — ")
                 failed.forEach { append("${it.title} nahi hua (${it.evidence.take(120)}). ") }
                 if (done.isNotEmpty()) append("Ho gaya: ${done.joinToString(", ") { it.title }}. ")
+                if (empty.isNotEmpty()) append("Kuch nahi mila: ${empty.joinToString(", ") { it.title }}. ")
                 if (justSkipped.isNotEmpty()) append("Shuru nahi hue: ${justSkipped.joinToString(", ") { it.title }}. ")
                 append("Jo kaam ruka hai uske liye upar wali detail dekho, phir dobara bolo.")
             }
@@ -908,6 +1249,16 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
             )
             engine.planSpeak(summary)
         }
+        // 1.30.0 (G15): a terminal transition records one version
+        // (goal + steps + outcome + why it changed).
+        AgentPlanStore.saveVersion(
+            context, completedPlan,
+            if (allDone) "done" else "stopped",
+            summary.take(300)
+        )
+        // 1.30.0 (P2.3): chain the next queued goal, if any — the
+        // new plan runs inside this same job, never a fresh launch.
+        dequeueAndStartNext()
     }
 
     /** Decline aborts the WHOLE plan (not just the step): the
@@ -933,6 +1284,10 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
         )
         AgentPlanStore.save(context, p)
         publish(p)
+        // 1.30.0 (G15): a terminal transition records one version.
+        // No dequeue here (P2.3): the user declined — a queued goal
+        // must NOT auto-start after a stop.
+        AgentPlanStore.saveVersion(context, p, "aborted", reason)
         JarvisStateRepository.addChatMessage("Jarvis", "Theek hai, plan rok diya — '${step.title}': $reason.")
         engine.planPersistChat()
         JarvisStateRepository.setAgentState(AgentRunState.IDLE, "Plan stopped by user")
@@ -973,6 +1328,17 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
         JarvisStateRepository.setAgentState(AgentRunState.IDLE, "Plan blocked — ${reason.take(80)}")
         JarvisStateRepository.setCurrentGoal("")
         engine.planClearTaskState()
+        // 1.30.0 (T-5): a parked plan NOTIFIES, not just a chat
+        // line — a BLOCKED plan used to wait silently for days.
+        // notifyOnly dedupes once per day per plan (the chat line
+        // above already landed via planReportExecutorResult); the
+        // backstop tick re-nudges on app-open via the same helper.
+        ChainFailureSurfacer.notifyOnly(
+            context,
+            "plan_parked_${plan.planId}",
+            "Jarvis — kaam ruka hua hai",
+            "Plan '${plan.goal.take(60)}' ruk gaya: ${reason.take(150)}"
+        )
     }
 
     /** R1 (§4.3): best-effort escalation to the Main Executor.
@@ -1105,6 +1471,38 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
     // args, no content (mini-swe shape).
     private val runTrajectory = ArrayList<PlanTrajectoryEntry>()
 
+    /**
+     * W3 (1.30.0): one step never runs past the remaining watchdog
+     * — a hung step used to run forever (the watchdog was checked
+     * only between steps). The timeout cancels the step and fails
+     * it honestly; the Failed branch then parks or escalates like
+     * any other failure. The bound is the REMAINING watchdog, so a
+     * step started at minute 14 gets ~1 min, never a fresh 15.
+     */
+    private suspend fun executeStepTimed(step: PlanStep, plan: AgentPlan, budget: TaskBudget): StepOutcome {
+        val remainingMs = (budget.watchdogMinutes * 60_000L -
+            (System.currentTimeMillis() - budget.startedAtMs)).coerceAtLeast(1_000L)
+        return withTimeoutOrNull(remainingMs) { executeStep(step, plan) }
+            ?: StepOutcome.Failed(
+                "Step ka time khatm ho gaya (watchdog ${budget.watchdogMinutes} min) — '${step.title}' atak gaya tha."
+            )
+    }
+
+    /**
+     * W7 (1.30.0): visual proof for a failed step — one screenshot
+     * via Shizuku screencap (the same command SHELL_SCREENSHOT
+     * uses). Best-effort: null when Shizuku is down or the write
+     * fails; a failure is never hidden behind a screenshot error.
+     */
+    private suspend fun captureFailureScreenshot(plan: AgentPlan): String? {
+        if (ShizukuManager.state.value !is ShizukuManager.ShizukuState.Ready) return null
+        val path = "/sdcard/Jarvis/screenshots/plan-${plan.planId.take(8)}-${System.currentTimeMillis()}.png"
+        return runCatching {
+            val r = ShizukuManager.exec(ShellAutomation.screenshotCommand(path), 30_000)
+            if (r.isSuccess) path else null
+        }.getOrNull()
+    }
+
     private suspend fun executeStep(step: PlanStep, plan: AgentPlan): StepOutcome {
         // R2.7: resolve through the registry first. An unknown kind
         // fails with the T-NO-HANDLER marker (the self-extension
@@ -1114,6 +1512,18 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
             val outcome = StepOutcome.Failed("Unknown kaam kind: ${step.kind} (T-NO-HANDLER)")
             recordStepOutcome(step, outcome)
             return outcome
+        }
+        // 1.30.0 (W5): execution counters — one network/shell call
+        // counted per step execution (diagnostic granularity: a
+        // multi-call step counts once, so the counters describe
+        // what ran, never a billing-grade call count).
+        when (step.kind) {
+            "SHELL_TAP", "SHELL_TYPE", "SHELL_SCREENSHOT", "SHELL_APP", "SHELL_SETTING" ->
+                taskBudget?.noteShellCall()
+            "HTTP_CHECK", "GMAIL_SEND", "GMAIL_READ", "DRIVE_READ", "DRIVE_UPLOAD",
+            "CALENDAR_LIST", "CALENDAR_CREATE", "GITHUB_PUSH", "SUPABASE_TABLES",
+            "VERCEL_DEPLOY", "BROWSER_JOB", "SCHEDULE_CREATE", "SCHEDULE_LIST" ->
+                taskBudget?.noteNetworkCall()
         }
         val outcome = when (step.kind) {
             "BUILD" -> executeBuild(step, plan)
@@ -1126,6 +1536,14 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
             "GMAIL_SEND" -> executeGmailSend(step)
             "GMAIL_READ" -> executeGmailRead(step)
             "DRIVE_READ" -> executeDriveRead(step)
+            // 1.30.0 (G1): the planner can now emit these — they
+            // were in the registry's blind spot (prompt named 6).
+            "CALENDAR_LIST" -> executeCalendarList(step)
+            "CALENDAR_CREATE" -> executeCalendarCreate(step)
+            "DRIVE_UPLOAD" -> executeDriveUpload(step)
+            "NOTIFY" -> executeNotify(step)
+            "SCHEDULE_CREATE" -> executeScheduleCreate(step)
+            "SCHEDULE_LIST" -> executeScheduleList(step)
             // 1.15.0 (R0 Whop browser): headless WebView job — the
             // JobEngine drives a page by steps (goto/click/type/
             // extract/screenshot). Session/captcha/foreground failures
@@ -1171,6 +1589,10 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
             "HTTP_CHECK" -> executeHttpCheck(step)
             "GMAIL_READ" -> executeGmailRead(step)
             "DRIVE_READ" -> executeDriveRead(step)
+            // 1.30.0 (G1): the new SAFE kinds run from live mode too.
+            "CALENDAR_LIST" -> executeCalendarList(step)
+            "SCHEDULE_LIST" -> executeScheduleList(step)
+            "NOTIFY" -> executeNotify(step)
             // 1.26.0: the SAFE shell kinds run from live mode too
             // (SHELL_APP/SHELL_SETTING are CONFIRM — refused above).
             "SHELL_TAP" -> executeShellTap(step)
@@ -1182,6 +1604,9 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
             is StepOutcome.Failed -> "ERROR: ${outcome.reason}"
             is StepOutcome.Blocked -> "ERROR (blocked): ${outcome.reason}"
             is StepOutcome.Aborted -> "ERROR: aborted"
+            // 1.30.0 (E10): an empty fetch is a truthful answer,
+            // not an error — the model gets the evidence text.
+            is StepOutcome.Empty -> outcome.evidence
         }
     }
 
@@ -1200,6 +1625,9 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
             // Decline / gate abort — abortPlan already ran inside the
             // step; there is no reason string to carry.
             is StepOutcome.Aborted -> "ABORTED" to "declined"
+            // 1.30.0 (E10): an empty fetch is its own outcome —
+            // the trajectory says EMPTY, never DONE.
+            is StepOutcome.Empty -> "EMPTY" to outcome.evidence
         }
         runTrajectory.add(
             PlanTrajectoryEntry(
@@ -1214,6 +1642,7 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
             is StepOutcome.Failed -> "${step.kind} fail hua — ${detail.take(200)}"
             is StepOutcome.Blocked -> "${step.kind} ruka — ${detail.take(200)}"
             is StepOutcome.Aborted -> "${step.kind} ruka — user ne mana kiya"
+            is StepOutcome.Empty -> "${step.kind} kuch nahi mila — ${detail.take(200)}"
         }
         JarvisEventLog.log(
             engine.planCurrentTurnId().ifBlank { "resume" },
@@ -1819,7 +2248,10 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
         return when (val r = GoogleClient.gmailRead(context, q, max)) {
             is GoogleClient.ReadResult.Ok -> {
                 if (r.messages.isEmpty()) {
-                    StepOutcome.Done("Gmail: koi message nahi mila" + if (!q.isNullOrBlank()) " (q=$q)" else "")
+                    // 1.30.0 (E10): an empty inbox is EMPTY, never
+                    // Done — the plan must not claim a fetch
+                    // completed while delivering nothing.
+                    StepOutcome.Empty("Gmail: koi message nahi mila" + if (!q.isNullOrBlank()) " (q=$q)" else "")
                 } else {
                     val evidence = r.messages.joinToString("; ") { "'${it.subject}' (${it.from})" }.take(500)
                     StepOutcome.Done("Gmail: ${r.messages.size} message — $evidence")
@@ -1840,7 +2272,9 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
             is GoogleClient.DriveResult.Ok -> {
                 val note = r.file.contentNote
                 if (note != null) {
-                    StepOutcome.Done("Drive: '${r.file.name}' (${r.file.mimeType}) — content nahi mila: $note")
+                    // 1.30.0 (E10): a file with no readable content
+                    // is EMPTY, never Done.
+                    StepOutcome.Empty("Drive: '${r.file.name}' (${r.file.mimeType}) — content nahi mila: $note")
                 } else {
                     val preview = (r.file.text.orEmpty()).take(500)
                     StepOutcome.Done("Drive: '${r.file.name}' (${r.file.mimeType}) — $preview")
@@ -1851,6 +2285,131 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
                 else StepOutcome.Failed(r.message.take(200))
             }
         }
+    }
+
+    // ---- Calendar / Drive upload / Notify / Schedule (1.30.0, G1) ----
+    //
+    // Same hub-OAuth shape as the Gmail/Drive reads above (no tokens
+    // on the phone). CALENDAR_CREATE / DRIVE_UPLOAD / SCHEDULE_CREATE
+    // are mutating, so they sit behind the registry CONFIRM gate
+    // (gateStep runs before executeStep) — never silent. SCHEDULE_*
+    // runs through LocalScheduler (AlarmManager, infra work) — the
+    // hub cron-jobs path is deliberately NOT used here: a hub job
+    // cannot wake the phone without the NS-4 payload decision.
+
+    private suspend fun executeCalendarList(step: PlanStep): StepOutcome {
+        val max = parseDetailValue(step.detail, "max_results")?.toIntOrNull()?.coerceIn(1, 20) ?: 10
+        val context = engine.planContext()
+        return when (val r = GoogleClient.calendarList(context, max)) {
+            is GoogleClient.CalendarListResult.Ok -> {
+                if (r.events.isEmpty()) {
+                    StepOutcome.Empty("Calendar: aane wale koi event nahi mila")
+                } else {
+                    val evidence = r.events.joinToString("; ") { "'${it.summary}' (${it.start})" }.take(500)
+                    StepOutcome.Done("Calendar: ${r.events.size} event — $evidence")
+                }
+            }
+            is GoogleClient.CalendarListResult.Err -> {
+                if (r.message.contains("connect nahi hai")) StepOutcome.Blocked(r.message)
+                else StepOutcome.Failed(r.message.take(200))
+            }
+        }
+    }
+
+    private suspend fun executeCalendarCreate(step: PlanStep): StepOutcome {
+        val summary = parseDetailRest(step.detail, "summary")
+            ?: return StepOutcome.Failed("CALENDAR_CREATE me summary chahiye (summary=...).")
+        val start = parseDetailValue(step.detail, "start")
+            ?: return StepOutcome.Failed("CALENDAR_CREATE me start chahiye (RFC 3339).")
+        val end = parseDetailValue(step.detail, "end")
+            ?: return StepOutcome.Failed("CALENDAR_CREATE me end chahiye (RFC 3339).")
+        val description = parseDetailRest(step.detail, "description")
+        val context = engine.planContext()
+        return when (val r = GoogleClient.calendarCreate(context, summary, start, end, description)) {
+            is GoogleClient.CalendarCreateResult.Ok ->
+                StepOutcome.Done("Calendar event ban gaya: '${r.event.summary}' (${r.event.start})")
+            is GoogleClient.CalendarCreateResult.Err -> {
+                if (r.message.contains("connect nahi hai")) StepOutcome.Blocked(r.message)
+                else StepOutcome.Failed(r.message.take(200))
+            }
+        }
+    }
+
+    private suspend fun executeDriveUpload(step: PlanStep): StepOutcome {
+        val name = parseDetailValue(step.detail, "name")
+            ?: return StepOutcome.Failed("DRIVE_UPLOAD me name chahiye (name=...).")
+        val mimeType = parseDetailValue(step.detail, "mime_type") ?: "application/octet-stream"
+        val contentB64 = parseDetailRest(step.detail, "content_base64")
+            ?: return StepOutcome.Failed("DRIVE_UPLOAD me content_base64 chahiye.")
+        val content = runCatching { Base64.decode(contentB64, Base64.DEFAULT) }.getOrNull()
+            ?: return StepOutcome.Failed("DRIVE_UPLOAD content_base64 decode nahi hua.")
+        val context = engine.planContext()
+        return when (val r = GoogleClient.driveUpload(context, name, mimeType, content)) {
+            is GoogleClient.DriveUploadResult.Ok ->
+                StepOutcome.Done("Drive par upload ho gaya: '${r.file.name}' (id ${r.file.id})")
+            is GoogleClient.DriveUploadResult.Err -> {
+                if (r.message.contains("connect nahi hai")) StepOutcome.Blocked(r.message)
+                else StepOutcome.Failed(r.message.take(200))
+            }
+        }
+    }
+
+    private suspend fun executeNotify(step: PlanStep): StepOutcome {
+        val title = parseDetailRest(step.detail, "title") ?: "Jarvis"
+        val text = parseDetailRest(step.detail, "text")
+            ?: return StepOutcome.Failed("NOTIFY me text chahiye (text=...).")
+        val context = engine.planContext()
+        // Unique kind per call — a NOTIFY step posts every time,
+        // never deduped like a chain-failure notice.
+        ChainFailureSurfacer.notifyOnly(context, "notify_${System.currentTimeMillis()}", title, text)
+        return StepOutcome.Done("Notification dikhayi: $text")
+    }
+
+    private suspend fun executeScheduleCreate(step: PlanStep): StepOutcome {
+        val command = parseDetailRest(step.detail, "command")
+            ?: return StepOutcome.Failed("SCHEDULE_CREATE me command chahiye (command=...).")
+        val label = parseDetailRest(step.detail, "label") ?: command.take(60)
+        val context = engine.planContext()
+        val cron = parseDetailValue(step.detail, "cron")
+        if (!cron.isNullOrBlank()) {
+            return when (val r = LocalScheduler.createCron(context, command, cron, label)) {
+                is LocalScheduler.ScheduleResult.Ok -> StepOutcome.Done("Schedule ho gaya: '$label' (cron $cron)")
+                is LocalScheduler.ScheduleResult.Err -> StepOutcome.Failed(r.message.take(200))
+            }
+        }
+        val whenRaw = parseDetailValue(step.detail, "when")
+            ?: return StepOutcome.Failed("SCHEDULE_CREATE me cron= ya when= (ISO time) chahiye.")
+        val triggerAtMs = parseIsoTimeMs(whenRaw)
+            ?: return StepOutcome.Failed("SCHEDULE_CREATE when= time samajh nahi aaya: $whenRaw")
+        if (triggerAtMs <= System.currentTimeMillis()) {
+            return StepOutcome.Failed("SCHEDULE_CREATE when= beeta hua time hai — aane wala time do.")
+        }
+        return when (val r = LocalScheduler.createOneShot(context, command, triggerAtMs, label)) {
+            is LocalScheduler.ScheduleResult.Ok -> StepOutcome.Done("Schedule ho gaya: '$label' ($whenRaw)")
+            is LocalScheduler.ScheduleResult.Err -> StepOutcome.Failed(r.message.take(200))
+        }
+    }
+
+    private suspend fun executeScheduleList(step: PlanStep): StepOutcome {
+        val context = engine.planContext()
+        val jobs = runCatching { LocalScheduler.listScheduled(context) }.getOrDefault(emptyList())
+        if (jobs.isEmpty()) return StepOutcome.Empty("Koi scheduled kaam nahi hai")
+        val evidence = jobs.joinToString("; ") { job ->
+            "'${job.label}' (${if (job.cronExpr != null) "cron ${job.cronExpr}" else "ek baar"})"
+        }.take(500)
+        return StepOutcome.Done("Scheduled kaam: ${jobs.size} — $evidence")
+    }
+
+    /** ISO-8601 time ("2026-12-06T09:00:00+05:30" or "...Z", or a
+     *  local "2026-12-06T09:00:00") to epoch ms. Null when it does
+     *  not parse — the caller fails honestly instead of guessing. */
+    private fun parseIsoTimeMs(raw: String): Long? {
+        val trimmed = raw.trim()
+        if (trimmed.isBlank()) return null
+        runCatching { return Instant.parse(trimmed).toEpochMilli() }.getOrNull()?.let { return it }
+        return runCatching {
+            LocalDateTime.parse(trimmed).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        }.getOrNull()
     }
 
     // ---- HTTP_CHECK ----
@@ -1936,18 +2495,71 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
     private suspend fun executeShellType(step: PlanStep): StepOutcome {
         val text = parseDetailRest(step.detail, "text")
             ?: return StepOutcome.Failed("SHELL_TYPE me text chahiye (text=...).")
+        // E9 (1.30.0): `input text` exits 0 with no field focused —
+        // exit 0 is NOT evidence (F13 fixed TAP/SETTING, not TYPE).
+        // The typed text must be verified on screen (the LOOP
+        // TYPE_TEXT probe pattern) before Done is claimed.
+        var via: String? = null
         if (ShizukuManager.state.value is ShizukuManager.ShizukuState.Ready) {
             val r = ShizukuManager.exec(ShellAutomation.typeCommand(text))
-            if (r.isSuccess) return StepOutcome.Done("typed ${text.length} chars")
+            if (r.isSuccess) via = "shell"
         }
         val acc = JarvisAccessibilityService.instance
-        if (acc != null && runCatching { acc.typeText(null, text, pressEnter = false) }.getOrDefault(false)) {
-            return StepOutcome.Done("typed ${text.length} chars (Accessibility se)")
+        if (via == null && acc != null && runCatching { acc.typeText(null, text, pressEnter = false) }.getOrDefault(false)) {
+            via = "Accessibility"
         }
-        return StepOutcome.Blocked(
-            "Type nahi hua — Shizuku ready nahi hai aur Accessibility bhi nahi chal raha. " +
-                "Shizuku server start karo ya Accessibility on karo, phir dobara try karo."
-        )
+        if (via == null) {
+            return StepOutcome.Blocked(
+                "Type nahi hua — Shizuku ready nahi hai aur Accessibility bhi nahi chal raha. " +
+                    "Shizuku server start karo ya Accessibility on karo, phir dobara try karo."
+            )
+        }
+        delay(300L)
+        return when (val seen = verifyTypedTextOnScreen(text, acc)) {
+            true -> StepOutcome.Done("typed ${text.length} chars ($via) — screen par dikh raha hai")
+            false -> StepOutcome.Failed(
+                "Type ($via) chala par text screen par nahi dikha — galat field focus ho sakti hai ya type fail hua."
+            )
+            null -> StepOutcome.Blocked(
+                "Type ($via) chala par screen verify nahi ho paya — Accessibility band hai aur shell dump nahi mila. " +
+                    "Phone par dekh kar batao, text type hua ya nahi."
+            )
+        }
+    }
+
+    /**
+     * E9 (1.30.0): the LOOP TYPE_TEXT probe, for plan steps. True =
+     * the typed text (or its first 20 chars — fields truncate long
+     * input) is visible in an editable non-password field; false =
+     * an editable field is on screen but does not carry the text;
+     * null = no observation at all (never DONE on null). No editable
+     * field on screen means the input already submitted / the
+     * screen navigated — that cannot disprove the type, so it
+     * returns true, exactly like the loop's probe. Accessibility
+     * snapshot first; shell UI dump (EditText nodes) as fallback.
+     */
+    private suspend fun verifyTypedTextOnScreen(text: String, acc: JarvisAccessibilityService?): Boolean? {
+        val probe = text.trim().take(20)
+        if (probe.isBlank()) return true
+        val snap = runCatching { acc?.captureScreenSnapshot() }.getOrNull()
+        if (snap != null) {
+            val editableFields = snap.elements.filter { it.isEditable && !it.isPassword }
+            if (editableFields.isEmpty()) return true
+            return editableFields.any {
+                it.text.contains(probe, ignoreCase = true) ||
+                    it.contentDesc.contains(probe, ignoreCase = true)
+            }
+        }
+        if (ShizukuManager.state.value !is ShizukuManager.ShizukuState.Ready) return null
+        if (ShizukuManager.exec(ShellAutomation.dumpUiCommand()).isFailure) return null
+        val xml = ShizukuManager.exec(ShellAutomation.readUiDumpCommand()).getOrNull() ?: return null
+        val nodes = ShellAutomation.parseUiDump(xml)
+        val editFields = nodes.filter { it.className.contains("EditText") }
+        if (editFields.isEmpty()) return true
+        return editFields.any {
+            it.text.contains(probe, ignoreCase = true) ||
+                it.contentDesc.contains(probe, ignoreCase = true)
+        }
     }
 
     private suspend fun executeShellScreenshot(step: PlanStep): StepOutcome {
@@ -2150,10 +2762,18 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
             val result = jobEngine.run(job, externalWebView = external)
             val finalUrl = result.optString("finalUrl", "")
             val extract = result.optJSONObject("extract")?.toString()?.take(300) ?: ""
+            // 1.30.0 (W7): the JobEngine's screenshot frames are
+            // visual proof — their local paths ride the Done
+            // evidence (and the chat line) so a finished job can
+            // be re-checked from the frames.
+            val framesArr = result.optJSONArray("frames")
+            val frames = (0 until (framesArr?.length() ?: 0))
+                .mapNotNull { framesArr?.optString(it)?.takeIf { s -> s.isNotBlank() } }
             StepOutcome.Done(
                 "Browser job OK — ${result.optInt("steps", steps.length())} steps" +
                     if (finalUrl.isNotBlank()) "; final URL: $finalUrl" else "" +
-                    if (extract.isNotBlank()) "; extract: $extract" else ""
+                    if (extract.isNotBlank()) "; extract: $extract" else "" +
+                    if (frames.isNotEmpty()) "; frames: ${frames.joinToString(", ").take(300)}" else ""
             )
         } catch (e: JarvisJobEngine.JobFailed) {
             val msg = e.message ?: "browser job fail hua"
@@ -2813,10 +3433,14 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
         // (deduped) so the persisted plan carries the mini-swe
         // trajectory. This is the post-execution choke point — every
         // executed step flows through here before its save.
+        // 1.30.0 (G15/P2.4): the trajectory APPENDS across runs
+        // (plan.trajectory survives runPlan's fresh start) — capped
+        // at the last 50 entries so a long-lived plan never grows
+        // the file without bound.
         val mergedTrajectory = if (runTrajectory.isEmpty()) {
             plan.trajectory
         } else {
-            (plan.trajectory + runTrajectory).distinct()
+            (plan.trajectory + runTrajectory).distinct().takeLast(50)
         }
         runTrajectory.clear()
         return plan.copy(
