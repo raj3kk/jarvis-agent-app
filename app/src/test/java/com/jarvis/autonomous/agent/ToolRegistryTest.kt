@@ -21,16 +21,22 @@ class ToolRegistryTest {
             "BUILD", "GITHUB_PUSH", "SUPABASE_TABLES", "VERCEL_DEPLOY",
             "HTTP_CHECK", "GMAIL_SEND", "GMAIL_READ", "DRIVE_READ", "BROWSER_JOB",
             // 1.26.0 (power features): the five shell automation kinds.
-            "SHELL_TAP", "SHELL_TYPE", "SHELL_SCREENSHOT", "SHELL_APP", "SHELL_SETTING"
+            "SHELL_TAP", "SHELL_TYPE", "SHELL_SCREENSHOT", "SHELL_APP", "SHELL_SETTING",
+            // 1.30.0 (G1): the six tools the planner could not emit
+            // before — the prompt named 6, the registry held 14.
+            "CALENDAR_LIST", "CALENDAR_CREATE", "DRIVE_UPLOAD",
+            "NOTIFY", "SCHEDULE_CREATE", "SCHEDULE_LIST"
         )
         for (kind in kinds) {
             val entry = ToolRegistry.resolve(kind)
             assertNotNull("kind must resolve: $kind", entry)
             assertEquals(kind, entry!!.name)
             assertTrue(entry.description.isNotBlank())
-            assertTrue(entry.args.isNotEmpty())
+            // SCHEDULE_LIST takes no arguments (a pure list) — every
+            // other tool names at least one arg.
+            if (kind != "SCHEDULE_LIST") assertTrue(entry.args.isNotEmpty())
         }
-        assertEquals(14, ToolRegistry.all().size)
+        assertEquals(20, ToolRegistry.all().size)
     }
 
     @Test
@@ -64,7 +70,7 @@ class ToolRegistryTest {
         )
     }
 
-    // R3.6: live-mode tools — only the 3 registry SAFE tools may
+    // R3.6: live-mode tools — only the registry SAFE tools may
     // run from a Gemini Live function call (executeLiveTool
     // gate-checks through here). CONFIRM / SENSITIVE tools are
     // REFUSED from live mode; the local device tools (torch /
@@ -74,15 +80,20 @@ class ToolRegistryTest {
     // 1.26.0: the SAFE shell kinds (TAP/TYPE/SCREENSHOT) join the
     // live-mode set (6 SAFE tools now); SHELL_APP/SHELL_SETTING are
     // CONFIRM and stay refused from live mode.
+    //
+    // 1.30.0 (G1): the three new SAFE kinds (CALENDAR_LIST,
+    // SCHEDULE_LIST, NOTIFY) join the live-mode set (9 SAFE tools
+    // now); the three new CONFIRM kinds (CALENDAR_CREATE,
+    // DRIVE_UPLOAD, SCHEDULE_CREATE) stay refused from live mode.
     @Test
     fun liveModeRegistryToolsAreSafeOnly() {
-        for (kind in listOf("HTTP_CHECK", "GMAIL_READ", "DRIVE_READ", "SHELL_TAP", "SHELL_TYPE", "SHELL_SCREENSHOT")) {
+        for (kind in listOf("HTTP_CHECK", "GMAIL_READ", "DRIVE_READ", "SHELL_TAP", "SHELL_TYPE", "SHELL_SCREENSHOT", "CALENDAR_LIST", "SCHEDULE_LIST", "NOTIFY")) {
             assertEquals(
                 ToolRegistry.GateLevel.SAFE,
                 ToolRegistry.resolve(kind)!!.gate
             )
         }
-        for (kind in listOf("BUILD", "GITHUB_PUSH", "VERCEL_DEPLOY", "BROWSER_JOB", "SHELL_APP", "SHELL_SETTING")) {
+        for (kind in listOf("BUILD", "GITHUB_PUSH", "VERCEL_DEPLOY", "BROWSER_JOB", "SHELL_APP", "SHELL_SETTING", "CALENDAR_CREATE", "DRIVE_UPLOAD", "SCHEDULE_CREATE")) {
             assertEquals(
                 ToolRegistry.GateLevel.CONFIRM,
                 ToolRegistry.resolve(kind)!!.gate
