@@ -260,4 +260,42 @@ class JarvisJobEngineTest {
         JarvisUploadBridge.disarm()
         assertEquals(false, JarvisUploadBridge.isArmed())
     }
+
+    // ---- 1.28.5 (E5) — wait cap ----
+
+    @Test
+    fun `capWaitMs passes short waits through`() {
+        assertEquals(2000L, JarvisJobEngine.capWaitMs(2000L))
+        assertEquals(60_000L, JarvisJobEngine.capWaitMs(60_000L))
+        assertEquals(0L, JarvisJobEngine.capWaitMs(0L))
+    }
+
+    @Test
+    fun `capWaitMs clamps long and negative waits`() {
+        assertEquals(60_000L, JarvisJobEngine.capWaitMs(120_000L))
+        assertEquals(60_000L, JarvisJobEngine.capWaitMs(Long.MAX_VALUE))
+        assertEquals(0L, JarvisJobEngine.capWaitMs(-5L))
+    }
+
+    // ---- 1.28.5 (E2) — empty extract detection ----
+
+    @Test
+    fun `isExtractEmpty rejects blank and undefined`() {
+        assertTrue(JarvisJobEngine.isExtractEmpty(""))
+        assertTrue(JarvisJobEngine.isExtractEmpty("   "))
+        assertTrue(JarvisJobEngine.isExtractEmpty("undefined"))
+    }
+
+    @Test
+    fun `isExtractEmpty rejects JS error objects`() {
+        assertTrue(JarvisJobEngine.isExtractEmpty("{\"__err\":\"boom\"}"))
+    }
+
+    @Test
+    fun `isExtractEmpty accepts real values`() {
+        assertTrue(!JarvisJobEngine.isExtractEmpty("hello"))
+        assertTrue(!JarvisJobEngine.isExtractEmpty("0"))
+        assertTrue(!JarvisJobEngine.isExtractEmpty("false"))
+        assertTrue(!JarvisJobEngine.isExtractEmpty("{\"price\": 99}"))
+    }
 }

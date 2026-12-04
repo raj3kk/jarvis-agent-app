@@ -227,6 +227,10 @@
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+                <!-- 1.28.5 (NS-5): Android kills the app on every APK
+                     update — without this the service stays dead until
+                     the next ≤15-min backstop tick or an app open. -->
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
 

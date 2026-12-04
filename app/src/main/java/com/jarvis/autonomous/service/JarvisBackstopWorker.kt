@@ -128,6 +128,16 @@ class JarvisBackstopWorker(
                 "Foreground service start deny hua (${e.javaClass.simpleName}) — " +
                     "battery exemption allow karo, warna backstop kaam nahi karega."
             )
+            // 1.28.5 (NS-6): diagnostics-only is not enough — the
+            // user never learns why Jarvis keeps dying. Once per
+            // day: notification + chat line naming the fix.
+            ChainFailureSurfacer.surface(
+                applicationContext,
+                ChainFailureSurfacer.KIND_BACKSTOP_DENIED,
+                "Jarvis start nahi ho pa raha",
+                "Jarvis background me dobara start nahi ho pa raha — battery exemption allow karo " +
+                    "(Settings → Battery → Jarvis → Unrestricted), warna band hone ke baad Jarvis wapas nahi aayega."
+            )
             // 1.28.0 (Batch 8, §4.2): the shell FGS restart is
             // PROOF-GATED and ships DISABLED (default OFF). It is
             // attempted ONLY here — when the normal app-side start
@@ -163,17 +173,25 @@ class JarvisBackstopWorker(
     }
 
     /**
-     * True when this app's foreground service is currently running.
-     * ActivityManager.getRunningServices is deprecated since API 26,
-     * but on API 26+ it still returns the app's OWN services, which
-     * is exactly what this check needs.
+     * True when this app's foreground service is currently running
+     * AND foregrounded. ActivityManager.getRunningServices is
+     * deprecated since API 26, but on API 26+ it still returns the
+     * app's OWN services, which is exactly what this check needs.
+     * 1.28.5 (NS-1): the `foreground` flag is the point — a
+     * "zombie" service (alive but never promoted, e.g. its
+     * onCreate startForeground was denied) appears in the running
+     * list with foreground=false. Counting it as "running" made
+     * tryAutoStartService no-op forever while the mic and the
+     * notification were silently gone. A zombie counts as DOWN,
+     * so the backstop delivers a start intent and the service's
+     * onStartCommand re-promotes it.
      */
     private fun isForegroundServiceRunning(): Boolean {
         val am = applicationContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
             ?: return false
         @Suppress("DEPRECATION")
         return am.getRunningServices(Int.MAX_VALUE)
-            .any { it.service.className == JarvisForegroundService::class.java.name }
+            .any { it.service.className == JarvisForegroundService::class.java.name && it.foreground }
     }
 
     /** True when an active network with internet capability exists. */
@@ -279,6 +297,16 @@ class JarvisBackstopWorker(
                 "shizuku", "GUARD_DRIFT",
                 "Guard re-apply karna tha, lekin Shizuku server down hai — " +
                     "agle tick par phir try karunga."
+            )
+            // 1.28.5 (NS-6): the guard silently failing every tick
+            // is the same diagnostics-only hole — surface it once
+            // per day with the fix named.
+            ChainFailureSurfacer.surface(
+                applicationContext,
+                ChainFailureSurfacer.KIND_SHIZUKU_DOWN,
+                "Shizuku server band hai",
+                "Shizuku server band hai — Shizuku app kholo aur server start karo, " +
+                    "warna Accessibility guard kaam nahi karega aur Jarvis screen nahi dekh payega."
             )
             return
         }

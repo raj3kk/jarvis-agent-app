@@ -195,4 +195,25 @@ class TalkerDispatcherTest {
         assertTrue(TalkerDispatcher.isReenablePatternTurn("seekha hua phir se use karo"))
         assertFalse(TalkerDispatcher.isReenablePatternTurn("phir se banao"))
     }
+
+    // ---- 1.28.5 (W4) — "purana plan wapas lao" ----
+
+    @Test
+    fun restoreBakPlanTurnDetectsPhrases() {
+        assertTrue(TalkerDispatcher.isRestoreBakPlanTurn("purana plan wapas lao"))
+        assertTrue(TalkerDispatcher.isRestoreBakPlanTurn("purana plan wapas chahiye"))
+        assertTrue(TalkerDispatcher.isRestoreBakPlanTurn("old plan wapas lao"))
+        assertTrue(TalkerDispatcher.isRestoreBakPlanTurn("pichla plan wapas lao"))
+        assertTrue(TalkerDispatcher.isRestoreBakPlanTurn("pehla wala plan wapas lao"))
+    }
+
+    @Test
+    fun restoreBakPlanTurnRejectsQuestionsAndChat() {
+        // Question-shaped turns are chat, not a restore.
+        assertFalse(TalkerDispatcher.isRestoreBakPlanTurn("purana plan wapas kya hota hai"))
+        assertFalse(TalkerDispatcher.isRestoreBakPlanTurn("purana plan wapas lao kaise"))
+        assertFalse(TalkerDispatcher.isRestoreBakPlanTurn("aaj ka plan kya hai"))
+        assertFalse(TalkerDispatcher.isRestoreBakPlanTurn("ek website banao"))
+        assertFalse(TalkerDispatcher.isRestoreBakPlanTurn("namaste"))
+    }
 }

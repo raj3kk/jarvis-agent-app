@@ -24,6 +24,25 @@ class BootCompletedReceiver : BroadcastReceiver() {
      */
     override fun onReceive(context: Context, intent: Intent?) {
         val action = intent?.action ?: return
+        // 1.28.5 (NS-5): MY_PACKAGE_REPLACED — Android kills the app
+        // on every APK update, so the service is dead the moment the
+        // new APK lands. Restart it the same way as boot (same
+        // auto-start gate, same backstop re-arm) instead of waiting
+        // up to 15+ min for the next backstop tick. The Shizuku
+        // re-apply is boot-only: update keeps the system settings.
+        if (action == Intent.ACTION_MY_PACKAGE_REPLACED) {
+            val prefs = JarvisPreferences(context)
+            if (prefs.autoStartOnBoot) {
+                val serviceIntent = Intent(context, JarvisForegroundService::class.java)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(serviceIntent)
+                } else {
+                    context.startService(serviceIntent)
+                }
+            }
+            JarvisBackstop.enqueue(context)
+            return
+        }
         if (action == Intent.ACTION_BOOT_COMPLETED || action == "android.intent.action.QUICKBOOT_POWERON") {
             val prefs = JarvisPreferences(context)
             if (prefs.autoStartOnBoot) {

@@ -3202,6 +3202,13 @@ class JarvisAgentEngine(
             // so a memory turn can never double-execute as work).
             // Macros above still win over everything.
             if (handleMemoryTurn(trimmed, lower)) return
+            // 1.28.5 (W4): "purana plan wapas lao" — restore the
+            // .bak plan (a meta-turn, not work — never dispatch
+            // as a new plan). Macros above still win over it.
+            if (TalkerDispatcher.isRestoreBakPlanTurn(lower)) {
+                scope.launch { planExecutor.restoreBakPlan() }
+                return
+            }
             // Memory-first (1.4.0): a learned routine replays
             // before any no-AI routine or LLM planning. On ANY
             // mismatch the replay aborts into the LLM loop inside
