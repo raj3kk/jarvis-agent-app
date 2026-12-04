@@ -1,5 +1,6 @@
 package com.jarvis.autonomous.agent
 
+import android.content.ClipboardManager
 import android.content.Context
 import android.media.AudioManager
 import android.net.ConnectivityManager
@@ -5488,6 +5489,27 @@ class JarvisAgentEngine(
     // 1.4.23-PRO Item 2 (C1): returns ActionResult, not a bare
     // String — the loop's evidence check needs the action's own
     // success signal, not a log line it would have to re-parse.
+    /**
+     * 1.28.4 (G1) — clipboard read without Accessibility: the
+     * engine runs in the foreground service, so a foreground
+     * clipboard read is allowed while the app is in the foreground
+     * or just after the user copied (Android 12+ rule). Same
+     * ClipboardManager path as the AccessibilityService method;
+     * the service is tried first in the PASTE_CLIPBOARD branch.
+     * Returns null when empty / no text / unreadable. Never
+     * invents text, never logs the content.
+     */
+    private fun readClipboardText(): String? {
+        return runCatching {
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            if (!cm.hasPrimaryClip()) return@runCatching null
+            val clip = cm.primaryClip ?: return@runCatching null
+            if (clip.itemCount == 0) return@runCatching null
+            val text = clip.getItemAt(0)?.coerceToText(context)?.toString()
+            if (text.isNullOrBlank()) null else text
+        }.getOrNull()
+    }
+
     private suspend fun executeDecisionAction(
         d: AgentDecision,
         acc: JarvisAccessibilityService?
@@ -5618,6 +5640,50 @@ class JarvisAgentEngine(
             "COPY_CLIPBOARD" -> {
                 val ok = acc?.copyToClipboard(d.text) ?: false
                 ActionResult(ok, "COPY_CLIPBOARD('${d.text.take(25)}') -> success=$ok")
+            }
+
+            "PASTE_CLIPBOARD" -> {
+                // 1.28.4 (G1): read the clipboard (service first,
+                // engine fallback — same foreground rule either
+                // way), never invent text. BROWSER opens a copied
+                // link in-app: the user named the source in this
+                // very command ("jo link copy kiya hai use kholo"),
+                // so no approval card — the http(s)-only scheme
+                // gate still applies via browserTargetForInput.
+                // TYPE types the text into the focused field (needs
+                // Accessibility for the keystrokes). The clipboard
+                // text is never put in the summary in full — it can
+                // be a password or an OTP; only its length is.
+                val clip = acc?.pasteFromClipboard() ?: readClipboardText()
+                if (clip.isNullOrBlank()) {
+                    ActionResult(false, "PASTE_CLIPBOARD: clipboard khaali hai ya read nahi hua (foreground me copy karke dobara bolo)")
+                } else {
+                    when (resolvePasteTarget(clip, d.pasteTarget)) {
+                        "BROWSER" -> {
+                            val url = browserTargetForInput(clip)
+                            if (url.isEmpty()) {
+                                ActionResult(false, "PASTE_CLIPBOARD: clipboard me koi kholne layak link nahi hai")
+                            } else if (onShowBrowserPage != null) {
+                                onShowBrowserPage?.invoke(url)
+                                ActionResult(true, "PASTE_CLIPBOARD opened '$url' (pasted link)")
+                            } else {
+                                val loadSummary = executeBrowserLoad(url, speakSummary = true)
+                                ActionResult(
+                                    lastBrowserLoadOk,
+                                    loadSummary + " (pasted link)"
+                                )
+                            }
+                        }
+                        else -> {
+                            val ok = acc?.typeText(-1, clip, false) ?: false
+                            if (ok) {
+                                ActionResult(true, "PASTE_CLIPBOARD typed ${clip.length} chars into the focused field")
+                            } else {
+                                ActionResult(false, "PASTE_CLIPBOARD: type karne ke liye Accessibility chahiye (clipboard read ho gaya, ${clip.length} chars)")
+                            }
+                        }
+                    }
+                }
             }
 
             "WAIT" -> {

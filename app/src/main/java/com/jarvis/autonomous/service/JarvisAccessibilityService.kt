@@ -1006,4 +1006,29 @@ class JarvisAccessibilityService : AccessibilityService() {
             true
         }.getOrDefault(false)
     }
+
+    /**
+     * 1.28.4 (G1) — Reads the Android system clipboard (foreground
+     * only: Android 12+ blocks silent background reads, and
+     * Android 13+ shows the system "pasted from clipboard" toast
+     * — that is the platform, not a bug). Returns the plain text,
+     * or null when the clipboard is empty, has no text, or cannot
+     * be read. The text is NEVER logged or spoken back in full —
+     * it can be a password or an OTP; only its length is recorded.
+     */
+    fun pasteFromClipboard(): String? {
+        return runCatching {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            if (!cm.hasPrimaryClip()) return@runCatching null
+            val clip = cm.primaryClip ?: return@runCatching null
+            if (clip.itemCount == 0) return@runCatching null
+            val text = clip.getItemAt(0)?.coerceToText(this)?.toString()
+            if (text.isNullOrBlank()) {
+                null
+            } else {
+                JarvisStateRepository.addLog("Clipboard se padha (${text.length} chars)")
+                text
+            }
+        }.getOrNull()
+    }
 }
