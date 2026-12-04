@@ -35,12 +35,22 @@ class BrowserWatchdogTest {
         assertFalse(BrowserWatchdog.shouldReload(100, 60_000L, 0L, true, false))
     }
 
+    // 1.28.1 (F1/G3): a navigation whose load never starts IS a
+    // stall — progress pinned at 0 with a started load and no
+    // progress event for 15 s reloads once. The old behaviour
+    // (progress 0 + loadStarted = never a stall) left a typed
+    // search/URL stuck silently forever with no error and no retry.
     @Test
-    fun blankTabWithStartedLoadIsNotAStall() {
-        // Progress 0 with a started load is a blank tab, not a
-        // mid-load stall — the fresh-tab branch does not apply
-        // once the load has started.
-        assertFalse(BrowserWatchdog.shouldReload(0, 60_000L, 0L, true, false))
+    fun noProgressAfterNavigationReloadsAfterFifteenSeconds() {
+        assertFalse(BrowserWatchdog.shouldReload(0, 14_999L, 0L, true, false))
+        assertTrue(BrowserWatchdog.shouldReload(0, 15_000L, 0L, true, false))
+    }
+
+    @Test
+    fun noProgressAfterNavigationNeedsFifteenSecondsOfSilence() {
+        // Progress 0, load started, but a progress event 10 s ago —
+        // only 10 s of silence, not 15 s.
+        assertFalse(BrowserWatchdog.shouldReload(0, 20_000L, 10_000L, true, false))
     }
 
     @Test

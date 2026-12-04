@@ -46,8 +46,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -216,6 +218,56 @@ fun normalizeBrowserUrl(raw: String): String {
 /** 1.4.7 (C): Google is the browser's search engine + home page. */
 const val GOOGLE_HOME_URL: String = "https://www.google.com"
 const val GOOGLE_SEARCH_URL: String = "https://www.google.com/search?q="
+
+/**
+ * 1.28.1 (F2): a tab's WebView must be created within this long, or
+ * the creation is treated as a provider stall — the chrome shows the
+ * error + Retry instead of the app freezing on "Browser taiyaar ho
+ * raha hai…" (G2). 15 s: long enough for a slow provider load on
+ * slow data, short enough that the user never waits into an ANR.
+ */
+private const val WEBVIEW_CREATE_TIMEOUT_MS: Long = 15_000L
+
+/** Result of [createTabOffMainThread]. */
+private data class TabCreateResult(
+    val tab: JarvisBackgroundBrowser.BrowserTab?,
+    val timedOut: Boolean,
+    val error: Exception?
+)
+
+/**
+ * 1.28.1 (F2): run tab creation OFF the main thread with a timeout,
+ * so a stalled System WebView provider degrades to an error instead
+ * of freezing the app (ANR). A fast failure off the main thread
+ * (this device needs UI-thread construction) falls back to the old
+ * main-thread call once; a TIMEOUT never falls back — a main-thread
+ * retry would stall identically. Returns null on timeout or on
+ * failure of both attempts. Cancellation is never swallowed: a
+ * cancelled creation rethrows [CancellationException].
+ *
+ * Phone proof still owed: whether DWebView construction works off
+ * the main thread on this Vivo at all (B1/B5 checks). If it throws
+ * fast on the device, the fallback keeps the 1.28.0 behaviour.
+ */
+private suspend fun createTabOffMainThread(
+    create: () -> JarvisBackgroundBrowser.BrowserTab?
+): TabCreateResult {
+    try {
+        val created = withTimeoutOrNull(WEBVIEW_CREATE_TIMEOUT_MS) {
+            withContext(Dispatchers.Default) { create() }
+        }
+        if (created != null) return TabCreateResult(created, false, null)
+        return TabCreateResult(null, true, null)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        val fallback = runCatching { create() }
+        return TabCreateResult(
+            fallback.getOrNull(), false,
+            fallback.exceptionOrNull() as? Exception
+        )
+    }
+}
 
 /**
  * 1.4.7 (C): maps Browser-tab input to a loadable target. A real
@@ -505,7 +557,14 @@ data class ForegroundCallbacks(
     val onProgress: (Int) -> Unit,
     val onTitle: (String) -> Unit,
     val onUrlChanged: (String) -> Unit,
-    val onError: (String) -> Unit
+    val onError: (String) -> Unit,
+    // 1.28.1 (F5/G8): console errors get their OWN channel. They
+    // used to flow through onError into the load-error message,
+    // where a "Page console error" could sit on screen and suppress
+    // the watchdog stall error (the stall gate needs the load-error
+    // text blank). A console error is page noise, not a load
+    // failure — it must never block the stall path.
+    val onConsoleError: (String) -> Unit = {}
 )
 
 /**
@@ -1626,14 +1685,14 @@ object JarvisBackgroundBrowser {
             callback.invoke(origin, false, false)
         }
 
-        // B-M4: console errors are wired to the foreground error
-        // channel (the old client swallowed them entirely, so a page
-        // whose JS died left a blank-looking result with no reason).
-        // Non-error console levels stay silent — they are noise.
+        // B-M4: console errors are wired to their own channel (F5).
+        // The old client sent them through onError into the load
+        // error text, where they could suppress the watchdog stall
+        // error. Non-error console levels stay silent — noise.
         override fun onConsoleMessage(message: ConsoleMessage?): Boolean {
             val text = message?.message() ?: return super.onConsoleMessage(message)
             if (message.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
-                foregroundCallbacks?.onError("Page console error: $text")
+                foregroundCallbacks?.onConsoleError("Page console error: $text")
             }
             return true
         }
@@ -1742,6 +1801,9 @@ fun JarvisWebView(
     onProgress: (Int) -> Unit = {},
     onUrlChanged: (String) -> Unit = {},
     onError: (String) -> Unit = {},
+    // 1.28.1 (F5): console errors ride their own channel — never
+    // the load-error channel (see ForegroundCallbacks).
+    onConsoleError: (String) -> Unit = {},
     onWebViewReady: (WebView) -> Unit = {},
     /**
      * R3.4: re-key the hosted WebView when this changes (the Browser
@@ -1761,7 +1823,8 @@ fun JarvisWebView(
                 onProgress = onProgress,
                 onTitle = onTitle,
                 onUrlChanged = onUrlChanged,
-                onError = onError
+                onError = onError,
+                onConsoleError = onConsoleError
             )
         )
         val observer = LifecycleEventObserver { _, event ->
@@ -1830,32 +1893,16 @@ fun JarvisWebView(
                 // 1.22.0: the factory may host a fallback View (see
                 // above) — only drive it when it really is a WebView.
                 val webView = view as? WebView ?: return@AndroidView
-                // 1.24.0 (WhopClip parity): RETRY the initial Google
-                // load while the tab is still fresh. WhopClip loads
-                // its home page UNCONDITIONALLY at the end of
-                // setupBrowserTab, so its load cannot silently never
-                // happen. Here the factory fires the load only once
-                // (targetUrl blank && shared.url blank), and the
-                // key(tabKey) re-key on first load ("" -> "tab-...")
-                // detaches the WebView mid-load — either way the load
-                // can be lost and never retried, leaving a blank tab.
-                // 1.27.0 (B2): ensureFirstTab makes tabKey the real
-                // tab id from the first frame, so the "" -> "tab-..."
-                // re-key no longer happens on first load — this
-                // retry stays as a backstop, and the screen-level
-                // watchdog (BrowserWatchdog) covers the stall case.
-                // Retry while no target has finished (targetUrl blank)
-                // and nothing is loading (progress 0): once the page
-                // starts (progress > 0) or finishes (onUrlChanged
-                // sets the target), this stops firing, so a loading
-                // or loaded page is never re-issued. Only the initial
-                // Google load is retried — never a user-navigated page.
-                if (targetUrl.isBlank() &&
-                    (webView.url.isNullOrBlank() || webView.url == GOOGLE_HOME_URL) &&
-                    webView.progress == 0
-                ) {
-                    webView.loadUrl(GOOGLE_HOME_URL)
-                }
+                // 1.28.1 (F4/G6): the 1.24.0 update-block Google
+                // retry is REMOVED. It re-issued the Google load
+                // on every recomposition while progress == 0, so a
+                // slow first load never progressed — each
+                // recomposition restarted it. The load is covered
+                // twice without it: the factory above fires it once,
+                // F6 loads it unconditionally at the end of setup,
+                // and the watchdog fresh-tab branch reloads after
+                // 5 s if it never starts. Nothing here re-issues
+                // a load any more.
                 holder[0] = webView
                 onWebViewReady(webView)
                 // B-M3: load only when the target really differs, ignoring
@@ -1944,6 +1991,18 @@ private fun WebViewBrowserScreen(
     var canGoBack by remember { mutableStateOf(false) }
     var canGoForward by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf("") }
+    // 1.28.1 (F5): console errors live here, NOT in errorMessage —
+    // a page-JS error must never suppress the watchdog stall error.
+    var consoleErrorMessage by remember { mutableStateOf("") }
+    // 1.28.1 (F7): when the last user navigation was issued, for the
+    // NAVIGATE_NO_PROGRESS diagnostic (progress still 0, 15 s after
+    // navigateTo). Reset on every navigation; logged at most once
+    // per navigation.
+    var lastNavigateMs by remember { mutableLongStateOf(0L) }
+    var navigateNoProgressLogged by remember { mutableStateOf(false) }
+    // 1.28.1 (F2): scope for the "+" new-tab creation, which runs
+    // off the main thread with a timeout (G5).
+    val scope = rememberCoroutineScope()
     var statusMessage by remember { mutableStateOf("") }
     // Plain holder, not state: the shared WebView instance is read by
     // buttons without needing recomposition.
@@ -1991,10 +2050,19 @@ private fun WebViewBrowserScreen(
         urlInput = normalized
         currentUrl = normalized
         errorMessage = ""
+        consoleErrorMessage = ""
         statusMessage = ""
-        // 1.27.0 (B1/B3): a new navigation restarts the stall
-        // timers and re-arms the one auto-retry.
-        resetWatchdog(true)
+        // 1.28.1 (F1/G3): a new navigation restarts the stall
+        // timers and re-arms the one auto-retry — with loadStarted
+        // FALSE (load not yet evidenced). The old resetWatchdog(true)
+        // asserted the load had started on the *intent* to load, so
+        // a navigation whose load never began could never trip the
+        // watchdog: progress pinned at 0, no error, no retry, forever.
+        // The first progress event (or URL arrival) flips it true.
+        resetWatchdog(false)
+        // 1.28.1 (F7): stamp the navigation for NAVIGATE_NO_PROGRESS.
+        lastNavigateMs = System.currentTimeMillis()
+        navigateNoProgressLogged = false
         // B-M3: a manual navigation is a tab navigation — the host
         // records it (no tab switch; this tab is already showing).
         host.reportDisplayedUrl(normalized)
@@ -2017,12 +2085,39 @@ private fun WebViewBrowserScreen(
             browserCreateFailed = false
             browserPreparing = true
             errorMessage = ""
+            consoleErrorMessage = ""
             createAttempt++
         } else {
             errorMessage = ""
-            resetWatchdog(true)
+            consoleErrorMessage = ""
+            // 1.28.1 (F1/G3): same as navigateTo — the retry is a
+            // load *attempt*, not evidence the load started.
+            resetWatchdog(false)
             val target = if (currentUrl.isBlank()) GOOGLE_HOME_URL else currentUrl
             webViewHolder[0]?.loadUrl(target)
+        }
+    }
+
+    // 1.28.1 (F6 — the WhopClip lesson): ONE unconditional load path.
+    // When the Browser tab is first set up with a fresh tab, load
+    // Google at the end of setup — gated ONLY on the active tab's
+    // WebView having no URL yet (never clobber a loaded page),
+    // exactly like the AndroidView factory does. No targetUrl /
+    // progress / watchdog predicate: if the gates miss, nothing ever
+    // loads and nothing says so — this line makes "never loads"
+    // impossible the way WhopClip's setupBrowserTab does.
+    // Idempotent: a second call finds the URL already set. Called
+    // from the creation effect (both the fresh-tab and the
+    // return-visit path) after the tab exists.
+    fun maybeLoadGoogleHome() {
+        if (currentUrl.isNotBlank()) return
+        val webView = JarvisBackgroundBrowser.activeTabDWebView(context) ?: return
+        if (webView.url.isNullOrBlank()) {
+            webView.loadUrl(GOOGLE_HOME_URL)
+            JarvisStateRepository.addDiagnostic(
+                "browser", "GOOGLE_HOME_LOAD",
+                "Unconditional Google load on fresh tab (F6)"
+            )
         }
     }
 
@@ -2044,6 +2139,9 @@ private fun WebViewBrowserScreen(
         urlInput = arrived
         // 1.27.0: a successful load clears a stale error.
         errorMessage = ""
+        // 1.28.1 (F5): a console error belongs to the page that
+        // produced it — a new page clears it too.
+        consoleErrorMessage = ""
         // 1.27.0 (B1/B3): a finished navigation is load activity
         // and re-arms the one auto-retry.
         host.noteWatchdogActivity()
@@ -2123,17 +2221,38 @@ private fun WebViewBrowserScreen(
             }
             OutlinedButton(
                 onClick = {
-                    val created = JarvisBackgroundBrowser.newTab(context)
-                    if (created == null) {
+                    // The 5-tab cap is checked synchronously so the
+                    // user still gets the "close a tab first"
+                    // message (newTab returns null for the cap too,
+                    // and the creation below cannot tell the two
+                    // nulls apart).
+                    if (JarvisBackgroundBrowser.listTabs().size >= JarvisBackgroundBrowser.MAX_TABS) {
                         statusMessage = "5 tabs max — pehle ek tab band karo."
-                    } else {
-                        currentUrl = ""
-                        urlInput = ""
-                        statusMessage = ""
-                        // 1.27.0 (B1/B3): a fresh tab has no load
-                        // yet — the watchdog fires after ~5 s if
-                        // the initial Google load never starts.
-                        resetWatchdog(false)
+                        return@OutlinedButton
+                    }
+                    // 1.28.1 (F2/G5): a new tab's WebView is created
+                    // OFF the main thread with a timeout — the old
+                    // synchronous newTab() on "+" could freeze the
+                    // app (or crash it) on a faulty provider with
+                    // no guard at all. State updates run only after
+                    // the tab exists; a failure shows a status
+                    // message instead of a freeze.
+                    scope.launch {
+                        val result = createTabOffMainThread {
+                            JarvisBackgroundBrowser.newTab(context)
+                        }
+                        val created = result.tab
+                        if (created == null) {
+                            statusMessage = "Naya tab nahi khul paya — dobara try karo."
+                        } else {
+                            currentUrl = ""
+                            urlInput = ""
+                            statusMessage = ""
+                            // 1.27.0 (B1/B3): a fresh tab has no load
+                            // yet — the watchdog fires after ~5 s if
+                            // the initial Google load never starts.
+                            resetWatchdog(false)
+                        }
                     }
                 }
             ) {
@@ -2162,7 +2281,12 @@ private fun WebViewBrowserScreen(
     // 1.28.0 (step 6): first-composition marker — "Column never
     // composed" vs "WebView never attached" vs "page never loaded"
     // are distinguishable from diagnostics.jsonl alone.
+    // 1.28.1 (F3/G4): the watchdog clock starts HERE (first
+    // composition), not at app start — the old clock was born with
+    // BrowserHostState, so a tab composed minutes after launch
+    // could have its 5 s fresh-tab window already spent.
     LaunchedEffect(Unit) {
+        host.resetWatchdogClock(false)
         JarvisStateRepository.addDiagnostic(
             "browser", "BROWSER_TAB_COMPOSED",
             "Browser tab composed (fullscreen=$isFullscreen)"
@@ -2185,6 +2309,9 @@ private fun WebViewBrowserScreen(
         if (JarvisBackgroundBrowser.listTabs().isNotEmpty()) {
             browserPreparing = false
             browserCreateFailed = false
+            // 1.28.1 (F6): tabs already exist (return visit) but the
+            // active tab never loaded anything — load Google now.
+            maybeLoadGoogleHome()
             return@LaunchedEffect
         }
         val startMs = System.currentTimeMillis()
@@ -2192,25 +2319,46 @@ private fun WebViewBrowserScreen(
             "browser", "WEBVIEW_CREATE_START",
             "First tab creation started"
         )
-        val created = runCatching {
+        // 1.28.1 (F2): creation runs OFF the main thread with a
+        // 15 s timeout (createTabOffMainThread) — a provider stall
+        // degrades to the chrome error + Retry instead of freezing
+        // the app on "Browser taiyaar ho raha hai…". A fast failure
+        // falls back to the old main-thread call once; a timeout
+        // never does.
+        val result = createTabOffMainThread {
             JarvisBackgroundBrowser.ensureFirstTab(context)
-        }.onFailure { e ->
-            JarvisStateRepository.addDiagnostic(
-                "browser", "WEBVIEW_FACTORY_FAILED",
-                "First tab creation failed: ${e.message ?: e.javaClass.simpleName}"
-            )
-        }.getOrNull()
+        }
+        val created = result.tab
         val tookMs = System.currentTimeMillis() - startMs
         JarvisStateRepository.addDiagnostic(
             "browser", "WEBVIEW_CREATE_END",
             "First tab creation finished in ${tookMs}ms"
         )
+        if (result.timedOut) {
+            JarvisStateRepository.addDiagnostic(
+                "browser", "WEBVIEW_CREATE_TIMEOUT",
+                "First tab creation timed out after ${WEBVIEW_CREATE_TIMEOUT_MS}ms (provider stall) — showing Retry, not freezing"
+            )
+        } else if (created == null) {
+            JarvisStateRepository.addDiagnostic(
+                "browser", "WEBVIEW_FACTORY_FAILED",
+                "First tab creation failed: ${result.error?.message ?: result.error?.javaClass?.simpleName ?: "unknown"}"
+            )
+        }
         if (created == null) {
             browserCreateFailed = true
             browserPreparing = false
             errorMessage = "Browser nahi khul paya — WebView load nahi hua. Dobara try karo."
         } else {
             browserCreateFailed = false
+            // 1.28.1 (F3): the watchdog clock restarts when the tab
+            // actually exists — the 5 s fresh-tab window must not
+            // start before there is a tab to load.
+            host.resetWatchdogClock(false)
+            // 1.28.1 (F6): unconditional Google load at the end of
+            // setup — before the WebView is composed, so the
+            // factory finds the URL already set.
+            maybeLoadGoogleHome()
             browserPreparing = false
         }
     }
@@ -2242,8 +2390,24 @@ private fun WebViewBrowserScreen(
                 )
             ) {
                 val target = if (currentUrl.isBlank()) GOOGLE_HOME_URL else currentUrl
-                webViewHolder[0]?.loadUrl(target)
-                host.markWatchdogReloaded()
+                // 1.28.1 (F3/G4): the one auto-retry is spent ONLY
+                // when a load was actually attempted. The old code
+                // marked it reloaded even when webViewHolder[0] was
+                // null (no WebView yet) — a phantom retry, consumed
+                // with no load issued, leaving a real stall with
+                // error-only and no auto-reload. With no holder the
+                // clock keeps running and the reload fires as soon
+                // as the tab exists.
+                val holderView = webViewHolder[0]
+                if (holderView != null) {
+                    holderView.loadUrl(target)
+                    host.markWatchdogReloaded()
+                    // 1.28.1 (F7): the reload is a diagnostic event.
+                    JarvisStateRepository.addDiagnostic(
+                        "browser", "WATCHDOG_RELOAD",
+                        "Watchdog auto-reload: $target (progress=$progress)"
+                    )
+                }
             }
             if (BrowserWatchdog.shouldShowStallError(
                     progress = progress,
@@ -2254,6 +2418,26 @@ private fun WebViewBrowserScreen(
             ) {
                 host.markWatchdogStalled()
                 errorMessage = "Load atak gaya — Reload dabao."
+                // 1.28.1 (F7): the stall error is a diagnostic event.
+                JarvisStateRepository.addDiagnostic(
+                    "browser", "WATCHDOG_STALL_ERROR",
+                    "Stall error shown (progress=$progress, reloaded=${host.watchdogReloaded})"
+                )
+            }
+            // 1.28.1 (F7): a navigation whose load never starts is
+            // distinguishable from a phantom retry: 15 s after
+            // navigateTo with progress still 0, log it once. The
+            // watchdog reload (5 s) and the stall error (after the
+            // reload + 15 s silence) are separate markers, so
+            // diagnostics.jsonl alone tells G3 from G4.
+            if (lastNavigateMs != 0L && !navigateNoProgressLogged &&
+                progress == 0 && nowMs - lastNavigateMs >= BrowserWatchdog.STALL_TIMEOUT_MS
+            ) {
+                navigateNoProgressLogged = true
+                JarvisStateRepository.addDiagnostic(
+                    "browser", "NAVIGATE_NO_PROGRESS",
+                    "Progress still 0, 15 s after navigateTo ($currentUrl)"
+                )
             }
         }
     }
@@ -2307,6 +2491,7 @@ private fun WebViewBrowserScreen(
                     onProgress = onWebProgress,
                     onUrlChanged = onWebUrlChanged,
                     onError = { errorMessage = it },
+                    onConsoleError = { consoleErrorMessage = it },
                     onWebViewReady = { webViewHolder[0] = it },
                     modifier = Modifier.fillMaxSize()
                 )
@@ -2397,6 +2582,16 @@ private fun WebViewBrowserScreen(
                             Text("Retry", fontSize = 12.sp)
                         }
                     }
+                }
+                // 1.28.1 (F5): console errors are their own channel —
+                // shown here as a secondary line, never in the load
+                // error text above, so they can never suppress the
+                // watchdog stall error.
+                if (consoleErrorMessage.isNotBlank()) {
+                    Text(
+                        consoleErrorMessage, fontSize = 12.sp, color = Color(0xFF8D4A2B),
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
                 if (statusMessage.isNotBlank()) {
                     Text(
@@ -2573,6 +2768,16 @@ private fun WebViewBrowserScreen(
                     ) { Text("Retry", fontSize = 12.sp) }
                 }
             }
+            // 1.28.1 (F5): console errors are their own channel —
+            // shown here as a secondary line, never in the load
+            // error text above, so they can never suppress the
+            // watchdog stall error.
+            if (consoleErrorMessage.isNotBlank()) {
+                Text(
+                    consoleErrorMessage, fontSize = 12.sp, color = Color(0xFF8D4A2B),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
             if (statusMessage.isNotBlank()) {
                 Text(
                     statusMessage,
@@ -2636,6 +2841,7 @@ private fun WebViewBrowserScreen(
                     onProgress = onWebProgress,
                     onUrlChanged = onWebUrlChanged,
                     onError = { errorMessage = it },
+                    onConsoleError = { consoleErrorMessage = it },
                     onWebViewReady = { webViewHolder[0] = it },
                     modifier = Modifier
                         .weight(1f)
