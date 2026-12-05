@@ -32,6 +32,12 @@ data class AgentDecision(
     val navTarget: String = "BACK",
     val enableFlag: Boolean = true,
     val volumePercent: Int = 50,
+    // 1.31.0 (E11): WAIT duration in milliseconds. The prompt
+    // used to say "Wait 2 seconds" while the engine always
+    // waited 1 s and the field did not exist at all — "5 minute
+    // ruko" became 1 s. Default 2000 matches the prompt; the
+    // parser caps it at 120_000 (see parseWaitMs).
+    val waitMs: Int = 2000,
     val contact: String = "",
     val alarmHour: Int = 7,
     val alarmMinute: Int = 0,
@@ -66,6 +72,219 @@ data class AgentDecision(
 /** Thrown ONLY by strict JSON parsing (A-M2): truncation or a
  *  second merged object. Never converted into a partial action. */
 class DecisionParseException(message: String) : IllegalArgumentException(message)
+
+/**
+ * 1.31.0 (E11): WAIT duration validation — pure, so the harness
+ * covers it. Missing = default 2000 ms (matches the prompt);
+ * out of range = parse error, never coerced (a 5-minute wait
+ * must come back as explicit re-WAITs, not a silent clamp).
+ */
+internal fun parseWaitMs(obj: JSONObject): Int {
+    val waitMs = obj.optInt("waitMs", 2000)
+    if (waitMs !in 100..120_000) {
+        throw DecisionParseException("WAIT waitMs out of range (100–120000 ms) — rejected, never coerced")
+    }
+    return waitMs
+}
+
+/**
+ * 1.31.0 (E13): prioritised screen-tree truncation — pure, so
+ * the harness covers it. A full 120-element tree is ~10k chars
+ * of tokens on EVERY step, so it must be capped — but the old
+ * take(8000) cut mid-list and hid tail nodes. This keeps, in
+ * original order: the header lines, every clickable /
+ * text-bearing node, then filler nodes only while they fit.
+ * The result always names the total node count and how many
+ * nodes were dropped ("… + N more nodes"), so the model knows
+ * the list is partial instead of assuming it saw everything.
+ * A tree that already fits, or has no `[id]` node lines at
+ * all, comes back unchanged (or plain-truncated with a notice
+ * when it has no node structure to prioritise).
+ */
+internal fun trimScreenTree(screenTree: String, maxChars: Int = 8000): String {
+    if (screenTree.length <= maxChars) return screenTree
+    val lines = screenTree.lines()
+    val nodeLine = Regex("""^\[\d+\] """)
+    val nodeIdx = lines.indexOfFirst { nodeLine.containsMatchIn(it) }
+    if (nodeIdx < 0) {
+        // No node structure — plain cut, but still say so.
+        return screenTree.take(maxChars) + "\n[… + more content truncated]"
+    }
+    val header = lines.subList(0, nodeIdx)
+    // Blank lines are not nodes (a trailing newline leaves one)
+    // — counting it would inflate the total and the shown count.
+    val nodeLines = lines.subList(nodeIdx, lines.size).filter { it.isNotBlank() }
+    val totalNodes = nodeLines.size
+    // Priority 1: clickable / editable / scrollable, or carrying
+    // text/desc/id — something the agent can act on or read.
+    // Priority 2 (filler): a bare container line with an empty
+    // label part and no flags — dropped first when space runs out.
+    // Line shape: "[id] Class | <label> | [<flags>] | (x, y)".
+    fun isPriority(line: String): Boolean {
+        val parts = line.split("|")
+        val flags = if (parts.size > 2) parts[2] else ""
+        if (flags.contains("CLICKABLE") || flags.contains("EDITABLE_INPUT") ||
+            flags.contains("SCROLLABLE")
+        ) return true
+        val label = if (parts.size > 1) parts[1].trim() else ""
+        return label.isNotEmpty()
+    }
+    val kept = ArrayList<String>()
+    kept.addAll(header)
+    var used = header.sumOf { it.length + 1 }
+    // Reserve room for the truncation notice.
+    val noticeReserve = 80
+    val budget = maxChars - noticeReserve
+    val priority = nodeLines.filter(::isPriority)
+    val filler = nodeLines.filterNot(::isPriority)
+    var dropped = 0
+    for (line in priority) {
+        if (used + line.length + 1 > budget) {
+            dropped++
+        } else {
+            kept.add(line)
+            used += line.length + 1
+        }
+    }
+    for (line in filler) {
+        if (used + line.length + 1 > budget) {
+            dropped++
+        } else {
+            kept.add(line)
+            used += line.length + 1
+        }
+    }
+    // Kept node lines must stay in original order (IDs ascend) —
+    // the two passes above split them, so re-sort by position.
+    val keptNodes = kept.subList(header.size, kept.size)
+        .sortedBy { nodeLines.indexOf(it) }
+    val out = StringBuilder()
+    header.forEach { out.appendLine(it) }
+    keptNodes.forEach { out.appendLine(it) }
+    if (dropped > 0) {
+        val shown = keptNodes.size
+        out.append("… + $dropped more nodes ($totalNodes total, showing $shown)")
+    }
+    return out.toString().trimEnd()
+}
+
+/**
+ * 1.31.0 (T-7): plan-JSON parsing as a pure top-level function
+ * (same strict rules as the old member parsePlanJson — string-
+ * aware brace scan, trailing content = error, unknown step kind
+ * = error, missing kind/title = error, needsGate defaults false)
+ * so the harness covers it. The member [LlmClient.parsePlanJson]
+ * delegates here.
+ *
+ * Phasing (T-7): a goal needing >8 steps NO LONGER fails
+ * outright. The 8-step cap per plan stays (chunking, not bigger
+ * plans): phase 1 keeps the first 8 steps and needsPhase2=true
+ * names the rest in phase2Goal — the executor runs phase 1,
+ * then auto-starts a phase-2 plan. When the planner itself
+ * phased (needsPhase2 + phase2Goal), that goal is used as-is;
+ * when it returned >8 steps WITHOUT phasing, the dropped steps'
+ * titles synthesise the phase-2 goal, so nothing is silently
+ * truncated. A needsPhase2=true with a blank phase2Goal is
+ * dropped (a blank goal cannot chain).
+ */
+internal fun parsePlanJsonText(raw: String): LlmClient.PlanResult {
+    val cleaned = raw.trim()
+        .removePrefix("```json")
+        .removePrefix("```")
+        .removeSuffix("```")
+        .trim()
+    val start = cleaned.indexOf('{')
+    if (start < 0) throw LlmClient.PlanParseException("Model reply me JSON object nahi mila")
+    var depth = 0
+    var inString = false
+    var escaped = false
+    var end = -1
+    for (i in start until cleaned.length) {
+        val c = cleaned[i]
+        if (inString) {
+            if (escaped) escaped = false
+            else if (c == '\\') escaped = true
+            else if (c == '"') inString = false
+            continue
+        }
+        when (c) {
+            '"' -> inString = true
+            '{' -> depth++
+            '}' -> {
+                depth--
+                if (depth == 0) {
+                    end = i
+                    break
+                }
+            }
+        }
+    }
+    if (end < 0) throw LlmClient.PlanParseException("Model plan JSON adhoora/truncated hai")
+    val trailing = cleaned.substring(end + 1).trim().removePrefix("```").trim()
+    if (trailing.isNotEmpty()) {
+        throw LlmClient.PlanParseException("Model reply me ek se zyada JSON object mile (merge) — partial plan nahi liya")
+    }
+    val obj = try {
+        JSONObject(cleaned.substring(start, end + 1))
+    } catch (e: Exception) {
+        throw LlmClient.PlanParseException("Model plan JSON parse nahi hua: ${e.message}")
+    }
+    // 1.30.0 (G2): needInfo comes back instead of a plan —
+    // checked BEFORE the steps requirement below.
+    val needInfo = obj.optString("needInfo", "").trim()
+    if (needInfo.isNotBlank()) {
+        return LlmClient.PlanResult.NeedInfo(needInfo.take(300))
+    }
+    val planTitle = obj.optString("planTitle", "").trim()
+    val stepsArr = obj.optJSONArray("steps")
+        ?: throw LlmClient.PlanParseException("Plan me kaam ki list nahi mili")
+    if (stepsArr.length() == 0) throw LlmClient.PlanParseException("Plan me koi kaam nahi hai")
+    // 1.30.0 (G1): allowed kinds come from the ONE tool table
+    // (ToolRegistry) — never a second hardcoded list.
+    val allowedKinds = ToolRegistry.all().map { it.name }.toSet()
+    val allSteps = mutableListOf<LlmClient.PlanStepDraft>()
+    for (i in 0 until stepsArr.length()) {
+        val stepObj = stepsArr.optJSONObject(i)
+            ?: throw LlmClient.PlanParseException("Kaam ${i + 1} JSON object nahi hai")
+        val kind = stepObj.optString("kind", "").trim().uppercase()
+        if (kind.isBlank()) throw LlmClient.PlanParseException("Kaam ${i + 1} me 'kind' missing hai")
+        if (kind !in allowedKinds) throw LlmClient.PlanParseException("Kaam ${i + 1} ka kind unknown hai: $kind")
+        val title = stepObj.optString("title", "").trim()
+        if (title.isBlank()) throw LlmClient.PlanParseException("Kaam ${i + 1} me 'title' missing hai")
+        allSteps.add(
+            LlmClient.PlanStepDraft(
+                kind = kind,
+                title = title,
+                detail = stepObj.optString("detail", "").trim(),
+                needsGate = stepObj.optBoolean("needsGate", false)
+            )
+        )
+    }
+    val plannerPhased = obj.optBoolean("needsPhase2", false)
+    val plannerPhase2Goal = obj.optString("phase2Goal", "").trim()
+    if (allSteps.size <= 8) {
+        val phased = plannerPhased && plannerPhase2Goal.isNotBlank()
+        return LlmClient.PlanResult.Planned(
+            planTitle = planTitle,
+            steps = allSteps,
+            needsPhase2 = phased,
+            phase2Goal = if (phased) plannerPhase2Goal.take(500) else ""
+        )
+    }
+    // T-7: >8 steps — phase instead of failing. Phase 1 is the
+    // first 8; the phase-2 goal is the planner's own, or the
+    // dropped steps' titles when the planner did not phase.
+    val dropped = allSteps.drop(8)
+    val phase2Goal = plannerPhase2Goal.ifBlank {
+        "Baaki kaam: " + dropped.joinToString("; ") { "${it.title} (${it.kind})" }.take(400)
+    }
+    return LlmClient.PlanResult.Planned(
+        planTitle = planTitle,
+        steps = allSteps.take(8),
+        needsPhase2 = true,
+        phase2Goal = phase2Goal.take(500)
+    )
+}
 
 class LlmClient(private val prefs: JarvisPreferences) {
 
@@ -121,14 +340,11 @@ class LlmClient(private val prefs: JarvisPreferences) {
         }
 
         val systemInstruction = buildSystemPrompt(skillsContext)
-        // Speed: a full 120-element screen tree is ~10k chars of tokens on
-        // EVERY step. Cap it — the agent only acts on the elements it can
-        // actually see in the prompt, so unseen tail nodes are useless cost.
-        val trimmedTree = if (screenTree.length > 8000) {
-            screenTree.take(8000) + "\n[Screen tree truncated for speed]"
-        } else {
-            screenTree
-        }
+        // 1.31.0 (E13): prioritised truncation (trimScreenTree) —
+        // the old take(8000) cut the tree mid-list, so tail nodes
+        // (often the button the task needs) were invisible while
+        // filler lines at the top survived.
+        val trimmedTree = trimScreenTree(screenTree)
         val userPayload = buildString {
             appendLine("=== CURRENT USER GOAL / MESSAGE ===")
             appendLine(userGoal)
@@ -432,7 +648,7 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
             - "MEDIA_CONTROL": Control music/video playback in background. Fill `text` ("PLAY_PAUSE", "NEXT", "PREVIOUS").
             - "COPY_CLIPBOARD": Copy text to system clipboard. Fill `text`.
             - "PASTE_CLIPBOARD": Paste the text currently on the system clipboard — read it, never invent it. Fill `pasteTarget`: "BROWSER" to open a copied link in the in-app browser, "TYPE" to type the copied text into the currently focused field, or "AUTO" (default) to let Jarvis decide (a link opens, other text is typed).
-            - "WAIT": Wait 2 seconds for screen/app loading.
+            - "WAIT": Wait for a given time (e.g. app load hone ka intezaar). Fill `waitMs` in milliseconds (100–120000; default 2000). "5 minute ruko" ka matlab hai 120000 ms wait karo (cap), phir agle turn me dobara WAIT karo — ek WAIT me 120000 se zyada kabhi mat likho.
             - "FLASHLIGHT": Turn torch on/off. Fill `enableFlag` (true/false).
             - "VOLUME": Set media volume percentage. Fill `volumePercent` (0 to 100).
             - "CALL": Make a direct phone call. Fill `contact` (name or phone number).
@@ -457,6 +673,7 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
               "navTarget": "BACK",
               "enableFlag": true,
               "volumePercent": 50,
+              "waitMs": 2000,
               "contact": "",
               "alarmHour": 7,
               "alarmMinute": 0,
@@ -1148,6 +1365,10 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
                 "PASTE_CLIPBOARD pasteTarget invalid"
             )
             "VOLUME" -> need(volumePercent in 0..100, "VOLUME out of range — rejected, never coerced")
+            // 1.31.0 (E11): the duration is validated, never
+            // coerced — a bad waitMs fails the decision, exactly
+            // like a bad VOLUME percent.
+            "WAIT" -> parseWaitMs(obj)
             "CALL" -> need(contact.isNotBlank(), "CALL contact blank")
             "SET_ALARM" -> need(
                 alarmHour in 0..23 && alarmMinute in 0..59, "SET_ALARM time out of range"
@@ -1169,6 +1390,7 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
             navTarget = obj.optString("navTarget", "BACK"),
             enableFlag = obj.optBoolean("enableFlag", true),
             volumePercent = obj.optInt("volumePercent", 50),
+            waitMs = obj.optInt("waitMs", 2000),
             contact = obj.optString("contact", ""),
             alarmHour = obj.optInt("alarmHour", 7),
             alarmMinute = obj.optInt("alarmMinute", 0),
@@ -1202,7 +1424,9 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
     // branch on provider in 1.4.21. Strict parsing mirrors
     // parseDecisionJson (A-M2): string-aware brace scan, trailing
     // content = error, unknown step kind = error, missing
-    // kind/title = error, needsGate defaults false, max 8 steps.
+    // kind/title = error, needsGate defaults false, max 8 steps
+    // per plan — 1.31.0 (T-7): >8 steps phases (phase 1 + a
+    // phase-2 goal) instead of failing outright.
 
     data class PlanStepDraft(
         val kind: String,
@@ -1212,12 +1436,31 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
     )
 
     sealed interface PlanResult {
-        data class Planned(val planTitle: String, val steps: List<PlanStepDraft>) : PlanResult
-        data class Failed(val reason: String) : PlanResult
+        // 1.31.0 (P4.3): every result carries the planNext ATTEMPT
+        // count (retry-chain iterations, not model calls) so the
+        // executor can meter real attempts instead of charging the
+        // old worst-case 12 calls. 0 = no LLM call was made.
+        // 1.31.0 (T-7): Planned carries phasing — needsPhase2 +
+        // phase2Goal chain a second ≤8-step plan after phase 1.
+        fun withAttempts(n: Int): PlanResult
+        data class Planned(
+            val planTitle: String,
+            val steps: List<PlanStepDraft>,
+            val needsPhase2: Boolean = false,
+            val phase2Goal: String = "",
+            val attempts: Int = 0
+        ) : PlanResult {
+            override fun withAttempts(n: Int): PlanResult = copy(attempts = n)
+        }
+        data class Failed(val reason: String, val attempts: Int = 0) : PlanResult {
+            override fun withAttempts(n: Int): PlanResult = copy(attempts = n)
+        }
         // 1.30.0 (G2): the planner needs one missing detail before
         // it can plan — the caller asks the user this ONE question
         // and re-plans with the answer (never invents the detail).
-        data class NeedInfo(val question: String) : PlanResult
+        data class NeedInfo(val question: String, val attempts: Int = 0) : PlanResult {
+            override fun withAttempts(n: Int): PlanResult = copy(attempts = n)
+        }
     }
 
     class PlanParseException(message: String) : IllegalArgumentException(message)
@@ -1406,15 +1649,18 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
             }
             return@withContext PlanResult.Failed(
                 "Planner ko jawab dene me ${deadlineMs / 1000} second se zyada lag gaya — dobara koshish karo."
-            )
+            ).withAttempts(attempt)
         }
         // E6: the chain's own value (Plan or Failed) — the OK /
         // PARSE_ERROR / ERROR diagnostics were already logged inside
         // the chain, so nothing is logged again here. The ?: fallback
         // is unreachable in practice (every chain path sets
         // chainResult) but keeps the function total.
-        return@withContext chainResult
-            ?: PlanResult.Failed("Planner se plan nahi bana — dobara koshish karo.")
+        // 1.31.0 (P4.3): stamp the real attempt count on every
+        // result — the executor meters attempts, not worst-case calls.
+        return@withContext (chainResult
+            ?: PlanResult.Failed("Planner se plan nahi bana — dobara koshish karo."))
+            .withAttempts(attempt)
     }
 
     private fun buildPlanPrompt(
@@ -1459,8 +1705,8 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
             appendLine()
             appendLine("PLAN RULES (strict — inhe todna plan reject kar dega):")
             appendLine("1. Output SIRF ek JSON object ho, is schema me (no prose, no fences):")
-            appendLine("{ \"planTitle\": \"short title\", \"steps\": [ { \"kind\": \"$kindList\", \"title\": \"short\", \"detail\": \"...\", \"needsGate\": false } ] }")
-            appendLine("2. Kaam 1 se 8 ke beech — zyada kaam ho to plan ko chhota rakho, silently truncate mat karo.")
+            appendLine("{ \"planTitle\": \"short title\", \"steps\": [ { \"kind\": \"$kindList\", \"title\": \"short\", \"detail\": \"...\", \"needsGate\": false } ], \"needsPhase2\": false, \"phase2Goal\": \"\" }")
+            appendLine("2. Kaam 1 se 8 ke beech — ek plan me 8 se zyada kaam KABHI mat likho. (T-7 phasing): Agar goal ko 8 se zyada kaam chahiye, to pehle 8 kaam phase 1 me likho aur baaki kaam ke liye \"needsPhase2\": true + \"phase2Goal\": \"<baaki kaam ek line me>\" likho — phase 1 poora hote hi phase 2 apne aap shuru hoga, user ko dobara bolne ki zaroorat nahi. Steps ko silently truncate mat karo — jo kaam phase 1 me nahi aaya wo phase2Goal me likhna zaroori hai.")
             appendLine("3. Kaam kinds sirf ye allowed hain (ek hi tool table — ToolRegistry):")
             appendLine(ToolRegistry.describeForPlanner())
             appendLine("Koi aur kind mat likho.")
@@ -1474,80 +1720,5 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
         }
     }
 
-    private fun parsePlanJson(raw: String): PlanResult {
-        val cleaned = raw.trim()
-            .removePrefix("```json")
-            .removePrefix("```")
-            .removeSuffix("```")
-            .trim()
-        val start = cleaned.indexOf('{')
-        if (start < 0) throw PlanParseException("Model reply me JSON object nahi mila")
-        var depth = 0
-        var inString = false
-        var escaped = false
-        var end = -1
-        for (i in start until cleaned.length) {
-            val c = cleaned[i]
-            if (inString) {
-                if (escaped) escaped = false
-                else if (c == '\\') escaped = true
-                else if (c == '"') inString = false
-                continue
-            }
-            when (c) {
-                '"' -> inString = true
-                '{' -> depth++
-                '}' -> {
-                    depth--
-                    if (depth == 0) {
-                        end = i
-                        break
-                    }
-                }
-            }
-        }
-        if (end < 0) throw PlanParseException("Model plan JSON adhoora/truncated hai")
-        val trailing = cleaned.substring(end + 1).trim().removePrefix("```").trim()
-        if (trailing.isNotEmpty()) {
-            throw PlanParseException("Model reply me ek se zyada JSON object mile (merge) — partial plan nahi liya")
-        }
-        val obj = try {
-            JSONObject(cleaned.substring(start, end + 1))
-        } catch (e: Exception) {
-            throw PlanParseException("Model plan JSON parse nahi hua: ${e.message}")
-        }
-        // 1.30.0 (G2): needInfo comes back instead of a plan —
-        // checked BEFORE the steps requirement below.
-        val needInfo = obj.optString("needInfo", "").trim()
-        if (needInfo.isNotBlank()) {
-            return PlanResult.NeedInfo(needInfo.take(300))
-        }
-        val planTitle = obj.optString("planTitle", "").trim()
-        val stepsArr = obj.optJSONArray("steps")
-            ?: throw PlanParseException("Plan me kaam ki list nahi mili")
-        if (stepsArr.length() == 0) throw PlanParseException("Plan me koi kaam nahi hai")
-        if (stepsArr.length() > 8) throw PlanParseException("Plan me 8 se zyada kaam hain (${stepsArr.length()}) — chhota plan banao")
-        // 1.30.0 (G1): allowed kinds come from the ONE tool table
-        // (ToolRegistry) — never a second hardcoded list.
-        val allowedKinds = ToolRegistry.all().map { it.name }.toSet()
-        val steps = mutableListOf<PlanStepDraft>()
-        for (i in 0 until stepsArr.length()) {
-            val stepObj = stepsArr.optJSONObject(i)
-                ?: throw PlanParseException("Kaam ${i + 1} JSON object nahi hai")
-            val kind = stepObj.optString("kind", "").trim().uppercase()
-            if (kind.isBlank()) throw PlanParseException("Kaam ${i + 1} me 'kind' missing hai")
-            if (kind !in allowedKinds) throw PlanParseException("Kaam ${i + 1} ka kind unknown hai: $kind")
-            val title = stepObj.optString("title", "").trim()
-            if (title.isBlank()) throw PlanParseException("Kaam ${i + 1} me 'title' missing hai")
-            steps.add(
-                PlanStepDraft(
-                    kind = kind,
-                    title = title,
-                    detail = stepObj.optString("detail", "").trim(),
-                    needsGate = stepObj.optBoolean("needsGate", false)
-                )
-            )
-        }
-        return PlanResult.Planned(planTitle = planTitle, steps = steps)
-    }
+    private fun parsePlanJson(raw: String): PlanResult = parsePlanJsonText(raw)
 }

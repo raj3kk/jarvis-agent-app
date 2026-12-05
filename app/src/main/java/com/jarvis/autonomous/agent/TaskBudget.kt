@@ -59,7 +59,11 @@ data class TaskBudgetState(
     val stepsFailed: Int = 0,
     val filesWritten: Int = 0,
     val shellCalls: Int = 0,
-    val networkCalls: Int = 0
+    val networkCalls: Int = 0,
+    // 1.31.0 (P4.3): per-task LLM ATTEMPT count (planNext
+    // re-plan iterations, not model calls — see noteLlmAttempt).
+    // 0 for plans persisted before 1.31.0 (optInt default).
+    val llmAttemptsUsed: Int = 0
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("startedAtMs", startedAtMs)
@@ -72,6 +76,7 @@ data class TaskBudgetState(
         put("filesWritten", filesWritten)
         put("shellCalls", shellCalls)
         put("networkCalls", networkCalls)
+        put("llmAttemptsUsed", llmAttemptsUsed)
     }
 
     companion object {
@@ -97,7 +102,8 @@ data class TaskBudgetState(
                     stepsFailed = obj.optInt("stepsFailed", 0),
                     filesWritten = obj.optInt("filesWritten", 0),
                     shellCalls = obj.optInt("shellCalls", 0),
-                    networkCalls = obj.optInt("networkCalls", 0)
+                    networkCalls = obj.optInt("networkCalls", 0),
+                    llmAttemptsUsed = obj.optInt("llmAttemptsUsed", 0)
                 ).takeIf { it.startedAtMs > 0 }
             } catch (e: Exception) {
                 null
@@ -117,6 +123,18 @@ class TaskBudget(
     val startedAtMs: Long = System.currentTimeMillis()
 ) {
     var llmCallsUsed: Int = 0
+        private set
+    // 1.31.0 (P4.3): LLM ATTEMPTS per task — the number of
+    // planner/loop retry-chain iterations, NOT model calls. One
+    // planNext call is 1 attempt in the common case (first
+    // candidate succeeds) and up to 2 on a parse error (+1 on a
+    // transient 429); a decideNextStep turn is 1 attempt. The
+    // attempt count is the honest metering the old worst-case
+    // charge (12 calls per planNext) was papering over: attempts
+    // are what the retry chain actually spends, calls are what
+    // the hard budget caps. Diagnostic only — attempts never
+    // stop a task by themselves.
+    var llmAttemptsUsed: Int = 0
         private set
     var workUnitsDone: Int = 0
         private set
@@ -160,6 +178,14 @@ class TaskBudget(
         return true
     }
 
+    /** Record one LLM attempt (one retry-chain iteration — a
+     *  planNext re-plan, or one decideNextStep turn). Always
+     *  succeeds: attempts are metered, never capped (the call
+     *  budget above is the only stop). */
+    fun noteLlmAttempt() {
+        llmAttemptsUsed++
+    }
+
     /** True when the DEFAULT LLM budget is reached (soft warning —
      *  the task may continue to the hard cap). */
     fun llmDefaultReached(): Boolean = llmCallsUsed >= llmCallsDefault
@@ -198,10 +224,16 @@ class TaskBudget(
             "work units done $workUnitsDone of $workUnitsHard; " +
             "watchdog ${(nowMs - startedAtMs) / 60_000L} of $watchdogMinutes min used"
 
-    /** One line for diagnostics / chat: what the task actually did. */
-    fun countersLine(): String =
-        "steps ok=$stepsExecuted skipped=$stepsSkipped failed=$stepsFailed; " +
+    /** One line for diagnostics / chat: what the task actually did.
+     *  1.31.0 (P4.3): the llm calls/attempts part rides along ONLY
+     *  when there is LLM activity to report — a fresh budget's line
+     *  stays exactly as before (existing tests pin the string). */
+    fun countersLine(): String {
+        val base = "steps ok=$stepsExecuted skipped=$stepsSkipped failed=$stepsFailed; " +
             "files=$filesWritten shell=$shellCalls net=$networkCalls"
+        return if (llmCallsUsed == 0 && llmAttemptsUsed == 0) base
+        else "$base; llm calls=$llmCallsUsed attempts=$llmAttemptsUsed"
+    }
 
     fun snapshot(): TaskBudgetState = TaskBudgetState(
         startedAtMs = startedAtMs,
@@ -213,7 +245,8 @@ class TaskBudget(
         stepsFailed = stepsFailed,
         filesWritten = filesWritten,
         shellCalls = shellCalls,
-        networkCalls = networkCalls
+        networkCalls = networkCalls,
+        llmAttemptsUsed = llmAttemptsUsed
     )
 
     companion object {
@@ -235,6 +268,7 @@ class TaskBudget(
             budget.filesWritten = state.filesWritten
             budget.shellCalls = state.shellCalls
             budget.networkCalls = state.networkCalls
+            budget.llmAttemptsUsed = state.llmAttemptsUsed
             return budget
         }
     }

@@ -7,6 +7,13 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
+    <!-- 1.31.0 (G7): CAMERA for browser <input type=file
+         capture="camera"> — requested in-app by MainActivity
+         when capture is asked (RequestPermission launcher →
+         TakePicture on grant, picker fallback on deny). Runtime
+         permission: the app never assumes the grant. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+
     <!-- Background Execution & WakeLocks -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />

@@ -117,6 +117,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.jarvis.autonomous.BuildConfig
@@ -190,6 +191,7 @@ class MainActivity : ComponentActivity() {
     ) { uri ->
         val cb = pendingFileChooserCallback
         pendingFileChooserCallback = null
+        pendingFileChooserParams = null
         cb?.onReceiveValue(if (uri != null) arrayOf(uri) else null)
     }
 
@@ -198,7 +200,86 @@ class MainActivity : ComponentActivity() {
     ) { uris ->
         val cb = pendingFileChooserCallback
         pendingFileChooserCallback = null
+        pendingFileChooserParams = null
         cb?.onReceiveValue(uris.toTypedArray())
+    }
+
+    // 1.31.0 (G7): camera capture for <input type=file
+    // capture="camera"> in the in-app browser. The photo lands
+    // in cacheDir and is shared via the FileProvider
+    // (<cache-path> in file_paths.xml — WITHOUT it
+    // getUriForFile throws; the same entry also fixes
+    // TrainedJarvisScreen.startPhoto, which writes to cacheDir
+    // too). The permission grant flow is in-app: CAMERA is
+    // requested when capture is asked, TakePicture launches on
+    // grant, and a deny falls back to the picker honestly —
+    // never a crash, never a stuck ValueCallback. Deliberately
+    // NOT copied from TrainedJarvisScreen.startPhoto, which
+    // launches TakePicture with NO permission check.
+    private var pendingFileChooserParams: WebChromeClient.FileChooserParams? = null
+    private var pendingCameraPhotoUri: Uri? = null
+
+    private val takeBrowserPhoto = registerForActivityResult(
+        ActivityResultContracts.TakePicture()
+    ) { ok ->
+        val cb = pendingFileChooserCallback
+        pendingFileChooserCallback = null
+        pendingFileChooserParams = null
+        val uri = pendingCameraPhotoUri
+        pendingCameraPhotoUri = null
+        cb?.onReceiveValue(if (ok && uri != null) arrayOf(uri) else null)
+    }
+
+    private val requestBrowserCameraPermission = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            launchBrowserCamera()
+        } else {
+            JarvisStateRepository.addLog(
+                "Camera permission nahi mili — file picker khul raha hai."
+            )
+            launchBrowserPicker()
+        }
+    }
+
+    /** 1.31.0 (G7): TakePicture with a FileProvider cache URI. */
+    private fun launchBrowserCamera() {
+        val file = File(cacheDir, "browser-photo-${System.currentTimeMillis()}.jpg")
+        val uri = runCatching {
+            FileProvider.getUriForFile(this, "${packageName}.fileprovider", file)
+        }.getOrNull()
+        if (uri == null) {
+            JarvisStateRepository.addLog(
+                "Camera photo URI nahi bani — file picker khul raha hai."
+            )
+            launchBrowserPicker()
+            return
+        }
+        pendingCameraPhotoUri = uri
+        runCatching { takeBrowserPhoto.launch(uri) }.onFailure {
+            pendingCameraPhotoUri = null
+            launchBrowserPicker()
+        }
+    }
+
+    /** 1.31.0 (G7): system picker, honouring params.acceptTypes. */
+    private fun launchBrowserPicker() {
+        val params = pendingFileChooserParams
+        val multiple = params?.mode == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE
+        val types = JarvisBrowserFileHost.pickerMimeTypes(params?.acceptTypes)
+        runCatching {
+            if (multiple) {
+                pickBrowserMultipleFiles.launch(types)
+            } else {
+                pickBrowserSingleFile.launch(types.first())
+            }
+        }.onFailure {
+            val cb = pendingFileChooserCallback
+            pendingFileChooserCallback = null
+            pendingFileChooserParams = null
+            cb?.onReceiveValue(null)
+        }
     }
 
     // F24 (1.30.0): Store-ready gate for the first UI paint —
@@ -379,17 +460,32 @@ class MainActivity : ComponentActivity() {
         }.start()
         // R3.5: register this Activity as the browser's file-chooser
         // host (see the fields above). Cleared in onDestroy.
+        // 1.31.0 (G7): capture="camera" + image accept → the
+        // in-app camera grant flow (permission request when
+        // needed, TakePicture on grant, picker fallback on deny);
+        // anything else → the picker, honouring acceptTypes.
         JarvisBrowserFileHost.fileChooserHost = JarvisBrowserFileHost.FileChooserHost { cb, params ->
             pendingFileChooserCallback = cb
-            val multiple = params?.mode == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE
-            runCatching {
-                if (multiple) {
-                    pickBrowserMultipleFiles.launch(arrayOf("*/*"))
+            pendingFileChooserParams = params
+            if (JarvisBrowserFileHost.shouldOfferCameraCapture(
+                    params?.isCaptureEnabled == true, params?.acceptTypes
+                )
+            ) {
+                if (ContextCompat.checkSelfPermission(
+                        this, Manifest.permission.CAMERA
+                    ) == PackageManager.PERMISSION_GRANTED
+                ) {
+                    launchBrowserCamera()
                 } else {
-                    pickBrowserSingleFile.launch("*/*")
+                    runCatching {
+                        requestBrowserCameraPermission.launch(Manifest.permission.CAMERA)
+                    }.onFailure { launchBrowserPicker() }
                 }
                 true
-            }.getOrDefault(false)
+            } else {
+                launchBrowserPicker()
+                true
+            }
         }
         startJarvisBackgroundService()
         // 1.4.18: startup greeting REMOVED — no greeting speak
@@ -518,6 +614,8 @@ class MainActivity : ComponentActivity() {
         }
         pendingFileChooserCallback?.onReceiveValue(null)
         pendingFileChooserCallback = null
+        pendingFileChooserParams = null
+        pendingCameraPhotoUri = null
         super.onDestroy()
     }
 

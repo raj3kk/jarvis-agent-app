@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import org.json.JSONArray
 import org.json.JSONObject
+import kotlin.math.ln
 
 /**
  * S5 — Indexed memory recall (JarvisAgentApp 1.4.0, memory-first).
@@ -23,7 +24,9 @@ import org.json.JSONObject
  *   hit. The final sort covers MATCHED candidates only, then takes
  *   the top 5 — it never sorts all turns. So search is
  *   O(query keywords + matched postings + matched log matched),
- *   NOT O(all turns).
+ *   NOT O(all turns). P3.5 (1.31.0): the tally is a WEIGHTED score
+ *   now (IDF per keyword + goal-phrase bonus + recency bonus) —
+ *   see rankCandidates; the complexity claim is unchanged.
  * - rebuildIfNeeded(): O(total indexed keywords), and only when the
  *   integrity check finds drift (a summary without keywords, a
  *   keyword entry without a summary, or a posting pointing at a
@@ -160,29 +163,19 @@ class MemoryIndex(context: Context) {
      * overlap first, ties broken by most recently indexed. Top 5.
      * Empty query (no significant keywords) returns empty, never a
      * dump of all turns.
+     *
+     * P3.5 (1.31.0): the ranking is weighted, not a flat overlap
+     * count — see rankCandidates. Same signature, same return type;
+     * the engine call sites (buildMemoryContext, planContextBlock)
+     * are unchanged.
      */
     fun search(query: String): List<String> {
         val queryKeywords = MemoryKeywords.extract(query)
         if (queryKeywords.isEmpty()) return emptyList()
         val index = loadStringListMap(KEY_INDEX)
-        val scores = HashMap<String, Int>()
-        for (keyword in queryKeywords) {
-            val postings = index[keyword].orEmpty()
-            for (turnId in postings) {
-                scores[turnId] = (scores[turnId] ?: 0) + 1
-            }
-        }
-        if (scores.isEmpty()) return emptyList()
+        val summaries = loadStringMap(KEY_SUMMARIES)
         val order = loadOrder()
-        val recency = HashMap<String, Int>()
-        for (i in order.indices) {
-            recency[order[i]] = i
-        }
-        val ranked = scores.keys.sortedWith(
-            compareByDescending<String> { scores[it] ?: 0 }
-                .thenByDescending { recency[it] ?: -1 }
-        )
-        return ranked.take(TOP_K)
+        return rankCandidates(queryKeywords, index, summaries, order)
     }
 
     fun getSummary(id: String): String? {
@@ -424,5 +417,85 @@ class MemoryIndex(context: Context) {
         private const val KEY_INDEX = "keyword_index_json"
         private const val KEY_ORDER = "turn_order_json"
         private const val TOP_K = 5
+
+        /**
+         * P3.5 (1.31.0) — weighted ranking over the existing
+         * turn-keyword index. Pure (no Context, no I/O), so the
+         * JVM harness tests it directly; search() is the thin
+         * storage wrapper around it.
+         *
+         * Score for a turn = sum over its matched query keywords of
+         * an IDF weight + a goal-phrase bonus + a recency bonus:
+         * - Keyword weight: 1 + ln(totalTurns / postingCount).
+         *   A rare keyword (one turn carries "flipify") outweighs
+         *   a common one (every turn carries "kaam") — the posting
+         *   lists already in the index give the document frequency
+         *   for free. A keyword every turn carries weighs exactly
+         *   1.0; a keyword one turn in fifty carries weighs ~4.9.
+         * - Goal-phrase bonus (+0.75): two consecutive goal
+         *   keywords appear in order in the turn summary ("flipify
+         *   dealer" as a phrase beats the same two words scattered
+         *   in a long summary).
+         * - Recency bonus (max +0.5): linear in the turn's position
+         *   in [order] (oldest 0, newest 0.5). It is deliberately
+         *   smaller than the weakest keyword weight (1.0), so
+         *   recency breaks ties and nudges — it never outweighs a
+         *   real keyword match. A turn with no keyword match still
+         *   never ranks (no score entry is created for it).
+         * Ties after scoring break by recency, then deterministically.
+         * Complexity: O(query keywords + matched postings + matched
+         * log matched + matched * summary length) — the summary scan
+         * is bounded (summaries are ≤200 chars), and the final sort
+         * still covers MATCHED candidates only, never all turns.
+         */
+        const val RECENCY_MAX_BONUS = 0.5
+        const val PHRASE_BONUS = 0.75
+
+        fun rankCandidates(
+            queryKeywords: List<String>,
+            postings: Map<String, List<String>>,
+            summaries: Map<String, String>,
+            order: List<String>
+        ): List<String> {
+            if (queryKeywords.isEmpty()) return emptyList()
+            val totalTurns = maxOf(order.size, summaries.size).coerceAtLeast(1)
+            val scores = HashMap<String, Double>()
+            for (keyword in queryKeywords) {
+                val postingList = postings[keyword].orEmpty()
+                if (postingList.isEmpty()) continue
+                val weight = 1.0 + ln(totalTurns.toDouble() / postingList.size)
+                for (turnId in postingList) {
+                    scores[turnId] = (scores[turnId] ?: 0.0) + weight
+                }
+            }
+            if (scores.isEmpty()) return emptyList()
+            val recency = HashMap<String, Int>()
+            for (i in order.indices) {
+                recency[order[i]] = i
+            }
+            val recencyDenom = maxOf(1, order.size - 1)
+            val phrases = queryKeywords.zipWithNext { a, b -> "$a $b" }
+            for (turnId in scores.keys) {
+                var bonus = 0.0
+                if (phrases.isNotEmpty()) {
+                    val summary = summaries[turnId]?.lowercase().orEmpty()
+                    for (phrase in phrases) {
+                        if (summary.contains(phrase)) {
+                            bonus = PHRASE_BONUS
+                            break
+                        }
+                    }
+                }
+                val pos = recency[turnId] ?: -1
+                val recencyBonus =
+                    if (pos >= 0) RECENCY_MAX_BONUS * (pos.toDouble() / recencyDenom) else 0.0
+                scores[turnId] = (scores[turnId] ?: 0.0) + bonus + recencyBonus
+            }
+            val ranked = scores.keys.sortedWith(
+                compareByDescending<String> { scores[it] ?: 0.0 }
+                    .thenByDescending { recency[it] ?: -1 }
+            )
+            return ranked.take(TOP_K)
+        }
     }
 }

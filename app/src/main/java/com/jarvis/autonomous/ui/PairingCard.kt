@@ -254,6 +254,13 @@ fun PairingCard(prefs: JarvisPreferences) {
                                         paired = true
                                         code = ""
                                         message = "Paired ho gaya ✅ — control plane se jud gaya."
+                                        // 1.31.0 (NS-3 residual): re-pair
+                                        // resets a latched terminal WS
+                                        // stop so the control plane
+                                        // reconnects at once instead of
+                                        // waiting for the hourly
+                                        // backstop retry.
+                                        HubWsClient.instance?.resetTerminalStop()
                                     }
                                     is PairingManager.RegisterResult.Err ->
                                         message = pairingErrorText(result.kind)

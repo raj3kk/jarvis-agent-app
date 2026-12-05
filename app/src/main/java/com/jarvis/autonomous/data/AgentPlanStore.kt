@@ -401,6 +401,19 @@ object AgentPlanStore {
         }.getOrDefault(emptyList())
     }
 
+    /** 1.31.0 (P3.5): most recent saved version for [goal], or null
+     *  when the goal was never versioned. Matching is
+     *  PlanRecall.matchesGoal (trimmed, case-insensitive equality).
+     *  Read-only helper — adds no write and changes no existing
+     *  behaviour; the coordinator's integration calls this (or
+     *  PlanRecall.recallBlockForGoal directly on loadVersions). */
+    fun latestVersionForGoal(context: Context, goal: String): PlanVersion? {
+        if (goal.isBlank()) return null
+        return loadVersions(context)
+            .filter { PlanRecall.matchesGoal(it.goal, goal) }
+            .maxByOrNull { it.savedAtMs }
+    }
+
     // ---- 1.30.0 (P2.3): small plan queue ----
     //
     // Max 2 waiting goals, in filesDir/agent_plan_queue.json. When

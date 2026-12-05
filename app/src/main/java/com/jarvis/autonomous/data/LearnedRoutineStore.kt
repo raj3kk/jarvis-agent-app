@@ -111,6 +111,15 @@ data class LocalSkillManifest(
     val provenance: SkillProvenance? = null
 )
 
+/** One pruned skill, recorded durably so the prune is never silent (1.31.0 S9). */
+data class PruneNotice(
+    val skillId: String,
+    /** Human label ONLY when it differs from the trigger; "" when the displayName IS the trigger. */
+    val displayName: String,
+    val useCount: Int,
+    val prunedAtMs: Long
+)
+
 /** Trigger normalization, shared by recording and lookup (idempotent). */
 object RoutineNormalization {
     // Filler words dropped ONLY for the close-match comparison, never
@@ -574,32 +583,85 @@ class LearnedRoutineStore(context: Context) {
     }
 
     /**
-     * Cap 50 + prune. Over the cap, one victim at a time: (1)
-     * disabled + lowest useCount first; (2) otherwise the
-     * oldest lastUsedAtMs (0 = never used) + lowest useCount.
-     * The victim's routine goes with its manifest (sync).
-     * Diagnostic carries id + useCount ONLY — never trigger
-     * text (a trigger is the user's own spoken phrase).
+     * 1.31.0 (S9) — cap 100 + prune. NEVER prune a disabled
+     * skill: disabled means user-kept, so only ENABLED skills
+     * are eligible, oldest lastUsedAtMs (0 = never used) +
+     * lowest useCount first ([pickPruneVictim]). When every
+     * remaining skill is disabled the loop stops and the list
+     * honestly stays over the cap until the user deletes or
+     * re-enables one — silently dropping a user-kept skill
+     * would be worse than breaching the cap.
+     *
+     * EVERY prune is surfaced to the user, three ways:
+     * (1) a diagnostic (id + useCount ONLY — never trigger
+     * text, a trigger is the user's own spoken phrase);
+     * (2) one chat line naming the skill ([pruneChatLine] —
+     * displayName only when it differs from the trigger,
+     * otherwise the id, so trigger text can never leak);
+     * (3) a durable pending-notice record
+     * ([pendingPruneNotices]) so the prune survives a process
+     * death even if the chat line was never persisted. The
+     * chat line is posted from the store layer the same way
+     * the diagnostic already is (JarvisStateRepository is a
+     * plain in-memory object call — no Context, no engine
+     * wiring needed); the engine's persistChat() persists it
+     * like any other chat turn.
      */
     private fun pruneSkillsIfNeeded() {
         var all = loadSkillManifests()
         while (all.size > MAX_SKILLS) {
-            val disabled = all.filter { !it.enabled }
-            val victim = if (disabled.isNotEmpty()) {
-                disabled.minWithOrNull(compareBy({ it.useCount }, { it.lastUsedAtMs }))
-            } else {
-                all.minWithOrNull(compareBy({ it.lastUsedAtMs }, { it.useCount }))
-            } ?: break
+            val victim = pickPruneVictim(all) ?: break
             runCatching {
                 JarvisStateRepository.addDiagnostic(
                     "skill", "SKILL_PRUNED",
                     "id=${victim.id} useCount=${victim.useCount}"
                 )
             }
+            runCatching {
+                JarvisStateRepository.addChatMessage("Jarvis", pruneChatLine(victim))
+            }
+            runCatching { recordPruneNotice(victim) }
             saveSkillManifests(all.filterNot { it.id == victim.id })
             saveRoutines(loadRoutines().filterNot { it.id == victim.id })
             all = loadSkillManifests()
         }
+    }
+
+    /**
+     * 1.31.0 (S9) — the durable prune-notice record. One entry
+     * per pruned skill, capped at the 20 most recent. The
+     * displayName is stored ONLY when it differs from the
+     * trigger (learned skills carry the trigger as their
+     * displayName, and a second copy of the user's spoken
+     * phrase is never stored); the id + useCount are always
+     * stored. Local only — never uploaded. [pendingPruneNotices]
+     * reads them back; [clearPruneNotices] drains them.
+     */
+    private fun recordPruneNotice(victim: LocalSkillManifest) {
+        val existing = pendingPruneNotices().toMutableList()
+        existing.add(
+            PruneNotice(
+                skillId = victim.id,
+                displayName = if (victim.displayName.isNotBlank() &&
+                    victim.displayName != victim.trigger
+                ) victim.displayName else "",
+                useCount = victim.useCount,
+                prunedAtMs = System.currentTimeMillis()
+            )
+        )
+        val trimmed = existing.takeLast(MAX_PRUNE_NOTICES)
+        prefs.edit().putString(KEY_PRUNE_NOTICES_JSON, pruneNoticesToJson(trimmed).toString()).apply()
+    }
+
+    /** 1.31.0 (S9) — the prunes not yet drained. Never null, never throws. */
+    fun pendingPruneNotices(): List<PruneNotice> = runCatching {
+        val raw = prefs.getString(KEY_PRUNE_NOTICES_JSON, "[]") ?: "[]"
+        pruneNoticesFromJson(runCatching { JSONArray(raw) }.getOrNull() ?: JSONArray())
+    }.getOrDefault(emptyList())
+
+    /** 1.31.0 (S9) — drain the pending prune notices (after surfacing them). */
+    fun clearPruneNotices() {
+        runCatching { prefs.edit().remove(KEY_PRUNE_NOTICES_JSON).apply() }
     }
 
     private fun manifestToJson(manifest: LocalSkillManifest): JSONObject {
@@ -824,10 +886,97 @@ class LearnedRoutineStore(context: Context) {
         // routine JSON format never changes (legacy routines keep
         // working with no migration).
         private const val KEY_SKILLS_JSON = "local_skills_json_v1"
+        // 1.31.0 (S9): durable prune notices — one entry per
+        // pruned skill, local only, never uploaded.
+        private const val KEY_PRUNE_NOTICES_JSON = "local_skill_prune_notices_v1"
+        private const val MAX_PRUNE_NOTICES = 20
         private const val SKILL_SCHEMA_VERSION = 1
-        private const val MAX_SKILLS = 50
+        /** 1.31.0 (S9): cap raised 50 -> 100. Disabled skills never count as prune victims. */
+        const val MAX_SKILLS = 100
         private const val MAX_WAIT_MS = 10_000L
         private const val MAX_VALUE_LENGTH = 200
+
+        /**
+         * 1.31.0 (S9) — the next prune victim, or null when no
+         * skill may be pruned. NEVER a disabled skill (user-kept);
+         * among enabled skills, oldest lastUsedAtMs (0 = never
+         * used) + lowest useCount first. Pure — JVM-testable.
+         */
+        fun pickPruneVictim(skills: List<LocalSkillManifest>): LocalSkillManifest? {
+            return skills.filter { it.enabled }
+                .minWithOrNull(compareBy({ it.lastUsedAtMs }, { it.useCount }))
+        }
+
+        /**
+         * 1.31.0 (S9) — the full victim list for trimming [skills]
+         * down to [cap], in prune order. Pure — JVM-testable.
+         */
+        fun selectPruneVictims(
+            skills: List<LocalSkillManifest>,
+            cap: Int = MAX_SKILLS
+        ): List<LocalSkillManifest> {
+            val remaining = skills.toMutableList()
+            val victims = ArrayList<LocalSkillManifest>()
+            while (remaining.size > cap) {
+                val victim = pickPruneVictim(remaining) ?: break
+                victims.add(victim)
+                remaining.removeAll { it.id == victim.id }
+            }
+            return victims
+        }
+
+        /**
+         * 1.31.0 (S9) — the one chat line per pruned skill. Names
+         * the displayName ONLY when it differs from the trigger;
+         * learned skills carry the trigger as displayName, so
+         * those lines name the id instead — the user's own spoken
+         * phrase can never appear here. Pure — JVM-testable.
+         */
+        fun pruneChatLine(victim: LocalSkillManifest): String {
+            val label = if (victim.displayName.isNotBlank() &&
+                victim.displayName != victim.trigger
+            ) {
+                "'${victim.displayName}'"
+            } else {
+                "id ${victim.id}"
+            }
+            return "Maine ek purani skill hata di — $label — kyunki 100 skills ki limit " +
+                "poori ho gayi thi aur ye sabse kam use hui thi. Band ki hui skills kabhi nahi hatayi jati."
+        }
+
+        /** 1.31.0 (S9) — encode prune notices (pure JSON seam, no Android). */
+        internal fun pruneNoticesToJson(notices: List<PruneNotice>): JSONArray {
+            val arr = JSONArray()
+            for (notice in notices) {
+                val obj = JSONObject()
+                obj.put("skillId", notice.skillId)
+                obj.put("displayName", notice.displayName)
+                obj.put("useCount", notice.useCount)
+                obj.put("prunedAtMs", notice.prunedAtMs)
+                arr.put(obj)
+            }
+            return arr
+        }
+
+        /** 1.31.0 (S9) — decode prune notices; malformed rows are skipped, never fatal. */
+        internal fun pruneNoticesFromJson(arr: JSONArray?): List<PruneNotice> {
+            if (arr == null) return emptyList()
+            val out = ArrayList<PruneNotice>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val skillId = obj.optString("skillId", "")
+                if (skillId.isBlank()) continue
+                out.add(
+                    PruneNotice(
+                        skillId = skillId,
+                        displayName = obj.optString("displayName", ""),
+                        useCount = obj.optInt("useCount", 0),
+                        prunedAtMs = obj.optLong("prunedAtMs", 0L)
+                    )
+                )
+            }
+            return out
+        }
 
         // 1.11.0-PRO (self-extension, §5.3): licence strings a
         // stored self-added manifest may carry — the §3.4 allowlist

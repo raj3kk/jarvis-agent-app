@@ -34,6 +34,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.jarvis.autonomous.data.InstalledSkill
 import com.jarvis.autonomous.data.InstalledSkills
 import com.jarvis.autonomous.data.LearnedRoutineStore
 import com.jarvis.autonomous.data.LocalSkillManifest
@@ -53,6 +54,12 @@ import kotlinx.coroutines.launch
  * Installing a skill records it in D1 (skill_catalog_installs);
  * the skill itself runs through the hub — this screen is the
  * browse + install surface, not an executor.
+ *
+ * 1.31.0 (S6): an installed skill whose catalog version is newer
+ * than the persisted manifest shows "Update available" + an Update
+ * button on its card; Update re-runs install + sync, and only a
+ * newer version from the hub actually replaces the manifest —
+ * never auto-updated, never a faked update.
  *
  * 1.30.0 (S1/S5/S10): after a successful install the full manifest
  * is persisted locally (InstalledSkills.persistOne) and a sync
@@ -82,6 +89,13 @@ fun SkillsScreen() {
     // as Trained tab 9) + the locally-disabled catalog skill ids.
     var localSkills by remember { mutableStateOf<List<LocalSkillManifest>>(emptyList()) }
     var disabledCatalogIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    // 1.31.0 (S6): installed skills with a newer catalog version —
+    // id -> snapshot entry (persisted flag, else live catalog-vs-
+    // snapshot comparison). Never auto-updates; only the Update
+    // button below applies one.
+    var updateInfo by remember { mutableStateOf<Map<String, InstalledSkill>>(emptyMap()) }
+    // 1.31.0 (S6): persisted manifest version per installed skill id (refreshLocal fills it).
+    var installedVersions by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
 
     fun refreshLocal() {
         InstalledSkills.init(context.applicationContext)
@@ -89,6 +103,26 @@ fun SkillsScreen() {
         disabledCatalogIds = skills
             .filter { it.installed && !InstalledSkills.isEnabled(it.id) }
             .map { it.id }.toSet()
+        val snap = InstalledSkills.snapshot().associateBy { it.id }
+        installedVersions = snap.mapValues { it.value.version }
+        val updates = HashMap<String, InstalledSkill>()
+        for (entry in snap.values) {
+            if (entry.updateAvailable) updates[entry.id] = entry
+        }
+        // Live check: a catalog row newer than the persisted
+        // manifest counts even before the next sync flags it.
+        for (catalogSkill in skills) {
+            val persisted = snap[catalogSkill.id] ?: continue
+            if (!updates.containsKey(catalogSkill.id) &&
+                SkillsClient.isNewerVersion(catalogSkill.version, persisted.version)
+            ) {
+                updates[catalogSkill.id] = persisted.copy(
+                    updateAvailable = true,
+                    latestVersion = catalogSkill.version
+                )
+            }
+        }
+        updateInfo = updates
     }
 
     fun refresh() {
@@ -145,6 +179,57 @@ fun SkillsScreen() {
                 is SkillsClient.InstallOutcome.TierRequired -> {
                     status = "'${skill.name}' ${result.requiredTier} plan me hai — " +
                         "aapka plan: ${result.planTier.ifBlank { "Free" }}. Upgrade ke bina install nahi hoga."
+                }
+                is SkillsClient.InstallOutcome.CapReached -> {
+                    status = "Install limit khatam (${result.installed}/${result.cap}) — " +
+                        "purana hatao ya upgrade karo."
+                }
+                is SkillsClient.InstallOutcome.Err -> {
+                    status = result.message
+                }
+            }
+            installingId = null
+        }
+    }
+
+    /**
+     * 1.31.0 (S6) — apply a pending update. Re-runs installSkill
+     * for the skill id, then syncInstalled — exactly the install
+     * path, only ever on the user's tap. The new manifest is
+     * persisted ONLY when the hub actually returns a newer
+     * version: a deduped reply carrying the old version leaves
+     * the flag (and the old manifest) in place and says so
+     * honestly instead of faking an update.
+     */
+    fun updateSkill(skill: SkillsClient.CatalogSkill) {
+        scope.launch {
+            installingId = skill.id
+            val beforeVersion = InstalledSkills.snapshot()
+                .firstOrNull { it.id == skill.id }?.version ?: ""
+            status = "'${skill.name}' update kar raha hoon…"
+            when (val result = skillsClient.installSkill(context.applicationContext, skill.id)) {
+                is SkillsClient.InstallOutcome.Ok -> {
+                    if (result.skill.id.isNotBlank() &&
+                        SkillsClient.isNewerVersion(result.skill.version, beforeVersion)
+                    ) {
+                        InstalledSkills.persistOne(context.applicationContext, result.skill)
+                        scope.launch {
+                            skillsClient.syncInstalled(context.applicationContext)
+                            refreshLocal()
+                        }
+                        status = "✓ '${skill.name}' update ho gaya (v${result.skill.version})."
+                    } else {
+                        status = "'${skill.name}' ka update hub se nahi mila — purana version hi wapas aaya. " +
+                            "Update abhi bhi pending hai, dobara try karo."
+                        scope.launch {
+                            skillsClient.syncInstalled(context.applicationContext)
+                            refreshLocal()
+                        }
+                    }
+                }
+                is SkillsClient.InstallOutcome.TierRequired -> {
+                    status = "'${skill.name}' ${result.requiredTier} plan me hai — " +
+                        "aapka plan: ${result.planTier.ifBlank { "Free" }}. Upgrade ke bina update nahi hoga."
                 }
                 is SkillsClient.InstallOutcome.CapReached -> {
                     status = "Install limit khatam (${result.installed}/${result.cap}) — " +
@@ -334,6 +419,34 @@ fun SkillsScreen() {
                                 fontWeight = FontWeight.Bold,
                                 color = if (disabled) Color(0xFF8A7A70) else Color(0xFF5C7A4A)
                             )
+                            // 1.31.0 (S6): the installed version is
+                            // the persisted manifest's, not the
+                            // catalog row's — they differ exactly
+                            // when an update is pending.
+                            Text(
+                                text = "v${installedVersions[skill.id] ?: skill.version}",
+                                fontSize = 13.sp,
+                                color = Color(0xFF8A7A70)
+                            )
+                        }
+                        // 1.31.0 (S6): update available — the new
+                        // version applies ONLY on tap, never alone.
+                        val pendingUpdate = updateInfo[skill.id]
+                        if (pendingUpdate != null) {
+                            Text(
+                                text = "Update available — v${pendingUpdate.latestVersion.ifBlank { skill.version }}",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFFB85C38)
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    onClick = { updateSkill(skill) },
+                                    enabled = !busy && installingId == null
+                                ) {
+                                    Text(if (installing) "Update ho raha hai…" else "Update")
+                                }
+                            }
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(

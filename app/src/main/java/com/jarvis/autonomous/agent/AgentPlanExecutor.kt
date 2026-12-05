@@ -15,6 +15,7 @@ import com.jarvis.autonomous.data.JarvisEventLog
 import com.jarvis.autonomous.data.JarvisStateRepository
 import com.jarvis.autonomous.data.LearnedStep
 import com.jarvis.autonomous.data.LocalScheduler
+import com.jarvis.autonomous.data.PlanRecall
 import com.jarvis.autonomous.data.PlanState
 import com.jarvis.autonomous.data.PlanStep
 import com.jarvis.autonomous.data.PlanTrajectoryEntry
@@ -118,6 +119,25 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
     // into agent_plan.json on every saveAndPublish.
     private var taskBudget: TaskBudget? = null
 
+    // 1.31.0 (T-7): a phased plan's phase 2, waiting for phase 1
+    // to finish. [goal] is the phase-2 goal text; [enqueued] is
+    // whether it also sits in the P2.3 queue (persisted — survives
+    // a kill; the in-memory half only carries the chain itself).
+    // Set in startNewPlan, consumed exactly once in finishPlan
+    // (chain on allDone, drop otherwise), cleared whenever a
+    // different goal supersedes the plan.
+    private data class Phase2Pending(val goal: String, val enqueued: Boolean)
+    private var pendingPhase2: Phase2Pending? = null
+
+    // 1.31.0 (P5.4): step kinds that already produced a
+    // T-NO-HANDLER MissingCapability in THIS plan run. A second
+    // occurrence for the SAME kind routes straight to escalation
+    // E1 (capability missing) instead of burning the extension
+    // loop + fix retries on a handler that does not exist.
+    // Cleared at every runPlan start (per-run, like
+    // extendedAfterExtension — which is run-local).
+    private val noHandlerKindsSeen = mutableSetOf<String>()
+
     // F1 (1.28.0): steps already asked for their registry gate,
     // keyed "planId/stepId" — a CONFIRM step is asked once per plan
     // (a fix retry must not re-ask), while SENSITIVE re-asks every
@@ -200,6 +220,13 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
         docContext: String = ""
     ) {
         val context = engine.planContext()
+        // 1.31.0 (T-7): a previous plan's pending phase 2 belongs
+        // to a superseded goal — drop it (queued copy included)
+        // so it never auto-starts after an unrelated plan. The
+        // phase-2 chain clears pending BEFORE calling startNewPlan,
+        // and resume never comes through here, so this only fires
+        // for a genuinely abandoned phase 1.
+        dropPendingPhase2IfAbandoned()
         // R1 (N3): fresh per-task budget — the planNext call below
         // is this task's first LLM call.
         taskBudget = TaskBudget()
@@ -263,6 +290,12 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
         // M-I-2 (1.14.0): recalled doc context rides the same way,
         // via DocContextPrompt (blank = no recall, prompt unchanged).
         val planGoal = DocContextPrompt.planGoalWithDocs(goal, learnedHint, instructionHint, docContext)
+        // 1.31.0 (P3.5): the last plan version for this goal rides
+        // the planner prompt — the next plan sees the previous
+        // outcome and failures instead of starting from zero.
+        // Pure + blank when nothing matches, so a first-time goal
+        // leaves the prompt unchanged.
+        val recallBlock = PlanRecall.recallBlockForGoal(goal, AgentPlanStore.loadVersions(context))
         when (val result = engine.planLlm().planNext(
             planGoal,
             engine.planAnsweredClarifications().toList(),
@@ -270,7 +303,7 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
             // 1.30.0 (S2/T-1): installed-skills text + phone
             // context ride the planner prompt (engine-supplied).
             skillsContext = engine.planSkillsContext(goal),
-            contextBlock = engine.planContextBlock(goal)
+            contextBlock = engine.planContextBlock(goal) + if (recallBlock.isNotBlank()) "\n$recallBlock" else ""
         )) {
             is LlmClient.PlanResult.NeedInfo -> {
                 // G2 (1.30.0): the planner needs ONE missing detail
@@ -325,14 +358,37 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
                     JarvisStateRepository.setCurrentGoal("")
                     return
                 }
-                // R1 (N3): the planner call counts against the task
-                // LLM budget.
-                // F29 (1.28.0): one planNext is NOT one LLM call — it
-                // retries up to 2 attempts (+1 rate-limit re-plan) ×
-                // up to 4 candidate models, and exposes no attempt
-                // counter, so the budget counts the DOCUMENTED WORST
-                // CASE (PLAN_NEXT_WORST_CASE_LLM_CALLS) instead of 1.
-                repeat(PLAN_NEXT_WORST_CASE_LLM_CALLS) { taskBudget?.noteLlmCall() }
+                // 1.31.0 (P4.3): the planner call counts against
+                // the task LLM budget — REAL attempts, not the old
+                // F29 worst case (12 calls per planNext). One
+                // attempt charges one call (the common case: the
+                // first candidate answers) and one attempt on the
+                // meter; a candidate-fallback inside one attempt
+                // is not separately metered.
+                repeat(result.attempts) {
+                    taskBudget?.noteLlmCall()
+                    taskBudget?.noteLlmAttempt()
+                }
+                JarvisStateRepository.addDiagnostic(
+                    "plan", "PLAN_LLM_ATTEMPTS",
+                    "planNext attempts=${result.attempts}; ${taskBudget?.countersLine() ?: ""}"
+                )
+                // 1.31.0 (T-7): phase the plan when the goal needs
+                // more — phase 2 chains through the P2.3 queue so
+                // it survives a kill; the in-memory half carries
+                // the phase-1 outcome context at chain time. A
+                // full queue keeps phase 2 in memory only (a kill
+                // then loses it — diagnosed, never silent).
+                if (result.needsPhase2 && result.phase2Goal.isNotBlank()) {
+                    val enqueued = queuePlanGoal(result.phase2Goal)
+                    pendingPhase2 = Phase2Pending(result.phase2Goal, enqueued)
+                    if (!enqueued) {
+                        JarvisStateRepository.addDiagnostic(
+                            "plan", "PHASE2_QUEUE_FULL",
+                            "Phase-2 goal queue me nahi gaya (queue full) — sirf memory me hai; kill hua to phase 2 kho jayega."
+                        )
+                    }
+                }
                 val now = System.currentTimeMillis()
                 val steps = result.steps.mapIndexed { i, draft ->
                     PlanStep(
@@ -359,7 +415,11 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
                 // the user hears plain words only.
                 JarvisStateRepository.addChatMessage(
                     "Jarvis",
-                    "Plan ban gaya — ab kaam shuru kar raha hoon."
+                    if (result.needsPhase2 && result.phase2Goal.isNotBlank()) {
+                        "Plan ban gaya — bada kaam hai, isliye pehla hissa karke baaki kaam apne aap shuru karunga."
+                    } else {
+                        "Plan ban gaya — ab kaam shuru kar raha hoon."
+                    }
                 )
                 engine.planPersistChat()
                 runPlan(plan)
@@ -476,7 +536,14 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
                         if (steps == null) {
                             "kaam $n (BROWSER_JOB): steps JSON parse nahi hua"
                         } else {
-                            runCatching { JarvisJobEngine.validateSteps(steps) }
+                            // 1.31.0 (P4.1): a BROWSER_JOB that never
+                            // asserts anything proves nothing — the
+                            // job must carry at least one wait_text /
+                            // assert_text (checked here upfront AND
+                            // in the job runner itself).
+                            runCatching {
+                                JarvisJobEngine.validateSteps(steps, requireAssertion = true)
+                            }
                                 .exceptionOrNull()?.let { e ->
                                     "kaam $n (BROWSER_JOB): ${e.message ?: "steps galat hain"}"
                                 }
@@ -691,6 +758,10 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
         // retry itself is now counted in the budget (max 2 fix
         // attempts per unit), the set only guards the extension.
         val extendedAfterExtension = mutableSetOf<String>()
+        // 1.31.0 (P5.4): per-run repeat tracking for T-NO-HANDLER
+        // (see the Failed branch below) — a second occurrence of
+        // the SAME kind escalates E1 instead of re-trying.
+        noHandlerKindsSeen.clear()
         // 1.9.0 (v2, DESIGN §4.2): typed evidence refs collected
         // from DONE steps — finishPlan attaches them to the DONE
         // claim so the Talker can re-read them.
@@ -907,6 +978,64 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
                         val failure = runCatching { captureFailureScreenshot(current) }.getOrNull()
                             ?.let { shot -> StepOutcome.Failed(outcome.reason + " | screenshot: $shot") }
                             ?: outcome
+                        // Shared failure record — the detector, the
+                        // extension loop and the escalation packet
+                        // below all read the SAME failure (one
+                        // reason, one kind), never three copies.
+                        val execFailure = ExecutorFailure(
+                            stepKind = step.kind,
+                            action = step.kind,
+                            reason = failure.reason,
+                            goalText = "",
+                            planId = current.planId
+                        )
+                        // 1.31.0 (P5.4): a REPEATED T-NO-HANDLER for
+                        // the SAME kind is not a fixable failure —
+                        // no handler exists, so the extension loop
+                        // would only re-research the same gap and
+                        // the fix retries would only re-run a step
+                        // that cannot succeed. On the 2nd occurrence
+                        // in this run, route straight to escalation
+                        // E1 (capability missing) and park — the
+                        // packet names the missing kind. The 1st
+                        // occurrence records the kind and takes the
+                        // normal path (extension loop, then fixes).
+                        if (SelfExtensionDetector.isNoHandlerMissing(
+                                SelfExtensionDetector.detect(execFailure)
+                            )
+                        ) {
+                            if (step.kind in noHandlerKindsSeen) {
+                                val need =
+                                    "'${step.title}' ke liye '${step.kind}' capability missing hai " +
+                                        "(T-NO-HANDLER — is kind ka handler/code nahi hai). " +
+                                        "Is capability ka handler/code chahiye."
+                                val escalated = escalateToMain(
+                                    plan = current,
+                                    triedKinds = listOf(step.kind),
+                                    error = buildEscalationEvidence(
+                                        step, failure.reason, budget.fixAttemptsUsed(step.id)
+                                    ),
+                                    need = need
+                                )
+                                if (escalated) {
+                                    current = current.copy(
+                                        escalatedAtMs = System.currentTimeMillis(),
+                                        escalationNeed = need
+                                    )
+                                    saveAndPublish(current)
+                                }
+                                parkBlocked(
+                                    current, step,
+                                    if (escalated) {
+                                        "'${step.title}' nahi ho paya — '${step.kind}' capability missing hai, iska handler nahi hai. Main ko bhej diya hai — fix banega to bataunga."
+                                    } else {
+                                        "'${step.title}' nahi ho paya — '${step.kind}' capability missing hai, iska handler nahi hai. Main ko bhejne me nakaam raha (offline ho sakta hai) — dobara bolo to phir koshish karunga."
+                                    }
+                                )
+                                return
+                            }
+                            noHandlerKindsSeen.add(step.kind)
+                        }
                         // 1.11.0-PRO (self-extension, DESIGN §1 trigger
                         // point): after a unit Failed — BEFORE
                         // parkBlocked/finishPlan decides — try the
@@ -925,13 +1054,7 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
                         if (step.id !in extendedAfterExtension) {
                             var retryOutcome: StepOutcome? = null
                             val extOutcome = engine.planMaybeExtend(
-                                failure = ExecutorFailure(
-                                    stepKind = step.kind,
-                                    action = step.kind,
-                                    reason = failure.reason,
-                                    goalText = "",
-                                    planId = current.planId
-                                ),
+                                failure = execFailure,
                                 runId = current.planId,
                                 hasRealInput = true,
                                 retryOriginal = {
@@ -1012,10 +1135,20 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
                             // "Main ko bhej diya hai" for a fix that
                             // was never sent.
                             val need = "'${step.title}' 2 baar fix nahi ho paya — is kaam ke liye code/capability chahiye."
+                            // 1.31.0 (P4.2): the escalation packet
+                            // carries the failed verification
+                            // evidence (kind, expected vs observed,
+                            // fix attempts) — Main must not repeat
+                            // the same check blind. Fix attempts
+                            // stay 2/unit (noteFixAttempt above +
+                            // the W5 attempts cap): never a third
+                            // blind retry.
                             val escalated = escalateToMain(
                                 plan = current,
                                 triedKinds = listOf(step.kind),
-                                error = failure.reason,
+                                error = buildEscalationEvidence(
+                                    step, failure.reason, budget.fixAttemptsUsed(step.id)
+                                ),
                                 need = need
                             )
                             // 1.30.0 (G14): a successful escalate is
@@ -1257,9 +1390,88 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
             if (allDone) "done" else "stopped",
             summary.take(300)
         )
+        // 1.31.0 (T-7): a phased plan chains its phase 2 FIRST
+        // (with the phase-1 outcome as context) — ahead of any
+        // user-queued goal. A failed / stopped phase 1 drops its
+        // phase 2 instead (queued copy included): the rest of the
+        // goal cannot run on a half-done phase 1.
         // 1.30.0 (P2.3): chain the next queued goal, if any — the
         // new plan runs inside this same job, never a fresh launch.
-        dequeueAndStartNext()
+        if (allDone && pendingPhase2 != null) {
+            chainPhase2IfPending(effectivePlan)
+        } else {
+            dropPendingPhase2IfAbandoned()
+            dequeueAndStartNext()
+        }
+    }
+
+    /** Drain the P2.3 queue, dropping every entry equal to [goal]
+     *  and re-enqueuing the rest in order. Returns true when at
+     *  least one entry was dropped. The queue holds at most 2
+     *  entries, so the drain is trivial — and a user goal queued
+     *  ahead of the phase-2 entry is never lost or reordered. */
+    private fun drainQueuedGoal(goal: String): Boolean {
+        val context = engine.planContext()
+        val kept = ArrayList<String>()
+        var dropped = false
+        while (true) {
+            val g = AgentPlanStore.dequeuePlanGoal(context) ?: break
+            if (g == goal) dropped = true else kept.add(g)
+        }
+        kept.forEach { AgentPlanStore.enqueuePlanGoal(context, it) }
+        return dropped
+    }
+
+    /**
+     * 1.31.0 (T-7): drop a pending phase 2 — called when its
+     * phase 1 did NOT finish (failed / stopped / superseded) and
+     * when a new goal supersedes the plan in startNewPlan.
+     * The queued copy goes with it (drain above). No-op when
+     * nothing pends.
+     */
+    private fun dropPendingPhase2IfAbandoned() {
+        val pending = pendingPhase2 ?: return
+        pendingPhase2 = null
+        if (pending.enqueued) drainQueuedGoal(pending.goal)
+        JarvisStateRepository.addDiagnostic(
+            "plan", "PHASE2_DROPPED",
+            "Phase 1 poora nahi hua — phase-2 goal drop kar diya: '${pending.goal.take(80)}'."
+        )
+    }
+
+    /**
+     * 1.31.0 (T-7): chain a phased plan's phase 2 after a DONE
+     * phase 1. The queued copy (if any) is extracted by the same
+     * drain, so it cannot fire twice; the phase-2 goal is then
+     * started with the phase-1 outcome (DONE steps + evidence,
+     * capped) as context — no user re-ask. Runs inside this same
+     * job (startNewPlan → runPlan). The phase-2 plan's own
+     * finishPlan dequeues any remaining user-queued goals
+     * afterwards. A phase-2 plan that is itself phased chains
+     * phase 3 the same way.
+     */
+    private suspend fun chainPhase2IfPending(finishedPlan: AgentPlan) {
+        val pending = pendingPhase2 ?: return
+        pendingPhase2 = null
+        if (pending.enqueued && !drainQueuedGoal(pending.goal)) {
+            JarvisStateRepository.addDiagnostic(
+                "plan", "PHASE2_QUEUE_MISSING",
+                "Phase-2 goal queue me nahi mila (pehle hi nikal gaya?) — memory wali copy se chain kar raha hoon."
+            )
+        }
+        val outcome = finishedPlan.steps.filter { it.state == PlanState.DONE }
+            .joinToString("; ") { "${it.title}: ${it.evidence.take(120)}" }
+            .take(600)
+        val goal = buildString {
+            append(pending.goal)
+            if (outcome.isNotBlank()) append("\n\nPhase 1 ka result: $outcome")
+        }
+        JarvisStateRepository.addChatMessage(
+            "Jarvis",
+            "Pehla hissa poora hua — ab baaki kaam shuru kar raha hoon."
+        )
+        engine.planPersistChat()
+        startNewPlan(goal)
     }
 
     /** Decline aborts the WHOLE plan (not just the step): the
@@ -1341,6 +1553,29 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
             "Plan '${plan.goal.take(60)}' ruk gaya: ${reason.take(150)}"
         )
     }
+
+    /**
+     * 1.31.0 (P4.2): the failed-verification evidence block for an
+     * escalation packet — step kind, what the step was supposed to
+     * do (expected: title + detail), what actually happened
+     * (observed: the failure reason, which already carries the
+     * step's own evidence text — e.g. the SHELL_SETTING read-back
+     * mismatch — plus the W7 failure screenshot path), and how many
+     * fix attempts were spent. Main reads this instead of
+     * re-running the same check blind. Kept well under the
+     * escalate() 5000-char error cap. No user content beyond the
+     * step's own title/detail (the plan goal is never in here).
+     */
+    private fun buildEscalationEvidence(
+        step: PlanStep,
+        failureReason: String,
+        fixAttemptsUsed: Int
+    ): String = buildString {
+        append("kind=${step.kind}")
+        append("\nexpected: ${step.title} — ${step.detail.take(300)}")
+        append("\nobserved: ${failureReason.take(800)}")
+        append("\nfix attempts used: $fixAttemptsUsed/${TaskBudgetDefaults.FIX_ATTEMPTS_PER_UNIT}")
+    }.take(2000)
 
     /** R1 (§4.3): best-effort escalation to the Main Executor.
      *  Never throws, never blocks the park — a failed escalate is
@@ -3541,16 +3776,10 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
             "pay", "payment", "upi", "checkout", "place order",
             "confirm order", "buy now", "send", "bhej"
         )
-
-        /**
-         * F29 (1.28.0): planNext worst case — 3 outer iterations (2
-         * parse attempts + 1 rate-limit re-plan, LlmClient.planNext)
-         * × 4 candidate models (Gemini primary + 3 fallbacks,
-         * AiProvider.GEMINI). The planner exposes no attempt
-         * counter, so the budget counts this worst case (12) rather
-         * than 1 call. A first-try success really spends 1 call —
-         * the other 11 are counted, never spent.
-         */
-        private const val PLAN_NEXT_WORST_CASE_LLM_CALLS = 12
+        // 1.31.0 (P4.3): the F29 worst-case constant (12 calls per
+        // planNext) is DELETED — planNext now reports its real
+        // attempt count (PlanResult.attempts) and the executor
+        // charges that instead. A first-try success spends 1
+        // call; the other 11 were counted, never spent.
     }
 }
