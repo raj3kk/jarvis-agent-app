@@ -16,6 +16,17 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+    <!-- 1.30.1 (exact alarms): SCHEDULE_EXACT_ALARM lets
+         AlarmManager deliver exact alarms
+         (setExactAndAllowWhileIdle) so a scheduled job fires on
+         time and can wake a dead app. It is a normal manifest
+         permission the user grants in Settings → Alarms &
+         reminders (it is NOT a runtime permission — no
+         requestPermission flow); without the grant the scheduler
+         falls back to inexact alarms + the backstop due-check,
+         and the app says so honestly when a job is scheduled. -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+
     <!-- Overlay HUD on top of all apps -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
@@ -233,6 +244,17 @@
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
+
+        <!-- 1.30.1 (exact alarms): LocalScheduler$AlarmReceiver
+             delivers the exact alarms set by LocalScheduler. Not
+             exported — only this app's own AlarmManager
+             PendingIntents target it, so no intent-filter is
+             needed. Without this entry an alarm cannot wake a dead
+             app; the backstop due-check is the catch-up then. -->
+        <receiver
+            android:name=".data.LocalScheduler$AlarmReceiver"
+            android:enabled="true"
+            android:exported="false" />
 
         <!-- FCM push receiver (1.12.0): data-only messages from the
              hub. No new permission — POST_NOTIFICATIONS is already

@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import com.jarvis.autonomous.data.JarvisPreferences
+import com.jarvis.autonomous.data.LocalScheduler
 import com.jarvis.autonomous.shizuku.ShizukuManager
 
 class BootCompletedReceiver : BroadcastReceiver() {
@@ -58,6 +59,15 @@ class BootCompletedReceiver : BroadcastReceiver() {
             // no-op unless a plan is unfinished, so this does not
             // start anything the user did not ask for.
             JarvisBackstop.enqueue(context)
+            // 1.30.1 (exact alarms): Android clears ALL alarms on
+            // reboot — re-set the alarm for every still-scheduled
+            // job from the persisted list, so a "kal subah 8 baje"
+            // job still fires on time after a restart instead of
+            // waiting for the backstop due-check. Overdue jobs
+            // fire at once via the alarm; the claim guard keeps it
+            // at-most-once. Never throws; a 0 return just means no
+            // scheduled jobs existed.
+            LocalScheduler.rearmAlarms(context)
             // 1.25.0 (Shizuku): silent re-apply of the shell-level
             // protections (accessibility + Doze whitelist + standby
             // bucket + appops). ONLY when the Shizuku server is

@@ -33,6 +33,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import android.content.Context
 import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
@@ -2373,7 +2374,9 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
         val cron = parseDetailValue(step.detail, "cron")
         if (!cron.isNullOrBlank()) {
             return when (val r = LocalScheduler.createCron(context, command, cron, label)) {
-                is LocalScheduler.ScheduleResult.Ok -> StepOutcome.Done("Schedule ho gaya: '$label' (cron $cron)")
+                is LocalScheduler.ScheduleResult.Ok -> StepOutcome.Done(
+                    "Schedule ho gaya: '$label' (cron $cron)" + exactAlarmSuffix(context)
+                )
                 is LocalScheduler.ScheduleResult.Err -> StepOutcome.Failed(r.message.take(200))
             }
         }
@@ -2385,9 +2388,26 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
             return StepOutcome.Failed("SCHEDULE_CREATE when= beeta hua time hai — aane wala time do.")
         }
         return when (val r = LocalScheduler.createOneShot(context, command, triggerAtMs, label)) {
-            is LocalScheduler.ScheduleResult.Ok -> StepOutcome.Done("Schedule ho gaya: '$label' ($whenRaw)")
+            is LocalScheduler.ScheduleResult.Ok -> StepOutcome.Done(
+                "Schedule ho gaya: '$label' ($whenRaw)" + exactAlarmSuffix(context)
+            )
             is LocalScheduler.ScheduleResult.Err -> StepOutcome.Failed(r.message.take(200))
         }
+    }
+
+    /**
+     * 1.30.1: honest line appended to a schedule-creation result
+     * when exact alarms are NOT granted — the user grants it with
+     * one tap in Settings → Alarms & reminders, and without it
+     * the alarm is inexact (the backstop due-check is the
+     * catch-up). Empty when exact alarms are available, so the
+     * success line stays clean for granted users.
+     */
+    private fun exactAlarmSuffix(context: Context): String {
+        val line = LocalScheduler.exactAlarmGuidance(
+            LocalScheduler.canScheduleExactAlarms(context)
+        )
+        return if (line.isEmpty()) "" else " $line"
     }
 
     private suspend fun executeScheduleList(step: PlanStep): StepOutcome {
