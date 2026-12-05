@@ -144,6 +144,66 @@ object SkillsClient {
     }
 
     /**
+     * 1.31.0 (S6) — compare two version strings, numeric per
+     * segment: negative when [a] < [b], 0 when equal, positive
+     * when [a] > [b]. Tolerant by design: a leading "v" is
+     * stripped, missing segments count as 0 ("1.0" == "1.0.0"),
+     * numeric segments compare numerically ("1.10.0" > "1.9.0"),
+     * a numeric segment beats a non-numeric one ("1.0.0" >
+     * "1.0.0-beta"), two non-numeric segments compare
+     * lexicographically, and a blank version reads as "0".
+     * Never throws.
+     */
+    fun compareVersions(a: String, b: String): Int {
+        fun segments(raw: String): List<String> {
+            val cleaned = raw.trim().removePrefix("v").removePrefix("V").ifBlank { "0" }
+            return cleaned.split(Regex("[.\\-]")).map { it.trim() }.filter { it.isNotEmpty() }
+        }
+        val left = segments(a)
+        val right = segments(b)
+        val size = maxOf(left.size, right.size)
+        for (i in 0 until size) {
+            val l = left.getOrElse(i) { "0" }
+            val r = right.getOrElse(i) { "0" }
+            if (l == r) continue
+            val lNum = l.toLongOrNull()
+            val rNum = r.toLongOrNull()
+            if (lNum != null && rNum != null) return lNum.compareTo(rNum)
+            // A release segment beats a pre-release label.
+            if (lNum != null) return 1
+            if (rNum != null) return -1
+            return l.compareTo(r)
+        }
+        return 0
+    }
+
+    /** True when the catalog version is strictly newer than the installed one. */
+    fun isNewerVersion(catalogVersion: String, installedVersion: String): Boolean =
+        compareVersions(catalogVersion, installedVersion) > 0
+
+    /**
+     * 1.31.0 (S6) — which installed skills have an update in the
+     * catalog: skill id -> true, for every installed skill whose
+     * catalog version is newer than its persisted version. A
+     * skill with no persisted entry (never synced — a fresh
+     * install, not an update) is NOT flagged. Pure, no network.
+     */
+    fun computeUpdateAvailable(
+        installed: List<InstalledSkill>,
+        catalog: List<CatalogSkill>
+    ): Map<String, Boolean> {
+        val catalogById = catalog.associateBy { it.id }
+        val out = HashMap<String, Boolean>()
+        for (skill in installed) {
+            val catalogSkill = catalogById[skill.id] ?: continue
+            if (isNewerVersion(catalogSkill.version, skill.version)) {
+                out[skill.id] = true
+            }
+        }
+        return out
+    }
+
+    /**
      * Parse one catalog row (list endpoint) or one `skill` object
      * (install endpoint) into a [CatalogSkill], reading the full
      * manifest when present. Manifest fields live under the nested
@@ -387,7 +447,12 @@ object SkillsClient {
     const val HUB_UNINSTALL_AVAILABLE = false
 
     sealed interface SyncOutcome {
-        data class Ok(val installed: List<CatalogSkill>, val syncedAtMs: Long) : SyncOutcome
+        data class Ok(
+            val installed: List<CatalogSkill>,
+            val syncedAtMs: Long,
+            /** Ids whose catalog version is newer than the persisted one (S6). */
+            val updatesAvailable: List<String> = emptyList()
+        ) : SyncOutcome
         data class Err(val message: String) : SyncOutcome
     }
 
@@ -398,6 +463,15 @@ object SkillsClient {
      * endpoint already returns every row with its full manifest
      * nested under `manifest`, so no separate detail endpoint is
      * needed: one listCatalog call carries everything.
+     *
+     * 1.31.0 (S6) — BEFORE the persist overwrites anything, each
+     * installed skill's persisted version is compared with the
+     * catalog row's version ([computeUpdateAvailable]). A skill
+     * with a newer catalog version is recorded as "update
+     * available" in the snapshot ([InstalledSkills.persist]) and
+     * its OLD manifest is kept — the new manifest lands only
+     * when the user taps Update (installSkill + persistOne).
+     * Never auto-updates.
      *
      * Call after an install AND on foreground-service start (see
      * [syncInstalledOnServiceStart]). Never throws: a failed sync
@@ -410,8 +484,17 @@ object SkillsClient {
                 is CatalogOutcome.Ok -> {
                     val installed = result.result.skills.filter { it.installed }
                     val nowMs = System.currentTimeMillis()
-                    InstalledSkills.persist(context, installed, nowMs)
-                    SyncOutcome.Ok(installed, nowMs)
+                    InstalledSkills.init(context)
+                    val updates = computeUpdateAvailable(InstalledSkills.snapshot(), installed)
+                    InstalledSkills.persist(
+                        context,
+                        installed,
+                        nowMs,
+                        updates = updates.mapValues { (id, _) ->
+                            installed.firstOrNull { it.id == id }?.version ?: ""
+                        }
+                    )
+                    SyncOutcome.Ok(installed, nowMs, updates.keys.sorted())
                 }
                 is CatalogOutcome.Err -> SyncOutcome.Err(result.message)
             }

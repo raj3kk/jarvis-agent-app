@@ -13,6 +13,7 @@ import com.jarvis.autonomous.data.FcmPushPayload
 import com.jarvis.autonomous.data.FcmTokenClient
 import com.jarvis.autonomous.data.JarvisPreferences
 import com.jarvis.autonomous.data.JarvisStateRepository
+import com.jarvis.autonomous.service.JarvisForegroundService
 import com.jarvis.autonomous.ui.MainActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -55,7 +56,66 @@ class JarvisFirebaseMessagingService : FirebaseMessagingService() {
             JarvisStateRepository.addLog("FCM push aaya par body khaali thi — notification nahi dikhayi.")
             return
         }
+        // 1.31.0 (NS-4 residual): FCM→FGS nudge — see
+        // nudgeForegroundService. The notification below is
+        // shown in ALL cases (nudge or not, success or denied).
+        if (FcmPushPayload.needsFgsNudge(payload.kind)) {
+            nudgeForegroundService(payload)
+        }
         showNotification(payload)
+    }
+
+    /**
+     * 1.31.0 (NS-4 residual): a due-job push whose WS is down
+     * waits for WS reconnect — so the push attempts to start the
+     * foreground service, whose onCreate reconnects the WS (the
+     * hub then dispatches the due job over WS as DO EXECUTE_STEP
+     * CRON_COMMAND). The push itself NEVER executes the job: it
+     * carries only data:{job_id} + display text (the body is a
+     * truncated command — parsing a command out of notification
+     * body text would cross the trust boundary, since FCM data
+     * is not hub-signed the way EXECUTE_STEP is). The intent is
+     * bare (no action, no extras): onStartCommand with no action
+     * just re-promotes / returns START_STICKY, and the service's
+     * own init starts the WS.
+     *
+     * Android 12+ background-FGS-start exemptions relied on:
+     * (a) high-priority FCM message handling, (b)
+     * SYSTEM_ALERT_WINDOW (already granted). EITHER exemption
+     * is UNVERIFIED on the Vivo — phone proof is owed: send a
+     * due-job push while the app is backgrounded with WS down
+     * and check diagnostics for FCM_NUDGE_OK vs
+     * FCM_NUDGE_DENIED. A denied start degrades gracefully:
+     * the notification still shows and the job still runs on
+     * the next WS reconnect / hourly backstop.
+     */
+    private fun nudgeForegroundService(payload: FcmPushPayload) {
+        // Unpaired devices have no hub WS to reconnect and no
+        // due jobs — never wake the service for them.
+        if (!JarvisPreferences(applicationContext).pairingPaired) return
+        runCatching {
+            val intent = Intent(this, JarvisForegroundService::class.java)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(intent)
+            } else {
+                startService(intent)
+            }
+            JarvisStateRepository.addDiagnostic(
+                "fcm", "FCM_NUDGE_OK",
+                "due-job push (job_id=${payload.jobId.ifBlank { "?" }}) — FGS start attempted so WS reconnects; job runs only via WS EXECUTE_STEP."
+            )
+        }.onFailure { e ->
+            // ForegroundServiceStartNotAllowedException is API
+            // 31+ — matched by class name (not `is`) so this
+            // code loads on older devices where the class does
+            // not exist.
+            val denied = e.javaClass.simpleName ==
+                "ForegroundServiceStartNotAllowedException"
+            JarvisStateRepository.addDiagnostic(
+                "fcm", if (denied) "FCM_NUDGE_DENIED" else "FCM_NUDGE_FAIL",
+                "due-job push (job_id=${payload.jobId.ifBlank { "?" }}) — FGS start failed (${e.javaClass.simpleName}); notification still shown, job waits for WS reconnect."
+            )
+        }
     }
 
     private fun showNotification(payload: FcmPushPayload) {

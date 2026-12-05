@@ -152,8 +152,20 @@ class JarvisJobEngine(private val ctx: Context) {
          *   goto, so a job with no goto has nothing to restore from.
          *   A future foreground-host caller (R3, page already open)
          *   passes false.
+         * @param requireAssertion 1.31.0 (P4.1): when true, a
+         *   non-empty job must contain at least one `wait_text` /
+         *   `assert_text` step — a job that only navigates/clicks
+         *   proves nothing and must not report DONE on dispatch
+         *   alone. Defaults false so the validator's other rules
+         *   keep their existing tests; every real BROWSER_JOB path
+         *   (run() below + the executor's upfront W1 check) passes
+         *   true. Empty step lists are exempt (nothing to prove).
          */
-        fun validateSteps(steps: JSONArray, requireGotoFirst: Boolean = true) {
+        fun validateSteps(
+            steps: JSONArray,
+            requireGotoFirst: Boolean = true,
+            requireAssertion: Boolean = false
+        ) {
             for (i in 0 until steps.length()) {
                 val s = steps.optJSONObject(i)
                     ?: throw JobFailed("step $i: not a JSON object")
@@ -225,6 +237,25 @@ class JarvisJobEngine(private val ctx: Context) {
                 steps.optJSONObject(0)?.optString("action") != "goto"
             ) {
                 throw JobFailed("step 0 must be goto — a headless job starts by loading a page")
+            }
+            // 1.31.0 (P4.1): a job that never asserts anything proves
+            // nothing. Checked AFTER the per-step and goto rules so
+            // their specific errors still win for a malformed job.
+            if (requireAssertion && steps.length() > 0) {
+                var sawAssertion = false
+                for (i in 0 until steps.length()) {
+                    val action = steps.optJSONObject(i)?.optString("action")
+                    if (action == "wait_text" || action == "assert_text") {
+                        sawAssertion = true
+                        break
+                    }
+                }
+                if (!sawAssertion) {
+                    throw JobFailed(
+                        "job needs at least one wait_text or assert_text step — " +
+                            "a job that only navigates/clicks proves nothing"
+                    )
+                }
             }
         }
 
@@ -579,7 +610,8 @@ class JarvisJobEngine(private val ctx: Context) {
             val extracted = JSONObject()
             val steps: JSONArray = job.optJSONArray("steps") ?: JSONArray()
             // Validate BEFORE creating any WebView — a bad job fails fast.
-            validateSteps(steps)
+            // 1.31.0 (P4.1): every executed job must assert something.
+            validateSteps(steps, requireAssertion = true)
             val ownsWebView = externalWebView == null
             val jobId = job.optString("id", "").trim()
             val jobDesc = "job ${jobId.take(8)}"

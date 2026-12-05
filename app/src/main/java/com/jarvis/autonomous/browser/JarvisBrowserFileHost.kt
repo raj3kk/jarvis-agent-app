@@ -45,6 +45,43 @@ object JarvisBrowserFileHost {
     var fileChooserHost: FileChooserHost? = null
 
     /**
+     * 1.31.0 (G7): pure camera-capture decision for the browser
+     * file chooser — the Activity passes the raw
+     * FileChooserParams values, so this is unit-testable on the
+     * JVM with no WebView types. The camera is offered ONLY when
+     * the page asked for capture (capture="camera" on the file
+     * input) AND the accepted types are images (or unspecified —
+     * an empty acceptTypes means "any file", and a photo is a
+     * fair offer there). A video/audio capture request falls
+     * back to the picker: TakePicture can only produce a still
+     * photo, and offering it for video would silently deliver
+     * the wrong media. The permission grant flow lives in
+     * MainActivity (RequestPermission launcher → TakePicture on
+     * grant, picker fallback on deny) — never copied from
+     * TrainedJarvisScreen.startPhoto, which launches TakePicture
+     * with NO permission check.
+     */
+    fun shouldOfferCameraCapture(isCaptureEnabled: Boolean, acceptTypes: Array<String>?): Boolean {
+        if (!isCaptureEnabled) return false
+        val types = acceptTypes?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
+        if (types.isEmpty()) return true
+        return types.any { it.startsWith("image/", ignoreCase = true) }
+    }
+
+    /**
+     * 1.31.0 (G7): picker MIME types from
+     * FileChooserParams.acceptTypes — blanks dropped, any-type
+     * when the page specified nothing (the old code always
+     * launched any-type and ignored acceptTypes entirely, so an
+     * image-only input showed every file type).
+     */
+    fun pickerMimeTypes(acceptTypes: Array<String>?): Array<String> {
+        val types = acceptTypes?.map { it.trim() }
+            ?.filter { it.isNotEmpty() }?.toTypedArray()
+        return if (types.isNullOrEmpty()) arrayOf("*/*") else types
+    }
+
+    /**
      * Enqueue a download via DownloadManager. Returns the download
      * id, or null when the request could not be enqueued (bad URL /
      * no DownloadManager). The file lands in

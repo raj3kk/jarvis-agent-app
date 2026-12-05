@@ -51,7 +51,13 @@ data class InstalledSkill(
     val description: String,
     val instructions: String,
     val allowedTools: List<String>,
-    val gate: String
+    val gate: String,
+    /** The persisted manifest version — the version actually installed, not the catalog's. */
+    val version: String = "1.0.0",
+    /** 1.31.0 (S6): true when the catalog lists a newer version than [version]. */
+    val updateAvailable: Boolean = false,
+    /** The newer catalog version seen at the last sync ("" when no update is pending). */
+    val latestVersion: String = ""
 )
 
 object InstalledSkills {
@@ -59,7 +65,11 @@ object InstalledSkills {
     /** One stored entry: the full catalog skill + its local toggle. */
     internal data class StoredInstalledSkill(
         val skill: SkillsClient.CatalogSkill,
-        val enabled: Boolean
+        val enabled: Boolean,
+        /** 1.31.0 (S6): an update is pending — the stored manifest is still the OLD version. */
+        val updateAvailable: Boolean = false,
+        /** The newer catalog version the update would bring ("" when none pending). */
+        val latestVersion: String = ""
     )
 
     @Volatile
@@ -95,10 +105,23 @@ object InstalledSkills {
                 description = s.description,
                 instructions = s.instructions,
                 allowedTools = s.allowedTools,
-                gate = s.gate
+                gate = s.gate,
+                version = s.version,
+                updateAvailable = stored.updateAvailable,
+                latestVersion = stored.latestVersion
             )
         }
     }.getOrDefault(emptyList())
+
+    /** 1.31.0 (S6): true when the last sync saw a newer catalog version for this skill. */
+    fun isUpdateAvailable(skillId: String): Boolean = runCatching {
+        loadStored().first.firstOrNull { it.skill.id == skillId }?.updateAvailable ?: false
+    }.getOrDefault(false)
+
+    /** 1.31.0 (S6): the newer catalog version, or "" when no update is pending. */
+    fun latestVersionFor(skillId: String): String = runCatching {
+        loadStored().first.firstOrNull { it.skill.id == skillId }?.latestVersion ?: ""
+    }.getOrDefault("")
 
     /**
      * 1.30.0 (S4) — the execution gate stored for one installed
@@ -153,14 +176,38 @@ object InstalledSkills {
      * The `enabled` flag of an already-stored skill survives a
      * re-sync (a disabled skill stays disabled when the hub
      * re-lists it); a brand-new skill starts enabled.
+     *
+     * 1.31.0 (S6): [updates] maps skill id -> the newer catalog
+     * version for skills with an update pending. For those the
+     * OLD manifest is KEPT (never auto-updated) and only the
+     * flag + [StoredInstalledSkill.latestVersion] are recorded;
+     * the new manifest lands only via [persistOne] when the
+     * user taps Update. A skill with no pending update is
+     * stored from the catalog as before, flag cleared.
      */
-    internal fun persist(context: Context, skills: List<SkillsClient.CatalogSkill>, syncedAtMs: Long) {
+    internal fun persist(
+        context: Context,
+        skills: List<SkillsClient.CatalogSkill>,
+        syncedAtMs: Long,
+        updates: Map<String, String> = emptyMap()
+    ) {
         init(context)
         runCatching {
             val (previous, _) = loadStored()
-            val enabledById = previous.associate { it.skill.id to it.enabled }
+            val previousById = previous.associateBy { it.skill.id }
             val stored = skills.map { skill ->
-                StoredInstalledSkill(skill, enabledById[skill.id] ?: true)
+                val prev = previousById[skill.id]
+                val latestVersion = updates[skill.id]
+                if (latestVersion != null && prev != null) {
+                    StoredInstalledSkill(
+                        prev.skill,
+                        prev.enabled,
+                        updateAvailable = true,
+                        latestVersion = latestVersion
+                    )
+                } else {
+                    StoredInstalledSkill(skill, prev?.enabled ?: true)
+                }
             }
             saveStored(stored, syncedAtMs)
         }
@@ -170,6 +217,13 @@ object InstalledSkills {
      * Upsert ONE skill right after a successful install, so the
      * snapshot includes it without waiting for the next sync. The
      * `enabled` flag of a re-installed skill is preserved.
+     *
+     * 1.31.0 (S6): an install IS the update — the new manifest
+     * replaces the old one and any pending update flag is
+     * cleared. Callers must only call this when the hub
+     * actually returned the new version (see SkillsScreen's
+     * Update path); a deduped reply carrying the old version
+     * must NOT clear the flag.
      */
     internal fun persistOne(context: Context, skill: SkillsClient.CatalogSkill) {
         init(context)
@@ -258,6 +312,9 @@ object InstalledSkills {
         obj.put("argsJson", s.argsJson)
         obj.put("version", s.version)
         obj.put("enabled", entry.enabled)
+        // 1.31.0 (S6): pending-update flag + the newer catalog version.
+        obj.put("updateAvailable", entry.updateAvailable)
+        obj.put("latestVersion", entry.latestVersion)
         return obj
     }
 
@@ -296,7 +353,12 @@ object InstalledSkills {
             argsJson = obj.optString("argsJson", ""),
             version = obj.optString("version", "1.0.0").ifBlank { "1.0.0" }
         )
-        return StoredInstalledSkill(skill, obj.optBoolean("enabled", true))
+        return StoredInstalledSkill(
+            skill,
+            obj.optBoolean("enabled", true),
+            updateAvailable = obj.optBoolean("updateAvailable", false),
+            latestVersion = obj.optString("latestVersion", "")
+        )
     }
 
     private const val PREFS_NAME = "jarvis_installed_skills"

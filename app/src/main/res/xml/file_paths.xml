@@ -6,6 +6,14 @@
      file; nothing is auto-shared, and Jarvis's private filesDir
      stays unshared (0700, not reachable by other apps anyway). -->
 <paths>
+    <!-- 1.31.0 (G7): cache-path for browser camera captures
+         (MainActivity writes browser-photo-*.jpg to cacheDir
+         and shares it via FileProvider for TakePicture) and for
+         TrainedJarvisScreen.startPhoto (same cacheDir file).
+         Without this entry getUriForFile throws. Cache files
+         are app-private and the OS may evict them; nothing
+         else is exposed through this path. -->
+    <cache-path name="camera_captures" path="." />
     <external-files-path name="bounce_reports" path="JarvisDiagnostics/" />
     <external-path name="sdcard" path="." />
 </paths>

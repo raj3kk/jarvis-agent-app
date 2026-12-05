@@ -38,9 +38,18 @@ import org.json.JSONObject
  * - Audio -> the UI captures a transcript with the system
  *   SpeechRecognizer (RecognizerIntent) and hands the text here.
  *
- * Privacy note: these are the USER's own documents, given to Jarvis
- * to remember, stored in their own tenant — so ingestion does NOT
- * redact (unlike the event log, which redacts everything sensitive).
+ * Privacy note (F4, 1.31.0): these are the USER's own documents,
+ * given to Jarvis to remember, stored in their own tenant. The
+ * ON-DEVICE save keeps the FULL text (the user reads their own doc
+ * back verbatim). The D1 summary push is REDACTED first
+ * (DocRedactor.redactForHub — structured identifiers only, the
+ * surrounding text stays intact), because trained docs may carry
+ * owner personal details and an unredacted hub sync is not allowed.
+ * Honest limit: personal NAMES cannot be reliably pattern-matched
+ * — name redaction is best-effort only via the structured patterns;
+ * a doc that names the owner in plain words still carries that name
+ * to the hub. (Unlike the event log, which nukes the whole text when
+ * any sensitive word appears — far too coarse for documents.)
  * Nothing here ever leaves the phone except the D1 summary push.
  */
 class TrainedIngestion(
@@ -218,9 +227,12 @@ class TrainedIngestion(
 
     // ---- Hub push (best-effort, never blocks the on-device save) ----
 
-    /** Returns (pushed, note). */
+    /** Returns (pushed, note). F4 (1.31.0): the summary AND the
+     *  title are redacted (DocRedactor) before the hub push — the
+     *  on-device save above already kept the FULL text. */
     private suspend fun pushSummaryToHub(title: String, text: String): Pair<Boolean, String> {
-        val summary = "[Doc: $title]\n" + text.take(D1_SUMMARY_CHARS)
+        val summary = "[Doc: ${DocRedactor.redactForHub(title)}]\n" +
+            DocRedactor.redactForHub(text).take(D1_SUMMARY_CHARS)
         return when (val r = runCatching { memoryClient.storeMemory(summary, "document") }.getOrNull()) {
             is MemoryClient.StoreResult.Ok -> true to "Hub par bhi save ho gaya."
             is MemoryClient.StoreResult.Err -> {

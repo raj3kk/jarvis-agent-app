@@ -51,6 +51,24 @@ data class FcmPushPayload(
             else -> "Jarvis"
         }
 
+        /**
+         * 1.31.0 (NS-4 residual): which push kinds should nudge
+         * the foreground service awake. A due-job/cron push means
+         * a scheduled job is due on the hub — if the WS is down
+         * the job waits for reconnect, so the push wakes the FGS
+         * (which reconnects the WS). Every other kind is
+         * notice-only: no service start, just the notification.
+         * Pure function — the nudge itself lives in
+         * JarvisFirebaseMessagingService, and the job is NEVER
+         * executed from the push: the hub dispatches it over WS
+         * (DO EXECUTE_STEP CRON_COMMAND); the push carries only
+         * data:{job_id} + display text.
+         */
+        fun needsFgsNudge(kind: String): Boolean = when (kind) {
+            "due-job", "cron" -> true
+            else -> false
+        }
+
         fun fromData(data: Map<String, String>): FcmPushPayload? {
             val body = data["body"]?.trim().orEmpty()
             if (body.isEmpty()) return null

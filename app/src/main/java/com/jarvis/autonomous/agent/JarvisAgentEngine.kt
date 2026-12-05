@@ -13,6 +13,7 @@ import android.net.NetworkCapabilities
 import com.jarvis.autonomous.data.AgentPlanStore
 import com.jarvis.autonomous.data.AgentRunState
 import com.jarvis.autonomous.data.AiProvider
+import com.jarvis.autonomous.data.CallPower
 import com.jarvis.autonomous.data.ChatSummary
 import com.jarvis.autonomous.data.CronJobClient
 import com.jarvis.autonomous.data.FilePatternStorage
@@ -3267,6 +3268,13 @@ class JarvisAgentEngine(
             if (callMatch != null) {
                 val contact = callMatch.groupValues[1].trim()
                 if (contact.isNotBlank()) {
+                    // 1.31.0 (E12): note the dial BEFORE dialling —
+                    // the call companion only tracks an outgoing
+                    // call as Jarvis's when a recent dial is noted
+                    // (CallPower.recentOutgoingDial, 60 s window);
+                    // without this the companion leaves callState
+                    // IDLE and CALL evidence can never verify.
+                    CallPower.noteOutgoingDial(contact)
                     // C-B13: failure reason is distinguished, never
                     // a blanket "phone book me nahi mila".
                     val (ok, reason) = acc.makePhoneCallWithReason(contact)
@@ -4393,6 +4401,10 @@ class JarvisAgentEngine(
                 else acc?.typeText(null, text, pressEnter = false) ?: false
             }
             "CALL" -> {
+                // 1.31.0 (E12): note the dial so the companion
+                // tracks this outgoing call (see the loop CALL
+                // branch below).
+                CallPower.noteOutgoingDial(step.target)
                 val (ok, _) = acc?.makePhoneCallWithReason(step.target) ?: (false to "dial_failed")
                 ok
             }
@@ -5655,6 +5667,11 @@ class JarvisAgentEngine(
      *   is the checkable half); otherwise AMBIGUOUS. The
      *   background path already carries lastBrowserLoadOk and
      *   keeps the default rules, unchanged.
+     * - CALL (1.31.0 E12): VERIFIED only on a real connecting
+     *   signal — the companion service's OUTGOING DIALING/ACTIVE
+     *   state, or AudioManager MODE_IN_CALL as fallback. A dialer
+     *   open alone (screen changed, no call state) is AMBIGUOUS,
+     *   never VERIFIED.
      * - All other UI actions keep the default rules (i)+(ii) only.
      */
     /**
@@ -5692,6 +5709,52 @@ class JarvisAgentEngine(
         delay(300L)
         val state = accService?.isFlashlightOn() ?: return StepEvidence.AMBIGUOUS
         return if (state == decision.enableFlag) StepEvidence.VERIFIED else StepEvidence.AMBIGUOUS
+    }
+
+    /**
+     * 1.31.0 (E12): CALL evidence from the telecom stack, never
+     * from the dialer UI. A dialer open is not a call: the
+     * action only VERIFIES when the companion service reports a
+     * live OUTGOING call for this dial — DIALING (placed and
+     * connecting) or ACTIVE (connected) with a fresh start time
+     * (the companion resets the state to IDLE when the call
+     * ends, so a stale state cannot verify a new dial). When the
+     * companion never saw the call (not the default dialer), the
+     * AudioManager in-call mode is the fallback — true only
+     * while a live call exists. Anything else is AMBIGUOUS,
+     * never VERIFIED-on-dialer-open and never a false FAILED:
+     * an unanswered / rejected call still placed a real call,
+     * and the loop re-observes it on the next step.
+     */
+    private suspend fun verifyCallEvidence(decision: AgentDecision): StepEvidence {
+        // Let the dial propagate to the companion service (the
+        // dial intent fires async; the callback lands on
+        // onCallAdded within ~1 s).
+        delay(1200L)
+        val state = JarvisStateRepository.callState.value
+        val now = System.currentTimeMillis()
+        val fresh = state.startedAtMs > 0 && now - state.startedAtMs < 120_000L
+        if (fresh && state.direction == CallPower.CallDirection.OUTGOING) {
+            // The label is the dialled contact/number the engine
+            // noted before dialling — a non-blank mismatch means
+            // this state belongs to someone else's call, not ours.
+            if (state.label.isNotBlank() && state.label != decision.contact) {
+                return StepEvidence.AMBIGUOUS
+            }
+            return when (state.status) {
+                CallPower.CallStatus.DIALING,
+                CallPower.CallStatus.ACTIVE -> StepEvidence.VERIFIED
+                else -> StepEvidence.AMBIGUOUS
+            }
+        }
+        // Fallback: a live call the companion never saw (e.g.
+        // the companion is not the default dialer). MODE_IN_CALL
+        // is true only during a live call.
+        val inCall = runCatching {
+            val audio = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            audio?.mode == AudioManager.MODE_IN_CALL
+        }.getOrDefault(false)
+        return if (inCall) StepEvidence.VERIFIED else StepEvidence.AMBIGUOUS
     }
 
     private suspend fun verifyStepEvidence(
@@ -5735,6 +5798,14 @@ class JarvisAgentEngine(
         }
         if (decision.action == "FLASHLIGHT") {
             return verifyFlashlightEvidence(decision, accService)
+        }
+        // 1.31.0 (E12): CALL is verified by a real connecting
+        // signal from the telecom stack, never by the dialer
+        // opening. The generic screen-change rules below would
+        // VERIFY a mere dialer open (the screen did change) —
+        // so CALL returns here, before any snapshot is taken.
+        if (decision.action == "CALL") {
+            return verifyCallEvidence(decision)
         }
         val verifySnapshot = accService?.captureScreenSnapshot()
         if (verifySnapshot == null || verifySnapshot.elements.isEmpty()) {
@@ -6218,8 +6289,12 @@ class JarvisAgentEngine(
             }
 
             "WAIT" -> {
-                delay(1000L)
-                ActionResult(true, "WAIT(1000ms)")
+                // 1.31.0 (E11): the duration comes from the
+                // decision (waitMs, default 2000, cap 120000) —
+                // the old hardcoded 1000 ms made "5 minute ruko"
+                // a 1-second wait.
+                delay(d.waitMs.toLong())
+                ActionResult(true, "WAIT(${d.waitMs}ms)")
             }
 
             "FLASHLIGHT" -> {
@@ -6233,6 +6308,14 @@ class JarvisAgentEngine(
             }
 
             "CALL" -> {
+                // 1.31.0 (E12): note the dial BEFORE dialling —
+                // the call companion only tracks an outgoing call
+                // as Jarvis's when a recent dial is noted
+                // (CallPower.recentOutgoingDial, 60 s window).
+                // Without this, callState stays IDLE for every
+                // agent dial and verifyCallEvidence below could
+                // never see the connecting signal.
+                CallPower.noteOutgoingDial(d.contact)
                 // C-B13: the summary carries the distinct reason —
                 // permission-denied is never reported as not-found.
                 val (ok, reason) = acc?.makePhoneCallWithReason(d.contact) ?: (false to "dial_failed")

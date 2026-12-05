@@ -88,6 +88,20 @@ object SelfExtensionDetector {
     )
 
     /**
+     * 1.31.0 (P5.4): true when [detection] is a T-NO-HANDLER
+     * missing capability — the executor's unknown-kind / no-
+     * handler failure for a step kind (ToolRegistry: an unknown
+     * kind fails with the T-NO-HANDLER marker; the detector keys
+     * on it at the T-NO-HANDLER trigger). The executor uses this
+     * to spot a REPEAT for the same kind: the first occurrence
+     * takes the normal path (extension loop, then fix retries),
+     * the second routes straight to escalation E1 (capability
+     * missing, packet names the kind) instead of a silent fail.
+     */
+    fun isNoHandlerMissing(detection: Detection): Boolean =
+        detection is Detection.MissingCapability && detection.trigger == "T-NO-HANDLER"
+
+    /**
      * Detect whether [failure] is a missing-capability block.
      * Exclusions first; then triggers. Returns [Detection.NotACapabilityBlock]
      * with the exclusion code for everything that must never research.
