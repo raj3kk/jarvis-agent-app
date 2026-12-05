@@ -31,9 +31,9 @@ import org.json.JSONObject
  * 1. Exact alarm — [AlarmManager.setExactAndAllowWhileIdle] delivers
  *    to [AlarmReceiver], which claims the job and starts the FGS
  *    with ACTION_TEXT_COMMAND. Exact alarms need the
- *    SCHEDULE_EXACT_ALARM manifest permission (API 31+) — that
- *    permission is NOT declared by this file (manifest changes need
- *    the parent's approval); until it lands, [canScheduleExactAlarms]
+ *    SCHEDULE_EXACT_ALARM manifest permission (API 31+, declared
+ *    1.30.1) AND the user's grant in Settings → Alarms &
+ *    reminders — until both hold, [canScheduleExactAlarms]
  *    is false and the alarm is set inexact
  *    ([AlarmManager.setAndAllowWhileIdle]) instead. Nothing throws
  *    either way — a [SecurityException] from the exact call falls
@@ -74,16 +74,15 @@ import org.json.JSONObject
  * first, so a legitimately re-scheduled job is never blocked by its
  * own old key).
  *
- * Manifest owed (parent — NOT added here): the AlarmReceiver
- * declaration (`com.jarvis.autonomous.data.LocalScheduler$AlarmReceiver`,
- * so an alarm can wake a dead app) + the SCHEDULE_EXACT_ALARM
- * permission (so the alarm is exact). Without the receiver the alarm
- * cannot fire while the app is dead, but the backstop due-check still
- * fires the job within ~15 min of the app being alive — the
- * scheduler degrades, it never silently drops. Alarms are also lost
- * on reboot (Android clears them) — a BOOT_COMPLETED re-arm from the
- * persisted jobs is owed separately; until then the due-check fires
- * any job whose trigger passed while the phone was off.
+ * Manifest (1.30.1, landed): the AlarmReceiver declaration
+ * (`com.jarvis.autonomous.data.LocalScheduler$AlarmReceiver`, so an
+ * alarm can wake a dead app) + the SCHEDULE_EXACT_ALARM permission
+ * (so the alarm is exact) + the BOOT_COMPLETED re-arm
+ * ([rearmAlarms], called from BootCompletedReceiver — Android
+ * clears all alarms on reboot). Without the receiver the alarm
+ * cannot fire while the app is dead, but the backstop due-check
+ * still fires the job within ~15 min of the app being alive — the
+ * scheduler degrades, it never silently drops.
  */
 object LocalScheduler {
 
@@ -416,6 +415,24 @@ object LocalScheduler {
         runCatching { pi.cancel() }
     }
 
+    /**
+     * BOOT_COMPLETED re-arm (1.30.1): Android clears all alarms on
+     * reboot, so re-set the alarm for every still-scheduled job
+     * from the persisted list. Returns how many alarms were
+     * re-set. Overdue jobs are re-armed too — their alarm fires at
+     * once, and the claim guard keeps it at-most-once with the
+     * backstop due-check. Never throws. Alarms survive an APK
+     * update, so MY_PACKAGE_REPLACED needs no re-arm.
+     */
+    fun rearmAlarms(context: Context): Int {
+        val jobs = loadJobs(context).filter { it.status == StoredStatus.SCHEDULED }
+        var rearmed = 0
+        for (job in jobs) {
+            if (setAlarm(context, job)) rearmed++
+        }
+        return rearmed
+    }
+
     private fun alarmManager(context: Context): AlarmManager? =
         context.applicationContext.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
 
@@ -453,6 +470,24 @@ object LocalScheduler {
     /** Pure: the due subset of [jobs] at [nowMs], oldest first. */
     fun dueJobs(jobs: List<ScheduledJob>, nowMs: Long): List<ScheduledJob> =
         jobs.filter { isDue(it, nowMs) }.sortedBy { it.triggerAtMs }
+
+    /** Pure: the jobs whose alarm needs re-setting after a reboot
+     * (still scheduled — a fired one-shot or cancelled job needs
+     * no alarm). */
+    fun jobsNeedingRearm(jobs: List<ScheduledJob>): List<ScheduledJob> =
+        jobs.filter { it.enabled }
+
+    /**
+     * Pure: the honest line shown when a job is scheduled but
+     * exact alarms are not granted (1.30.1). Empty when exact
+     * alarms are available — the caller appends the line only when
+     * non-empty. The grant is a user tap in Settings (Alarms &
+     * reminders); the Shizuku one-tap deliberately does NOT grant
+     * it (P-11, spec PROOF — phone proof owed).
+     */
+    fun exactAlarmGuidance(canScheduleExact: Boolean): String =
+        if (canScheduleExact) "" else
+            "Exact alarm ki permission nahi hai — Settings → Alarms & reminders me Jarvis ko allow karo, warna alarm thoda late ho sakta hai."
 
     /** Pure: drop fired keys older than the retention window. */
     fun pruneFiredKeys(keys: Map<String, Long>, nowMs: Long): Map<String, Long> =
@@ -628,11 +663,10 @@ object LocalScheduler {
      * the command. If the FGS start is denied the job is still
      * marked FIRED (see the class doc — at-most-once by design);
      * the failure is a diagnostic on the worker side, and the user
-     * can re-say the job.
-     *
-     * Manifest registration is owed (parent): without a
-     * `<receiver>` entry for this class the alarm cannot wake a
-     * dead app — the backstop due-check is the catch-up then.
+     * can re-say the job. Registered in the manifest since 1.30.1
+     * (SCHEDULE_EXACT_ALARM permission + receiver entry + boot
+     * re-arm) — before that the backstop due-check was the only
+     * firing path for a dead app.
      */
     class AlarmReceiver : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {

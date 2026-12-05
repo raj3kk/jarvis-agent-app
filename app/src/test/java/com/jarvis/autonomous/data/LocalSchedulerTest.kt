@@ -130,4 +130,37 @@ class LocalSchedulerTest {
         assertNull(LocalScheduler.nextCronRun("0 25 * * *", baseMs))
         assertNull(LocalScheduler.nextCronRun("0 8 32 * *", baseMs))
     }
+
+    // ---- 1.30.1 (exact alarms) ----
+
+    @Test
+    fun `jobsNeedingRearm keeps only enabled jobs`() {
+        val jobs = listOf(
+            job("one-shot", 9_000L),
+            job("cron", 5_000L, cronExpr = "0 8 * * *"),
+            job("fired", 1_000L, enabled = false)
+        )
+        assertEquals(
+            listOf("one-shot", "cron"),
+            LocalScheduler.jobsNeedingRearm(jobs).map { it.id }
+        )
+    }
+
+    @Test
+    fun `jobsNeedingRearm on an empty list is empty`() {
+        assertTrue(LocalScheduler.jobsNeedingRearm(emptyList()).isEmpty())
+    }
+
+    @Test
+    fun `exactAlarmGuidance is empty when exact alarms are available`() {
+        assertEquals("", LocalScheduler.exactAlarmGuidance(true))
+    }
+
+    @Test
+    fun `exactAlarmGuidance names the Settings path when not granted`() {
+        val line = LocalScheduler.exactAlarmGuidance(false)
+        assertTrue(line.contains("Settings"))
+        assertTrue(line.contains("Alarms & reminders"))
+        assertTrue(line.contains("late"))
+    }
 }
