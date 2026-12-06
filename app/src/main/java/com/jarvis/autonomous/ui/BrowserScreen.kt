@@ -73,6 +73,8 @@ import java.net.URLEncoder
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import com.jarvis.autonomous.agent.BrowserSearchAnswer
+import com.jarvis.autonomous.browser.GoogleSignInGuard
+import com.jarvis.autonomous.browser.GoogleSignInOpener
 import com.jarvis.autonomous.browser.JarvisBrowserFileHost
 import com.jarvis.autonomous.browser.JarvisUploadBridge
 import com.jarvis.autonomous.browser.JarvisBrowserSetup
@@ -1684,6 +1686,20 @@ object JarvisBackgroundBrowser {
             // browser never hands the user off to Chrome or another
             // app on its own.
             if (scheme == "http" || scheme == "https") {
+                // 1.33.1: Google sign-in never loads in the
+                // WebView — Google blocks it (disallowed_useragent).
+                // Main frame only: a sub-frame sign-in URL is not
+                // a user sign-in. The sign-in opens in the system
+                // browser instead; the WebView stays where it was.
+                if (request?.isForMainFrame == true && GoogleSignInGuard.isGoogleSignInUrl(target)) {
+                    val context = view?.context
+                    val opened = context != null && GoogleSignInOpener.openGoogleSignIn(context, target)
+                    foregroundCallbacks?.onError(
+                        if (opened) "Google sign-in apne browser me nahi hota — system browser me khol diya hai."
+                        else "Google sign-in apne browser me nahi hota — system browser nahi khul paya, Chrome install karke dobara koshish karo."
+                    )
+                    return true
+                }
                 // 1.27.0 (B4): a main-frame navigation sets the
                 // expected finish URL before the load starts.
                 if (request?.isForMainFrame == true) mainFrameUrl = target
@@ -2204,6 +2220,19 @@ private fun WebViewBrowserScreen(
         val normalized = browserTargetForInput(raw)
         if (normalized.isEmpty()) {
             statusMessage = "Ye URL nahi khol sakta — sirf http/https pages allowed hain."
+            return
+        }
+        // 1.33.1: Google sign-in never loads in the WebView —
+        // Google blocks it (disallowed_useragent). Open it in
+        // the system browser instead; nothing is loaded here
+        // and the bar keeps the typed text.
+        if (GoogleSignInGuard.isGoogleSignInUrl(normalized)) {
+            val opened = GoogleSignInOpener.openGoogleSignIn(context, normalized)
+            statusMessage = if (opened) {
+                "Google sign-in apne browser me nahi hota — system browser me khol diya hai."
+            } else {
+                "Google sign-in apne browser me nahi hota — system browser nahi khul paya, Chrome install karke dobara koshish karo."
+            }
             return
         }
         // 1.28.2: the user typed / tapped Go — from here the bar

@@ -49,8 +49,8 @@ android {
         applicationId = "com.jarvis.autonomous"
         minSdk = 26
         targetSdk = 34
-        versionCode = 76
-        versionName = "1.33.0-PRO"
+        versionCode = 77
+        versionName = "1.33.1-PRO"
 
         // 1.19.0 (R4.4 AppAuth plumbing): AppAuth's
         // RedirectUriReceiverActivity needs a redirect scheme at
@@ -181,6 +181,12 @@ dependencies {
     // (Sec-CH-UA-Mobile: ?0) need it; a UA string alone is not
     // enough (the server keeps serving the mobile bundle).
     implementation("androidx.webkit:webkit:1.12.1")
+
+    // 1.33.1: Chrome Custom Tabs for Google sign-in — Google
+    // blocks sign-in inside a WebView (disallowed_useragent),
+    // so sign-in URLs open in the system browser instead. No
+    // WebView User-Agent spoofing anywhere.
+    implementation("androidx.browser:browser:1.8.0")
 
     // 1.15.0 (R0 Whop browser): DSBridge (MIT, wendux/DSBridge-Android
     // via JitPack) — the JobEngine's 1-method JS bridge (DWebView +

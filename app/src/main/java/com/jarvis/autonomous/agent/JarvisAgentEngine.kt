@@ -51,6 +51,8 @@ import com.jarvis.autonomous.data.RoutineNormalization
 import com.jarvis.autonomous.data.SaveResult
 import com.jarvis.autonomous.data.SelfExtensionStore
 import com.jarvis.autonomous.browser.BrowserUrlOpener
+import com.jarvis.autonomous.browser.GoogleSignInGuard
+import com.jarvis.autonomous.browser.GoogleSignInOpener
 import com.jarvis.autonomous.service.JarvisAccessibilityService
 import com.jarvis.autonomous.service.JarvisNotificationService
 import com.jarvis.autonomous.service.LiveScreenFrame
@@ -863,6 +865,14 @@ class JarvisAgentEngine(
             t.contains("search karo") ||
             t.contains("khol do") || t.contains("dikhao")
     }
+
+    /**
+     * 1.33.1: the honest line for a Google sign-in URL that
+     * was handed to the system browser instead of the WebView.
+     */
+    private fun googleSignInLine(url: String, opened: Boolean): String =
+        if (opened) "Google sign-in apne browser me nahi hota — system browser me khol diya hai: $url"
+        else "Google sign-in apne browser me nahi hota — system browser nahi khul paya, Chrome install karke dobara koshish karo: $url"
 
     /**
      * Browser §7 approval gate: ALLOW only when the URL was named
@@ -3635,7 +3645,12 @@ class JarvisAgentEngine(
         // (BrowserUrlOpener) — it never needed Accessibility, and
         // no longer fails silently when the service is off.
         setActiveTaskJob(scope.launch {
-            if (openExternal) {
+            if (GoogleSignInGuard.isGoogleSignInUrl(url)) {
+                // 1.33.1: an approved Google sign-in URL still
+                // never lands in the WebView — system browser.
+                val opened = GoogleSignInOpener.openGoogleSignIn(context, url)
+                JarvisStateRepository.addChatMessage("Jarvis", googleSignInLine(url, opened))
+            } else if (openExternal) {
                 val ok = BrowserUrlOpener.openUrl(context, url)
                 JarvisStateRepository.addChatMessage("Jarvis", "Link khola: $url (success=$ok)")
             } else if (showPage && onShowBrowserPage != null) {
@@ -3758,7 +3773,13 @@ class JarvisAgentEngine(
                 // Accessibility, and no longer fails silently when
                 // the service is off.
                 setActiveTaskJob(scope.launch {
-                    if (openExternal) {
+                    if (GoogleSignInGuard.isGoogleSignInUrl(pendingUrl)) {
+                        // 1.33.1: an approved Google sign-in URL
+                        // still never lands in the WebView — system
+                        // browser.
+                        val opened = GoogleSignInOpener.openGoogleSignIn(context, pendingUrl)
+                        JarvisStateRepository.addChatMessage("Jarvis", googleSignInLine(pendingUrl, opened))
+                    } else if (openExternal) {
                         val ok = BrowserUrlOpener.openUrl(context, pendingUrl)
                         JarvisStateRepository.addChatMessage("Jarvis", "Link khola: $pendingUrl (success=$ok)")
                     } else if (showPage && onShowBrowserPage != null) {
@@ -6927,6 +6948,14 @@ class JarvisAgentEngine(
                             val url = browserTargetForInput(clip)
                             if (url.isEmpty()) {
                                 ActionResult(false, "PASTE_CLIPBOARD: clipboard me koi kholne layak link nahi hai")
+                            } else if (GoogleSignInGuard.isGoogleSignInUrl(url)) {
+                                // 1.33.1 (same-pattern extension of
+                                // guard 5): a pasted Google sign-in
+                                // link also never lands in the
+                                // WebView — system browser.
+                                val opened = GoogleSignInOpener.openGoogleSignIn(context, url)
+                                JarvisStateRepository.addChatMessage("Jarvis", googleSignInLine(url, opened))
+                                ActionResult(opened, "PASTE_CLIPBOARD Google sign-in opened in system browser '$url' (opened=$opened)")
                             } else if (onShowBrowserPage != null) {
                                 onShowBrowserPage?.invoke(url)
                                 ActionResult(true, "PASTE_CLIPBOARD opened '$url' (pasted link)")
@@ -7080,6 +7109,17 @@ class JarvisAgentEngine(
                         )
                         speak("Ye page kholun? $url")
                         ActionResult(false, "OPEN_BROWSER awaiting approval for '$url'")
+                    } else if (GoogleSignInGuard.isGoogleSignInUrl(url)) {
+                        // 1.33.1: a Google sign-in URL must never
+                        // land in the in-app WebView — Google blocks
+                        // it (disallowed_useragent). Open it in the
+                        // system browser instead, skipping BOTH the
+                        // foreground-show fork and the background
+                        // load (a background browse() of a sign-in
+                        // URL would be blocked by Google too).
+                        val opened = GoogleSignInOpener.openGoogleSignIn(context, url)
+                        JarvisStateRepository.addChatMessage("Jarvis", googleSignInLine(url, opened))
+                        ActionResult(opened, "OPEN_BROWSER Google sign-in opened in system browser '$url' (opened=$opened)")
                     } else if (d.browserShowPage) {
                         if (onShowBrowserPage != null) {
                             if (BrowserSearchAnswer.isSearchUrl(url)) {
