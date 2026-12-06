@@ -12,6 +12,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -21,10 +22,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.jarvis.autonomous.browser.BrowserUrlOpener
+import com.jarvis.autonomous.browser.GoogleSignInGuard
+import com.jarvis.autonomous.browser.GoogleSignInOpener
 import com.jarvis.autonomous.data.GoogleClient
 import com.jarvis.autonomous.data.JarvisPreferences
 import com.jarvis.autonomous.data.PairingManager
@@ -85,6 +91,19 @@ fun GoogleConnectCard(prefs: JarvisPreferences) {
 
     LaunchedEffect(Unit) { refresh() }
 
+    // 1.33.1: returning from the system browser (after
+    // approving Google consent) re-checks status automatically
+    // — the user never has to remember Refresh. The manual
+    // button stays.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) refresh()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = Color(0xFFEAF3EC))
@@ -137,8 +156,12 @@ fun GoogleConnectCard(prefs: JarvisPreferences) {
                             if (url.isNullOrBlank()) {
                                 statusText = "Consent URL nahi mila — hub status check karo."
                             } else {
-                                openGoogleConsentUrl(context, url)
-                                statusText = "Browser me Google consent khula — approve karke wapas aao, phir Refresh dabao."
+                                val opened = openGoogleConsentUrl(context, url)
+                                statusText = if (opened) {
+                                    "Browser me Google consent khula — approve karke wapas aao, phir Refresh dabao."
+                                } else {
+                                    "System browser nahi khul paya — Chrome install karke dobara koshish karo."
+                                }
                             }
                         }
                     },
@@ -182,10 +205,17 @@ fun GoogleConnectCard(prefs: JarvisPreferences) {
 }
 
 /**
- * Browser open: a plain ACTION_VIEW intent (BrowserUrlOpener) —
- * the consent URL never needed Accessibility. The old
- * Accessibility-first pattern is gone (1.32.0 BRW-2).
+ * Browser open: the consent URL is a Google sign-in URL, so
+ * it opens in the SYSTEM browser (Chrome Custom Tabs first —
+ * 1.33.1), never in the in-app WebView, where Google blocks
+ * sign-in (disallowed_useragent). A non-sign-in consent URL
+ * (hub ever changes host) falls back to the plain ACTION_VIEW
+ * open. Returns false when nothing could open the URL.
  */
-private fun openGoogleConsentUrl(context: Context, url: String) {
-    BrowserUrlOpener.openUrl(context, url)
+private fun openGoogleConsentUrl(context: Context, url: String): Boolean {
+    return if (GoogleSignInGuard.isGoogleSignInUrl(url)) {
+        GoogleSignInOpener.openGoogleSignIn(context, url)
+    } else {
+        BrowserUrlOpener.openUrl(context, url)
+    }
 }
