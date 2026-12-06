@@ -322,6 +322,19 @@ object SkillsClient {
 
     // ---- Signing (same canonical string as CronJobClient/MemoryClient) ----
 
+    /**
+     * 1.32.0 (PAIR-10): a signed hub call's outcome — a local
+     * sign failure (the device key could not sign) is a DIFFERENT
+     * failure from a transport failure (the hub never answered).
+     * The old code returned null for both, so a key error was
+     * misattributed to the hub ("Hub se jawab nahi mila").
+     */
+    private sealed interface SignedResult {
+        data class Ok(val json: JSONObject) : SignedResult
+        data object SignFailed : SignedResult
+        data object TransportFailed : SignedResult
+    }
+
     private fun signedHeaders(context: Context, payloadRaw: String): Map<String, String>? {
         val deviceId = runCatching { PairingManager.deviceId(context) }.getOrNull()
             ?.takeIf { it.isNotBlank() } ?: return null
@@ -343,14 +356,15 @@ object SkillsClient {
         )
     }
 
-    private suspend fun getSigned(context: Context, path: String, payloadRaw: String): JSONObject? {
-        val headers = signedHeaders(context, payloadRaw) ?: return null
+    private suspend fun getSigned(context: Context, path: String, payloadRaw: String): SignedResult {
+        val headers = signedHeaders(context, payloadRaw) ?: return SignedResult.SignFailed
         val request = Request.Builder()
             .url("${PairingManager.HUB_URL}$path")
             .apply { headers.forEach { (k, v) -> addHeader(k, v) } }
             .get()
             .build()
-        return execute(request)
+        val json = execute(request) ?: return SignedResult.TransportFailed
+        return SignedResult.Ok(json)
     }
 
     private suspend fun postSignedRaw(
@@ -358,14 +372,15 @@ object SkillsClient {
         path: String,
         body: JSONObject,
         payloadRaw: String
-    ): JSONObject? {
-        val headers = signedHeaders(context, payloadRaw) ?: return null
+    ): SignedResult {
+        val headers = signedHeaders(context, payloadRaw) ?: return SignedResult.SignFailed
         val request = Request.Builder()
             .url("${PairingManager.HUB_URL}$path")
             .apply { headers.forEach { (k, v) -> addHeader(k, v) } }
             .post(body.toString().toRequestBody("application/json".toMediaType()))
             .build()
-        return execute(request)
+        val json = execute(request) ?: return SignedResult.TransportFailed
+        return SignedResult.Ok(json)
     }
 
     private suspend fun execute(request: Request): JSONObject? = withContext(Dispatchers.IO) {
@@ -410,8 +425,16 @@ object SkillsClient {
 
     /** List the catalog (tenant resolved server-side from the device). */
     suspend fun listCatalog(context: Context): CatalogOutcome {
-        val json = getSigned(context, "/api/skills/catalog?tenant_id=", catalogPayloadRaw(""))
-            ?: return CatalogOutcome.Err("Hub se jawab nahi mila — pairing ya network check karo.")
+        // 1.32.0 (PAIR-10): a local sign failure surfaces the
+        // key error — a transport failure the hub/network line.
+        val result = getSigned(context, "/api/skills/catalog?tenant_id=", catalogPayloadRaw(""))
+        val json = when (result) {
+            is SignedResult.Ok -> result.json
+            SignedResult.SignFailed ->
+                return CatalogOutcome.Err("Device key se sign nahi ho paya — Pairing card check karo.")
+            SignedResult.TransportFailed ->
+                return CatalogOutcome.Err("Hub se jawab nahi mila — pairing ya network check karo.")
+        }
         if (json.optBoolean("ok", false)) return CatalogOutcome.Ok(parseCatalogJson(json))
         return CatalogOutcome.Err(mapError(json))
     }
@@ -423,12 +446,19 @@ object SkillsClient {
         val body = JSONObject()
             .put("tenant_id", tenantId)
             .put("skill_id", skillId)
-        val json = postSignedRaw(
+        val result = postSignedRaw(
             context,
             "/api/skills/catalog/install",
             body,
             installPayloadRaw(tenantId, skillId)
-        ) ?: return InstallOutcome.Err("Hub se jawab nahi mila — pairing ya network check karo.")
+        )
+        val json = when (result) {
+            is SignedResult.Ok -> result.json
+            SignedResult.SignFailed ->
+                return InstallOutcome.Err("Device key se sign nahi ho paya — Pairing card check karo.")
+            SignedResult.TransportFailed ->
+                return InstallOutcome.Err("Hub se jawab nahi mila — pairing ya network check karo.")
+        }
         return parseInstallJson(json)
     }
 

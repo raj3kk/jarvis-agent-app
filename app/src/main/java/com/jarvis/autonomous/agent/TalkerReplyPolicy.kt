@@ -219,16 +219,19 @@ object TalkerReplyPolicy {
      * CANCELLED/non-DONE summary verbatim — a model/system summary
      * spoken aloud is the echo class (long, technical, or wrong
      * words in Jarvis's voice). The summary lives in chat via
-     * [resultChatLine]; DONE keeps its summary (a completion claim
-     * plus its result description is the point of DONE).
+     * [resultChatLine].
+     *
+     * 1.32.0 (SPK-2): DONE keeps the same rule — the SPOKEN DONE
+     * line is the fixed "Ho gaya bhai!" template. A DONE summary
+     * may carry a preview URL, a file list, or model wording;
+     * none of that is ever spoken. The summary lives in chat via
+     * [resultChatLine] only.
      */
     fun resultLine(result: ExecutorResult): String {
-        val summary = result.summary.trim()
-            .take(TalkerExecutorProtocol.MAX_SUMMARY_CHARS)
         val prefix = if (result.isLate) "Der se hi sahi — " else ""
         return when (result.status) {
             ExecutorResultStatus.DONE ->
-                prefix + if (summary.isBlank()) "Ho gaya bhai!" else "Ho gaya bhai! $summary"
+                prefix + "Ho gaya bhai!"
             ExecutorResultStatus.FAILED ->
                 prefix + "Bhai, kaam poora nahi ho paya — dobara bolo to phir se koshish karunga."
             ExecutorResultStatus.BLOCKED ->
@@ -339,4 +342,431 @@ object TalkerReplyPolicy {
     /** Line spoken when a command is invalid and cannot be dispatched. */
     fun invalidCommandLine(errors: List<String>): String =
         "Ye kaam aise nahi bhej sakta — ${errors.firstOrNull() ?: "galat command"}. Dobara bolo."
+
+    // ============================================================
+    // 1.32.0 (SPK-1..SPK-5): deterministic speak turns, spoken-output
+    // filter, tone-echo repair, address-name grounding.
+    // Pure — unit-tested in SpeakToneNameTest. The engine fires
+    // [parseDeterministicSpeakTurn] before the planner/loop, so a
+    // "10 sec baad bolna" never reaches the model as a stop/turn-off
+    // request (SPK-1) and a "X bolo" never depends on model
+    // wording (SPK-4).
+    // ============================================================
+
+    /**
+     * A turn the engine can handle deterministically, without the
+     * LLM. [DelayedSpeak] and [SpeakExactly] carry user-given
+     * lines — the engine speaks them VERBATIM via speakVerbatim
+     * (no filter, no sanitize: the user said it, Jarvis says it).
+     */
+    sealed class DeterministicSpeakAction {
+        /** Speak [speakLine] after [delayMs] of silence. */
+        data class DelayedSpeak(val delayMs: Long, val speakLine: String) : DeterministicSpeakAction()
+
+        /** Speak [line] verbatim, at once. */
+        data class SpeakExactly(val line: String) : DeterministicSpeakAction()
+
+        /** Re-speak the last spoken line. */
+        object RepeatLastSpoken : DeterministicSpeakAction()
+
+        /** Store [name] as the user's address name. */
+        data class SetAddressName(val name: String) : DeterministicSpeakAction()
+    }
+
+    /** Default line when a delayed speak names no line. */
+    const val DEFAULT_DELAYED_SPEAK_LINE = "Haan bhai, bolo — main yahin hoon."
+
+    /** Fixed warm ack used when a tone-echo repair empties a reply. */
+    const val TONE_ECHO_FALLBACK = "Haan bhai, sun raha hoon — bolo, kya karna hai?"
+
+    /** Max delay a deterministic delayed speak honours (2 min). */
+    const val MAX_DELAYED_SPEAK_MS = 120_000L
+
+    /** Min delay (a 0 ms wait is a no-op, never a delayed speak). */
+    const val MIN_DELAYED_SPEAK_MS = 100L
+
+    /** Devanagari digits → ASCII (same length, so regex ranges stay valid). */
+    private val DEVANAGARI_DIGITS = mapOf(
+        '०' to '0', '१' to '1', '२' to '2', '३' to '3', '४' to '4',
+        '५' to '5', '६' to '6', '७' to '7', '८' to '8', '९' to '9'
+    )
+
+    private fun digitsNormalized(turn: String): String {
+        val sb = StringBuilder(turn.length)
+        for (ch in turn) sb.append(DEVANAGARI_DIGITS[ch] ?: ch)
+        return sb.toString()
+    }
+
+    private fun delayUnitMs(unit: String): Long? = when (unit.lowercase()) {
+        "sec", "second", "seconds", "सेकंड", "सेकेंड" -> 1_000L
+        "min", "minute", "minutes", "मिनट" -> 60_000L
+        "ghanta", "ghante", "hour", "hours", "घंटा", "घंटे" -> 3_600_000L
+        else -> null
+    }
+
+    private val DELAY_PHRASE = Regex(
+        """(\d+)\s*(secs?|seconds?|mins?|minutes?|hours?|ghanta|ghante|सेकंड|सेकेंड|मिनट|घंटा|घंटे)\s*(ke\s+)?(baad|bad|बाद|me|mein|में)\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val VAGUE_DELAY = Regex(
+        """\b(thodi|thoda|kuch|थोड़ी|थोड़ा|कुछ)\s+der\s*(ke\s+)?(baad|bad|बाद)?""",
+        RegexOption.IGNORE_CASE
+    )
+    private val SPEAK_VERB = Regex(
+        """\b(bolo|bolna|bol|kaho|kehna|sunao|suna|batao|bata|बोलो|बोलना|बोल|कहो|सुनाओ|बताओ)\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val QUOTED_SEGMENT = Regex("""['"]([^'"]+)['"]""")
+
+    /** Words that make a delayed turn NOT a speak request. */
+    private val DELAYED_EXCLUSIONS = listOf(
+        Regex("""\?"""),
+        Regex("""\b(kya|kab|kaun|kahan|kis|kitna|kitne|kyun|kyon|kaise|kon|क्या|कब|कौन|कहाँ|किस|कितना|क्यों|कैसे)\b""", RegexOption.IGNORE_CASE),
+        Regex("""yaad dil|remind|reminder|याद दिल""", RegexOption.IGNORE_CASE),
+        Regex("""\b(ruko|rukna|ruk|band|stop|turn off|बंद|रुको|रुकना)\b""", RegexOption.IGNORE_CASE),
+        Regex("""\b(kholo|khol|bhej|bhejo|chalao|chala|call|karo|kar do|message|search|play|bajao|likho|banao|खोलो|भेजो|चलाओ|कॉल|करो)\b""", RegexOption.IGNORE_CASE)
+    )
+
+    /** A leading addressee ("Jarvis ko ...") is not the line to speak. */
+    private val LEADING_ADDRESSEE = Regex(
+        """^(jarvis\s+ko|jarvis|tum|aap|tu|तुम|आप|तू)\s+""",
+        RegexOption.IGNORE_CASE
+    )
+
+    /**
+     * "10 sec baad bolna" → DelayedSpeak(10000, default line).
+     * "2 minute baad bolo" → DelayedSpeak(120000, default line).
+     * "10 sec baad 'good morning' bolo" → DelayedSpeak(10000, "good morning").
+     * "10 sec baad bolo ki main aa gaya" → DelayedSpeak(10000, "main aa gaya").
+     * "thodi der baad bolo" → DelayedSpeak(10000, default line).
+     * Returns null for reminders ("10 sec baad yaad dilao"), plain
+     * waits/stops ("5 minute ruko"), questions ("10 sec baad batao
+     * time kya hai"), and mixed commands ("10 sec baad kholo") —
+     * those are NOT speak requests and fall through to the planner.
+     */
+    fun parseDelayedSpeak(turn: String): DeterministicSpeakAction.DelayedSpeak? {
+        val t = digitsNormalized(turn).trim()
+        if (t.isBlank()) return null
+        val delayMatch = DELAY_PHRASE.find(t)
+        val delayMs: Long
+        val rest: String
+        if (delayMatch != null) {
+            val amount = delayMatch.groupValues[1].toLongOrNull() ?: return null
+            val unitMs = delayUnitMs(delayMatch.groupValues[2]) ?: return null
+            delayMs = (amount * unitMs).coerceIn(MIN_DELAYED_SPEAK_MS, MAX_DELAYED_SPEAK_MS)
+            rest = (t.substring(0, delayMatch.range.first) + " " +
+                t.substring(delayMatch.range.last + 1)).trim()
+        } else {
+            val vague = VAGUE_DELAY.find(t) ?: return null
+            delayMs = 10_000L
+            rest = (t.substring(0, vague.range.first) + " " +
+                t.substring(vague.range.last + 1)).trim()
+        }
+        // A quoted line is unambiguous — it is the line to speak.
+        val quoted = QUOTED_SEGMENT.find(rest)
+        if (quoted != null) {
+            val line = quoted.groupValues[1].trim().take(300)
+            if (line.isNotBlank()) return DeterministicSpeakAction.DelayedSpeak(delayMs, line)
+        }
+        val restNoQuote = if (quoted != null) rest.replace(quoted.value, " ").trim() else rest
+        val cleanRest = LEADING_ADDRESSEE.replace(restNoQuote, "").trim()
+        if (DELAYED_EXCLUSIONS.any { it.containsMatchIn(cleanRest) }) return null
+        val verb = SPEAK_VERB.find(cleanRest) ?: return null
+        val before = cleanRest.substring(0, verb.range.first).trim()
+            .trimEnd(',', '.', '!', '?', ' ', '"', '\'')
+        var after = cleanRest.substring(verb.range.last + 1).trim()
+        if (after.startsWith("ki ", ignoreCase = true)) after = after.substring(3).trim()
+        if (after.startsWith("ke ", ignoreCase = true)) after = after.substring(3).trim()
+        after = after.trimEnd(',', '.', '!', '?', ' ', '"', '\'')
+        // A repeat word is not a line ("10 sec baad dobara bolo"
+        // means re-say the last line — the planner handles it).
+        val line = when {
+            before.isNotBlank() -> before
+            after.isNotBlank() -> after
+            else -> DEFAULT_DELAYED_SPEAK_LINE
+        }.take(300)
+        if (isRepeatWord(line)) return null
+        return DeterministicSpeakAction.DelayedSpeak(delayMs, line)
+    }
+
+    private fun isRepeatWord(word: String): Boolean {
+        return when (word.trim().lowercase()) {
+            "ye", "yeh", "dobara", "phir se", "wahi", "dobara se", "phir",
+            "ये", "यह", "दोबारा", "फिर से", "वही" -> true
+            else -> false
+        }
+    }
+
+    /** Tone/style words — a modifier for JARVIS's own reply, never content to echo. */
+    private val TONE_WORDS = setOf(
+        "warm", "dheere", "tez", "slow", "fast", "loud", "soft", "polite", "politely",
+        "gusse", "gussa", "calm", "calmly", "shaant", "pyaar", "araam", "jaldi",
+        "sweetly", "kindly", "gently", "softly", "loudly", "meetha", "meethe",
+        "zor", "halke", "achhe", "ache"
+    )
+
+    /** Work/command words — a line containing one is a command, not a speak request. */
+    private val COMMAND_WORDS = setOf(
+        "kholo", "khol", "bhej", "bhejo", "chalao", "chala", "call", "karo", "kar",
+        "message", "search", "play", "bajao", "likho", "banao", "band", "ruko",
+        "rukna", "yaad", "खोलो", "भेजो", "चलाओ", "कॉल", "करो"
+    )
+
+    private val QUESTION_WORDS = setOf(
+        "kya", "kab", "kaun", "kahan", "kis", "kitna", "kitne", "kyun", "kyon",
+        "kaise", "kon", "क्या", "कब", "कौन", "कहाँ", "किस", "कितना", "क्यों", "कैसे"
+    )
+
+    private val REPEAT_PHRASES = setOf(
+        "repeat karo", "repeat", "dobara bolo", "dobara kaho", "dobara bol",
+        "phir se bolo", "phir bolo", "phir se bol", "wahi bolo", "wahi bol",
+        "ye bolo", "yeh bolo", "ye bol", "yeh bol", "ye kaho",
+        "dobara sunao", "phir se sunao",
+        "दोबारा बोलो", "फिर से बोलो", "ये बोलो", "यह बोलो", "वही बोलो"
+    )
+
+    private val TRAILING_SPEAK_VERB = Regex(
+        """\b(bolo|bolna|bol|kaho|kehna|sunao|suna|batao|bata|बोलो|बोलना|बोल|कहो|सुनाओ|बताओ)\s*[.!?]*$""",
+        RegexOption.IGNORE_CASE
+    )
+    private val LEADING_SPEAK_VERB = Regex(
+        """^(bolo|bolna|bol|kaho|kehna|sunao|suna|batao|bata|बोलो|बोलना|बोल|कहो|सुनाओ|बताओ)\b\s*""",
+        RegexOption.IGNORE_CASE
+    )
+
+    /**
+     * "Kushwaha ji bolo" → SpeakExactly("Kushwaha ji").
+     * "ye bolo" / "repeat karo" / "dobara bolo" → RepeatLastSpoken.
+     * "warm bolo" / "warm tone me bolo" → null (a tone modifier for
+     * Jarvis's own reply, not a line to echo — the planner handles it).
+     * "kholo bolo" → null (a command, not a speak request).
+     * Bare "bolo" → null.
+     */
+    fun parseSpeakExactly(turn: String): DeterministicSpeakAction? {
+        val t = digitsNormalized(turn).trim()
+        if (t.isBlank()) return null
+        val stripped = LEADING_ADDRESSEE.replace(t, "").trim()
+        if (stripped.lowercase() in REPEAT_PHRASES) {
+            return DeterministicSpeakAction.RepeatLastSpoken
+        }
+        // A quoted line is unambiguous — say exactly that.
+        val quoted = QUOTED_SEGMENT.find(stripped)
+        if (quoted != null) {
+            val line = quoted.groupValues[1].trim().take(300)
+            if (line.isNotBlank()) return DeterministicSpeakAction.SpeakExactly(line)
+        }
+        val x: String
+        val trailing = TRAILING_SPEAK_VERB.find(stripped)
+        if (trailing != null) {
+            x = stripped.substring(0, trailing.range.first).trim()
+        } else {
+            val leading = LEADING_SPEAK_VERB.find(stripped)
+            if (leading != null) {
+                x = stripped.substring(leading.range.last + 1).trim()
+            } else {
+                return null
+            }
+        }
+        var line = x.trim().trim('"', '\'', ' ', ',', '.', '!', '?')
+        if (line.startsWith("ki ", ignoreCase = true)) line = line.substring(3).trim()
+        if (line.isBlank()) return null
+        if (isRepeatWord(line)) return DeterministicSpeakAction.RepeatLastSpoken
+        val tokens = line.lowercase().split(Regex("[\\s,]+")).filter { it.isNotBlank() }
+        if (tokens.isEmpty()) return null
+        // Tone words modify JARVIS's reply — never content to echo.
+        if (tokens.first() in TONE_WORDS) return null
+        if (tokens.any { it in COMMAND_WORDS }) return null
+        if (tokens.any { it in QUESTION_WORDS } || line.contains('?')) return null
+        return DeterministicSpeakAction.SpeakExactly(line.take(300))
+    }
+
+    private val ADDRESS_NAME_PATTERNS = listOf(
+        Regex("""^mujhe\s+(.+?)\s+(?:kehkar|keh\s+kar)\s+bulao\b""", RegexOption.IGNORE_CASE),
+        Regex("""^mujhe\s+(.+?)\s+(?:bulao|bolo)\b""", RegexOption.IGNORE_CASE),
+        Regex("""^call me\s+(.+)$""", RegexOption.IGNORE_CASE),
+        Regex("""^मुझे\s+(.+?)\s+(?:कहकर\s+)?बुलाओ\b"""),
+        Regex("""^मुझे\s+(.+?)\s+बोलो\b""")
+    )
+
+    /**
+     * "mujhe Kushwaha ji bulao" / "mujhe X bolo" / "call me X" →
+     * SetAddressName(X). The address name comes ONLY from what the
+     * user tells Jarvis — never invented, never hardcoded.
+     * Returns null when the turn is not an address instruction.
+     */
+    fun parseAddressNameInstruction(turn: String): DeterministicSpeakAction.SetAddressName? {
+        val t = digitsNormalized(turn).trim()
+        if (t.isBlank()) return null
+        for (pattern in ADDRESS_NAME_PATTERNS) {
+            val match = pattern.find(t) ?: continue
+            var name = match.groupValues[1].trim()
+                .trim('"', '\'', ' ', ',', '.', '!', '?')
+            name = name.replace(Regex("\\s+"), " ")
+            if (name.isBlank() || name.length > 40) continue
+            val words = name.split(" ").filter { it.isNotBlank() }
+            if (words.isEmpty() || words.size > 4) continue
+            val lower = words.map { it.lowercase() }
+            if (lower.any { it in COMMAND_WORDS || it in QUESTION_WORDS }) continue
+            if (lower.size == 1 && lower.first() in TONE_WORDS) continue
+            if (lower.any { it == "bolo" || it == "bulao" || it == "bulana" }) continue
+            return DeterministicSpeakAction.SetAddressName(name)
+        }
+        return null
+    }
+
+    /**
+     * Address-name first (so "mujhe Kushwaha ji bolo" is an address
+     * instruction, not an echo), then delayed-speak, then
+     * speak-exactly / repeat. Returns null when the turn is not a
+     * deterministic speak turn.
+     */
+    fun parseDeterministicSpeakTurn(turn: String): DeterministicSpeakAction? {
+        val t = turn.trim()
+        if (t.isBlank()) return null
+        parseAddressNameInstruction(t)?.let { return it }
+        parseDelayedSpeak(t)?.let { return it }
+        parseSpeakExactly(t)?.let { return it }
+        return null
+    }
+
+    // ---- SPK-2: spoken-output filter -------------------------
+
+    /** ALL_CAPS_SNAKE diagnostic tokens (GUARD_DRIFT, SWARA_LATCHED, ...). */
+    private val INTERNAL_SNAKE_TOKEN = Regex("""\b[A-Z][A-Z0-9_]*_[A-Z0-9_]+\b""")
+
+    /** Internal/diagnostic patterns — any of these silences a line. */
+    private val INTERNAL_PATTERNS = listOf(
+        Regex("""\.kt\b|\.java\b|/data/data/|at com\.|caused by|exception|nullpointer|stackoverflow|stack trace""", RegexOption.IGNORE_CASE),
+        Regex("""http\s*\d{3}|error code\s*\d+|\berror\s+\d{3}\b|code\s+\d{4,}|api error""", RegexOption.IGNORE_CASE),
+        Regex("""ms=|\b\d+\s*ms\b""", RegexOption.IGNORE_CASE),
+        Regex("""diagnostic|pairing token|one-time token|auth token|access token|token:""", RegexOption.IGNORE_CASE),
+        Regex("""shizuku|\bfcm\b|webview|dwebview|dsbridge|keystore|foreground service|watchdog|executor|self-test|self test|\bjson\b""", RegexOption.IGNORE_CASE)
+    )
+
+    /**
+     * True when [text] is an internal/system line that must NEVER
+     * reach TTS: diagnostics, error codes, internal state, guard/FGS
+     * notices, URLs, file paths, stack traces, tokens. A blank line
+     * is also internal (nothing to speak).
+     */
+    fun isInternalLine(text: String): Boolean {
+        val t = text.trim()
+        if (t.isEmpty()) return true
+        if (t.contains('{') && t.contains('}')) return true
+        if (t.startsWith("{") || t.startsWith("[")) return true
+        val lower = t.lowercase()
+        if (lower.contains("http://") || lower.contains("https://") ||
+            lower.contains("localhost") || lower.contains("www.")
+        ) return true
+        if (INTERNAL_SNAKE_TOKEN.containsMatchIn(t)) return true
+        return INTERNAL_PATTERNS.any { it.containsMatchIn(lower) }
+    }
+
+    /** True when [text] is a user-facing line that may be spoken. */
+    fun speakableLine(text: String): Boolean = !isInternalLine(text)
+
+    // ---- SPK-3: tone-echo repair ----------------------------
+
+    private val TONE_ALT = """(?:pyaar se|araam se|achhe se|ache se|zor se|warm|dheere|tez|slow|fast|loud|soft|polite|politely|gusse|gussa|calm|calmly|shaant|jaldi|sweetly|kindly|gently|softly|loudly|meetha|meethe|halke)"""
+    private val TONE_ECHO_PATTERNS = listOf(
+        Regex(
+            """\b(?:tum|aap|tu)\s+(?:thoda\s+)?(?:sa\s+)?(?:zara\s+)?$TONE_ALT\s+(?:tone\s+me\s+|tone\s+mein\s+|tareeke\s+se\s+|me\s+|mein\s+)?(?:mat\s+)?(?:bolo|boliye|bolna|baat\s+karo|baat\s+kijiye|baat\s+kar|bol)\b""",
+            RegexOption.IGNORE_CASE
+        ),
+        Regex(
+            """\b$TONE_ALT\s+(?:tone\s+me\s+|tone\s+mein\s+|tareeke\s+se\s+|me\s+|mein\s+)?(?:bolo|boliye|bolna|baat\s+karo|baat\s+kijiye|baat\s+kar|bol)\b""",
+            RegexOption.IGNORE_CASE
+        ),
+        Regex(
+            """\b(?:bolo|boliye|bolna)\s+$TONE_ALT\b""",
+            RegexOption.IGNORE_CASE
+        )
+    )
+
+    /**
+     * Drops tone-echo clauses from an LLM reply — "Tum warm bolo",
+     * "Aap warm tone me bolo", "Warm tareeke se bolo", "Bolo warm" —
+     * where the model told the USER how to speak instead of speaking
+     * warmly itself. Tone/style words always describe JARVIS's own
+     * reply. When the whole reply is the echo, the fixed warm ack
+     * is returned so speech is never silent.
+     */
+    fun fixToneEcho(reply: String): String {
+        var out = reply
+        for (pattern in TONE_ECHO_PATTERNS) {
+            out = pattern.replace(out, " ")
+        }
+        out = out.replace(Regex("""\s+"""), " ").trim()
+        out = out.replace(Regex("""\s*,\s*,"""), ",")
+        out = out.replace(Regex("""^[,.\s]+"""), "")
+        out = out.replace(Regex("""[,.\s]+$"""), "")
+        out = out.replace(Regex("""\s+"""), " ").trim()
+        if (out.isBlank()) return TONE_ECHO_FALLBACK
+        return out.replaceFirstChar { it.uppercaseChar() }
+    }
+
+    // ---- SPK-5: address-name grounding ----------------------
+
+    /**
+     * Grounds the greeting-position vocative in [reply] to the
+     * stored [addressName]: "Are Kushwaha ji, ..." becomes
+     * "Are bhai, ..." unless Kushwaha IS the stored address name
+     * (or one of its words). Only the greeting position (reply
+     * start or after a sentence boundary, followed by a comma / !
+     * / ? / a greeting verb) is touched — a mid-sentence
+     * third-person reference ("Rahul ji ko message bhej diya")
+     * is never rewritten. "bhai" and "Priyadarshi" are always
+     * allowed (default address and the user's real name).
+     */
+    fun groundNameInReply(reply: String, addressName: String): String {
+        val allowed = mutableSetOf("bhai", "priyadarshi")
+        val stored = addressName.trim().lowercase()
+        if (stored.isNotBlank()) {
+            allowed.add(stored)
+            allowed.add(stored.removeSuffix(" ji").trim())
+            stored.split(Regex("\\s+")).forEach { allowed.add(it) }
+        }
+        val vocative = Regex(
+            """(^|[.!?]\s+)(Arre?|Are)?\s*([A-Za-z]+(?:\s+[A-Za-z]+)?)\s+ji(?=[,!?]|(?:\s+(?:batao|bolo|suno|suniye|bataiye|kya|kaisi|kaisa|kaise|sun|boliye))\b)"""
+        )
+        return vocative.replace(reply) { m ->
+            val name = m.groupValues[3].trim()
+            if (name.lowercase() in allowed) return@replace m.value
+            val boundary = m.groupValues[1]
+            val are = m.groupValues[2]
+            val atSentenceStart = m.range.first == 0 ||
+                boundary.contains('.') || boundary.contains('!') || boundary.contains('?')
+            val replacement = if (are.isBlank() && atSentenceStart) "Bhai" else "bhai"
+            val arePart = if (are.isBlank()) "" else "$are "
+            boundary + arePart + replacement
+        }
+    }
+
+    /**
+     * The full reply sanitizer: tone-echo repair, then
+     * address-name grounding. Applied to every LLM reply before
+     * it is spoken (the chat line keeps the original text).
+     */
+    fun sanitizeReply(reply: String, addressName: String): String =
+        groundNameInReply(fixToneEcho(reply), addressName)
+
+    /**
+     * 1.32.0 (BUSY-5): spoken line when a second TALK turn
+     * supersedes a parked one — the user is told the first
+     * question waits, instead of hearing the generic busy line
+     * again. The chat line already says the same text.
+     */
+    fun parkSupersededLine(): String =
+        "Pehla wala sawaal reh gaya — naya wala yaad rakh liya, uska jawab dunga."
+
+    /**
+     * 1.32.0 (BUSY-1): spoken + chat line when a parked turn
+     * expired before its task ended — the user is told plainly
+     * why the answer never came, instead of silence.
+     */
+    fun expiredParkedLine(goal: String): String {
+        val g = goal.trim().take(80).ifBlank { "tumhara sawaal" }
+        return "Tumhara sawaal ('$g') ka jawab time par nahi de paya — " +
+            "kaam 15 minute se zyada chala. Dobara bolo to abhi jawab dunga."
+    }
 }

@@ -71,9 +71,14 @@ class TalkerReplyPolicyTest {
 
     @Test
     fun doneResultSaysHoGaya() {
+        // 1.32.0 (SPK-2): the SPOKEN DONE line is the fixed template
+        // — the summary (which may carry a preview URL, a file list,
+        // or model wording) lives in chat only, never in speech.
         val line = TalkerReplyPolicy.resultLine(result(ExecutorResultStatus.DONE, "Project ban gaya."))
         assertTrue(line.startsWith("Ho gaya bhai!"))
-        assertTrue(line.contains("Project ban gaya."))
+        assertFalse("spoken DONE must never repeat the summary: $line", line.contains("Project ban gaya."))
+        val chat = TalkerReplyPolicy.resultChatLine(result(ExecutorResultStatus.DONE, "Project ban gaya."))
+        assertTrue("chat DONE carries the summary", chat.contains("Project ban gaya."))
     }
 
     @Test

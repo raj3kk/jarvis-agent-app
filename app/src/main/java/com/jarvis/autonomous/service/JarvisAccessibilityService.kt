@@ -25,6 +25,7 @@ import android.view.Display
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import com.jarvis.autonomous.browser.BrowserUrlOpener
 import com.jarvis.autonomous.data.JarvisStateRepository
 import kotlinx.coroutines.suspendCancellableCoroutine
 import java.io.ByteArrayOutputStream
@@ -817,28 +818,24 @@ class JarvisAccessibilityService : AccessibilityService() {
      * blocked here, even if a caller bypassed the engine gate —
      * this function no longer opens deep links at all.
      */
+    /**
+     * 1.32.0 (BRW-2): a thin wrapper over [BrowserUrlOpener] —
+     * the ACTION_VIEW logic lives there now (context-level, so
+     * callers that need no Accessibility use it directly). A
+     * bare domain ("google.com") is still normalised to
+     * "https://google.com" first, as before.
+     */
     fun openUrlOrDeepLink(rawUrl: String): Boolean {
         val trimmed = rawUrl.trim()
-        if (trimmed.contains("://")) {
-            val scheme = trimmed.substringBefore("://").lowercase()
-            if (scheme != "http" && scheme != "https") {
-                JarvisStateRepository.addLog("URL blocked: non-http(s) scheme '$scheme'")
-                return false
-            }
+        val formatted = if (trimmed.contains("://")) trimmed else "https://$trimmed"
+        val scheme = formatted.substringBefore("://").lowercase()
+        if (scheme != "http" && scheme != "https") {
+            JarvisStateRepository.addLog("URL blocked: non-http(s) scheme '$scheme'")
+            return false
         }
-        return runCatching {
-            val formatted = if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
-                trimmed
-            } else {
-                "https://$trimmed"
-            }
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(formatted)).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            startActivity(intent)
-            JarvisStateRepository.addLog("Opened URL/DeepLink: $formatted")
-            true
-        }.getOrDefault(false)
+        val ok = BrowserUrlOpener.openUrl(this, formatted)
+        if (ok) JarvisStateRepository.addLog("Opened URL/DeepLink: $formatted")
+        return ok
     }
 
     /**

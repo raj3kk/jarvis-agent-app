@@ -123,6 +123,16 @@ class TalkerVerificationPolicyTest {
         val late = TalkerVerificationPolicy.verifiedLine("website ban gayi", true)
         assertTrue(late.contains("Ho gaya bhai!"))
 
+        // 1.32.0 (SPK-2): the SPOKEN verified line is the fixed
+        // template — the summary lives in chat only, never in
+        // speech (it may carry a preview URL or file list).
+        val spoken = TalkerVerificationPolicy.verifiedSpokenLine(false)
+        assertEquals("Ho gaya bhai!", spoken)
+        assertFalse(spoken.contains("website ban gayi"))
+        val spokenLate = TalkerVerificationPolicy.verifiedSpokenLine(true)
+        assertTrue(spokenLate.startsWith("Der se hi sahi — Ho gaya bhai!"))
+        assertFalse(spokenLate.contains("website ban gayi"))
+
         val unverified = TalkerVerificationPolicy.unverifiedLine("preview")
         assertTrue(unverified.contains("Ho gaya lagta hai, par main verify nahi kar paya"))
         assertFalse(unverified.contains("Ho gaya bhai"))

@@ -3123,7 +3123,9 @@ fun AiBrainSettingsScreen(
 
         // Track E #27: Google — Gmail & Drive consent card (own file,
         // like PairingCard) — directly under Connected accounts.
-        GoogleConnectCard()
+        // 1.32.0 (PAIR-8/PAIR-9): takes prefs — the card pre-checks
+        // pairing (and the key) before fetching the consent URL.
+        GoogleConnectCard(prefs)
 
         // M-I-30 (1.14.0): Scheduled Jobs — Cron Manager card (own
         // file, like PairingCard) — directly under GoogleConnectCard.

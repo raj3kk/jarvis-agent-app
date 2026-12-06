@@ -14,10 +14,17 @@ import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.security.PrivateKey
 import java.security.PublicKey
+import java.security.SecureRandom
 import java.security.Signature
 import java.security.spec.PKCS8EncodedKeySpec
 import java.security.spec.X509EncodedKeySpec
 import java.util.concurrent.TimeUnit
+import javax.crypto.Cipher
+import javax.crypto.SecretKey
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.PBEKeySpec
+import javax.crypto.spec.SecretKeySpec
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -30,13 +37,28 @@ import org.json.JSONObject
  * (routes /api/pairing/init + /api/pairing/register, server repo
  * raj3kk/omnijarvis-server).
  *
- * Key storage:
- * - API 31+: Android Keystore (non-exportable private key).
+ * Key storage (1.32.0 — PAIR-1/PAIR-2/PAIR-3):
+ * - API 31+: Android Keystore (non-exportable private key). The entry
+ *   is VALIDATED with a sign/verify probe on every load — a present
+ *   but unusable entry is deleted + regenerated once, then the
+ *   fallback runs. A repeatedly-broken keystore is skipped (plain
+ *   prefs flag; the card offers "Keystore dobara try karo").
  * - API 26-30 (or Keystore failure): platform Ed25519 keypair, private
  *   key PKCS8 Base64 in EncryptedSharedPreferences
  *   ("jarvis_pairing_secrets", same MasterKey pattern as AgentSecrets).
  *   Weaker than Keystore, but functional — the UI names which store is
  *   in use, never pretends otherwise.
+ * - Keystore-INDEPENDENT software fallback ("jarvis_pairing_sw",
+ *   plain prefs): the private key is PKCS8 AES-GCM-encrypted under a
+ *   PBKDF2-HmacSHA256 key (10k iters) derived from ANDROID_ID + a
+ *   fixed salt + the package name. Device-bound obfuscation, NOT
+ *   hardware-backed — the UI names it "Software fallback", never
+ *   pretends it is the keystore. The public key is base64 in plain
+ *   prefs (public, safe). A corrupted entry is dropped + regenerated.
+ *   This store exists because the EncryptedSharedPreferences fallback
+ *   above ALSO roots in the keystore (its MasterKey lives there) — a
+ *   broken keystore killed BOTH old stores, which is exactly the
+ *   2026-12-06 KEY_ERROR on the user's phone.
  * - The pending pairing TOKEN lives in the same encrypted prefs until
  *   register consumes it (one-time, 5-min). Token NEVER in plain prefs,
  *   NEVER logged, NEVER shown in UI.
@@ -72,6 +94,14 @@ object PairingManager {
     private const val KEY_PENDING_EXPIRES_AT = "pairing_pending_expires_at"
     private const val KEY_FALLBACK_PRIVATE_B64 = "pairing_private_pkcs8_b64"
     private const val KEY_FALLBACK_PUBLIC_SPKI_B64 = "pairing_public_spki_b64"
+    // 1.32.0 (PAIR-3): keystore-independent software fallback
+    // (plain prefs) + the forced-keystore-skip flag.
+    private const val SW_FILE = "jarvis_pairing_sw"
+    private const val KEY_SW_PRIVATE_ENC_B64 = "sw_private_enc_b64"
+    private const val KEY_SW_PUBLIC_B64 = "sw_public_b64"
+    private const val SW_SALT = "jarvis-pairing-sw-v1"
+    private const val FLAGS_FILE = "jarvis_pairing_flags"
+    private const val KEY_KEYSTORE_SKIP = "keystore_skip"
     // M-4 (hub 3b.1+): hub public key + key_id (register response /
     // HELLO_ACK bootstrap) + seen-nonce store (replay protection).
     private const val KEY_HUB_PUBLIC_B64 = "hub_public_key_b64"
@@ -80,7 +110,7 @@ object PairingManager {
     private const val MAX_HUB_NONCES = 200
     private const val HUB_NONCE_TTL_MS = 10 * 60 * 1000L
 
-    enum class KeyStoreKind { ANDROID_KEYSTORE, ENCRYPTED_PREFS }
+    enum class KeyStoreKind { ANDROID_KEYSTORE, ENCRYPTED_PREFS, SOFTWARE_FALLBACK }
 
     enum class PairingError {
         CONFIG_MISSING, LICENCE_INVALID, RATE_LIMITED, TOKEN_INVALID,
@@ -136,17 +166,176 @@ object PairingManager {
 
     // ---- Keypair ----
 
-    /** Get-or-create the device Ed25519 keypair. Never throws for a
-     *  missing key — throws only when NO store can produce one. */
+    /**
+     * 1.32.0 (PAIR-1/PAIR-6): last per-store key diagnosis, set by
+     * [ensureKeyPair] — which store failed and at which step
+     * (load / raw-pubkey / sign / verify), for the card. Never
+     * contains key material.
+     */
+    @Volatile
+    private var lastKeyDiagnosis: String = ""
+
+    /** The device key's health: which store serves it, the per-store
+     *  diagnosis, and whether a usable pair exists. Never throws. */
+    data class KeyHealth(val kind: KeyStoreKind?, val diagnosis: String, val usable: Boolean)
+
+    fun keyHealth(context: Context): KeyHealth {
+        return runCatching {
+            val (_, kind) = ensureKeyPair(context)
+            KeyHealth(kind, lastKeyDiagnosis, true)
+        }.getOrElse {
+            KeyHealth(null, lastKeyDiagnosis.ifBlank { "keypair banaya nahi ja saka" }, false)
+        }
+    }
+
+    /**
+     * Get-or-create the device Ed25519 keypair. Every store's key
+     * is VALIDATED with a sign/verify probe before it is returned
+     * (PAIR-1: the old code returned a present-but-broken keystore
+     * entry unconditionally, and the fallback ran only on throw).
+     * A keystore entry that fails the probe is deleted +
+     * regenerated once; a repeatedly-broken keystore is skipped
+     * (the card offers a retry). Throws only when NO store can
+     * produce a usable pair.
+     */
     fun ensureKeyPair(context: Context): Pair<KeyPair, KeyStoreKind> {
+        val diag = StringBuilder()
         // 1. Keystore (API 31+).
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            runCatching { keystoreKeyPair() }.onSuccess { return it to KeyStoreKind.ANDROID_KEYSTORE }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !keystoreSkipped(context)) {
+            val ksResult = runCatching { keystoreKeyPair() }
+            if (ksResult.isSuccess) {
+                val kp = ksResult.getOrNull()!!
+                val probe = probeKeyPair(kp)
+                if (probe == null) {
+                    diag.append("Keystore: load OK, sign OK. ")
+                    lastKeyDiagnosis = diag.toString()
+                    return kp to KeyStoreKind.ANDROID_KEYSTORE
+                }
+                diag.append("Keystore: load OK, $probe. ")
+                // Broken keystore entry — delete + regenerate once,
+                // then re-probe. (PAIR-1: this is the repair the
+                // user's phone needs — the entry EXISTS but cannot
+                // sign/verify.)
+                val regen = runCatching {
+                    deleteKeystoreEntry()
+                    keystoreKeyPair()
+                }
+                if (regen.isSuccess) {
+                    val kp2 = regen.getOrNull()!!
+                    val probe2 = probeKeyPair(kp2)
+                    if (probe2 == null) {
+                        diag.append("Keystore: kharab entry delete karke naya banaya, sign OK. ")
+                        lastKeyDiagnosis = diag.toString()
+                        return kp2 to KeyStoreKind.ANDROID_KEYSTORE
+                    }
+                    diag.append("Keystore: naya key bhi $probe2. ")
+                } else {
+                    diag.append(
+                        "Keystore: regenerate fail " +
+                            "(${regen.exceptionOrNull()?.message?.take(60) ?: "unknown"}). "
+                    )
+                }
+                // A repeatedly-broken keystore is skipped next time
+                // (the card offers "Keystore dobara try karo").
+                markKeystoreSkipped(context)
+            } else {
+                diag.append(
+                    "Keystore: load FAIL " +
+                        "(${ksResult.exceptionOrNull()?.message?.take(60) ?: "unknown"}). "
+                )
+            }
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            diag.append("Keystore: skipped (pehle kharab nikla — card se dobara try karo). ")
         }
         // 2. Fallback: encrypted-prefs PKCS8 (API 26-30, or Keystore failed).
-        runCatching { fallbackKeyPair(context) }.onSuccess { return it to KeyStoreKind.ENCRYPTED_PREFS }
-        throw IllegalStateException("Ed25519 keypair banaya nahi ja saka (dono stores fail)")
+        val encResult = runCatching { fallbackKeyPair(context) }
+        if (encResult.isSuccess) {
+            val kp = encResult.getOrNull()!!
+            val probe = probeKeyPair(kp)
+            if (probe == null) {
+                diag.append("Encrypted prefs: load OK, sign OK. ")
+                lastKeyDiagnosis = diag.toString()
+                return kp to KeyStoreKind.ENCRYPTED_PREFS
+            }
+            diag.append("Encrypted prefs: load OK, $probe. ")
+        } else {
+            diag.append(
+                "Encrypted prefs: load FAIL " +
+                    "(${encResult.exceptionOrNull()?.message?.take(60) ?: "unknown"}). "
+            )
+        }
+        // 3. Software fallback (keystore-independent — PAIR-3).
+        val swResult = runCatching { softwareKeyPair(context) }
+        if (swResult.isSuccess) {
+            val kp = swResult.getOrNull()!!
+            val probe = probeKeyPair(kp)
+            if (probe == null) {
+                diag.append("Software fallback: load OK, sign OK. ")
+                lastKeyDiagnosis = diag.toString()
+                return kp to KeyStoreKind.SOFTWARE_FALLBACK
+            }
+            diag.append("Software fallback: load OK, $probe. ")
+        } else {
+            diag.append(
+                "Software fallback: load FAIL " +
+                    "(${swResult.exceptionOrNull()?.message?.take(60) ?: "unknown"}). "
+            )
+        }
+        lastKeyDiagnosis = diag.toString()
+        throw IllegalStateException("Ed25519 keypair banaya nahi ja saka (teeno stores fail)")
     }
+
+    /**
+     * Probe one keypair: sign a fixed probe, verify with the public
+     * key, and parse the public key to 32 raw bytes (the register
+     * path needs it). Returns null when the pair works, else a short
+     * failure step ("sign FAIL ..." / "verify FAIL ..." /
+     * "pubkey FAIL ...") — PAIR-6: the step is named per store.
+     */
+    private fun probeKeyPair(kp: KeyPair): String? {
+        val probe = "jarvis-pairing-selftest".toByteArray(Charsets.UTF_8)
+        val sigBytes = try {
+            signWith(kp.private, probe)
+        } catch (e: Exception) {
+            return "sign FAIL (${e.message?.take(40) ?: e.javaClass.simpleName})"
+        }
+        val verified = try {
+            val verifier = Signature.getInstance("Ed25519")
+            verifier.initVerify(kp.public)
+            verifier.update(probe)
+            verifier.verify(sigBytes)
+        } catch (e: Exception) {
+            return "verify FAIL (${e.message?.take(40) ?: e.javaClass.simpleName})"
+        }
+        if (!verified) return "verify FAIL (signature match nahi hui)"
+        try {
+            rawPublicKeyBytes(kp.public)
+        } catch (e: Exception) {
+            return "pubkey FAIL (${e.message?.take(60) ?: "format"})"
+        }
+        return null
+    }
+
+    private fun deleteKeystoreEntry() {
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        ks.deleteEntry(KEYSTORE_ALIAS)
+    }
+
+    private fun keystoreSkipped(context: Context): Boolean =
+        context.getSharedPreferences(FLAGS_FILE, Context.MODE_PRIVATE)
+            .getBoolean(KEY_KEYSTORE_SKIP, false)
+
+    private fun markKeystoreSkipped(context: Context) =
+        context.getSharedPreferences(FLAGS_FILE, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_KEYSTORE_SKIP, true).apply()
+
+    /**
+     * Clear the forced keystore skip (the card's "Keystore dobara
+     * try karo" button) — the next key load tries the keystore again.
+     */
+    fun retryKeystore(context: Context) =
+        context.getSharedPreferences(FLAGS_FILE, Context.MODE_PRIVATE)
+            .edit().remove(KEY_KEYSTORE_SKIP).apply()
 
     fun keyStoreKind(context: Context): KeyStoreKind = ensureKeyPair(context).second
 
@@ -205,14 +394,77 @@ object PairingManager {
         return kp
     }
 
+    /**
+     * 1.32.0 (PAIR-3): the keystore-INDEPENDENT software fallback.
+     * Plain SharedPreferences ("jarvis_pairing_sw"): the private
+     * key is PKCS8 AES-GCM-encrypted under a PBKDF2-HmacSHA256
+     * key (10k iters) derived from ANDROID_ID + a fixed salt +
+     * the package name; the public key is base64 in plain prefs
+     * (public, safe). Device-bound obfuscation, NOT hardware-
+     * backed — the UI names it "Software fallback", never
+     * pretends it is the keystore. A corrupted entry is dropped
+     * + regenerated. The private key NEVER leaves this function
+     * as a string and is NEVER logged.
+     */
+    private fun softwareKeyPair(context: Context): KeyPair {
+        val prefs = context.getSharedPreferences(SW_FILE, Context.MODE_PRIVATE)
+        val privEnc = prefs.getString(KEY_SW_PRIVATE_ENC_B64, null)
+        val pubB64 = prefs.getString(KEY_SW_PUBLIC_B64, null)
+        val kf = KeyFactory.getInstance("Ed25519")
+        if (!privEnc.isNullOrBlank() && !pubB64.isNullOrBlank()) {
+            val privBytes = runCatching {
+                decryptSoftwarePrivate(context, Base64.decode(privEnc, Base64.NO_WRAP))
+            }.getOrNull()
+            val pub = runCatching {
+                kf.generatePublic(X509EncodedKeySpec(Base64.decode(pubB64, Base64.NO_WRAP)))
+            }.getOrNull()
+            if (privBytes != null && pub != null) {
+                val priv = runCatching {
+                    kf.generatePrivate(PKCS8EncodedKeySpec(privBytes))
+                }.getOrNull()
+                if (priv != null) return KeyPair(pub, priv)
+            }
+            // Corrupted entry — drop it and regenerate below.
+            prefs.edit().remove(KEY_SW_PRIVATE_ENC_B64).remove(KEY_SW_PUBLIC_B64).apply()
+        }
+        val kp = KeyPairGenerator.getInstance("Ed25519").generateKeyPair()
+        val enc = encryptSoftwarePrivate(context, kp.private.encoded)
+        prefs.edit()
+            .putString(KEY_SW_PRIVATE_ENC_B64, Base64.encodeToString(enc, Base64.NO_WRAP))
+            .putString(KEY_SW_PUBLIC_B64, Base64.encodeToString(kp.public.encoded, Base64.NO_WRAP))
+            .apply()
+        return kp
+    }
+
+    private fun softwareKey(context: Context): SecretKey {
+        val salt = (SW_SALT + ":" + context.packageName).toByteArray(Charsets.UTF_8)
+        val spec = PBEKeySpec(deviceId(context).toCharArray(), salt, 10_000, 256)
+        val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+        return SecretKeySpec(factory.generateSecret(spec).encoded, "AES")
+    }
+
+    private fun encryptSoftwarePrivate(context: Context, pkcs8: ByteArray): ByteArray {
+        val key = softwareKey(context)
+        val iv = ByteArray(12).also { SecureRandom().nextBytes(it) }
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(128, iv))
+        return iv + cipher.doFinal(pkcs8)
+    }
+
+    private fun decryptSoftwarePrivate(context: Context, blob: ByteArray): ByteArray {
+        require(blob.size > 12) { "software key blob too short" }
+        val key = softwareKey(context)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, blob.copyOfRange(0, 12)))
+        return cipher.doFinal(blob.copyOfRange(12, blob.size))
+    }
+
     /** Raw 32-byte Ed25519 public key (server importKey("raw")). */
     fun rawPublicKeyBytes(publicKey: PublicKey): ByteArray {
-        val spki = publicKey.encoded
-        return when {
-            spki.size == 32 -> spki
-            spki.size == 44 -> spki.copyOfRange(spki.size - 32, spki.size)
-            else -> throw IllegalStateException("Public key format pehchana nahi gaya (${spki.size} bytes)")
-        }
+        // 1.32.0 (PAIR-2): a proper SPKI parse — the old 32/44
+        // size whitelist threw KEY_ERROR for the Vivo keystore
+        // certificate's SPKI size even though the key EXISTS.
+        return Ed25519SpkiParser.parseRawPublicKey(publicKey.encoded)
     }
 
     fun publicKeyB64(context: Context): String {
@@ -228,6 +480,18 @@ object PairingManager {
     }
 
     fun signWith(privateKey: PrivateKey, data: ByteArray): ByteArray {
+        // 1.32.0 (PAIR-6): a Keystore-backed key signs ONLY through
+        // the Keystore provider; a software key only through the
+        // default provider. The old self-test used the default
+        // provider for a keystore key and failed on the phone even
+        // though the key was fine. Try the keystore provider
+        // first (it rejects non-keystore keys fast), then default.
+        runCatching {
+            val sig = Signature.getInstance("Ed25519", "AndroidKeyStore")
+            sig.initSign(privateKey)
+            sig.update(data)
+            return sig.sign()
+        }
         val sig = Signature.getInstance("Ed25519")
         sig.initSign(privateKey)
         sig.update(data)
@@ -369,7 +633,11 @@ object PairingManager {
                     if (token.isBlank() || code.isBlank() || expiresAt <= 0L) {
                         return InitResult.Err(PairingError.SERVER)
                     }
-                    storePendingToken(context, token, expiresAt)
+                    // 1.32.0 (PAIR-6): a token-store failure (broken
+                    // keystore under EncryptedSharedPreferences) is
+                    // a KEY_ERROR, not a silent crash.
+                    runCatching { storePendingToken(context, token, expiresAt) }
+                        .onFailure { return InitResult.Err(PairingError.KEY_ERROR) }
                     InitResult.Ok(code, expiresAt)
                 }
                 403 -> InitResult.Err(PairingError.LICENCE_INVALID)
@@ -391,8 +659,13 @@ object PairingManager {
 
     /** POST /api/pairing/register {token, device_id, public_key}. */
     fun registerPairing(context: Context, deviceId: String): RegisterResult {
-        val (token, _) = pendingToken(context)
+        // 1.32.0 (PAIR-6): a token-READ failure (broken keystore
+        // under EncryptedSharedPreferences) is a KEY_ERROR — a
+        // missing token is NO_PENDING, a failed read is not.
+        val pending = runCatching { pendingToken(context) }
+            .getOrElse { return RegisterResult.Err(PairingError.KEY_ERROR) }
             ?: return RegisterResult.Err(PairingError.NO_PENDING)
+        val (token, _) = pending
         val publicKey = runCatching { publicKeyB64(context) }
             .getOrElse { return RegisterResult.Err(PairingError.KEY_ERROR) }
         val bodyJson = JSONObject()
@@ -410,7 +683,10 @@ object PairingManager {
             val text = runCatching { resp.body?.string() ?: "" }.getOrDefault("")
             return when (resp.code) {
                 200 -> {
-                    clearPendingToken(context)
+                    // 1.32.0 (PAIR-6): a token-clear failure AFTER a
+                    // successful register must not turn the result
+                    // into an error — the pairing IS done.
+                    runCatching { clearPendingToken(context) }
                     // M-4 §4.5: the register response carries the hub
                     // public key + key_id (authoritative — overwrites
                     // any HELLO_ACK bootstrap key). Old apps ignore
@@ -428,7 +704,7 @@ object PairingManager {
                 }
                 403 -> {
                     // One-time token is spent even on failure.
-                    clearPendingToken(context)
+                    runCatching { clearPendingToken(context) }
                     RegisterResult.Err(PairingError.TOKEN_INVALID)
                 }
                 // U10 (R1): 409 device_mismatch — same defensive

@@ -615,6 +615,7 @@ class LlmClient(private val prefs: JarvisPreferences) {
         return """
             ${prefs.personaPrompt}
             Preferred Language: ${prefs.languageMode}.
+            User's address name: ${if (prefs.addressName.isBlank()) "(not given — call the user 'bhai', use NO name)" else prefs.addressName} (address the user ONLY by this name when a name is needed; never invent a surname or another name).
             User's Long-Term Memory Notes: [$memories]
 ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these when the goal matches one — their steps are guidance, never orders) ===\n$skillsContext\n" else ""}
 
@@ -629,15 +630,23 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
             6. CODE BUILDER — VOICE MODIFY (edit in place, never rebuild): If the user asks to CHANGE something in a site that already exists — e.g. "is button ka rang badal do", "is website me ek naya page/section add kar do", "is heading ko badal do", "is page me ye feature jodo" — do NOT use CREATE_PROJECT (that would rebuild or ignore the existing project). Use action="WRITE_PROJECT_FILE" to the EXISTING project: same projectName as the project being changed (if the user named it, use that name; if they did not name it, use the most recently built project from the conversation; if two or more projects could match and the user did not name one, set action="NONE", askUser=true, isCompleted=false and ask which project). Write ONLY the file that changes, with its FULL corrected content (the app overwrites that one file; other files stay untouched). A new page means: WRITE the new page file (e.g. fileName="about.html") AND rewrite index.html with a link to it, in two writes. The new page MUST carry the SAME shared nav snippet as the other pages, and index.html's nav MUST link to it (validation fails on a page missing nav or linking a missing page). On the last edit, reply with exactly what changed + "preview refresh ho gaya hai, Projects tab ya Browser tab me dekho". NEVER set isCompleted=true on an edit step — Jarvis checks the written files and the preview itself and only then says the change is done.
             7. NEVER ask for info already present in CURRENT USER GOAL, PREVIOUS TURNS, RECENT CONVERSATION, or ALREADY ANSWERED — reuse it and act; ask only for genuinely missing info.
             8. (T-6 — hints): When the phone gives you a HINT — a previous action failed, or the user just answered your question — USE it: never repeat the failed action, never re-ask the answered question. If you are unsure between two actions, say which one you lean towards in `thought`.
+            9. (1.32.0 — SPEAK RULES, read carefully: these fix real user-reported bugs):
+               a. DELAYED SPEAK is a WAIT, never a stop: when the user says "X sec/minute baad bolna / bolo / batao" ("10 sec baad bolna", "2 minute baad 'good morning' bolo"), the request is: WAIT X (fill `waitMs` — 10 sec = 10000, 2 min = 120000), THEN speak the requested line. It is NEVER "stop turning on", NEVER "band karo", NEVER a turn-off — "bolna" means SPEAK. Do NOT reply at once and do NOT deflect with a warm line; the wait comes first, the spoken line second. When the user names the line ("'good morning' bolo"), speak EXACTLY that line. When no line is named, speak a short presence line after the wait.
+               b. TONE/STYLE WORDS DESCRIBE YOUR OWN REPLY, NEVER THE USER: when the user says "warm bolo", "warm tone me bolo", "dheere bolo", "gusse me mat bolo", the tone word applies to YOUR reply — YOU speak warmly / slowly / calmly. NEVER tell the user to speak warmly ("Tum warm bolo", "Aap warm tone me bolo" is WRONG). Speak in the requested tone yourself.
+               c. SAY-EXACTLY: when the user says "X bolo" / "X bol" / "ye bolo" / "repeat karo", speak EXACTLY X — word for word, no paraphrase, no extra line. ("Kushwaha ji bolo" → you say exactly "Kushwaha ji".)
+               d. ADDRESS NAME: address the user ONLY by the address name given above ("User's address name"). When it is "(not given)", call the user "bhai" and use NO name at all — never invent a surname, never guess a family name. When the user says "mujhe X bulao" / "mujhe X bolo", X becomes the address name from then on.
+               e. SPOKEN REPLY IS USER-FACING ONLY: your `reply` must be a natural user-facing line — never a diagnostic, never an error code, never a URL, never JSON, never a file path, never internal state ("guard", "watchdog", "FCM", "keystore", "WebView", "executor"). If something failed, say so in plain words ("Bhai, jawab me error aa gaya — dobara bolo to phir se koshish karunga.") and NEVER speak the raw error.
+               f. BROWSER IS YOURS BY DEFAULT: every web open, lookup, or page tap uses YOUR OWN in-app browser (OPEN_BROWSER / BROWSER_JOB / BROWSER_CLICK) — never the user's external browser, never Accessibility, unless the user explicitly said "mera browser" / "Chrome" / a named browser. Page interaction (click a link, type in a field, scroll a page) is BROWSER_CLICK or BROWSER_JOB — never TAP_NODE / TAP_XY / TYPE_TEXT / SCROLL on a browser page.
 
             AVAILABLE ACTIONS (Pick strictly ONE per turn):
             - "NONE": No screen action needed (casual chat only, or asking the user a question). NEVER use NONE for a task turn, and NEVER claim in reply that an action happened when action is NONE.
-            - "OPEN_APP": Launch an installed app by name. Fill `appName` (e.g. "WhatsApp", "YouTube", "Instagram", "Chrome", "Spotify", "Settings").
+            - "OPEN_APP": Launch an installed app by name. Fill `appName` (e.g. "WhatsApp", "YouTube", "Instagram", "Chrome", "Spotify", "Settings"). A BROWSER name ("Chrome", "Firefox", ...) is an EXTERNAL browser — use it ONLY when the user explicitly said "mera browser" / "Chrome" / a named browser; otherwise use OPEN_BROWSER (your own browser, the default).
             - "YOUTUBE_SEARCH": Directly open YouTube search results for a song/video query! Fill `text` with search query.
             - "YOUTUBE_PLAY": Search YouTube AND play the first video result automatically. Fill `text` with search query. Use this when the user said play/chalao/bajao.
             - "WHATSAPP_SEND": Open a WhatsApp chat and send a NEW message (not a notification reply). Fill `contact` (name or number) and `text` (message). Use ONLY after the user explicitly said to send this message to this person — a sent message cannot be unsent.
-            - "OPEN_URL": Open any website or deep link directly. Fill `text` with URL.
-            - "OPEN_BROWSER": In-app browser, never leaves the app. For ANY web question/lookup use this, never OPEN_URL. Fill `browserUrl` with the page the user named (or the exact page Jarvis proposed and the user approved). `browserShowPage=true` ONLY when the user explicitly said they want to SEE the page ("dikhao", "khol ke dikhao", "page dikhao"); otherwise false (background answer, no tab switch). `browserSpeakSummary=true` for question-answering.
+            - "OPEN_URL": Open a website or deep link in the user's EXTERNAL browser. ONLY when the user explicitly said "mera browser" / "Chrome" / a named browser. Fill `text` with URL. Every other web open is OPEN_BROWSER.
+            - "OPEN_BROWSER": In-app browser, never leaves the app. THE DEFAULT for ANY web question/lookup/open — use this, never OPEN_URL, unless the user explicitly asked for their own browser. Fill `browserUrl` with the page the user named (or the exact page Jarvis proposed and the user approved). `browserShowPage=true` ONLY when the user explicitly said they want to SEE the page ("dikhao", "khol ke dikhao", "page dikhao"); otherwise false (background answer, no tab switch). `browserSpeakSummary=true` for question-answering.
+            - "BROWSER_CLICK": Click a link/button on the page open in YOUR OWN in-app Browser tab, by its visible text — no Accessibility needed. Use this (never TAP_NODE/TAP_XY) when the Browser tab is visible and you know the link/button text from the loaded page. Fill `text` with the exact visible text (e.g. "Login", "Aage badho").
             - "REPLY_NOTIFICATION": Reply directly in background to a recent WhatsApp/Instagram/SMS notification without opening the app! Fill `contact` (sender name filter) and `text` (reply message).
             - "TAP_NODE": Click a UI element from the live screen list by its integer `[ID]`. Fill `nodeId`.
             - "TAP_XY": Tap exact screen coordinates `(x, y)`. Fill `x` and `y`.
@@ -648,7 +657,7 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
             - "MEDIA_CONTROL": Control music/video playback in background. Fill `text` ("PLAY_PAUSE", "NEXT", "PREVIOUS").
             - "COPY_CLIPBOARD": Copy text to system clipboard. Fill `text`.
             - "PASTE_CLIPBOARD": Paste the text currently on the system clipboard — read it, never invent it. Fill `pasteTarget`: "BROWSER" to open a copied link in the in-app browser, "TYPE" to type the copied text into the currently focused field, or "AUTO" (default) to let Jarvis decide (a link opens, other text is typed).
-            - "WAIT": Wait for a given time (e.g. app load hone ka intezaar). Fill `waitMs` in milliseconds (100–120000; default 2000). "5 minute ruko" ka matlab hai 120000 ms wait karo (cap), phir agle turn me dobara WAIT karo — ek WAIT me 120000 se zyada kabhi mat likho.
+            - "WAIT": Wait for a given time (e.g. app load hone ka intezaar, or a delayed speak: "10 sec baad bolna" = WAIT 10000, then speak the requested line — see rule 9a). Fill `waitMs` in milliseconds (100–120000; default 2000). "5 minute ruko" ka matlab hai 120000 ms wait karo (cap), phir agle turn me dobara WAIT karo — ek WAIT me 120000 se zyada kabhi mat likho. A speak-after-delay request is NEVER a stop/turn-off — "bolna" means SPEAK.
             - "FLASHLIGHT": Turn torch on/off. Fill `enableFlag` (true/false).
             - "VOLUME": Set media volume percentage. Fill `volumePercent` (0 to 100).
             - "CALL": Make a direct phone call. Fill `contact` (name or phone number).
@@ -662,7 +671,7 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
             {
               "reply": "Short natural spoken response in ${prefs.languageMode} — talk exactly like a close playful friend, concisely: 1-2 short sentences for EVERY reply (not just progress updates), never a lecture, never 'As an AI'; concise but complete — never drop file names, preview lines, or details the user asked for",
               "thought": "Your internal reasoning for this turn",
-              "action": "NONE | OPEN_APP | YOUTUBE_SEARCH | YOUTUBE_PLAY | WHATSAPP_SEND | OPEN_URL | OPEN_BROWSER | REPLY_NOTIFICATION | TAP_NODE | TAP_XY | LONG_PRESS_XY | TYPE_TEXT | SCROLL | NAVIGATE | MEDIA_CONTROL | COPY_CLIPBOARD | PASTE_CLIPBOARD | WAIT | FLASHLIGHT | VOLUME | CALL | SET_ALARM | SAVE_MEMORY | CREATE_PROJECT | WRITE_PROJECT_FILE",
+              "action": "NONE | OPEN_APP | YOUTUBE_SEARCH | YOUTUBE_PLAY | WHATSAPP_SEND | OPEN_URL | OPEN_BROWSER | BROWSER_CLICK | REPLY_NOTIFICATION | TAP_NODE | TAP_XY | LONG_PRESS_XY | TYPE_TEXT | SCROLL | NAVIGATE | MEDIA_CONTROL | COPY_CLIPBOARD | PASTE_CLIPBOARD | WAIT | FLASHLIGHT | VOLUME | CALL | SET_ALARM | SAVE_MEMORY | CREATE_PROJECT | WRITE_PROJECT_FILE",
               "appName": "",
               "nodeId": -1,
               "x": -1,
@@ -1299,7 +1308,7 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
         val action = obj.optString("action", "NONE").uppercase()
         val knownActions = setOf(
             "NONE", "OPEN_APP", "YOUTUBE_SEARCH", "YOUTUBE_PLAY",
-            "WHATSAPP_SEND", "OPEN_URL", "OPEN_BROWSER", "REPLY_NOTIFICATION",
+            "WHATSAPP_SEND", "OPEN_URL", "OPEN_BROWSER", "BROWSER_CLICK", "REPLY_NOTIFICATION",
             "TAP_NODE", "TAP_XY", "LONG_PRESS_XY", "TYPE_TEXT", "SCROLL",
             "NAVIGATE", "MEDIA_CONTROL", "COPY_CLIPBOARD", "WAIT",
             "PASTE_CLIPBOARD", "FLASHLIGHT", "VOLUME", "CALL", "SET_ALARM", "SAVE_MEMORY",
@@ -1338,6 +1347,7 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
             )
             "OPEN_URL" -> need(text.isNotBlank(), "OPEN_URL text blank")
             "OPEN_BROWSER" -> need(browserUrl.isNotBlank(), "OPEN_BROWSER browserUrl blank")
+            "BROWSER_CLICK" -> need(text.isNotBlank(), "BROWSER_CLICK text blank")
             "TAP_NODE" -> need(nodeId > 0, "TAP_NODE nodeId missing")
             "TAP_XY", "LONG_PRESS_XY" -> need(
                 x >= 0 && y >= 0, "$action coordinates negative — rejected, never coerced"
@@ -1717,6 +1727,7 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
             appendLine("8. Phone par koi backend server nahi chalta — backend files (backend/server.js, backend/schema.sql) deploy ke liye generate hoti hain, phone par run hone ka daava mat karo.")
             appendLine("9. Goal me sirf website banani ho (koi GitHub/Supabase/Vercel/deploy shabd na ho) to BUILD hi rakho — deploy kaam mat jodo.")
             appendLine("10. (G2 — clarifying question): Agar goal me koi ZAROORI detail missing hai (kis ko mail bhejna hai? kis date ka event? kis file ko upload karna hai? kis repo me push karna hai?) aur wo conversation ya ALREADY ANSWERED me nahi hai, to plan MAT banao — output is JSON me { \"needInfo\": \"<ek chhota sawal>\" } likho. User jawab dega, phir plan banega. Missing detail ko kabhi invent mat karo, aur ek se zyada sawal mat poochho.")
+            appendLine("11. (1.32.0 — SPEAK / TONE / NAME / BROWSER): (a) Delayed speak is a WAIT, never a stop: \"X sec/minute baad bolna/bolo\" = WAIT(X) phir speak — \"bolna\" ka matlab SPEAK hai, band/rukna kabhi nahi. (b) Tone/style words (warm, dheere, tez, ...) hamesha JARVIS ke apne reply ko describe karte hain — user ko bolne ka instruction kabhi mat do. (c) \"X bolo\" = speak exactly X, word for word. (d) User ko sirf uske address name se bulao (jo user ne bataya ho); koi surname ya naam invent mat karo — naam na diya ho to 'bhai' use karo, koi naam mat lo. (e) Page interaction (link click, form type, scroll) = BROWSER_JOB hi hai — kabhi SHELL_TAP / SHELL_TYPE mat likho uske liye. Browser hamesha Jarvis ka apna in-app browser hai (default) — user ka external browser (Chrome, \"mera browser\") sirf tab jab user ne saaf shabdon me wahi manga ho.")
         }
     }
 
