@@ -154,6 +154,11 @@ private fun autoPairingErrorText(kind: PairingManager.PairingError): String {
             "network fail hua"
         PairingManager.PairingError.RATE_LIMITED ->
             "bahut jaldi try hua"
+        // 1.32.0 (PAIR-7): a KEY_ERROR is a LOCAL key problem —
+        // never "server ne pair nahi kiya" (the server was never
+        // reached; the device key could not even be loaded).
+        PairingManager.PairingError.KEY_ERROR ->
+            "device key kharab hai — Pairing card check karo"
         else -> "server ne pair nahi kiya"
     }
 }

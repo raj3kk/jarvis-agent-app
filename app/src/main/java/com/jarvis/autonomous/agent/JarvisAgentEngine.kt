@@ -7,6 +7,8 @@ import android.content.IntentFilter
 import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.os.BatteryManager
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
 import android.net.NetworkCapabilities
@@ -48,12 +50,14 @@ import com.jarvis.autonomous.data.ProjectStore
 import com.jarvis.autonomous.data.RoutineNormalization
 import com.jarvis.autonomous.data.SaveResult
 import com.jarvis.autonomous.data.SelfExtensionStore
+import com.jarvis.autonomous.browser.BrowserUrlOpener
 import com.jarvis.autonomous.service.JarvisAccessibilityService
 import com.jarvis.autonomous.service.JarvisNotificationService
 import com.jarvis.autonomous.service.LiveScreenFrame
 import com.jarvis.autonomous.service.LiveScreenWatcher
 import com.jarvis.autonomous.service.ScreenSnapshot
 import com.jarvis.autonomous.ui.BrowserBrowseStatus
+import com.jarvis.autonomous.ui.GOOGLE_HOME_URL
 import com.jarvis.autonomous.ui.JarvisBackgroundBrowser
 import com.jarvis.autonomous.voice.TurnDetector
 import com.jarvis.autonomous.ui.LICENCE_SERVER_URL
@@ -67,6 +71,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -301,6 +306,55 @@ class JarvisAgentEngine(
         return result
     }
     private var activeTaskJob: Job? = null
+
+    /**
+     * 1.32.0 (BUSY-2): the ONE choke point for assigning a running
+     * task job. Every launch site routes through here (except
+     * [launchExecutorCommand], whose own completion net must
+     * report BEFORE replaying — see its comment). The hook is
+     * UNCONDITIONAL: no `=== job` guard, so a cancelled job
+     * (BUSY-3: [cancelActiveTask] nulls the field first) still
+     * replays the parked turn when it actually completes. The
+     * idle check inside [maybeReplayParkedTurn] protects against
+     * replaying over new work.
+     */
+    private fun setActiveTaskJob(job: Job) {
+        activeTaskJob = job
+        job.invokeOnCompletion { maybeReplayParkedTurn() }
+    }
+
+    /**
+     * 1.32.0 (SPK-1/SPK-4): the currently running deterministic
+     * speak (a delayed speak waiting out its delay, or an echo).
+     * Cancelled by [cancelActiveTask]; [maybeReplayParkedTurn]
+     * waits while it is active.
+     */
+    private var delayedSpeakJob: Job? = null
+
+    /**
+     * 1.32.0 (BUSY-4): true while [supersedeRunningCommand] has
+     * cancelled the old command and the replacement has not been
+     * launched yet. [maybeReplayParkedTurn] returns early while
+     * this is set, so the replay never fires from inside the
+     * supersede report and gets cancelled by the new launch.
+     */
+    private var supersedeInFlight: Boolean = false
+
+    /**
+     * 1.32.0 (BRW-3): the external-browser Accessibility ask was
+     * already made once this process run. A second explicit
+     * external-browser request with Accessibility still off falls
+     * back to the own browser instead of asking again.
+     */
+    private var externalBrowserAccessAsked: Boolean = false
+
+    /**
+     * 1.32.0 (SPK-4): the last line Jarvis spoke (verbatim, for
+     * the "repeat karo" / "dobara bolo" action). Updated by
+     * [speak] and [speakVerbatim] on a successful speak.
+     */
+    private var lastSpokenLine: String = ""
+
     // R2.2: the current turn's id for the on-device event log.
     private var currentTurnId: String = ""
 
@@ -649,20 +703,128 @@ class JarvisAgentEngine(
      *  SPK_START line (1.4.10 Step 3): engine replies default to
      *  "reply"; announces pass their own origin so the next
      *  report can tell a reply from an announcement. */
+    /**
+     * 1.32.0 (SPK-2/SPK-3/SPK-5): the spoken-output choke point.
+     * Every LLM reply passes through here: an internal/system
+     * line (diagnostic, error code, URL, file path, token) is
+     * NEVER spoken — it returns false WITHOUT the chat-fallback
+     * post (the chat line already carries it, and a fallback
+     * post would speak it twice). A speakable line is sanitized
+     * first (tone-echo repair + address-name grounding) and the
+     * sanitized line is what TTS says. User-given verbatim lines
+     * (delayed speak, echo) bypass this via [speakVerbatim] —
+     * the user said it, Jarvis says it.
+     */
     private suspend fun speak(
         text: String,
         origin: String = "reply",
         alreadyPostedToChat: Boolean = false
     ): Boolean {
-        val spoken = onSpeakAndAwait(text, origin)
+        if (TalkerReplyPolicy.isInternalLine(text)) return false
+        val sanitized = TalkerReplyPolicy.sanitizeReply(text, prefs.addressName)
+        if (sanitized.isBlank()) return false
+        val spoken = onSpeakAndAwait(sanitized, origin)
+        if (spoken) lastSpokenLine = sanitized
         // G8 F2: callers that already posted this exact line to chat
         // before calling speak() must not get a duplicate line on
         // TTS failure — the failure re-post exists only for callers
         // that did NOT pre-post (greeting / askUserVoice paths).
         if (!spoken && !alreadyPostedToChat) {
+            JarvisStateRepository.addChatMessage("Jarvis", sanitized)
+        }
+        return spoken
+    }
+
+    /**
+     * 1.32.0 (SPK-1/SPK-4/SPK-5): speak a USER-GIVEN line verbatim —
+     * a delayed-speak line or an echo ("X bolo" → exactly X).
+     * Bypasses the filter and the sanitizer on purpose: the
+     * content is the user's own words, not model output. The
+     * line is still recorded as the last spoken line.
+     */
+    private suspend fun speakVerbatim(
+        text: String,
+        origin: String = "reply",
+        alreadyPostedToChat: Boolean = false
+    ): Boolean {
+        if (text.isBlank()) return false
+        val spoken = onSpeakAndAwait(text, origin)
+        if (spoken) lastSpokenLine = text
+        if (!spoken && !alreadyPostedToChat) {
             JarvisStateRepository.addChatMessage("Jarvis", text)
         }
         return spoken
+    }
+
+    /**
+     * 1.32.0 (SPK-1/SPK-4/SPK-5): handle a deterministic speak turn
+     * (parsed by [TalkerReplyPolicy.parseDeterministicSpeakTurn]) —
+     * no LLM call, no planner. [goal] is the user's turn text
+     * (for the "You" chat line and the parked-turn replay).
+     *
+     * - SetAddressName: store the name, confirm in chat + speech.
+     * - SpeakExactly / RepeatLastSpoken: speak the line verbatim at once.
+     * - DelayedSpeak: post the "You" line + a chat notice ("X second/
+     *   minute ruk kar bolunga."), wait the FULL delay (TTS never
+     *   fires before it completes), then speak the line verbatim.
+     *
+     * Terminal steps mirror the loop's: a DONE outcome (a no-op
+     * without an active Executor command — it still clears the
+     * progress card), IDLE state, clear the goal and task state,
+     * then replay a parked turn. The command text is never logged.
+     */
+    private suspend fun handleDeterministicSpeakTurn(
+        action: TalkerReplyPolicy.DeterministicSpeakAction,
+        goal: String
+    ) {
+        when (action) {
+            is TalkerReplyPolicy.DeterministicSpeakAction.SetAddressName -> {
+                prefs.addressName = action.name
+                JarvisStateRepository.addChatMessage("You", goal)
+                persistChat()
+                val line = "Theek hai bhai — ab se tumhe ${action.name} bulaunga."
+                JarvisStateRepository.addChatMessage("Jarvis", line)
+                persistChat()
+                speak(line, alreadyPostedToChat = true)
+            }
+            is TalkerReplyPolicy.DeterministicSpeakAction.SpeakExactly -> {
+                JarvisStateRepository.addChatMessage("You", goal)
+                persistChat()
+                speakVerbatim(action.line, alreadyPostedToChat = false)
+            }
+            TalkerReplyPolicy.DeterministicSpeakAction.RepeatLastSpoken -> {
+                JarvisStateRepository.addChatMessage("You", goal)
+                persistChat()
+                val line = lastSpokenLine.ifBlank { "Abhi kuch bola nahi tha, bhai." }
+                speakVerbatim(line, alreadyPostedToChat = false)
+            }
+            is TalkerReplyPolicy.DeterministicSpeakAction.DelayedSpeak -> {
+                JarvisStateRepository.addChatMessage("You", goal)
+                persistChat()
+                val delayText = when {
+                    action.delayMs >= 60_000L -> "${action.delayMs / 60_000L} minute"
+                    action.delayMs >= 1_000L -> "${action.delayMs / 1_000L} second"
+                    else -> "${action.delayMs} millisecond"
+                }
+                JarvisStateRepository.addChatMessage("Jarvis", "$delayText ruk kar bolunga.")
+                persistChat()
+                // The wait is REAL: delay() runs first, TTS only after it.
+                JarvisStateRepository.addLog("Delayed speak: waitMs=${action.delayMs}")
+                delay(action.delayMs)
+                speakVerbatim(action.speakLine, alreadyPostedToChat = false)
+            }
+        }
+        reportExecutorOutcome(
+            ExecutorResultStatus.DONE,
+            "delayed speak",
+            "deterministic speak turn",
+            speakResult = false,
+            chatResult = false
+        )
+        JarvisStateRepository.setAgentState(AgentRunState.IDLE, "Ready for next command")
+        JarvisStateRepository.setCurrentGoal("")
+        clearTaskScopedState()
+        maybeReplayParkedTurn()
     }
 
     /** Ask a question and await a voice reply — but NEVER wait for an
@@ -775,6 +937,7 @@ class JarvisAgentEngine(
             }
             "CALL" -> if (d.contact.isBlank()) return GateOutcome.BLOCK_STEP to "CALL contact blank"
             "TYPE_TEXT" -> if (d.text.isBlank()) return GateOutcome.BLOCK_STEP to "TYPE_TEXT blank"
+            "BROWSER_CLICK" -> if (d.text.isBlank()) return GateOutcome.BLOCK_STEP to "BROWSER_CLICK text blank"
             "OPEN_URL" -> Unit // scheme + approval handled in its branch (A-C4)
         }
         // Sensitive-action confirmation (OPEN_URL excluded here: its
@@ -850,6 +1013,9 @@ class JarvisAgentEngine(
         lastDeliveredCommand?.id?.let { clearVerificationState(it) }
         activeTaskJob?.cancel()
         activeTaskJob = null
+        // 1.32.0 (SPK-1): a waiting delayed speak is cancelled too.
+        delayedSpeakJob?.cancel()
+        delayedSpeakJob = null
         clearTaskScopedState()
         // R3.10: a cancelled task leaves no stale card behind.
         JarvisStateRepository.clearTalkerCard()
@@ -1325,11 +1491,16 @@ class JarvisAgentEngine(
         when (report.verdict) {
             TalkerVerificationPolicy.VerificationVerdict.VERIFIED -> {
                 speechSuppressedResultIds.remove(commandId)
-                val line = TalkerVerificationPolicy.verifiedLine(state.result.summary, state.result.isLate)
-                JarvisStateRepository.addChatMessage("Jarvis", line)
+                // 1.32.0 (SPK-2): chat carries the summary;
+                // speech is the fixed template only — the summary
+                // (preview URL, file list, model wording) never
+                // reaches TTS.
+                val chatLine = TalkerVerificationPolicy.verifiedLine(state.result.summary, state.result.isLate)
+                val spokenLine = TalkerVerificationPolicy.verifiedSpokenLine(state.result.isLate)
+                JarvisStateRepository.addChatMessage("Jarvis", chatLine)
                 persistChat()
-                JarvisStateRepository.setAgentState(AgentRunState.SPEAKING, "Speaking: $line")
-                speak(line, alreadyPostedToChat = true)
+                JarvisStateRepository.setAgentState(AgentRunState.SPEAKING, "Speaking: $spokenLine")
+                speak(spokenLine, alreadyPostedToChat = true)
                 JarvisStateRepository.setAgentState(AgentRunState.IDLE, "Ready for next command")
                 // Learn only from VERIFIED outcomes (DESIGN §5.5) —
                 // never from unverified claims or failures.
@@ -1793,6 +1964,7 @@ class JarvisAgentEngine(
         "VOLUME" -> "Volume set karna"
         "WAIT" -> "Intezaar karna"
         "OPEN_BROWSER" -> "Browser kholna"
+        "BROWSER_CLICK" -> "Browser me click karna"
         "SAVE_MEMORY" -> "Yaad rakhna"
         else -> d.action.lowercase().replace("_", " ")
     }.take(80)
@@ -1955,6 +2127,12 @@ class JarvisAgentEngine(
         executorWatchdogJob = null
         activeTaskJob?.cancel()
         activeTaskJob = null
+        // 1.32.0 (BUSY-4): the replacement launches right after
+        // this — the replay must not fire from inside the
+        // CANCELLED report below (it would be cancelled by the
+        // new launch and the park consumed). Cleared at the end
+        // of [launchExecutorCommand], once the new job runs.
+        supersedeInFlight = true
         reportExecutorOutcome(
             ExecutorResultStatus.CANCELLED,
             TalkerReplyPolicy.supersededLine(),
@@ -2011,6 +2189,10 @@ class JarvisAgentEngine(
         }
         val job = scope.launch { block() }
         activeTaskJob = job
+        // 1.32.0 (BUSY-4): the replacement is launched — the
+        // supersede window is over, so a parked turn may be
+        // replayed when this job ends.
+        supersedeInFlight = false
         job.invokeOnCompletion { cause ->
             // 1.28.3 (B-F1): the guard below skips only the
             // reporting — the replay after it runs for every job
@@ -2072,6 +2254,17 @@ class JarvisAgentEngine(
      * turn sounds exactly like a fresh one.
      */
     private fun answerTalkTurn(goal: String, docContext: String, recallHitCount: Int) {
+        // 1.32.0 (SPK-1/SPK-4/SPK-5): a deterministic speak turn
+        // ("10 sec baad bolna", "X bolo", "mujhe X bulao") is
+        // handled WITHOUT the LLM — before the talk ack, so the
+        // user never hears "Haan bhai, soch raha hoon." for a
+        // turn that needs no thinking. Covers fresh TALK turns
+        // and replayed parked turns alike.
+        val deterministicSpeak = TalkerReplyPolicy.parseDeterministicSpeakTurn(goal)
+        if (deterministicSpeak != null) {
+            delayedSpeakJob = scope.launch { handleDeterministicSpeakTurn(deterministicSpeak, goal) }
+            return
+        }
         // 1.28.0 (F15/F3): spoken TALK ack — the user hears Jarvis
         // within ~300 ms, before the cloud work starts. Fixed line,
         // never the goal. Fire-and-forget: the stream / loop speaks
@@ -2106,7 +2299,29 @@ class JarvisAgentEngine(
         if (talkerBus.pendingCommands().isNotEmpty()) return
         if (activeExecutorCommand != null && !executorTimedOut) return
         if (isTaskRunning()) return
-        val parked = parkedTalkSlot.takeIfFresh(System.currentTimeMillis()) ?: return
+        // 1.32.0 (BUSY-4): a supersede is mid-flight — the new
+        // command launches right after it, and the replay must
+        // not fire from inside the supersede report (it would be
+        // cancelled by the new launch and the park consumed).
+        if (supersedeInFlight) return
+        // 1.32.0 (SPK-1): a deterministic speak is waiting out
+        // its delay — the parked turn waits behind it.
+        if (delayedSpeakJob?.isActive == true) return
+        val nowMs = System.currentTimeMillis()
+        val parked = parkedTalkSlot.takeIfFresh(nowMs)
+        if (parked == null) {
+            // 1.32.0 (BUSY-1): the parked turn expired while its
+            // task ran longer than the TTL — say so plainly
+            // instead of dropping it in silence.
+            val expired = parkedTalkSlot.takeExpired(nowMs)
+            if (expired != null) {
+                val line = TalkerReplyPolicy.expiredParkedLine(expired.goal)
+                JarvisStateRepository.addChatMessage("Jarvis", line)
+                persistChat()
+                scope.launch { speak(line) }
+            }
+            return
+        }
         answerTalkTurn(parked.goal, parked.docContext, parked.recallHitCount)
     }
 
@@ -2131,13 +2346,11 @@ class JarvisAgentEngine(
             // screen snapshot + screen tree for it.
             runAutonomousLoop(goal, memoryContext, isChatTurn = true)
         }
-        // 1.28.3 (B-F1): when this plain chat loop ends, answer a
-        // parked TALK turn if the engine is idle now. Only the job
-        // that is STILL current may replay — a superseding turn
-        // replaces activeTaskJob first, so a cancelled job's
-        // completion never replays over the new work.
-        job.invokeOnCompletion { if (activeTaskJob === job) maybeReplayParkedTurn() }
-        activeTaskJob = job
+        // 1.32.0 (BUSY-2): the replay hook lives in the
+        // choke-point setter now — unconditional (the idle check
+        // inside maybeReplayParkedTurn protects new work), so a
+        // cancelled job still replays the parked turn.
+        setActiveTaskJob(job)
     }
 
     /**
@@ -2235,10 +2448,9 @@ class JarvisAgentEngine(
                 runAutonomousLoop(goal, memoryContext, isChatTurn = true)
             }
         }
-        // 1.28.3 (B-F1): same replay hook as launchLoopTurn — only
-        // the job that is STILL current may replay.
-        streamJob.invokeOnCompletion { if (activeTaskJob === streamJob) maybeReplayParkedTurn() }
-        activeTaskJob = streamJob
+        // 1.32.0 (BUSY-2): same choke-point setter as
+        // launchLoopTurn — the replay hook is unconditional.
+        setActiveTaskJob(streamJob)
     }
 
     // 1.20.0: the Talker's on-device fast reply (tryTalkerLocalReply,
@@ -2666,7 +2878,8 @@ class JarvisAgentEngine(
         } ?: return false
         activeTaskJob?.cancel()
         clearTaskScopedState()
-        activeTaskJob = scope.launch {
+        // 1.32.0 (BUSY-2): the replay hook lives in the setter.
+        setActiveTaskJob(scope.launch {
             JarvisStateRepository.addChatMessage("You", goal)
             persistChat()
             val answer = "Ye '${strong.title}' se mila — ${strong.snippet} " +
@@ -2677,14 +2890,15 @@ class JarvisAgentEngine(
                 AgentRunState.IDLE, "Document se yaad — offline"
             )
             speak(answer, alreadyPostedToChat = true)
-        }
+        })
         return true
     }
     internal fun planPersistChat() = persistChat()
     internal fun planClearTaskState() = clearTaskScopedState()
     internal fun planLaunch(job: suspend () -> Unit) {
         activeTaskJob?.cancel()
-        activeTaskJob = scope.launch { job() }
+        // 1.32.0 (BUSY-2): the replay hook lives in the setter.
+        setActiveTaskJob(scope.launch { job() })
     }
 
     /**
@@ -2837,7 +3051,8 @@ class JarvisAgentEngine(
      */
     private fun launchQuickFallback(trimmed: String, failureLine: String) {
         activeTaskJob?.cancel()
-        activeTaskJob = scope.launch { quickPathFallback(trimmed, failureLine) }
+        // 1.32.0 (BUSY-2): the replay hook lives in the setter.
+        setActiveTaskJob(scope.launch { quickPathFallback(trimmed, failureLine) })
     }
 
     /**
@@ -2920,7 +3135,8 @@ class JarvisAgentEngine(
                     return true
                 }
                 activeTaskJob?.cancel()
-                activeTaskJob = scope.launch {
+                // 1.32.0 (BUSY-2): the replay hook lives in the setter.
+                setActiveTaskJob(scope.launch {
                     try {
                         speak("YouTube par $query dhoondh raha hoon.")
                         if (!acc.searchYouTube(query)) {
@@ -2998,7 +3214,8 @@ class JarvisAgentEngine(
                     return true
                 }
                 activeTaskJob?.cancel()
-                activeTaskJob = scope.launch {
+                // 1.32.0 (BUSY-2): the replay hook lives in the setter.
+                setActiveTaskJob(scope.launch {
                     try {
                         // A-C1: "mat bhejo" contains "bhej" but is a
                         // NO — isYesReply vetoes on any negation token.
@@ -3378,9 +3595,13 @@ class JarvisAgentEngine(
         val showPage = pendingBrowserShowPage
         pendingBrowserShowPage = false
         activeTaskJob?.cancel()
-        activeTaskJob = scope.launch {
+        // 1.32.0 (BUSY-2): the replay hook lives in the setter.
+        // 1.32.0 (BRW-2): an external open is a plain ACTION_VIEW
+        // (BrowserUrlOpener) — it never needed Accessibility, and
+        // no longer fails silently when the service is off.
+        setActiveTaskJob(scope.launch {
             if (openExternal) {
-                val ok = JarvisAccessibilityService.instance?.openUrlOrDeepLink(url) ?: false
+                val ok = BrowserUrlOpener.openUrl(context, url)
                 JarvisStateRepository.addChatMessage("Jarvis", "Link khola: $url (success=$ok)")
             } else if (showPage && onShowBrowserPage != null) {
                 onShowBrowserPage?.invoke(url)
@@ -3496,9 +3717,14 @@ class JarvisAgentEngine(
                 val showPage = pendingBrowserShowPage
                 pendingBrowserShowPage = false
                 activeTaskJob?.cancel()
-                activeTaskJob = scope.launch {
+                // 1.32.0 (BUSY-2): the replay hook lives in the setter.
+                // 1.32.0 (BRW-2): an external open is a plain
+                // ACTION_VIEW (BrowserUrlOpener) — it never needed
+                // Accessibility, and no longer fails silently when
+                // the service is off.
+                setActiveTaskJob(scope.launch {
                     if (openExternal) {
-                        val ok = JarvisAccessibilityService.instance?.openUrlOrDeepLink(pendingUrl) ?: false
+                        val ok = BrowserUrlOpener.openUrl(context, pendingUrl)
                         JarvisStateRepository.addChatMessage("Jarvis", "Link khola: $pendingUrl (success=$ok)")
                     } else if (showPage && onShowBrowserPage != null) {
                         onShowBrowserPage?.invoke(pendingUrl)
@@ -3558,6 +3784,21 @@ class JarvisAgentEngine(
             // No-AI routines (YouTube play-first, WhatsApp send, ...):
             // deterministic steps, no LLM call, with ask-before-play/send.
             if (tryNoAiRoutine(lower, trimmed)) return
+        }
+        // 1.32.0 (SPK-1/SPK-4/SPK-5): deterministic speak turns
+        // ("10 sec baad bolna", "X bolo", "mujhe X bulao") are
+        // handled WITHOUT the LLM — the model misread them (a
+        // delayed speak became a stop request; a tone word became
+        // an instruction to the user). Gated on NOT busy by the
+        // existing guard's definition: a busy turn falls through
+        // to the TALK branch (busy line + park) instead.
+        val deterministicSpeak = TalkerReplyPolicy.parseDeterministicSpeakTurn(trimmed)
+        if (deterministicSpeak != null &&
+            talkerBus.pendingCommands().isEmpty() &&
+            activeExecutorCommand == null && !isTaskRunning()
+        ) {
+            delayedSpeakJob = scope.launch { handleDeterministicSpeakTurn(deterministicSpeak, trimmed) }
+            return
         }
         val effectiveGoal = if (matchedRoutine != null) {
             JarvisStateRepository.addLog("Matched Custom Routine '${matchedRoutine.triggerPhrase}'")
@@ -3961,7 +4202,17 @@ class JarvisAgentEngine(
                             )
                         }
                         persistChat()
-                        speak(busy, alreadyPostedToChat = true)
+                        // 1.32.0 (BUSY-5): when a second turn
+                        // supersedes a parked one, SPEAK the
+                        // supersede line — not the generic busy line
+                        // again. The user hears once that the first
+                        // question waits and the new one is kept.
+                        val spokenBusy = if (superseded) {
+                            TalkerReplyPolicy.parkSupersededLine()
+                        } else {
+                            busy
+                        }
+                        speak(spokenBusy, alreadyPostedToChat = true)
                     } else {
                         answerTalkTurn(effectiveGoal, docContext, recallHits.size)
                     }
@@ -4286,7 +4537,8 @@ class JarvisAgentEngine(
         JarvisStateRepository.addLog("Learned routine matched: '${routine.trigger}' (${routine.steps.size} kaam)")
         activeTaskJob?.cancel()
         clearTaskScopedState()
-        activeTaskJob = scope.launch {
+        // 1.32.0 (BUSY-2): the replay hook lives in the setter.
+        setActiveTaskJob(scope.launch {
             val acc = JarvisAccessibilityService.instance
             for (step in routine.steps) {
                 if (!isOnline() && learnedRoutineStore.isNetworkDependent(step.action)) {
@@ -4767,6 +5019,15 @@ class JarvisAgentEngine(
         // across tasks (DESIGN §3.2).
         loopLastActionKind = ""
         loopVerifiedSteps = 0
+        // 1.32.0 (SPK-1/SPK-4/SPK-5): a deterministic speak turn
+        // is handled WITHOUT the LLM — BEFORE the offline gate,
+        // because a delayed speak and an echo are local (delay +
+        // TTS) and must work offline too.
+        val deterministicSpeak = TalkerReplyPolicy.parseDeterministicSpeakTurn(currentGoal)
+        if (deterministicSpeak != null) {
+            handleDeterministicSpeakTurn(deterministicSpeak, currentGoal)
+            return
+        }
         // Offline gate (1.4.0): cloud planning needs network.
         // 1.20.0: no on-device chat remains (Gemma removed), so
         // offline blocks the loop outright; no-AI local routines
@@ -4987,7 +5248,7 @@ class JarvisAgentEngine(
                 // guessed (network + model latency dominates a
                 // step; snapshot + execution are local).
                 val llmStartMs = System.currentTimeMillis()
-                val decision = llmClient.decideNextStep(
+                val rawDecision = llmClient.decideNextStep(
                     userGoal = if (step == 1 && memoryContext.isNotBlank()) {
                         "$currentGoal\n(Pehli baat-cheet se yaad: $memoryContext)"
                     } else {
@@ -5011,6 +5272,14 @@ class JarvisAgentEngine(
                     // sees what the phone can already do.
                     skillsContext = planSkillsContext(currentGoal)
                 )
+                // 1.32.0 (SPK-3/SPK-5): sanitize the reply before
+                // anything speaks it — tone-echo repair + address
+                // name grounding. The chat line keeps the original
+                // text (speak() re-sanitizes; the log below keeps
+                // the raw thought).
+                val decision = rawDecision.copy(
+                    reply = TalkerReplyPolicy.sanitizeReply(rawDecision.reply, prefs.addressName)
+                )
                 val llmMs = System.currentTimeMillis() - llmStartMs
 
                 JarvisStateRepository.addLog(
@@ -5021,8 +5290,17 @@ class JarvisAgentEngine(
                 // NEVER persist a routine, NEVER index as success.
                 when (decision.decisionKind) {
                     "ERROR" -> {
-                        speak(decision.reply)
-                        // 1.8.0: FAILED, chat-only — the reply above was spoken.
+                        // 1.32.0 (SPK-2): an ERROR reply may carry
+                        // the raw API error — it goes to CHAT only.
+                        // Speech is the fixed template, never the
+                        // raw reply (which must never reach TTS).
+                        JarvisStateRepository.addChatMessage("Jarvis", decision.reply)
+                        persistChat()
+                        speak(
+                            "Bhai, jawab me error aa gaya — dobara bolo to phir se koshish karunga.",
+                            alreadyPostedToChat = true
+                        )
+                        // 1.8.0: FAILED, chat-only — the reply above is in chat.
                         reportExecutorOutcome(
                             ExecutorResultStatus.FAILED, decision.reply.take(300),
                             "decision ERROR", speakResult = false
@@ -6112,17 +6390,99 @@ class JarvisAgentEngine(
         }.getOrNull()
     }
 
+    /**
+     * 1.32.0 (BRW-1): evaluate [code] on the page open in
+     * Jarvis's own Browser tab (the active tab's DWebView),
+     * via plain evaluateJavascript on the main thread. Returns
+     * the JS result string, or null when there is no active
+     * tab / the eval timed out / failed. No Accessibility.
+     * (The JobEngine's run() cannot serve this: it forces a
+     * goto-first + assertion job, wrong for a page that is
+     * already open in the tab. The underlying mechanism is the
+     * same — evaluateJavascript on the tab's DWebView.)
+     */
+    private suspend fun evalBrowserTabJs(code: String, timeoutMs: Long = 8000L): String? {
+        val wv = JarvisBackgroundBrowser.activeTabDWebView(context) ?: return null
+        return withTimeoutOrNull(timeoutMs) {
+            suspendCancellableCoroutine { cont ->
+                Handler(Looper.getMainLooper()).post {
+                    runCatching {
+                        wv.evaluateJavascript(code) { result ->
+                            if (cont.isActive) cont.resume(result)
+                        }
+                    }.onFailure {
+                        if (cont.isActive) cont.resume(null)
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * 1.32.0 (BRW-1): decode one evaluateJavascript result.
+     * JS string results arrive JSON-quoted ("\"ok\""); booleans
+     * arrive bare ("true"); null/undefined arrive as "null" /
+     * "undefined" and decode to null.
+     */
+    private fun decodeBrowserJsString(result: String?): String? {
+        if (result == null || result == "null" || result == "undefined") return null
+        return result.removeSurrounding("\"").replace("\\\"", "\"")
+    }
+
     private suspend fun executeDecisionAction(
         d: AgentDecision,
         acc: JarvisAccessibilityService?
     ): ActionResult {
         return when (d.action) {
             "OPEN_APP" -> {
-                val ok = acc?.launchApp(d.appName) ?: false
-                // 1.4.7 (B): no 800ms blind wait — the next loop
-                // step re-snapshots and observes the cold start
-                // (the old comment said exactly this).
-                ActionResult(ok, "OPEN_APP('${d.appName}') -> success=$ok")
+                // 1.32.0 (BRW-3): a browser name is an EXTERNAL
+                // browser — only on the user's explicit words, and
+                // with Accessibility. With Accessibility off, ask
+                // ONCE; a second request falls back to a plain
+                // launch intent, then to Jarvis's own browser.
+                // Any other app launches as before.
+                if (BrowserTargetPolicy.isBrowserAppName(d.appName) && acc == null) {
+                    if (!externalBrowserAccessAsked) {
+                        externalBrowserAccessAsked = true
+                        val line = "Apne browser (${d.appName}) ke liye Accessibility chahiye — Settings me Jarvis Accessibility ON karo, phir dobara bolo."
+                        JarvisStateRepository.addChatMessage("Jarvis", line)
+                        persistChat()
+                        speak(line, alreadyPostedToChat = true)
+                        ActionResult(false, "OPEN_APP('${d.appName}') -> awaiting Accessibility (asked once)")
+                    } else {
+                        val pkg = BrowserTargetPolicy.packageForBrowser(d.appName)
+                        val launched = pkg != null && runCatching {
+                            val intent = context.packageManager.getLaunchIntentForPackage(pkg)
+                            if (intent != null) {
+                                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                context.startActivity(intent)
+                                true
+                            } else false
+                        }.getOrDefault(false)
+                        if (launched) {
+                            ActionResult(true, "OPEN_APP('${d.appName}') -> opened via launch intent (Accessibility still off)")
+                        } else if (onShowBrowserPage != null) {
+                            onShowBrowserPage?.invoke(GOOGLE_HOME_URL)
+                            JarvisStateRepository.addChatMessage(
+                                "Jarvis",
+                                "Accessibility abhi bhi band hai — apna browser khol raha hoon."
+                            )
+                            ActionResult(true, "OPEN_APP('${d.appName}') -> fell back to own browser (Accessibility off)")
+                        } else {
+                            val loadSummary = executeBrowserLoad(GOOGLE_HOME_URL, speakSummary = true)
+                            ActionResult(
+                                lastBrowserLoadOk,
+                                loadSummary + " (own browser fallback — Accessibility off)"
+                            )
+                        }
+                    }
+                } else {
+                    val ok = acc?.launchApp(d.appName) ?: false
+                    // 1.4.7 (B): no 800ms blind wait — the next loop
+                    // step re-snapshots and observes the cold start
+                    // (the old comment said exactly this).
+                    ActionResult(ok, "OPEN_APP('${d.appName}') -> success=$ok")
+                }
             }
 
             "YOUTUBE_SEARCH" -> {
@@ -6156,11 +6516,20 @@ class JarvisAgentEngine(
                 // A-C4: same browser-approval gate as OPEN_BROWSER,
                 // http(s)-only allowlist. normalizeBrowserUrl returns
                 // "" for upi:/tel:/sms:/intent: and other schemes, so
-                // those are blocked at the gate, never opened. The
-                // accessibility openUrlOrDeepLink hardens this again.
+                // those are blocked at the gate, never opened.
                 val url = normalizeBrowserUrl(d.text)
                 if (url.isEmpty()) {
                     ActionResult(false, "OPEN_URL blocked: sirf http/https allowed hai (upi:/tel:/sms:/intent: blocked)")
+                } else if (!BrowserTargetPolicy.isExplicitExternalBrowser(loopUserCommand)) {
+                    // 1.32.0 (BRW-2/BRW-3): the user did NOT ask for
+                    // their own browser — rewrite to Jarvis's OWN
+                    // browser (the default) and recurse. An
+                    // OPEN_URL that silently failed when
+                    // Accessibility was off can never happen now.
+                    executeDecisionAction(
+                        d.copy(action = "OPEN_BROWSER", browserUrl = url),
+                        acc
+                    )
                 } else {
                     val kind = browserApprovalKind(url)
                     if (kind == null) {
@@ -6181,11 +6550,37 @@ class JarvisAgentEngine(
                         speak("Ye link kholun? $url")
                         ActionResult(false, "OPEN_URL awaiting approval for '$url'")
                     } else {
-                        val ok = acc?.openUrlOrDeepLink(url) ?: false
+                        // 1.32.0 (BRW-2): an external open is a plain
+                        // ACTION_VIEW (BrowserUrlOpener) — it never
+                        // needed Accessibility, and no longer fails
+                        // silently when the service is off.
+                        val ok = BrowserUrlOpener.openUrl(context, url)
                         // 1.4.7 (B): no 800ms blind wait — the next
                         // loop step re-snapshots the opened page.
                         ActionResult(ok, "OPEN_URL('$url') -> success=$ok ($kind)")
                     }
+                }
+            }
+
+            "BROWSER_CLICK" -> {
+                // 1.32.0 (BRW-1): click a link/button on the page
+                // open in Jarvis's own Browser tab, by its visible
+                // text — DSBridge JS on the active tab's DWebView,
+                // no Accessibility. The LLM knows the text from the
+                // loaded page (OPEN_BROWSER / extract).
+                if (!isBrowserTabVisibleNow()) {
+                    ActionResult(false, "BROWSER_CLICK('${d.text}') -> Browser tab khula nahi hai — pehle page kholo (OPEN_BROWSER)")
+                } else {
+                    val t = d.text.replace("'", "\\'")
+                    val js = """
+                        (function(){
+                          var els=[...document.querySelectorAll('button,a,[role=button]')];
+                          for(var e of els){ if((e.innerText||'').trim().toLowerCase()==='${t.lowercase()}'){e.click();return true;} }
+                          return false;
+                        })()
+                    """.trimIndent()
+                    val ok = evalBrowserTabJs(js) == "true"
+                    ActionResult(ok, "BROWSER_CLICK('${d.text}') -> success=$ok")
                 }
             }
 
@@ -6203,29 +6598,104 @@ class JarvisAgentEngine(
             }
 
             "TAP_XY" -> {
-                tapActionWithVerify(acc, "TAP_XY(${d.x}, ${d.y})", null) {
-                    acc?.tapCoordinates(d.x, d.y) ?: false
+                if (acc == null && isBrowserTabVisibleNow()) {
+                    // 1.32.0 (BRW-1): no Accessibility — tap the
+                    // element at (x, y) on the active Browser tab.
+                    val js = """
+                        (function(){
+                          var el = document.elementFromPoint(${d.x}, ${d.y});
+                          if (!el) return false;
+                          el.click();
+                          return true;
+                        })()
+                    """.trimIndent()
+                    val ok = evalBrowserTabJs(js) == "true"
+                    ActionResult(ok, "TAP_XY(${d.x}, ${d.y}) -> browser tab click success=$ok")
+                } else {
+                    tapActionWithVerify(acc, "TAP_XY(${d.x}, ${d.y})", null) {
+                        acc?.tapCoordinates(d.x, d.y) ?: false
+                    }
                 }
             }
 
             "LONG_PRESS_XY" -> {
-                tapActionWithVerify(acc, "LONG_PRESS_XY(${d.x}, ${d.y})", null) {
-                    acc?.longPressCoordinates(d.x, d.y) ?: false
+                if (acc == null && isBrowserTabVisibleNow()) {
+                    // 1.32.0 (BRW-1): no Accessibility — dispatch a
+                    // context menu on the element at (x, y) on the
+                    // active Browser tab.
+                    val js = """
+                        (function(){
+                          var el = document.elementFromPoint(${d.x}, ${d.y});
+                          if (!el) return false;
+                          el.dispatchEvent(new Event('contextmenu', {bubbles: true}));
+                          return true;
+                        })()
+                    """.trimIndent()
+                    val ok = evalBrowserTabJs(js) == "true"
+                    ActionResult(ok, "LONG_PRESS_XY(${d.x}, ${d.y}) -> browser tab contextmenu success=$ok")
+                } else {
+                    tapActionWithVerify(acc, "LONG_PRESS_XY(${d.x}, ${d.y})", null) {
+                        acc?.longPressCoordinates(d.x, d.y) ?: false
+                    }
                 }
             }
 
             "TYPE_TEXT" -> {
                 val nodeId = if (d.nodeId > 0) d.nodeId else null
-                // R3.2 CFD: verify = typed text now on screen
-                // (node tree or live OCR).
-                tapActionWithVerify(acc, "TYPE_TEXT(node=$nodeId, text='${d.text}', enter=${d.pressEnter})", d.text) {
-                    acc?.typeText(nodeId, d.text, d.pressEnter) ?: false
+                if (acc == null && isBrowserTabVisibleNow() && nodeId == null) {
+                    // 1.32.0 (BRW-1): no Accessibility — type into
+                    // the FOCUSED field on the active Browser tab
+                    // (a nodeId from a snapshot cannot be resolved
+                    // without Accessibility, so that case keeps the
+                    // honest Accessibility failure below).
+                    val text = d.text
+                        .replace("\\", "\\\\").replace("'", "\\'").replace("\n", "\\n")
+                    val js = """
+                        (function(){
+                          var el = document.activeElement;
+                          if (!el || (el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA' && !el.isContentEditable)) return 'no-el';
+                          el.focus();
+                          document.execCommand('selectAll', false, null);
+                          document.execCommand('insertText', false, '$text');
+                          el.dispatchEvent(new Event('input', {bubbles: true}));
+                          return 'ok';
+                        })()
+                    """.trimIndent()
+                    val ok = decodeBrowserJsString(evalBrowserTabJs(js)) == "ok"
+                    if (ok && d.pressEnter) {
+                        evalBrowserTabJs(
+                            "(function(){var el=document.activeElement;if(!el)return false;" +
+                                "var f=el.closest('form');if(f){f.submit();return true;}" +
+                                "el.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));" +
+                                "return true;})()"
+                        )
+                    }
+                    ActionResult(ok, "TYPE_TEXT(focused field, browser tab) -> success=$ok")
+                } else {
+                    // R3.2 CFD: verify = typed text now on screen
+                    // (node tree or live OCR).
+                    tapActionWithVerify(acc, "TYPE_TEXT(node=$nodeId, text='${d.text}', enter=${d.pressEnter})", d.text) {
+                        acc?.typeText(nodeId, d.text, d.pressEnter) ?: false
+                    }
                 }
             }
 
             "SCROLL" -> {
-                tapActionWithVerify(acc, "SCROLL(${d.direction})", null) {
-                    acc?.scrollScreen(d.direction) ?: false
+                if (acc == null && isBrowserTabVisibleNow()) {
+                    // 1.32.0 (BRW-1): no Accessibility — scroll the
+                    // page open in the active Browser tab.
+                    val js = when (d.direction.uppercase()) {
+                        "UP", "PREVIOUS" -> "window.scrollBy(0, -window.innerHeight * 0.8); 'ok'"
+                        "LEFT" -> "window.scrollBy(-window.innerWidth * 0.8, 0); 'ok'"
+                        "RIGHT" -> "window.scrollBy(window.innerWidth * 0.8, 0); 'ok'"
+                        else -> "window.scrollBy(0, window.innerHeight * 0.8); 'ok'"
+                    }
+                    val ok = decodeBrowserJsString(evalBrowserTabJs(js)) == "ok"
+                    ActionResult(ok, "SCROLL(${d.direction}) -> browser tab success=$ok")
+                } else {
+                    tapActionWithVerify(acc, "SCROLL(${d.direction})", null) {
+                        acc?.scrollScreen(d.direction) ?: false
+                    }
                 }
             }
 

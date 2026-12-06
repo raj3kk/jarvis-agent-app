@@ -87,11 +87,27 @@ object TalkerVerificationPolicy {
         return if (kinds.size > 2) "$joined aur kuch cheezein" else joined
     }
 
-    /** The ONLY line in this file that claims completion ("Ho gaya bhai!", v1 line, unchanged). */
+    /**
+     * The ONLY line in this file that claims completion ("Ho gaya bhai!", v1 line, unchanged).
+     * Chat line: the summary IS carried (chat is where details live).
+     * The spoken line is [verifiedSpokenLine] — the summary is never
+     * spoken (1.32.0 SPK-2: a summary may carry a preview URL or
+     * file list; none of that reaches TTS).
+     */
     fun verifiedLine(summary: String, isLate: Boolean): String {
         val prefix = if (isLate) "Der se hi sahi — " else ""
         val clean = summary.trim().take(TalkerExecutorProtocol.MAX_SUMMARY_CHARS)
         return prefix + if (clean.isBlank()) "Ho gaya bhai!" else "Ho gaya bhai! $clean"
+    }
+
+    /**
+     * 1.32.0 (SPK-2): the SPOKEN line for a verified result —
+     * the fixed template only. The summary lives in chat via
+     * [verifiedLine]; speech never repeats it.
+     */
+    fun verifiedSpokenLine(isLate: Boolean): String {
+        val prefix = if (isLate) "Der se hi sahi — " else ""
+        return "${prefix}Ho gaya bhai!"
     }
 
     /**

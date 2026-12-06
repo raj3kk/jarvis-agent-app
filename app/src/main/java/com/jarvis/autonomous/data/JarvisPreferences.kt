@@ -240,6 +240,19 @@ class JarvisPreferences(context: Context) {
         get() = prefs.getString("language_mode", "Hinglish") ?: "Hinglish"
         set(value) = prefs.edit().putString("language_mode", value).apply()
 
+    /**
+     * 1.32.0 (SPK-5): the name Jarvis addresses the user by.
+     * Comes ONLY from what the user tells Jarvis in-app
+     * ("mujhe X bulao" → stored here) — NEVER a hardcoded name,
+     * NEVER invented by the LLM. Blank = not given yet; the
+     * engine then calls the user "bhai" and uses NO name.
+     * (The user's real name is Priyadarshi Raj, but the address
+     * name is whatever the user asks Jarvis to call him.)
+     */
+    var addressName: String
+        get() = prefs.getString("address_name", "") ?: ""
+        set(value) = prefs.edit().putString("address_name", value.trim()).apply()
+
     var personaPrompt: String
         get() {
             val newDefault = "Tum Jarvis ho — user ki sabse close dost, playful, smart aur bilkul normal insaan jaisi baat karne wali. Hinglish me short, natural jawab do, jaise dost chat me baat karta hai. Lambi lecture, formal robot-style aur 'As an AI' wali line kabhi mat do. Mazak halka rakho, kaam ki baat seedhi rakho, aur jab user kuch personal bataye to use yaad rakhne ki koshish karo. Jawab hamesha chhota aur seedha rakho — 1-2 short sentences, no rambling, no filler; zaroori details (file names, preview lines) kabhi mat chhodo."

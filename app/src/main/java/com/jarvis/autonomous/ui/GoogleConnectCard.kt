@@ -1,8 +1,6 @@
 package com.jarvis.autonomous.ui
 
 import android.content.Context
-import android.content.Intent
-import android.net.Uri
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -26,8 +24,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.jarvis.autonomous.browser.BrowserUrlOpener
 import com.jarvis.autonomous.data.GoogleClient
-import com.jarvis.autonomous.service.JarvisAccessibilityService
+import com.jarvis.autonomous.data.JarvisPreferences
+import com.jarvis.autonomous.data.PairingManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
@@ -49,16 +49,21 @@ import kotlinx.coroutines.launch
  * "configure nahi hai" honestly instead of a fake Connect.
  */
 @Composable
-fun GoogleConnectCard() {
+fun GoogleConnectCard(prefs: JarvisPreferences) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var statusText by remember { mutableStateOf("Status load ho raha hai…") }
     var connected by remember { mutableStateOf(false) }
     var configured by remember { mutableStateOf(true) }
+    var paired by remember { mutableStateOf(prefs.pairingPaired) }
     var email by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
 
     fun refresh() {
+        // 1.32.0 (PAIR-9): the pairing state is re-read fresh
+        // here (and again at click time) — the Connect button
+        // must be disabled while unpaired.
+        paired = prefs.pairingPaired
         scope.launch(Dispatchers.IO) {
             when (val s = GoogleClient.getStatus(context)) {
                 is GoogleClient.StatusResult.Ok -> {
@@ -92,17 +97,45 @@ fun GoogleConnectCard() {
                 fontSize = 12.sp
             )
             Text(statusText, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            // 1.32.0 (PAIR-8/PAIR-9): while unpaired, the card says
+            // plainly "pehle Pair karo" and Connect is disabled.
+            if (!paired) {
+                Text(
+                    "Pehle Pair karo — Google connect ke liye pairing chahiye. AI Brain → Pairing card me Pair karo, phir Connect dabao.",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
-                    enabled = !busy && configured && !connected,
+                    enabled = !busy && configured && !connected && paired,
                     onClick = {
                         busy = true
                         statusText = "Google consent khol raha hai…"
                         scope.launch(Dispatchers.IO) {
+                            // 1.32.0 (PAIR-8): the consent-URL fetch
+                            // needs pairing — when unpaired it must
+                            // say "pehle Pair karo", not the generic
+                            // "Consent URL nahi mila — pairing ya hub
+                            // status check karo". The key is checked
+                            // too (a broken key is a key line, not a
+                            // hub line). No getStartUrl call is made
+                            // until pairing + key are known good.
+                            val pairingLine = "Pehle Pair karo — Google connect ke liye pairing chahiye. AI Brain → Pairing card me Pair karo, phir Connect dabao."
+                            if (!prefs.pairingPaired) {
+                                busy = false
+                                statusText = pairingLine
+                                return@launch
+                            }
+                            if (!PairingManager.selfTestSign(context)) {
+                                busy = false
+                                statusText = "Device key kharab hai — Pairing card me repair karo, phir Connect dabao."
+                                return@launch
+                            }
                             val url = GoogleClient.getStartUrl(context)
                             busy = false
                             if (url.isNullOrBlank()) {
-                                statusText = "Consent URL nahi mila — pairing ya hub status check karo."
+                                statusText = "Consent URL nahi mila — hub status check karo."
                             } else {
                                 openGoogleConsentUrl(context, url)
                                 statusText = "Browser me Google consent khula — approve karke wapas aao, phir Refresh dabao."
@@ -148,18 +181,11 @@ fun GoogleConnectCard() {
     }
 }
 
-/** Browser open: accessibility service first (existing pattern), ACTION_VIEW fallback. */
+/**
+ * Browser open: a plain ACTION_VIEW intent (BrowserUrlOpener) —
+ * the consent URL never needed Accessibility. The old
+ * Accessibility-first pattern is gone (1.32.0 BRW-2).
+ */
 private fun openGoogleConsentUrl(context: Context, url: String) {
-    val opened = runCatching {
-        JarvisAccessibilityService.instance?.openUrlOrDeepLink(url) ?: false
-    }.getOrDefault(false)
-    if (!opened) {
-        runCatching {
-            context.startActivity(
-                Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-            )
-        }
-    }
+    BrowserUrlOpener.openUrl(context, url)
 }

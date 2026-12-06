@@ -28,8 +28,15 @@ data class ParkedTalkTurn(
 class ParkedTurnSlot(private val ttlMs: Long = DEFAULT_TTL_MS) {
 
     companion object {
-        /** ~5 min: a parked question older than this is stale. */
-        const val DEFAULT_TTL_MS: Long = 5 * 60 * 1000L
+        /**
+         * 1.32.0 (BUSY-1): ~15 min — a parked question must outlive
+         * the task it waits on. The executor timeout is 15 min
+         * ([TalkerExecutorProtocol.EXECUTOR_COMMAND_TIMEOUT_MS]) and
+         * the loop watchdog is 15 min ([TaskBudget.WATCHDOG_TIMEOUT_MS]);
+         * the old 5-min TTL expired while the task was still running,
+         * so the parked turn was silently dropped (the busy-loop bug).
+         */
+        const val DEFAULT_TTL_MS: Long = 15 * 60 * 1000L
     }
 
     private var parked: ParkedTalkTurn? = null
@@ -57,5 +64,21 @@ class ParkedTurnSlot(private val ttlMs: Long = DEFAULT_TTL_MS) {
         }
         parked = null
         return turn
+    }
+
+    /**
+     * 1.32.0 (BUSY-1): take the parked turn if it has EXPIRED.
+     * The caller tells the user plainly why the answer never came
+     * ([TalkerReplyPolicy.expiredParkedLine]) instead of dropping
+     * the turn in silence. A fresh turn is left parked (null is
+     * returned); taking consumes the slot.
+     */
+    fun takeExpired(nowMs: Long): ParkedTalkTurn? {
+        val turn = parked ?: return null
+        if (nowMs - turn.parkedAtMs > ttlMs) {
+            parked = null
+            return turn
+        }
+        return null
     }
 }

@@ -68,6 +68,10 @@ fun PairingCard(prefs: JarvisPreferences) {
 
     var paired by remember { mutableStateOf(prefs.pairingPaired) }
     var keyStoreLabel by remember { mutableStateOf("") }
+    var keyDiagnosis by remember { mutableStateOf("") }
+    var keyBroken by remember { mutableStateOf(false) }
+    var keyIsSoftwareFallback by remember { mutableStateOf(false) }
+    var keyReload by remember { mutableStateOf(0) }
     var pubPrefix by remember { mutableStateOf("") }
     var selfTest by remember { mutableStateOf("") }
     var hasLicence by remember { mutableStateOf(false) }
@@ -78,27 +82,35 @@ fun PairingCard(prefs: JarvisPreferences) {
     var busy by remember { mutableStateOf(false) }
 
     // Key info + licence presence + any surviving pending token, once.
-    LaunchedEffect(Unit) {
+    // 1.32.0 (PAIR-4/PAIR-6): one keyHealth call — the validated
+    // pair's store, the per-store diagnosis, and whether a usable
+    // pair exists. The key is never sent into a guaranteed failure.
+    LaunchedEffect(keyReload) {
         val loaded = withContext(Dispatchers.IO) {
-            val kind = runCatching { PairingManager.keyStoreKind(cardContext) }.getOrNull()
+            val health = PairingManager.keyHealth(cardContext)
             val pub = runCatching { PairingManager.publicKeyB64(cardContext) }.getOrNull()
-            val test = runCatching { PairingManager.selfTestSign(cardContext) }.getOrDefault(false)
             val lic = LicenceKeyStore.get(cardContext)
             val pend = runCatching { PairingManager.pendingToken(cardContext) }.getOrNull()
-            LoadedPairingInfo(kind, pub, test, lic.isNotBlank(), pend)
+            LoadedPairingInfo(health.kind, pub, health.usable, health.diagnosis, lic.isNotBlank(), pend)
         }
         keyStoreLabel = when (loaded.kind) {
             PairingManager.KeyStoreKind.ANDROID_KEYSTORE -> "Android Keystore"
             PairingManager.KeyStoreKind.ENCRYPTED_PREFS -> "Encrypted prefs (API < 31)"
+            PairingManager.KeyStoreKind.SOFTWARE_FALLBACK -> "Software fallback (Keystore fail — dekho neeche)"
             null -> "Key load nahi hui"
         }
+        keyDiagnosis = loaded.diagnosis
+        keyBroken = !loaded.usable
+        keyIsSoftwareFallback = loaded.kind == PairingManager.KeyStoreKind.SOFTWARE_FALLBACK
         pubPrefix = loaded.pub?.take(8) ?: ""
         selfTest = if (loaded.test) "Sign self-test: PASS" else "Sign self-test: FAIL"
         hasLicence = loaded.hasLicence
         // Pending token survived an app kill — offer Confirm again
-        // while its 5-min window is still open.
+        // while its 5-min window is still open. 1.32.0 (PAIR-4):
+        // a broken key never re-arms the code (Confirm would be
+        // a guaranteed failure and would burn the one-time token).
         val pend = loaded.pending
-        if (pend != null && pend.second > System.currentTimeMillis()) {
+        if (pend != null && pend.second > System.currentTimeMillis() && loaded.usable) {
             // Code is derived server-side from the token; the app
             // cannot recompute it without the token's hash — but the
             // token is stored, so re-derive the code locally: it is
@@ -153,6 +165,31 @@ fun PairingCard(prefs: JarvisPreferences) {
                 fontWeight = FontWeight.SemiBold
             )
             Text(text = "Key store: $keyStoreLabel", fontSize = 12.sp)
+            // 1.32.0 (PAIR-6): when the key is broken or on the
+            // software fallback, name the failing store + step —
+            // never the generic "app dobara kholo" line.
+            if ((keyBroken || keyIsSoftwareFallback) && keyDiagnosis.isNotBlank()) {
+                Text(text = "Key diagnosis: $keyDiagnosis", fontSize = 12.sp)
+            }
+            if (keyIsSoftwareFallback) {
+                Button(
+                    enabled = !busy,
+                    onClick = {
+                        scope.launch {
+                            busy = true
+                            withContext(Dispatchers.IO) {
+                                PairingManager.retryKeystore(cardContext)
+                            }
+                            busy = false
+                            keyReload++
+                            message = "Keystore dobara try kar raha hoon — upar dekho."
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D5B))
+                ) {
+                    Text("Keystore dobara try karo", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            }
             if (pubPrefix.isNotEmpty()) {
                 Text(text = "Public key: $pubPrefix…", fontSize = 12.sp)
             }
@@ -226,7 +263,7 @@ fun PairingCard(prefs: JarvisPreferences) {
                                     message = "Code mila — 5 minute me Confirm karo."
                                 }
                                 is PairingManager.InitResult.Err ->
-                                    message = pairingErrorText(result.kind)
+                                    message = pairingErrorText(result.kind, keyDiagnosis)
                             }
                         }
                     },
@@ -236,13 +273,26 @@ fun PairingCard(prefs: JarvisPreferences) {
                 }
                 if (code.isNotEmpty()) {
                     Button(
-                        enabled = !busy,
+                        // 1.32.0 (PAIR-4): a broken key never lets
+                        // the user press Confirm into a guaranteed
+                        // failure (it would burn the one-time token).
+                        enabled = !busy && !keyBroken,
                         onClick = {
                             scope.launch {
                                 busy = true
                                 message = ""
                                 val deviceId = PairingManager.deviceId(cardContext)
                                 val result = withContext(Dispatchers.IO) {
+                                    // Pre-check the key BEFORE the
+                                    // register call — a key that broke
+                                    // since card open must not burn
+                                    // the token either.
+                                    val health = PairingManager.keyHealth(cardContext)
+                                    if (!health.usable) {
+                                        return@withContext PairingManager.RegisterResult.Err(
+                                            PairingManager.PairingError.KEY_ERROR
+                                        )
+                                    }
                                     PairingManager.registerPairing(cardContext, deviceId)
                                 }
                                 busy = false
@@ -263,7 +313,7 @@ fun PairingCard(prefs: JarvisPreferences) {
                                         HubWsClient.instance?.resetTerminalStop()
                                     }
                                     is PairingManager.RegisterResult.Err ->
-                                        message = pairingErrorText(result.kind)
+                                        message = pairingErrorText(result.kind, keyDiagnosis)
                                 }
                             }
                         },
@@ -311,11 +361,12 @@ private data class LoadedPairingInfo(
     val kind: PairingManager.KeyStoreKind?,
     val pub: String?,
     val test: Boolean,
+    val diagnosis: String,
     val hasLicence: Boolean,
     val pending: Pair<String, Long>?
 )
 
-private fun pairingErrorText(kind: PairingManager.PairingError): String {
+private fun pairingErrorText(kind: PairingManager.PairingError, keyDiagnosis: String = ""): String {
     return when (kind) {
         PairingManager.PairingError.CONFIG_MISSING ->
             "Server abhi licence check nahi kar paya — dobara try karo."
@@ -336,7 +387,13 @@ private fun pairingErrorText(kind: PairingManager.PairingError): String {
         PairingManager.PairingError.NETWORK ->
             "Network fail — connection check karke dobara try karo."
         PairingManager.PairingError.KEY_ERROR ->
-            "Device key load nahi hui — app dobara kholo."
+            // 1.32.0 (PAIR-5): the real reason + the repair action,
+            // not the generic "app dobara kholo" line.
+            if (keyDiagnosis.isNotBlank()) {
+                "Device key load nahi hui — $keyDiagnosis App dobara kholo ya dobara Pair karo."
+            } else {
+                "Device key load nahi hui — app dobara kholo."
+            }
         PairingManager.PairingError.BAD_REQUEST,
         PairingManager.PairingError.SERVER ->
             "Server error — dobara try karo."
