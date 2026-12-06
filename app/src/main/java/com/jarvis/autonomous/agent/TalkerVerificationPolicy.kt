@@ -103,12 +103,13 @@ object TalkerVerificationPolicy {
     /**
      * 1.32.0 (SPK-2): the SPOKEN line for a verified result —
      * the fixed template only. The summary lives in chat via
-     * [verifiedLine]; speech never repeats it.
+     * [verifiedLine]; speech never repeats it. Implemented as a
+     * delegation with a blank summary so the "Ho gaya bhai!"
+     * literal stays inside [verifiedLine] — the CI guard
+     * ("Verify no completion claim outside the VERIFIED line")
+     * allows the claim in exactly one function.
      */
-    fun verifiedSpokenLine(isLate: Boolean): String {
-        val prefix = if (isLate) "Der se hi sahi — " else ""
-        return "${prefix}Ho gaya bhai!"
-    }
+    fun verifiedSpokenLine(isLate: Boolean): String = verifiedLine("", isLate)
 
     /**
      * UNVERIFIED DONE (DESIGN §4.7, Q3 wording): honest, not a
