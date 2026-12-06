@@ -28,6 +28,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.jarvis.autonomous.R
 import com.jarvis.autonomous.agent.JarvisAgentEngine
+import com.jarvis.autonomous.agent.TalkerReplyPolicy
 import com.jarvis.autonomous.data.AiProvider
 import com.jarvis.autonomous.data.HubWsClient
 import com.jarvis.autonomous.data.JarvisEventLog
@@ -740,10 +741,15 @@ class JarvisForegroundService : Service() {
                 // 1.4.23-PRO: system-mic path line (no Deepgram
                 // branch exists any more).
                 JarvisStateRepository.setSttPath(path, reason)
-                JarvisStateRepository.addChatMessage(
-                    "Jarvis",
-                    "Sun raha hoon — system mic se. $reason"
-                )
+                // 1.33.2 (J4): the mic status line NEVER reaches
+                // chat — it is a system status line, not a Jarvis
+                // reply, and it appeared mid-conversation as if
+                // Jarvis had answered. The policy helper returns
+                // null (the null IS the policy); the PATH_SYSTEM
+                // diagnostic above still records the state.
+                TalkerReplyPolicy.micStatusChatLine(path, reason)?.let { line ->
+                    JarvisStateRepository.addChatMessage("Jarvis", line)
+                }
             }
 
             override fun onMicReconnecting(reason: String) {

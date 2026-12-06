@@ -494,6 +494,11 @@ class HubWsClient(
             "PING" -> {
                 runCatching { webSocket?.send("{\"type\":\"PONG\"}") }
             }
+            "PONG" -> {
+                // 1.33.2 (WS): the hub's reply to our own keepalive
+                // PING (sent every ~60 s) — expected, not unknown.
+                // No action, no diagnostic (it arrives every minute).
+            }
             "ACK" -> {
                 diag("WS_ACK", "Hub ne STEP_RESULT ack kiya")
             }

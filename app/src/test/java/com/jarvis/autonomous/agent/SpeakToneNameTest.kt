@@ -119,11 +119,22 @@ class SpeakToneNameTest {
 
     @Test
     fun speakExactlyLeadingVerb() {
-        val action = TalkerReplyPolicy.parseSpeakExactly("bolo good morning")
+        // 1.33.2 (R1): a leading echo verb only echoes a NAME-like
+        // line — "bolo good morning" is a greeting, not an echo
+        // (the planner greets naturally instead).
+        val action = TalkerReplyPolicy.parseSpeakExactly("bolo Kushwaha ji")
         assertEquals(
-            "good morning",
+            "Kushwaha ji",
             (action as TalkerReplyPolicy.DeterministicSpeakAction.SpeakExactly).line
         )
+    }
+
+    @Test
+    fun speakExactlyLeadingVerbIgnoresNonNameLine() {
+        // 1.33.2 (R1): "bolo good morning" must NOT echo — a
+        // greeting is not a name, and the old parser echoed it.
+        assertNull(TalkerReplyPolicy.parseSpeakExactly("bolo good morning"))
+        assertNull(TalkerReplyPolicy.parseSpeakExactly("bolo time kya hai"))
     }
 
     @Test

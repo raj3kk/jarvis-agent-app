@@ -281,4 +281,57 @@ class TalkerReplyPolicyTest {
     fun trivialReplyTrimsWhitespace() {
         assertEquals("Theek hai bhai.", TalkerReplyPolicy.trivialReplyFor("  theek hai  "))
     }
+
+    // ---- 1.33.2 (J2/J3/J4) ----
+
+    @Test
+    fun trivialGreetingsAnswerLocally() {
+        // 1.33.2 (J2): the recording's "hii" cost a 60 s cloud
+        // round-trip and blocked the next turn. Greetings are
+        // trivial — answered locally, no LLM call, no busy line.
+        for (greeting in listOf("hii", "hi", "hello", "hey", "namaste")) {
+            val reply = TalkerReplyPolicy.trivialReplyFor(greeting)
+            assertTrue("'$greeting' must have a trivial reply", reply != null)
+            assertTrue(reply!!.contains("bhai"))
+        }
+        // Exact-match only: a greeting with more words is not trivial.
+        assertEquals(null, TalkerReplyPolicy.trivialReplyFor("hii bhai"))
+        assertEquals(null, TalkerReplyPolicy.trivialReplyFor("hello, kya haal hai"))
+    }
+
+    @Test
+    fun offersBrowserSearchDetectsModelOffer() {
+        // 1.33.2 (J3): the offer detector drives the cross-turn
+        // approval — the next turn's "kro" answers THIS offer.
+        assertTrue(
+            TalkerReplyPolicy.offersBrowserSearch(
+                "Par bhai, abhi iska koi official details nahi mil raha, " +
+                    "tu bole toh browser pe direct search karke check karun?"
+            )
+        )
+        assertTrue(TalkerReplyPolicy.offersBrowserSearch("Browser pe search karke dekhun?"))
+        assertFalse(TalkerReplyPolicy.offersBrowserSearch("Browser khula hua hai."))
+        assertFalse(TalkerReplyPolicy.offersBrowserSearch("Search karke batao"))
+        assertFalse(TalkerReplyPolicy.offersBrowserSearch("Kya karna hai?"))
+    }
+
+    @Test
+    fun looksLikeJsonSyntaxDetectsDecisionFragments() {
+        // 1.33.2 (J1, layer 3): the speaker latch skips JSON
+        // fragments — the recording's raw JSON was READ ALOUD.
+        assertTrue(TalkerReplyPolicy.looksLikeJsonSyntax("\"reply\": \"Hii bhai!\""))
+        assertTrue(TalkerReplyPolicy.looksLikeJsonSyntax("{ \"thought\": \"user wants\""))
+        assertTrue(TalkerReplyPolicy.looksLikeJsonSyntax("\"action\": \"NONE\""))
+        assertFalse(TalkerReplyPolicy.looksLikeJsonSyntax("Hii bhai! Batao, kya karna hai?"))
+        assertFalse(TalkerReplyPolicy.looksLikeJsonSyntax("Flow99 WhatsApp automation ke kaam aata hai."))
+    }
+
+    @Test
+    fun micStatusChatLineIsAlwaysNull() {
+        // 1.33.2 (J4): the mic status line NEVER reaches chat.
+        // The null return IS the policy — pinned so a future
+        // "helpful" chat post cannot come back.
+        assertEquals(null, TalkerReplyPolicy.micStatusChatLine("SYSTEM", "System mic ready + network OK"))
+        assertEquals(null, TalkerReplyPolicy.micStatusChatLine("SYSTEM", "Sun raha hoon"))
+    }
 }
