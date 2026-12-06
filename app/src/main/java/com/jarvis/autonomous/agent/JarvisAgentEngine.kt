@@ -845,9 +845,22 @@ class JarvisAgentEngine(
         // fresh command like "youtube kholo" would be misread as
         // approval for a pending page. Only standalone yes-words
         // and explicit "khol do / dikhao" answers approve.
+        // 1.33.0: "kro" / "karo" / "kar do" ARE approvals — a bare
+        // imperative with no object ("kro" = do it) cannot name a
+        // fresh command the way "youtube kholo" can, so it cannot
+        // be misread. The recording (2026-12-06) proves the old
+        // list dropped the user's "kro" to the search offer and
+        // the turn died silently.
         val t = lower.trim()
         return t == "haan" || t == "yes" || t == "ok" ||
             t.startsWith("haan ") || t.startsWith("yes ") ||
+            t == "kro" || t == "karo" || t == "kar" ||
+            t.startsWith("kro ") || t.startsWith("karo ") ||
+            t == "chalo" || t.startsWith("chalo ") ||
+            t == "do it" ||
+            t.contains("kar do") || t.contains("kr do") ||
+            t.contains("kar lo") || t.contains("theek hai karo") ||
+            t.contains("search karo") ||
             t.contains("khol do") || t.contains("dikhao")
     }
 
@@ -859,6 +872,27 @@ class JarvisAgentEngine(
      */
     private fun browserApprovalKind(url: String): String? {
         if (approvedBrowserUrls.contains(url)) return "user-approved proposal"
+        // 1.33.0 — search approval (the recording's silent drop
+        // died at this gate): a SEARCH URL is approved when
+        // (a) its query terms all come from the user's own
+        // command (same-turn question — "flow99 k bare m batao"
+        // -> search for "Flow99 WhatsApp automation"), or
+        // (b) the current command is an affirmative reply
+        // ("kro") to the offer Jarvis just made — the LLM built
+        // the query from the conversation the user already
+        // approved. A search runs in Jarvis's OWN browser and
+        // its answer is grounded in the results, so the second
+        // approval this gate used to demand bought nothing and
+        // killed the turn. Non-search URLs are untouched: they
+        // still need the user-asked / user-approved checks below.
+        if (BrowserSearchAnswer.isSearchUrl(url)) {
+            if (BrowserSearchAnswer.isSearchApprovedByCommand(url, loopUserCommand)) {
+                return "user-approved search"
+            }
+            if (isAffirmativeReply(loopUserCommand.lowercase().trim())) {
+                return "user-approved search (affirmative to offer)"
+            }
+        }
         val cmd = loopUserCommand.lowercase()
         if (cmd.isBlank()) return null
         val host = url.substringAfter("://", url).substringBefore("/")
@@ -6294,13 +6328,29 @@ class JarvisAgentEngine(
      * warning before any summary. Never fabricates content:
      * interrupted / failed loads speak exactly that.
      */
-    private suspend fun executeBrowserLoad(url: String, speakSummary: Boolean): String {
+    private suspend fun executeBrowserLoad(url: String, speakSummary: Boolean, question: String = ""): String {
         // 1.4.23-PRO Item 2 (C1): every return path sets
         // lastBrowserLoadOk, so the OPEN_BROWSER branch can carry
         // the load's own outcome in its ActionResult. Defaults to
         // false — a deferred / interrupted / failed load is never
         // a success.
         lastBrowserLoadOk = false
+        // 1.33.0: a search URL takes the search-answer flow — the
+        // question gets a grounded answer in chat, never just a
+        // page open. (The visible-tab defer still applies inside
+        // executeSearchAnswer: it reads the visible tab when it
+        // already shows the results, and defers honestly when
+        // the tab is showing something else.) The question
+        // defaults to the search query itself when the caller
+        // has no user words (approval answers, live-search
+        // fallback).
+        if (BrowserSearchAnswer.isSearchUrl(url)) {
+            return executeSearchAnswer(
+                url,
+                question.ifBlank { BrowserSearchAnswer.searchQueryText(url) },
+                speakSummary
+            )
+        }
         // B-M3: never hijack the visible page. When the host says
         // the Browser tab is visible, queue/defer — never navigate
         // the shared WebView away silently. (Null host signal =
@@ -6341,7 +6391,13 @@ class JarvisAgentEngine(
                 "OPEN_BROWSER background '${result.url}' title='${result.title}' chars=${result.mainText.length}"
             }
             BrowserBrowseStatus.INTERRUPTED_PROCESS_KILLED -> {
-                speak("Browsing ruk gaya, dobara koshish karun?")
+                // 1.33.0: an interrupted load is a CHAT line too,
+                // not speak-only — a mic-off user must SEE that
+                // the page never came back. Never silent.
+                val line = "Browsing ruk gaya, dobara koshish karun?"
+                JarvisStateRepository.addChatMessage("Jarvis", line)
+                persistChat()
+                speak(line, alreadyPostedToChat = true)
                 "OPEN_BROWSER interrupted '$url' (no content fabricated)"
             }
             BrowserBrowseStatus.CAPTCHA -> {
@@ -6359,12 +6415,147 @@ class JarvisAgentEngine(
                 "OPEN_BROWSER captcha '$url' (human assist — no auto-solve)"
             }
             BrowserBrowseStatus.FAILED -> {
-                speak(
-                    "Page nahi khul paya: ${result.errorMessage}. Dobara koshish karun?"
-                )
+                // 1.33.0: a failed load is a CHAT line too, not
+                // speak-only — the recording's silent drop is the
+                // exact failure this must never repeat.
+                val line = "Page nahi khul paya: ${result.errorMessage}. Dobara koshish karun?"
+                JarvisStateRepository.addChatMessage("Jarvis", line)
+                persistChat()
+                speak(line, alreadyPostedToChat = true)
                 "OPEN_BROWSER failed '$url': ${result.errorMessage}"
             }
         }
+    }
+
+    /**
+     * 1.33.0 — background browser search answer. The LOOP/TALK
+     * route for "koi chij k bare m batao": Jarvis drives its OWN
+     * DWebView in the BACKGROUND (headless/background tab — the
+     * app must be alive, FGS; never the user's Chrome/ACTION_VIEW
+     * unless explicitly named, per BrowserTargetPolicy), loads the
+     * search URL, extracts readable result cards (BRW-4: DOM ->
+     * loop context), filters/ranks the relevant bits, and posts
+     * the answer as a NORMAL chat reply (only the reply text) +
+     * speaks the summary. Every step is bounded by the browse
+     * timeout — the turn always completes with an answer or an
+     * honest failure line, never a silent drop.
+     *
+     * Does NOT touch the raw-JSON chat rendering path — that leak
+     * is owned by the parallel root-cause investigation; this
+     * function's answers go through the normal reply path only.
+     */
+    private suspend fun executeSearchAnswer(url: String, question: String, speakSummary: Boolean): String {
+        lastBrowserLoadOk = false
+        // Visible tab already showing THIS search? Read it with
+        // the BRW-1 mechanism (no hijack, no reload) — full
+        // control of the visible tab, same JS as the background.
+        if (isBrowserTabVisible?.invoke() == true) {
+            val current = runCatching {
+                JarvisBackgroundBrowser.obtainWebView(context).url
+            }.getOrNull()
+            if (current != null && BrowserSearchAnswer.sameSearch(current, url)) {
+                val raw = evalBrowserTabJs(BrowserSearchAnswer.SEARCH_RESULTS_JS)
+                val parsed = raw?.let { decodeBrowserJsString(it) }
+                    ?.let { BrowserSearchAnswer.parseSearchResultsJson(it) }
+                    ?: emptyList()
+                if (parsed.isNotEmpty()) {
+                    return finishSearchAnswer(url, question, parsed, speakSummary, "visible tab")
+                }
+                return failSearchAnswer(url, "results page par kuch nahi mila")
+            }
+            // Visible tab is showing something else — never hijack
+            // it (B-M3). Defer, honestly, in chat AND voice.
+            deferredBrowseUrls.add(url)
+            val line = "Browser tab me abhi ek page khula hai, isliye search background me nahi chala — tab se hatne par dobara bolo."
+            JarvisStateRepository.addChatMessage(
+                "Jarvis",
+                "Deferred (Browser tab visible): $url"
+            )
+            persistChat()
+            speak(line, alreadyPostedToChat = true)
+            return "OPEN_BROWSER deferred (browser tab visible): '$url'"
+        }
+        if (isBrowserTabVisible == null) {
+            JarvisStateRepository.addLog("B-M3 note: browser visibility signal not wired (coordinator) — background search proceeding.")
+        }
+        val result = JarvisBackgroundBrowser.browseSearch(context, url)
+        return when (result.status) {
+            BrowserBrowseStatus.COMPLETED -> {
+                val parsed = BrowserSearchAnswer.parseSearchResultsJson(result.searchResultsJson)
+                val ranked = BrowserSearchAnswer.rankSearchResults(question, parsed)
+                if (ranked.isNotEmpty()) {
+                    return finishSearchAnswer(url, question, parsed, speakSummary, "background browse")
+                }
+                // Cards empty but the page loaded: fall back to
+                // the page's own text (non-standard results
+                // layout). No overlap -> honest failure, never
+                // an irrelevant dump.
+                val fallback = BrowserSearchAnswer.fallbackResultFromText(
+                    question, result.title, url, result.mainText
+                )
+                if (fallback != null) {
+                    return finishSearchAnswer(
+                        url, question, listOf(fallback), speakSummary, "background browse (page text)"
+                    )
+                }
+                failSearchAnswer(url, "page khul gayi par relevant kuch nahi mila")
+            }
+            BrowserBrowseStatus.CAPTCHA -> {
+                speak("Captcha aaya hai — Browser tab me solve karo, phir main aage badhunga.")
+                JarvisStateRepository.addChatMessage(
+                    "Jarvis",
+                    "Captcha aaya hai — ${result.errorMessage}"
+                )
+                "OPEN_BROWSER search captcha '$url' (human assist — no auto-solve)"
+            }
+            BrowserBrowseStatus.INTERRUPTED_PROCESS_KILLED -> {
+                failSearchAnswer(url, "browsing beech me ruk gaya")
+            }
+            BrowserBrowseStatus.FAILED -> {
+                failSearchAnswer(url, result.errorMessage.ifBlank { "page nahi khuli" })
+            }
+        }
+    }
+
+    /**
+     * 1.33.0 — post a grounded search answer: the composed reply
+     * goes to chat (normal reply path, reply text only) and the
+     * 1–2 sentence summary is spoken. lastBrowserLoadOk = true so
+     * the loop's evidence check can exit DONE on this turn.
+     */
+    private suspend fun finishSearchAnswer(
+        url: String,
+        question: String,
+        results: List<BrowserSearchAnswer.SearchResult>,
+        speakSummary: Boolean,
+        source: String
+    ): String {
+        val ranked = BrowserSearchAnswer.rankSearchResults(question, results)
+        if (ranked.isEmpty()) return failSearchAnswer(url, "kuch relevant nahi mila")
+        val answer = BrowserSearchAnswer.composeSearchAnswer(question, ranked)
+        JarvisStateRepository.addChatMessage("Jarvis", answer)
+        persistChat()
+        if (speakSummary) {
+            val spoken = BrowserSearchAnswer.composeSpokenSummary(ranked)
+            if (spoken.isNotBlank()) speak(spoken, alreadyPostedToChat = true)
+        }
+        lastBrowserLoadOk = true
+        return "OPEN_BROWSER search answer '$url' ($source): ${ranked.size} results, chars=${answer.length}"
+    }
+
+    /**
+     * 1.33.0 — the honest failure: the same line in chat AND
+     * spoken, never silence, never a fabricated summary.
+     * lastBrowserLoadOk stays false so the loop cannot exit DONE
+     * on a failed search.
+     */
+    private suspend fun failSearchAnswer(url: String, reason: String): String {
+        val line = BrowserSearchAnswer.searchFailureLine(reason)
+        JarvisStateRepository.addChatMessage("Jarvis", line)
+        persistChat()
+        speak(line, alreadyPostedToChat = true)
+        lastBrowserLoadOk = false
+        return "OPEN_BROWSER search failed '$url': $reason"
     }
 
     // 1.4.23-PRO Item 2 (C1): returns ActionResult, not a bare
@@ -6891,22 +7082,48 @@ class JarvisAgentEngine(
                         ActionResult(false, "OPEN_BROWSER awaiting approval for '$url'")
                     } else if (d.browserShowPage) {
                         if (onShowBrowserPage != null) {
-                            onShowBrowserPage?.invoke(url)
-                            ActionResult(true, "OPEN_BROWSER foreground show '$url' ($kind)")
+                            if (BrowserSearchAnswer.isSearchUrl(url)) {
+                                // 1.33.0: a search question gets its
+                                // ANSWER and the page — the show is
+                                // IN ADDITION, never instead of the
+                                // answer (the recording's second
+                                // break: showPage=true opened the
+                                // page and returned success with no
+                                // search, no answer). Answer first
+                                // (background), then show the page.
+                                val loadSummary = executeBrowserLoad(
+                                    url, speakSummary = d.browserSpeakSummary,
+                                    question = loopUserCommand
+                                )
+                                onShowBrowserPage?.invoke(url)
+                                ActionResult(
+                                    lastBrowserLoadOk,
+                                    loadSummary + " (foreground show + background search answer)"
+                                )
+                            } else {
+                                onShowBrowserPage?.invoke(url)
+                                ActionResult(true, "OPEN_BROWSER foreground show '$url' ($kind)")
+                            }
                         } else {
                             // No foreground host (app UI not alive):
                             // fall back to the background answer
                             // rather than dropping the request.
                             // NOTE: the load runs FIRST — lastBrowserLoadOk
                             // is only meaningful after it returns.
-                            val loadSummary = executeBrowserLoad(url, speakSummary = d.browserSpeakSummary)
+                            val loadSummary = executeBrowserLoad(
+                                url, speakSummary = d.browserSpeakSummary,
+                                question = loopUserCommand
+                            )
                             ActionResult(
                                 lastBrowserLoadOk,
                                 loadSummary + " (foreground host unavailable, background answer diya)"
                             )
                         }
                     } else {
-                        val loadSummary = executeBrowserLoad(url, speakSummary = d.browserSpeakSummary)
+                        val loadSummary = executeBrowserLoad(
+                            url, speakSummary = d.browserSpeakSummary,
+                            question = loopUserCommand
+                        )
                         ActionResult(
                             lastBrowserLoadOk,
                             loadSummary + " ($kind)"
