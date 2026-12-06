@@ -72,6 +72,7 @@ import java.io.ByteArrayOutputStream
 import java.net.URLEncoder
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
+import com.jarvis.autonomous.agent.BrowserSearchAnswer
 import com.jarvis.autonomous.browser.GoogleSignInGuard
 import com.jarvis.autonomous.browser.GoogleSignInOpener
 import com.jarvis.autonomous.browser.JarvisBrowserFileHost
@@ -189,7 +190,14 @@ data class BrowserPageResult(
     val mainText: String = "",
     val isNonHttps: Boolean = false,
     val status: BrowserBrowseStatus = BrowserBrowseStatus.COMPLETED,
-    val errorMessage: String = ""
+    val errorMessage: String = "",
+    /**
+     * 1.33.0 (search mode): raw JSON array of search-result cards
+     * {title, url, snippet} from SEARCH_RESULTS_JS — "[]" when
+     * none were found (the engine then falls back to [mainText]
+     * or fails honestly). Empty for non-search browses.
+     */
+    val searchResultsJson: String = ""
 )
 
 // ---------------------------------------------------------------------------
@@ -1136,7 +1144,12 @@ object JarvisBackgroundBrowser {
 
     private class PendingExtraction(
         val url: String,
-        val deferred: CompletableDeferred<BrowserPageResult>
+        val deferred: CompletableDeferred<BrowserPageResult>,
+        // 1.33.0: search mode rides on the pending extraction so
+        // BOTH start sites (already-loaded shortcut in
+        // loadAndExtract AND onPageFinished for a fresh load)
+        // extract result cards, not just page text.
+        val searchMode: Boolean = false
     ) {
         // onPageFinished can fire for sub-frames too; only the first win
         // starts extraction.
@@ -1330,7 +1343,8 @@ object JarvisBackgroundBrowser {
     suspend fun browse(
         context: Context,
         rawUrl: String,
-        timeoutMs: Long = 30_000L
+        timeoutMs: Long = 30_000L,
+        searchMode: Boolean = false
     ): BrowserPageResult = browseMutex.withLock {
         val url = normalizeBrowserUrl(rawUrl)
         if (url.isEmpty()) {
@@ -1396,7 +1410,7 @@ object JarvisBackgroundBrowser {
         markPending(context, url)
         val result: BrowserPageResult = try {
             withContext(Dispatchers.Main) {
-                withTimeoutOrNull(timeoutMs) { loadAndExtract(url, context) }
+                withTimeoutOrNull(timeoutMs) { loadAndExtract(url, context, searchMode) }
                     ?: BrowserPageResult(
                         url = url,
                         status = BrowserBrowseStatus.FAILED,
@@ -1428,10 +1442,23 @@ object JarvisBackgroundBrowser {
         result
     }
 
-    private suspend fun loadAndExtract(url: String, context: Context): BrowserPageResult {
+    /**
+     * 1.33.0 — background search: same mutex / timeout / captcha
+     * handling as [browse], but the extraction pulls search-result
+     * cards (title/url/snippet) instead of only page text. The
+     * result's [BrowserPageResult.searchResultsJson] carries the
+     * raw JSON array; the engine ranks it and composes the answer.
+     */
+    suspend fun browseSearch(
+        context: Context,
+        rawUrl: String,
+        timeoutMs: Long = 30_000L
+    ): BrowserPageResult = browse(context, rawUrl, timeoutMs, searchMode = true)
+
+    private suspend fun loadAndExtract(url: String, context: Context, searchMode: Boolean = false): BrowserPageResult {
         val webView = obtainWebView(context)
         val deferred = CompletableDeferred<BrowserPageResult>()
-        val pending = PendingExtraction(url, deferred)
+        val pending = PendingExtraction(url, deferred, searchMode)
         pendingExtraction = pending
         // B-M3: the already-loaded shortcut compares ignoring the
         // preview ?v= nonce — a preview page at "...?v=3" IS the page
@@ -1523,11 +1550,22 @@ object JarvisBackgroundBrowser {
                     )
                     return@launch
                 }
+                // 1.33.0 (search mode): extract result cards from
+                // the results page — bounded retries (one consent
+                // click, then one scroll) inside this browse's
+                // timeout. Empty cards + real page text is still
+                // COMPLETED: the engine falls back to the page
+                // text, or fails honestly when nothing is relevant.
+                val searchJson = if (pending.searchMode) {
+                    extractSearchCards(webView, pending, cleaned)
+                } else ""
+                if (pending.deferred.isCompleted) return@launch
                 pending.deferred.complete(
                     BrowserPageResult(
                         url = pending.url,
                         title = title,
                         mainText = cleaned,
+                        searchResultsJson = searchJson,
                         // B-L3: loopback preview pages are exempt from
                         // the non-HTTPS warning.
                         isNonHttps = isNonHttpsUrl(pending.url) && !isLoopbackUrl(pending.url),
@@ -1544,6 +1582,63 @@ object JarvisBackgroundBrowser {
                 )
             }
         }
+    }
+
+    /**
+     * 1.33.0 — extract search-result cards from the loaded results
+     * page. At most 3 extractions, all inside the browse timeout:
+     * initial, then ONE consent-wall accept click + re-extract
+     * (Google's "Before you continue"), then ONE scroll +
+     * re-extract (lazy-loaded cards). Returns the raw JSON array
+     * string, or "[]" when no cards were found. Never throws —
+     * a failed eval is an empty result, and the engine answers
+     * from the page text or fails honestly.
+     */
+    private suspend fun extractSearchCards(
+        webView: WebView,
+        pending: PendingExtraction,
+        pageText: String
+    ): String {
+        var cards = runCatching {
+            evaluateJs(webView, BrowserSearchAnswer.SEARCH_RESULTS_JS, pending.url)
+        }.getOrDefault("")
+        if (cards.isBlank() || cards.trim() == "[]") {
+            if (BrowserSearchAnswer.looksLikeConsentWall(pageText)) {
+                runCatching {
+                    evaluateJs(webView, BrowserSearchAnswer.CONSENT_ACCEPT_JS, pending.url)
+                }
+                delay(1200L)
+                if (pending.deferred.isCompleted) return "[]"
+                if (failIfUrlMoved(
+                        webView, pending,
+                        "Consent accept ke baad page badal gaya — galat page ka text nahi liya."
+                    )
+                ) {
+                    return "[]"
+                }
+                cards = runCatching {
+                    evaluateJs(webView, BrowserSearchAnswer.SEARCH_RESULTS_JS, pending.url)
+                }.getOrDefault("")
+            }
+        }
+        if (cards.isBlank() || cards.trim() == "[]") {
+            runCatching {
+                evaluateJs(webView, BrowserSearchAnswer.SCROLL_DOWN_JS, pending.url)
+            }
+            delay(800L)
+            if (pending.deferred.isCompleted) return "[]"
+            if (failIfUrlMoved(
+                    webView, pending,
+                    "Scroll ke baad page badal gaya — galat page ka text nahi liya."
+                )
+            ) {
+                return "[]"
+            }
+            cards = runCatching {
+                evaluateJs(webView, BrowserSearchAnswer.SEARCH_RESULTS_JS, pending.url)
+            }.getOrDefault("")
+        }
+        return if (cards.isBlank()) "[]" else cards.trim()
     }
 
     private suspend fun evaluateJs(
