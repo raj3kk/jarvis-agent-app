@@ -393,7 +393,7 @@ class JarvisAgentEngine(
     // auto-answered when the running work ends (the busy line
     // promises it). TTL ~5 min, one slot; a newer turn supersedes
     // the parked one with one chat line.
-    private val parkedTalkSlot = ParkedTurnSlot()
+    private val parkedTalkQueue = ParkedTurnQueue()
     // 1.28.3 (A-F4): the blind-agent line is posted once per
     // process run — the first loop turn that finds no
     // Accessibility service says so in chat, then stays quiet.
@@ -511,6 +511,15 @@ class JarvisAgentEngine(
     private var pendingBrowserApprovalUrl: String? = null
     private var pendingBrowserShowPage: Boolean = false
     private val approvedBrowserUrls = mutableSetOf<String>()
+    // 1.33.2 (J3): the model's own browser-search offer from the
+    // immediately previous turn (reply text + time). The next
+    // turn's affirmation ("kro") answers THIS offer, so the
+    // approval gate treats it as the approval. One-shot (consumed
+    // on use), 5-min TTL, lapsed by any non-affirmation turn.
+    // NOT cleared by clearTaskScopedState — the offer must survive
+    // the end of the turn that made it (it is for the NEXT turn).
+    private var pendingBrowserSearchOfferAtMs: Long = 0L
+    private var pendingBrowserSearchOfferText: String = ""
     private var interruptedBrowseChecked = false
     private var loopUserCommand: String = ""
     // A-C2/A-C5/B-M9 task-scoped state: confirmed sensitive actions
@@ -857,6 +866,8 @@ class JarvisAgentEngine(
         return t == "haan" || t == "yes" || t == "ok" ||
             t.startsWith("haan ") || t.startsWith("yes ") ||
             t == "kro" || t == "karo" || t == "kar" ||
+            // 1.33.2 (J3): "karlo" (one word) is the same yes.
+            t == "karlo" ||
             t.startsWith("kro ") || t.startsWith("karo ") ||
             t == "chalo" || t.startsWith("chalo ") ||
             t == "do it" ||
@@ -864,6 +875,41 @@ class JarvisAgentEngine(
             t.contains("kar lo") || t.contains("theek hai karo") ||
             t.contains("search karo") ||
             t.contains("khol do") || t.contains("dikhao")
+    }
+
+    /**
+     * 1.33.2 (J3): record the model's browser-search offer, if
+     * [reply] makes one. The offer is the approval context for
+     * the next turn — the user's affirmation answers it.
+     */
+    private fun recordBrowserSearchOffer(reply: String) {
+        if (!TalkerReplyPolicy.offersBrowserSearch(reply)) return
+        pendingBrowserSearchOfferAtMs = System.currentTimeMillis()
+        pendingBrowserSearchOfferText = reply.take(120)
+        JarvisStateRepository.addDiagnostic(
+            "browser", "SEARCH_OFFER",
+            "model ne browser search offer kiya — agle turn ki haan hi approval hai"
+        )
+    }
+
+    private fun clearBrowserSearchOffer() {
+        pendingBrowserSearchOfferAtMs = 0L
+        pendingBrowserSearchOfferText = ""
+    }
+
+    /**
+     * True when a browser-search offer from the immediately
+     * previous turn is still live (5-min TTL) and [goal] affirms
+     * it. An expired offer is cleared, never used.
+     */
+    private fun isBrowserOfferAffirmation(goal: String): Boolean {
+        if (pendingBrowserSearchOfferAtMs == 0L) return false
+        if (System.currentTimeMillis() - pendingBrowserSearchOfferAtMs > 5 * 60 * 1000L) {
+            clearBrowserSearchOffer()
+            return false
+        }
+        val lower = TurnDetector.transliterateDevanagariKeywords(goal.lowercase())
+        return isAffirmativeReply(lower) || isYesReply(lower)
     }
 
     /**
@@ -882,6 +928,18 @@ class JarvisAgentEngine(
      */
     private fun browserApprovalKind(url: String): String? {
         if (approvedBrowserUrls.contains(url)) return "user-approved proposal"
+        // 1.33.2 (J3): cross-turn approval — the user said "kro"
+        // (or another yes) to the model's own browser-search
+        // offer from the immediately previous turn. The offer IS
+        // the approval context; the gate must not ask again.
+        // One-shot: consumed here, so a later turn cannot reuse it.
+        // Runs BEFORE 1.33.0's search-approval block below: the
+        // offer is the more specific approval, and consuming it
+        // here stops a later turn reusing the same offer.
+        if (isBrowserOfferAffirmation(loopUserCommand)) {
+            clearBrowserSearchOffer()
+            return "user-approved proposal (cross-turn)"
+        }
         // 1.33.0 — search approval (the recording's silent drop
         // died at this gate): a SEARCH URL is approved when
         // (a) its query terms all come from the user's own
@@ -2222,6 +2280,12 @@ class JarvisAgentEngine(
                 body = cmd.goal.take(200)
             )
         )
+        val job = scope.launch { block() }
+        activeTaskJob = job
+        // 1.32.0 (BUSY-4): the replacement is launched — the
+        // supersede window is over, so a parked turn may be
+        // replayed when this job ends.
+        supersedeInFlight = false
         executorWatchdogJob = scope.launch {
             delay(cmd.timeoutMs)
             if (talkerBus.isPending(cmd.id)) {
@@ -2230,23 +2294,36 @@ class JarvisAgentEngine(
                     "Time zyada lag raha hai — ${cmd.goal.take(80)}",
                     "timeoutMs=${cmd.timeoutMs}"
                 )
+                // 1.33.2 (B1): a timed-out job is CANCELLED, not
+                // left running — the completion net below clears
+                // the stale command when the cancel lands, so the
+                // busy line can never name this task again. The
+                // cancel targets THIS job only (captured here):
+                // activeTaskJob may already belong to a newer
+                // command by the time the watchdog fires.
+                job.cancel()
             }
         }
-        val job = scope.launch { block() }
-        activeTaskJob = job
-        // 1.32.0 (BUSY-4): the replacement is launched — the
-        // supersede window is over, so a parked turn may be
-        // replayed when this job ends.
-        supersedeInFlight = false
         job.invokeOnCompletion { cause ->
             // 1.28.3 (B-F1): the guard below skips only the
             // reporting — the replay after it runs for every job
             // completion, reported or not.
             if (activeExecutorCommand?.id == cmd.id) {
             when {
+                executorTimedOut -> {
+                    // 1.33.2 (B1): the TIMEOUT was already
+                    // reported by the watchdog; the job ending
+                    // now (a late normal completion, or the
+                    // watchdog's cancel) must clear the stale
+                    // command — never a second bus report, never
+                    // a stuck busy line.
+                    activeExecutorCommand = null
+                    executorTimedOut = false
+                    JarvisStateRepository.clearTalkerCard()
+                }
                 cause is CancellationException ->
                     reportExecutorOutcome(ExecutorResultStatus.CANCELLED, "", "")
-                cause == null && !executorTimedOut ->
+                cause == null ->
                     reportExecutorOutcome(
                         ExecutorResultStatus.FAILED,
                         "Kaam khatm hua par result nahi mila — dobara bolo to phir se koshish karunga.",
@@ -2265,9 +2342,6 @@ class JarvisAgentEngine(
                         "Kaam me error aa gaya — dobara bolo to phir se koshish karunga.",
                         (cause.message ?: cause.javaClass.simpleName).take(200)
                     )
-                // cause == null && executorTimedOut: a late result may
-                // still arrive from the Executor's own terminal sites.
-                else -> Unit
             }
             }
             // 1.28.3 (B-F1): the executor job is over — answer a
@@ -2322,7 +2396,14 @@ class JarvisAgentEngine(
         // they arrive); a turn that mentions the screen, or an
         // offline turn, takes the loop (it needs the snapshot /
         // the offline gate).
-        if (!isOnline() || mentionsScreen(goal)) {
+        // 1.33.2 (J3): an affirmation of the model's own
+        // browser-search offer ("kro") also takes the loop — the
+        // decision prompt produces the OPEN_BROWSER decision, and
+        // the approval gate treats the affirmation as the approval.
+        // The streamer (prose-only prompt) cannot produce an
+        // action, so routing the affirmation there would promise
+        // a search that never runs.
+        if (!isOnline() || mentionsScreen(goal) || isBrowserOfferAffirmation(goal)) {
             launchLoopTurn(goal, docContext, recallHitCount)
         } else {
             launchStreamingChatTurn(goal, docContext, recallHitCount)
@@ -2353,20 +2434,19 @@ class JarvisAgentEngine(
         // its delay — the parked turn waits behind it.
         if (delayedSpeakJob?.isActive == true) return
         val nowMs = System.currentTimeMillis()
-        val parked = parkedTalkSlot.takeIfFresh(nowMs)
-        if (parked == null) {
-            // 1.32.0 (BUSY-1): the parked turn expired while its
-            // task ran longer than the TTL — say so plainly
-            // instead of dropping it in silence.
-            val expired = parkedTalkSlot.takeExpired(nowMs)
-            if (expired != null) {
-                val line = TalkerReplyPolicy.expiredParkedLine(expired.goal)
-                JarvisStateRepository.addChatMessage("Jarvis", line)
-                persistChat()
-                scope.launch { speak(line) }
-            }
-            return
+        // 1.33.2 (B1): expired turns are announced FIRST, oldest
+        // first — a turn that outlived its task is told plainly,
+        // never silently dropped. The replay hook re-fires after
+        // the next job ends, so the queue drains one turn at a time.
+        var expired = parkedTalkQueue.takeExpired(nowMs)
+        while (expired != null) {
+            val line = TalkerReplyPolicy.expiredParkedLine(expired.goal)
+            JarvisStateRepository.addChatMessage("Jarvis", line)
+            persistChat()
+            scope.launch { speak(line) }
+            expired = parkedTalkQueue.takeExpired(nowMs)
         }
+        val parked = parkedTalkQueue.takeIfFresh(nowMs) ?: return
         answerTalkTurn(parked.goal, parked.docContext, parked.recallHitCount)
     }
 
@@ -2439,6 +2519,10 @@ class JarvisAgentEngine(
             postYouLineOnce(goal)
             persistChat()
             JarvisStateRepository.setCurrentGoal(goal)
+            // 1.33.2 (J3): the approval gate reads the CURRENT
+            // turn from loopUserCommand — the loop sets it, the
+            // streamer never did, so the gate read a stale turn.
+            loopUserCommand = goal
             val prompt = buildString {
                 appendLine("=== CURRENT USER GOAL / MESSAGE ===")
                 appendLine(goal)
@@ -2457,9 +2541,22 @@ class JarvisAgentEngine(
             // them one by one (alreadyPostedToChat: the full text
             // is posted to chat at the end, so a failed sentence
             // must not re-post itself as a fragment).
+            // 1.33.2 (J1, layer 3): never speak JSON syntax. A
+            // disobedient model still returns decision JSON — its
+            // field fragments are skipped, and once one is seen
+            // the rest of the turn is JSON internals (the reply
+            // field comes first; the thought follows), so speaking
+            // stops for this turn. Chat still shows the resolved
+            // reply below.
             val sentences = Channel<String>(Channel.UNLIMITED)
             val speakerJob = launch {
+                var jsonSeen = false
                 for (sentence in sentences) {
+                    if (TalkerReplyPolicy.looksLikeJsonSyntax(sentence)) {
+                        jsonSeen = true
+                        continue
+                    }
+                    if (jsonSeen) continue
                     speak(sentence, alreadyPostedToChat = true)
                 }
             }
@@ -2469,8 +2566,20 @@ class JarvisAgentEngine(
                 }
                 sentences.close()
                 speakerJob.join()
-                JarvisStateRepository.addChatMessage("Jarvis", fullText)
+                // 1.33.2 (J1, layer 2): the streamed text is
+                // RESOLVED, never posted raw. Prose posts as-is;
+                // a decision JSON posts ONLY its reply — and a
+                // non-NONE action is routed to the loop instead
+                // of being silently dropped (J3).
+                val resolved = resolveStreamedTurn(fullText)
+                JarvisStateRepository.addChatMessage("Jarvis", resolved.chatReply)
                 persistChat()
+                recordBrowserSearchOffer(resolved.chatReply)
+                val decision = resolved.routeDecision
+                if (decision != null) {
+                    clearBrowserSearchOffer()
+                    routeStreamedDecision(decision)
+                }
                 true
             } catch (ce: CancellationException) {
                 sentences.close()
@@ -2496,6 +2605,41 @@ class JarvisAgentEngine(
         // 1.32.0 (BUSY-2): same choke-point setter as
         // launchLoopTurn — the replay hook is unconditional.
         setActiveTaskJob(streamJob)
+    }
+
+    /**
+     * 1.33.2 (J1/J3): execute a decision the streaming path
+     * produced. The A-C2 gate runs first (same as the loop) — a
+     * blocked step posts the gate reason to chat, never executes;
+     * a declined sensitive action is spoken once. The action's
+     * own result is logged, and a failed action adds a diagnostic
+     * — a streamed action is never silently dropped again.
+     */
+    private suspend fun routeStreamedDecision(decision: AgentDecision) {
+        val (gateOutcome, gateReason) = checkExecutionGate(decision, false)
+        if (gateOutcome != GateOutcome.ALLOW) {
+            val line = when (gateOutcome) {
+                GateOutcome.ABORT_TASK -> "Theek hai, kaam rok diya."
+                GateOutcome.PAUSE_TASK -> "Ruk gaya — $gateReason"
+                else -> "Ye kaam aise nahi ho paya — $gateReason"
+            }
+            JarvisStateRepository.addChatMessage("Jarvis", line)
+            persistChat()
+            JarvisStateRepository.addDiagnostic(
+                "llm", "STREAM_ACTION_GATED",
+                "action=${decision.action} gate=$gateOutcome ($gateReason)"
+            )
+            if (gateOutcome == GateOutcome.ABORT_TASK) speak(line, alreadyPostedToChat = true)
+            return
+        }
+        val result = executeDecisionAction(decision, JarvisAccessibilityService.instance)
+        JarvisStateRepository.addLog("Streamed action: ${decision.action} -> ${result.summary.take(200)}")
+        if (!result.ok) {
+            JarvisStateRepository.addDiagnostic(
+                "llm", "STREAM_ACTION_FAILED",
+                "action=${decision.action}: ${result.summary.take(120)}"
+            )
+        }
     }
 
     // 1.20.0: the Talker's on-device fast reply (tryTalkerLocalReply,
@@ -3699,6 +3843,13 @@ class JarvisAgentEngine(
         // Latin keyword lists. `trimmed` (original) still feeds
         // display + LLM paths below — never the transliteration.
         val lower = TurnDetector.transliterateDevanagariKeywords(trimmed.lowercase())
+        // 1.33.2 (J3): a browser-search offer lives for exactly
+        // ONE turn. A turn that does not affirm it (a new
+        // question, a stop, anything else) lapses it — the offer
+        // must never be reused by a later, unrelated turn.
+        if (!isBrowserOfferAffirmation(trimmed)) {
+            clearBrowserSearchOffer()
+        }
         if (lower in listOf("stop", "ruk ja", "ruko", "cancel", "jarvis stop", "bas kar")) {
             // 1.4.5 (item 5): stop SPEECH first, then cancel the
             // task, then confirm. The old branch cancelled the
@@ -3848,8 +3999,22 @@ class JarvisAgentEngine(
         // an instruction to the user). Gated on NOT busy by the
         // existing guard's definition: a busy turn falls through
         // to the TALK branch (busy line + park) instead.
+        // 1.33.2 (R1): the SpeakExactly arm fires ONLY when the
+        // turn is not classified as work — the parse ran before
+        // classification, so "time batao" echoed the word "time"
+        // instead of telling the time. The classifier runs first
+        // here: a plan / loop / status / cancel turn is work,
+        // never echo. (The narrowed parser already drops batao
+        // etc.; this gate covers the quoted/name cases that still
+        // parse — e.g. a quoted "youtube kholo" is work, not echo.)
         val deterministicSpeak = TalkerReplyPolicy.parseDeterministicSpeakTurn(trimmed)
-        if (deterministicSpeak != null &&
+        val speakExactlyWorkTurn = deterministicSpeak is TalkerReplyPolicy.DeterministicSpeakAction.SpeakExactly &&
+            TalkerDispatcher.classify(
+                trimmed,
+                talkerBus.pendingCommands().isNotEmpty() || activeExecutorCommand != null,
+                lower
+            ) != TalkerDispatcher.TalkerDecision.TALK
+        if (deterministicSpeak != null && !speakExactlyWorkTurn &&
             talkerBus.pendingCommands().isEmpty() &&
             activeExecutorCommand == null && !isTaskRunning()
         ) {
@@ -4235,17 +4400,32 @@ class JarvisAgentEngine(
                         // would swallow this turn's line.
                         JarvisStateRepository.addChatMessage("You", effectiveGoal)
                         persistChat()
-                        // 1.28.3 (B-F1): park the refused turn
-                        // instead of dropping it — the busy line
-                        // promises "uske baad tumhari baat ka jawab
-                        // dunga", and the park makes it true. One
-                        // slot: a newer turn supersedes the parked
-                        // one, with one chat line saying so.
-                        val superseded = parkedTalkSlot.park(
+                        // 1.28.3 (B-F1) / 1.33.2 (B1): park the
+                        // refused turn instead of dropping it —
+                        // the busy line promises "uske baad tumhari
+                        // baat ka jawab dunga", and the park makes
+                        // it true. 3-deep queue: a newer turn
+                        // pushes out the oldest only when full,
+                        // with one chat line saying so. Expired
+                        // turns are announced here too, so a turn
+                        // that outlived its task is never dropped
+                        // in silence.
+                        val nowMs = System.currentTimeMillis()
+                        var expired = parkedTalkQueue.takeExpired(nowMs)
+                        while (expired != null) {
+                            val expiredLine = TalkerReplyPolicy.expiredParkedLine(expired.goal)
+                            JarvisStateRepository.addChatMessage("Jarvis", expiredLine)
+                            expired = parkedTalkQueue.takeExpired(nowMs)
+                        }
+                        val superseded = parkedTalkQueue.park(
                             ParkedTalkTurn(
                                 effectiveGoal, docContext, recallHits.size,
                                 System.currentTimeMillis()
                             )
+                        )
+                        JarvisStateRepository.addDiagnostic(
+                            "busy", "PARK",
+                            "busy line di — turn park kiya (queue depth ${parkedTalkQueue.depth()}, dropped oldest: $superseded)"
                         )
                         val busy = TalkerReplyPolicy.busyLine()
                         JarvisStateRepository.addChatMessage(
@@ -5428,6 +5608,11 @@ class JarvisAgentEngine(
                     } else {
                         JarvisStateRepository.addChatMessage("Jarvis", decision.reply)
                         persistChat()
+                        // 1.33.2 (J3): a loop decision that offers
+                        // a browser search sets the cross-turn
+                        // approval context — the next turn's
+                        // affirmation ("kro") answers it.
+                        recordBrowserSearchOffer(decision.reply)
                         val shouldSpeak = decision.isCompleted || decision.askUser ||
                             decision.action == "NONE" || prefs.speakIntermediateSteps
                         if (shouldSpeak) {

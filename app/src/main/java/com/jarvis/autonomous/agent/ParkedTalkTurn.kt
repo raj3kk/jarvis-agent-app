@@ -19,13 +19,17 @@ data class ParkedTalkTurn(
 )
 
 /**
- * 1.28.3 (B-F1): the one-deep parked-turn slot. One slot only —
- * a newer refused turn supersedes the parked one (the caller
- * says so in chat, once). A parked turn older than [ttlMs] is
- * dropped when taken, never answered late. Pure — unit-tested
- * in ParkedTalkTurnTest; the engine only calls park/takeIfFresh.
+ * 1.33.2 (B1): the parked-turn queue, 3 deep. A TALK turn refused
+ * with the busy line is parked instead of dropped — the busy line
+ * promises "uske baad tumhari baat ka jawab dunga", and the queue
+ * makes it true: the engine auto-answers parked turns, oldest
+ * first, when the running work ends. One slot lost the second
+ * turn whenever a long task ran; three keeps the conversation.
+ * A parked turn older than [ttlMs] is dropped when taken, never
+ * answered late. Pure — unit-tested in ParkedTalkTurnTest; the
+ * engine only calls park/takeIfFresh/takeExpired.
  */
-class ParkedTurnSlot(private val ttlMs: Long = DEFAULT_TTL_MS) {
+class ParkedTurnQueue(private val ttlMs: Long = DEFAULT_TTL_MS) {
 
     companion object {
         /**
@@ -37,47 +41,65 @@ class ParkedTurnSlot(private val ttlMs: Long = DEFAULT_TTL_MS) {
          * so the parked turn was silently dropped (the busy-loop bug).
          */
         const val DEFAULT_TTL_MS: Long = 15 * 60 * 1000L
+
+        /**
+         * 1.33.2 (B1): three parked turns, not one. A fourth park
+         * drops the OLDEST turn (the caller says so in chat, once)
+         * — the newest turns are never the ones lost.
+         */
+        const val MAX_DEPTH: Int = 3
     }
 
-    private var parked: ParkedTalkTurn? = null
+    private val queued: ArrayDeque<ParkedTalkTurn> = ArrayDeque()
 
     /**
-     * Park [turn], replacing whatever is parked.
-     * @return true when an older parked turn was superseded by this one.
+     * Park [turn] at the back of the queue.
+     * @return true when the queue was full and the OLDEST parked
+     * turn was dropped to make room (the caller announces the
+     * supersede line once).
      */
     fun park(turn: ParkedTalkTurn): Boolean {
-        val superseded = parked != null
-        parked = turn
-        return superseded
+        val dropped = queued.size >= MAX_DEPTH
+        if (dropped) queued.removeFirst()
+        queued.addLast(turn)
+        return dropped
     }
 
+    /** Turns currently parked (test + diagnostics only). */
+    fun depth(): Int = queued.size
+
     /**
-     * Take the parked turn if one is parked and still fresh.
-     * An expired turn is dropped and null is returned. Taking
-     * consumes the slot — a second take returns null.
+     * Take the OLDEST parked turn if it is still fresh. Expired
+     * heads are dropped first — but silently here: the caller
+     * drains [takeExpired] before this call so an expired turn is
+     * announced, never silently dropped. Taking consumes the
+     * turn — a second take returns the next one, never the same.
      */
     fun takeIfFresh(nowMs: Long): ParkedTalkTurn? {
-        val turn = parked ?: return null
-        if (nowMs - turn.parkedAtMs > ttlMs) {
-            parked = null
-            return null
+        while (queued.isNotEmpty()) {
+            val head = queued.first()
+            if (nowMs - head.parkedAtMs > ttlMs) {
+                queued.removeFirst()
+                continue
+            }
+            queued.removeFirst()
+            return head
         }
-        parked = null
-        return turn
+        return null
     }
 
     /**
-     * 1.32.0 (BUSY-1): take the parked turn if it has EXPIRED.
-     * The caller tells the user plainly why the answer never came
-     * ([TalkerReplyPolicy.expiredParkedLine]) instead of dropping
-     * the turn in silence. A fresh turn is left parked (null is
-     * returned); taking consumes the slot.
+     * 1.32.0 (BUSY-1): take the OLDEST parked turn if it has
+     * EXPIRED. The caller tells the user plainly why the answer
+     * never came ([TalkerReplyPolicy.expiredParkedLine]) instead
+     * of dropping it in silence. A fresh head is left queued
+     * (null is returned); taking consumes the turn.
      */
     fun takeExpired(nowMs: Long): ParkedTalkTurn? {
-        val turn = parked ?: return null
-        if (nowMs - turn.parkedAtMs > ttlMs) {
-            parked = null
-            return turn
+        val head = queued.firstOrNull() ?: return null
+        if (nowMs - head.parkedAtMs > ttlMs) {
+            queued.removeFirst()
+            return head
         }
         return null
     }

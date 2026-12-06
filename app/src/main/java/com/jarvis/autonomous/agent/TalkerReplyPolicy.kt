@@ -316,6 +316,16 @@ object TalkerReplyPolicy {
             "shukriya" -> "Koi baat nahi bhai, khushi hui."
             "good morning" -> "Good morning bhai! Aaj kya karna hai?"
             "kya haal hai" -> "Sab badhiya bhai! Tum batao, kya haal hai?"
+            // 1.33.2 (J2): greetings are trivial too — a "hii"
+            // must answer in <1 s locally, never pay a cloud
+            // round-trip (the recording's "hii" turn held the
+            // single task slot for 60 s, so the next turn got
+            // the busy line).
+            "hii" -> "Hii bhai! Batao, kya karna hai?"
+            "hi" -> "Hii bhai! Batao, kya karna hai?"
+            "hello" -> "Hello bhai! Batao, kya karna hai?"
+            "hey" -> "Hey bhai! Batao, kya karna hai?"
+            "namaste" -> "Namaste bhai! Batao, kya karna hai?"
             else -> null
         }
     }
@@ -525,21 +535,36 @@ object TalkerReplyPolicy {
         "दोबारा बोलो", "फिर से बोलो", "ये बोलो", "यह बोलो", "वही बोलो"
     )
 
+    /**
+     * 1.33.2 (R1): the echo verbs are bolo/bolna/bol/kaho/kehna
+     * ONLY. "sunao/suna/batao/bata" are how you ASK for things
+     * ("ek joke sunao", "time batao") — they never reach this
+     * function any more, so those turns fall through to the
+     * planner, which answers the question instead of saying the
+     * word. (parseDelayedSpeak keeps its own wider SPEAK_VERB —
+     * a delayed speak is a different turn shape.)
+     */
     private val TRAILING_SPEAK_VERB = Regex(
-        """\b(bolo|bolna|bol|kaho|kehna|sunao|suna|batao|bata|बोलो|बोलना|बोल|कहो|सुनाओ|बताओ)\s*[.!?]*$""",
+        """\b(bolo|bolna|bol|kaho|kehna|बोलो|बोलना|बोल|कहो)\s*[.!?]*$""",
         RegexOption.IGNORE_CASE
     )
     private val LEADING_SPEAK_VERB = Regex(
-        """^(bolo|bolna|bol|kaho|kehna|sunao|suna|batao|bata|बोलो|बोलना|बोल|कहो|सुनाओ|बताओ)\b\s*""",
+        """^(bolo|bolna|bol|kaho|kehna|बोलो|बोलना|बोल|कहो)\b\s*""",
         RegexOption.IGNORE_CASE
     )
 
     /**
+     * 1.33.2 (R1): echo ONLY quoted text or a name-like line.
      * "Kushwaha ji bolo" → SpeakExactly("Kushwaha ji").
      * "ye bolo" / "repeat karo" / "dobara bolo" → RepeatLastSpoken.
      * "warm bolo" / "warm tone me bolo" → null (a tone modifier for
      * Jarvis's own reply, not a line to echo — the planner handles it).
      * "kholo bolo" → null (a command, not a speak request).
+     * "time bolo" / "bolo good morning" → null (a content word or a
+     * greeting, not a name — the planner answers it instead of
+     * echoing the word; a quoted line still echoes).
+     * "time batao" / "ek joke sunao" / "gaana sunao" → null (those
+     * verbs never reach this function any more — see TRAILING_SPEAK_VERB).
      * Bare "bolo" → null.
      */
     fun parseSpeakExactly(turn: String): DeterministicSpeakAction? {
@@ -577,7 +602,29 @@ object TalkerReplyPolicy {
         if (tokens.first() in TONE_WORDS) return null
         if (tokens.any { it in COMMAND_WORDS }) return null
         if (tokens.any { it in QUESTION_WORDS } || line.contains('?')) return null
+        // 1.33.2 (R1): only a name-like line echoes. A content
+        // word ("time"), a greeting ("good morning") or a phrase
+        // ("ek joke") is a question/request, not dictation.
+        if (!isNameLikeLine(line)) return null
         return DeterministicSpeakAction.SpeakExactly(line.take(300))
+    }
+
+    /**
+     * 1.33.2 (R1): true when [line] looks like a name to echo
+     * ("Kushwaha ji", "Raj ji") rather than a content word
+     * ("time", "joke") or a greeting ("good morning"). Hinglish
+     * address names carry the "ji" honorific — that is the STT
+     * path (transcripts are lowercase). A capitalised 1–2 word
+     * name typed by the user ("Raj") is the typed path. A quoted
+     * line never reaches this check (it returns earlier).
+     */
+    private fun isNameLikeLine(line: String): Boolean {
+        val t = line.trim()
+        if (t.isBlank()) return false
+        if (t.endsWith(" ji", ignoreCase = true)) return true
+        val words = t.split(Regex("\\s+")).filter { it.isNotBlank() }
+        if (words.size in 1..2 && words.all { it.first().isUpperCase() }) return true
+        return false
     }
 
     private val ADDRESS_NAME_PATTERNS = listOf(
@@ -749,6 +796,63 @@ object TalkerReplyPolicy {
      */
     fun sanitizeReply(reply: String, addressName: String): String =
         groundNameInReply(fixToneEcho(reply), addressName)
+
+    // ---- 1.33.2 (J1/J3/J4): streaming-path helpers ---------
+
+    /** Decision-JSON field keys — a streamed fragment carrying
+     *  one of these as `"key":` is JSON syntax, never speech. */
+    private val JSON_KEY_PATTERN = Regex(
+        """\"(reply|thought|action|appName|nodeId|browserUrl|browserSpeakSummary|browserShowPage|pasteTarget|askUser|isCompleted|waitMs|contact|alarmHour|alarmMinute|memoryNote|projectName|fileName|fileContent|pressEnter|direction|navTarget|enableFlag|volumePercent|text)\"\s*:"""
+    )
+
+    /**
+     * True when a streamed sentence is decision-JSON syntax, not
+     * a speakable line: it opens/closes a JSON object/array, or
+     * carries a decision-JSON field (`"reply":`, `"action":`,
+     * ...). The streaming splitter chops a JSON answer into
+     * sentence-shaped fragments — the reply's inner text passes
+     * [isInternalLine] (no braces), so this check is the second
+     * layer: field-name fragments are skipped, never spoken.
+     */
+    fun looksLikeJsonSyntax(text: String): Boolean {
+        val t = text.trim()
+        if (t.isEmpty()) return false
+        if (t.startsWith("{") || t.startsWith("}") ||
+            t.startsWith("[") || t.startsWith("]")
+        ) return true
+        return JSON_KEY_PATTERN.containsMatchIn(t)
+    }
+
+    /** Words that make a reply an offer to search the browser. */
+    private val BROWSER_OFFER_WORDS = listOf(
+        "karun", "karu", "karoon", "dekhun", "dekhon",
+        "search kar", "check kar", "kholun", "kholu", "dhoondh"
+    )
+
+    /**
+     * True when [reply] offers a browser search ("tu bole toh
+     * browser pe direct search karke check karun?"). The offer
+     * is the approval context: the user's next-turn affirmation
+     * ("kro") answers THIS offer, so the approval gate must see
+     * it. A plain browser mention without a question is not an
+     * offer (a statement, not a proposal).
+     */
+    fun offersBrowserSearch(reply: String): Boolean {
+        val lower = reply.lowercase()
+        if (!lower.contains("browser")) return false
+        if (!reply.contains("?")) return false
+        return BROWSER_OFFER_WORDS.any { lower.contains(it) }
+    }
+
+    /**
+     * 1.33.2 (J4): mic-path status lines NEVER go in chat — the
+     * function returns null for every status line, always. The
+     * caller keeps the diagnostics mirror (setSttPath) and the
+     * banner; the chat line is gone. A null return IS the policy,
+     * pinned by test so a future "helpful" chat post cannot
+     * come back.
+     */
+    fun micStatusChatLine(path: String, reason: String): String? = null
 
     /**
      * 1.32.0 (BUSY-5): spoken line when a second TALK turn

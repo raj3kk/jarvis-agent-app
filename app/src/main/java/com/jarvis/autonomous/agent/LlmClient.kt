@@ -88,6 +88,161 @@ internal fun parseWaitMs(obj: JSONObject): Int {
 }
 
 /**
+ * 1.33.2 (J1): string-aware scan for the matching close brace of
+ * the JSON object starting at [start] (which must point at '{').
+ * Returns the index of the matching '}', or -1 when the object
+ * is truncated. Shared by the strict decision parser and the
+ * streaming lenient parser — one scan, one behaviour.
+ */
+internal fun findJsonObjectEnd(text: String, start: Int): Int {
+    var depth = 0
+    var inString = false
+    var escaped = false
+    for (i in start until text.length) {
+        val c = text[i]
+        if (inString) {
+            if (escaped) escaped = false
+            else if (c == '\\') escaped = true
+            else if (c == '"') inString = false
+            continue
+        }
+        when (c) {
+            '"' -> inString = true
+            '{' -> depth++
+            '}' -> {
+                depth--
+                if (depth == 0) return i
+            }
+        }
+    }
+    return -1
+}
+
+/**
+ * 1.33.2 (J1/J3): what the streaming path does with the model's
+ * streamed text. Pure — unit-tested in StreamDecisionTest.
+ *
+ * - Plain prose → posted as-is, no action.
+ * - A decision JSON → ONLY `reply` is posted to chat, and a
+ *   non-NONE action is returned for routing (the engine executes
+ *   it through the A-C2 gate — never silently dropped).
+ * - JSON-looking text that does NOT parse (truncated, merged,
+ *   unknown action) → the reply field is pulled out leniently,
+ *   or a fixed plain line — the raw JSON is NEVER posted.
+ */
+internal data class StreamedTurnResolution(
+    val chatReply: String,
+    val routeDecision: AgentDecision?
+)
+
+internal fun resolveStreamedTurn(fullText: String): StreamedTurnResolution {
+    val decision = parseStreamDecisionLenient(fullText)
+    if (decision != null) {
+        return StreamedTurnResolution(
+            chatReply = decision.reply.ifBlank { TalkerReplyPolicy.TONE_ECHO_FALLBACK },
+            routeDecision = decision.takeIf { it.action != "NONE" }
+        )
+    }
+    val trimmed = fullText.trim()
+    if (trimmed.startsWith("{")) {
+        val reply = extractReplyFieldLenient(trimmed)
+        return StreamedTurnResolution(
+            chatReply = reply ?: TalkerReplyPolicy.TONE_ECHO_FALLBACK,
+            routeDecision = null
+        )
+    }
+    return StreamedTurnResolution(chatReply = fullText, routeDecision = null)
+}
+
+/**
+ * Lenient decision parse for the streaming path: the same object
+ * shape as the strict parser, but WITHOUT the strict field
+ * validation — a streamed action is validated again at execution
+ * by the engine's A-C2 gate ([JarvisAgentEngine] checks required
+ * fields and sensitive confirmations before ANY action runs), so
+ * a bad field blocks there instead of failing the whole chat
+ * turn. Returns null when the text is not a single decision
+ * object (no JSON, truncated, trailing merged content, unknown
+ * action) — the caller then falls back to the reply field or a
+ * plain line, never to the raw text.
+ */
+internal fun parseStreamDecisionLenient(raw: String): AgentDecision? {
+    val cleaned = raw.trim()
+        .removePrefix("```json")
+        .removePrefix("```")
+        .removeSuffix("```")
+        .trim()
+    val start = cleaned.indexOf('{')
+    if (start < 0) return null
+    val end = findJsonObjectEnd(cleaned, start)
+    if (end < 0) return null
+    if (cleaned.substring(end + 1).trim().removePrefix("```").trim().isNotEmpty()) return null
+    val obj = runCatching { JSONObject(cleaned.substring(start, end + 1)) }.getOrNull() ?: return null
+    val action = obj.optString("action", "NONE").uppercase()
+    val knownActions = setOf(
+        "NONE", "OPEN_APP", "YOUTUBE_SEARCH", "YOUTUBE_PLAY",
+        "WHATSAPP_SEND", "OPEN_URL", "OPEN_BROWSER", "BROWSER_CLICK", "REPLY_NOTIFICATION",
+        "TAP_NODE", "TAP_XY", "LONG_PRESS_XY", "TYPE_TEXT", "SCROLL",
+        "NAVIGATE", "MEDIA_CONTROL", "COPY_CLIPBOARD", "WAIT",
+        "PASTE_CLIPBOARD", "FLASHLIGHT", "VOLUME", "CALL", "SET_ALARM", "SAVE_MEMORY",
+        "CREATE_PROJECT", "WRITE_PROJECT_FILE"
+    )
+    if (action !in knownActions) return null
+    val pasteTarget = obj.optString("pasteTarget", "AUTO").uppercase()
+        .takeIf { it in setOf("AUTO", "BROWSER", "TYPE") } ?: "AUTO"
+    return AgentDecision(
+        reply = obj.optString("reply", ""),
+        thought = obj.optString("thought", ""),
+        action = action,
+        appName = obj.optString("appName", ""),
+        nodeId = obj.optInt("nodeId", -1),
+        x = obj.optInt("x", -1),
+        y = obj.optInt("y", -1),
+        text = obj.optString("text", ""),
+        pressEnter = obj.optBoolean("pressEnter", true),
+        direction = obj.optString("direction", "DOWN"),
+        navTarget = obj.optString("navTarget", "BACK"),
+        enableFlag = obj.optBoolean("enableFlag", true),
+        volumePercent = obj.optInt("volumePercent", 50),
+        // Lenient path: clamp, never throw — the strict parser
+        // owns the throw-on-bad-waitMs rule for loop turns.
+        waitMs = obj.optInt("waitMs", 2000).coerceIn(100, 120_000),
+        contact = obj.optString("contact", ""),
+        alarmHour = obj.optInt("alarmHour", 7),
+        alarmMinute = obj.optInt("alarmMinute", 0),
+        memoryNote = obj.optString("memoryNote", ""),
+        projectName = obj.optString("projectName", ""),
+        fileName = obj.optString("fileName", ""),
+        fileContent = obj.optString("fileContent", ""),
+        browserUrl = obj.optString("browserUrl", ""),
+        browserSpeakSummary = obj.optBoolean("browserSpeakSummary", true),
+        browserShowPage = obj.optBoolean("browserShowPage", false),
+        pasteTarget = pasteTarget,
+        askUser = obj.optBoolean("askUser", false),
+        isCompleted = obj.optBoolean("isCompleted", false)
+    )
+}
+
+/**
+ * Pull the "reply" string out of JSON-looking text that did not
+ * parse as a whole object (truncated / merged). Returns null
+ * when no reply field exists. Only the reply survives — the
+ * thought, the action and every other field are dropped.
+ */
+internal fun extractReplyFieldLenient(jsonText: String): String? {
+    val match = Regex(""""reply"\s*:\s*"((?:[^"\\]|\\.)*)"""").find(jsonText) ?: return null
+    val raw = match.groupValues[1]
+    if (raw.isBlank()) return null
+    return raw
+        .replace("\\\"", "\"")
+        .replace("\\\\", "\\")
+        .replace("\\n", "\n")
+        .replace("\\t", "\t")
+        .trim()
+        .takeIf { it.isNotBlank() }
+}
+
+/**
  * 1.31.0 (E13): prioritised screen-tree truncation — pure, so
  * the harness covers it. A full 120-element tree is ~10k chars
  * of tokens on EVERY step, so it must be capped — but the old
@@ -633,7 +788,7 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
             9. (1.32.0 — SPEAK RULES, read carefully: these fix real user-reported bugs):
                a. DELAYED SPEAK is a WAIT, never a stop: when the user says "X sec/minute baad bolna / bolo / batao" ("10 sec baad bolna", "2 minute baad 'good morning' bolo"), the request is: WAIT X (fill `waitMs` — 10 sec = 10000, 2 min = 120000), THEN speak the requested line. It is NEVER "stop turning on", NEVER "band karo", NEVER a turn-off — "bolna" means SPEAK. Do NOT reply at once and do NOT deflect with a warm line; the wait comes first, the spoken line second. When the user names the line ("'good morning' bolo"), speak EXACTLY that line. When no line is named, speak a short presence line after the wait.
                b. TONE/STYLE WORDS DESCRIBE YOUR OWN REPLY, NEVER THE USER: when the user says "warm bolo", "warm tone me bolo", "dheere bolo", "gusse me mat bolo", the tone word applies to YOUR reply — YOU speak warmly / slowly / calmly. NEVER tell the user to speak warmly ("Tum warm bolo", "Aap warm tone me bolo" is WRONG). Speak in the requested tone yourself.
-               c. SAY-EXACTLY: when the user says "X bolo" / "X bol" / "ye bolo" / "repeat karo", speak EXACTLY X — word for word, no paraphrase, no extra line. ("Kushwaha ji bolo" → you say exactly "Kushwaha ji".)
+               c. SAY-EXACTLY: when the user says 'X bolo' / 'X bol' / 'ye bolo' / 'repeat karo' AND X is QUOTED text or a NAME (a person being addressed, e.g. 'Kushwaha ji'), speak EXACTLY X — word for word, no paraphrase, no extra line. ("Kushwaha ji bolo" → you say exactly "Kushwaha ji".) 'X batao' / 'X sunao' are QUESTIONS (tell me X — the time, a joke, a song), NEVER an echo: answer them, never say X back.
                d. ADDRESS NAME: address the user ONLY by the address name given above ("User's address name"). When it is "(not given)", call the user "bhai" and use NO name at all — never invent a surname, never guess a family name. When the user says "mujhe X bulao" / "mujhe X bolo", X becomes the address name from then on.
                e. SPOKEN REPLY IS USER-FACING ONLY: your `reply` must be a natural user-facing line — never a diagnostic, never an error code, never a URL, never JSON, never a file path, never internal state ("guard", "watchdog", "FCM", "keystore", "WebView", "executor"). If something failed, say so in plain words ("Bhai, jawab me error aa gaya — dobara bolo to phir se koshish karunga.") and NEVER speak the raw error.
                f. BROWSER IS YOURS BY DEFAULT: every web open, lookup, or page tap uses YOUR OWN in-app browser (OPEN_BROWSER / BROWSER_JOB / BROWSER_CLICK) — never the user's external browser, never Accessibility, unless the user explicitly said "mera browser" / "Chrome" / a named browser. Page interaction (click a link, type in a field, scroll a page) is BROWSER_CLICK or BROWSER_JOB — never TAP_NODE / TAP_XY / TYPE_TEXT / SCROLL on a browser page.
@@ -697,6 +852,32 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
               "askUser": false,
               "isCompleted": false
             }
+        """.trimIndent()
+    }
+
+    /**
+     * 1.33.2 (J1): the streaming chat prompt — PLAIN PROSE ONLY.
+     * The streamer speaks sentences as they arrive and posts the
+     * whole reply to chat, so the model must NEVER return a JSON
+     * object here: no decision fields, no action, no thought, no
+     * braces. The decision prompt ([buildSystemPrompt]) is for
+     * the loop only. A model that disobeys and returns JSON
+     * anyway is caught by the engine's defensive layer
+     * ([resolveStreamedTurn]) — never posted raw, never spoken
+     * as syntax.
+     */
+    private fun buildStreamSystemPrompt(): String {
+        val memories = prefs.getMemories().joinToString("; ")
+        return """
+            ${prefs.personaPrompt}
+            Preferred Language: ${prefs.languageMode}.
+            User's address name: ${if (prefs.addressName.isBlank()) "(not given — call the user 'bhai', use NO name)" else prefs.addressName} (address the user ONLY by this name when a name is needed; never invent a surname or another name).
+            User's Long-Term Memory Notes: [$memories]
+
+            You are JARVIS, a warm, friendly human-like companion on the user's phone. Answer in plain ${prefs.languageMode}, 1-2 short sentences, exactly like a close playful friend — never a lecture, never 'As an AI'.
+            Reply with PLAIN TEXT ONLY. Never return a JSON object, never use "reply"/"thought"/"action" fields, never include braces, keys, or internal state. Your whole answer is spoken aloud as it streams, so it must read as natural speech.
+            If the user asks for something after a delay ("10 sec baad bolna"), that is a WAIT then speak — never a stop. If the user gives a tone word ("warm bolo"), speak warmly YOURSELF — never tell the user how to speak. Your reply must be user-facing only: never a diagnostic, error code, URL, JSON, file path, or internal state ("guard", "watchdog", "FCM", "keystore", "WebView", "executor").
+            If the user asks about something you cannot answer from your own knowledge, say so plainly in one line and offer to search the browser ("Browser pe search karke batata hoon?") — never invent details.
         """.trimIndent()
     }
 
@@ -922,7 +1103,12 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
             // engine falls back on this throw).
             throw IllegalStateException("Streaming is Gemini-only; provider=${prefs.provider.name}")
         }
-        val systemInstruction = buildSystemPrompt()
+        // 1.33.2 (J1): the streaming call uses the PROSE-ONLY
+        // prompt — never the decision prompt. The streamer speaks
+        // sentences as they arrive and posts the whole reply to
+        // chat; a decision JSON there leaks verbatim (the 1.32.0
+        // recording) and its action is silently dropped.
+        val systemInstruction = buildStreamSystemPrompt()
         val candidates = (listOf(prefs.modelName) + prefs.provider.fallbackModels)
             .map { it.trim().removePrefix("models/") }
             .filter { it.isNotBlank() }.distinct()
@@ -1255,30 +1441,9 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
         // error — never a partial action, never a merged decision.
         val start = cleaned.indexOf('{')
         if (start < 0) throw DecisionParseException("Model reply me JSON object nahi mila")
-        var depth = 0
-        var inString = false
-        var escaped = false
-        var end = -1
-        for (i in start until cleaned.length) {
-            val c = cleaned[i]
-            if (inString) {
-                if (escaped) escaped = false
-                else if (c == '\\') escaped = true
-                else if (c == '"') inString = false
-                continue
-            }
-            when (c) {
-                '"' -> inString = true
-                '{' -> depth++
-                '}' -> {
-                    depth--
-                    if (depth == 0) {
-                        end = i
-                        break
-                    }
-                }
-            }
-        }
+        // 1.33.2: the brace scan is the shared top-level helper
+        // below (the streaming lenient parser uses the same scan).
+        val end = findJsonObjectEnd(cleaned, start)
         if (end < 0) throw DecisionParseException("Model JSON adhoora/truncated hai")
         val trailing = cleaned.substring(end + 1).trim().removePrefix("```").trim()
         if (trailing.isNotEmpty()) {
