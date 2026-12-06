@@ -103,7 +103,7 @@ fun PairingCard(prefs: JarvisPreferences) {
         keyBroken = !loaded.usable
         keyIsSoftwareFallback = loaded.kind == PairingManager.KeyStoreKind.SOFTWARE_FALLBACK
         pubPrefix = loaded.pub?.take(8) ?: ""
-        selfTest = if (loaded.test) "Sign self-test: PASS" else "Sign self-test: FAIL"
+        selfTest = if (loaded.usable) "Sign self-test: PASS" else "Sign self-test: FAIL"
         hasLicence = loaded.hasLicence
         // Pending token survived an app kill — offer Confirm again
         // while its 5-min window is still open. 1.32.0 (PAIR-4):
@@ -360,7 +360,10 @@ fun PairingCard(prefs: JarvisPreferences) {
 private data class LoadedPairingInfo(
     val kind: PairingManager.KeyStoreKind?,
     val pub: String?,
-    val test: Boolean,
+    // 1.32.0: `usable` carries PairingManager.keyHealth().usable —
+    // the probe signs + verifies, so it IS the sign self-test the
+    // card shows ("Sign self-test: PASS/FAIL").
+    val usable: Boolean,
     val diagnosis: String,
     val hasLicence: Boolean,
     val pending: Pair<String, Long>?

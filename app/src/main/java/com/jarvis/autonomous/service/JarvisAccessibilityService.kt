@@ -25,6 +25,7 @@ import android.view.Display
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import com.jarvis.autonomous.browser.BrowserUrlOpener
 import com.jarvis.autonomous.data.JarvisStateRepository
 import kotlinx.coroutines.suspendCancellableCoroutine
 import java.io.ByteArrayOutputStream

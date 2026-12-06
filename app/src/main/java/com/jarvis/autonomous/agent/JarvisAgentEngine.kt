@@ -81,6 +81,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -3197,7 +3198,7 @@ class JarvisAgentEngine(
                     } catch (e: Exception) {
                         JarvisStateRepository.addLog("YouTube routine error: ${e.message}")
                     }
-                }
+                })
                 return true
             }
         }
@@ -3243,7 +3244,7 @@ class JarvisAgentEngine(
                     } catch (e: Exception) {
                         JarvisStateRepository.addLog("WhatsApp routine error: ${e.message}")
                     }
-                }
+                })
                 return true
             }
         }
@@ -3612,7 +3613,7 @@ class JarvisAgentEngine(
             }
             JarvisStateRepository.setAgentState(AgentRunState.IDLE, "Ready for next command")
             speak("Aur kya karna hai?")
-        }
+        })
     }
 
     fun handleUserCommand(rawCommand: String) {
@@ -3735,7 +3736,7 @@ class JarvisAgentEngine(
                     }
                     JarvisStateRepository.setAgentState(AgentRunState.IDLE, "Ready for next command")
                     speak("Aur kya karna hai?")
-                }
+                })
                 return
             } else {
                 pendingBrowserShowPage = false
@@ -4599,7 +4600,7 @@ class JarvisAgentEngine(
             learnedRoutineStore.recordSkillUse(routine.id)
             JarvisStateRepository.setAgentState(AgentRunState.IDLE, "Learned replay done")
             speak("Ho gaya — seekha hua kaam dobara kar diya. Aur kya karna hai?")
-        }
+        })
         return true
     }
 
