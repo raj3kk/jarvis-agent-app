@@ -4,6 +4,8 @@ import com.jarvis.autonomous.browser.JarvisJobEngine
 import com.jarvis.autonomous.ui.JarvisBackgroundBrowser
 import com.jarvis.autonomous.data.AgentPlan
 import com.jarvis.autonomous.data.AgentPlanStore
+import com.jarvis.autonomous.data.BrowserTaskRecord
+import com.jarvis.autonomous.data.BrowserTaskStore
 import com.jarvis.autonomous.data.AgentRunState
 import com.jarvis.autonomous.data.AgentSecrets
 import com.jarvis.autonomous.data.FilePower
@@ -431,11 +433,17 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
      * P2.3 (1.30.0): queue one plan goal (max 2 waiting). Called
      * by the engine when a plan is already running — the new
      * command chains instead of superseding ("ye karke ye karna").
-     * Returns false when the queue is full — the caller then
-     * supersedes instead.
+     * 1.34.0 (GEN-2): when the queue is full the goal SPILLS into
+     * `browser_tasks` instead of being dropped — the caller then
+     * sees true (spilled, resumable from the "adhure kaam" card).
+     * Returns false only when the queue is full AND the spill
+     * failed — the caller then supersedes instead.
      */
-    fun queuePlanGoal(goal: String): Boolean =
-        AgentPlanStore.enqueuePlanGoal(engine.planContext(), goal)
+    fun queuePlanGoal(goal: String): Boolean {
+        val queued = AgentPlanStore.enqueuePlanGoal(engine.planContext(), goal)
+        if (queued) return true
+        return AgentPlanStore.spillPlanGoalToBrowserTasks(goal)
+    }
 
     /**
      * P2.3 (1.30.0): start the next queued goal after a terminal
@@ -3006,15 +3014,46 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
             // R3.4: when the Browser tab is VISIBLE, the JobEngine
             // drives the ACTIVE tab's DWebView — the user watches
             // Jarvis work live in the Browser tab. When the tab is
-            // NOT visible, the JobEngine stays headless (its own
-            // DWebView) so a background job never hijacks the page
-            // the user is reading (R0 no-hijack guarantee).
-            val external = if (engine.isBrowserTabVisibleNow()) {
-                JarvisBackgroundBrowser.activeTabDWebView(engine.planContext())
-            } else {
-                null
+            // NOT visible, the JobEngine drives the task's OWN
+            // background tab (1.34.0 multitask §1.1) — never the
+            // headless one-off WebView, so the job's page, scroll
+            // and cookies survive in the tab pool and the job is
+            // resumable (§3). Falls back to headless only when no
+            // live slot is free.
+            val ctx = engine.planContext()
+            val taskId = "job-" + step.id
+            val stepTexts = (0 until steps.length()).mapNotNull { i ->
+                steps.optJSONObject(i)?.let { s ->
+                    (s.optString("action", "") + " " + s.optString("url", s.optString("text", ""))).trim().take(120)
+                }
             }
-            val result = jobEngine.run(job, externalWebView = external)
+            var bgTabId: String? = null
+            val external = if (engine.isBrowserTabVisibleNow()) {
+                JarvisBackgroundBrowser.activeTabDWebView(ctx)
+            } else {
+                val bgTab = JarvisBackgroundBrowser.acquireBackgroundTab(ctx, taskId)
+                bgTabId = bgTab?.id
+                bgTab?.webView
+            }
+            // NOTE: onStep must be a NAMED argument — a trailing
+            // lambda would bind to onFrame ((String) -> Unit), not
+            // onStep ((Int, String) -> Unit).
+            val result = jobEngine.run(
+                job, externalWebView = external,
+                onStep = { idx, action ->
+                    // 1.34.0 (multitask §3.1): auto-save after EVERY
+                    // completed step — resume starts at stepIndex + 1,
+                    // never step 0 (M8).
+                    engine.saveBrowserTaskRecord(
+                        BrowserTaskRecord(
+                            taskId = taskId, goal = step.detail.take(80),
+                            kind = "browser_job", status = "RUNNING",
+                            tabId = bgTabId, stepIndex = idx,
+                            steps = stepTexts, lastResult = action.take(200)
+                        )
+                    )
+                }
+            )
             val finalUrl = result.optString("finalUrl", "")
             val extract = result.optJSONObject("extract")?.toString()?.take(300) ?: ""
             // 1.30.0 (W7): the JobEngine's screenshot frames are

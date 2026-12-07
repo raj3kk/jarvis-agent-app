@@ -1,23 +1,32 @@
 package com.jarvis.autonomous.service
 
 import android.app.ActivityManager
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.os.Build
 import android.util.Log
+import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.ForegroundInfo
+import androidx.work.NetworkType
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.jarvis.autonomous.data.AgentPlanStore
+import com.jarvis.autonomous.data.BrowserTaskStore
 import com.jarvis.autonomous.data.EventSyncClient
 import com.jarvis.autonomous.data.FilePower
 import com.jarvis.autonomous.data.HubWsClient
 import com.jarvis.autonomous.data.JarvisPreferences
 import com.jarvis.autonomous.data.JarvisStateRepository
+import com.jarvis.autonomous.data.JarvisStore
 import com.jarvis.autonomous.data.LocalScheduler
 import com.jarvis.autonomous.data.PlanState
 import com.jarvis.autonomous.shizuku.ShizukuGuard
@@ -50,18 +59,28 @@ import java.util.concurrent.TimeUnit
  *   Without the exemption the OS denies the start; the worker records
  *   a BACKSTOP_DENIED diagnostic and the next tick retries. The phone
  *   test precondition is: battery exemption allowed once.
- * - 1.23.0: NO setForeground() here, ever. The worker is a PLAIN
- *   periodic worker (NOT expedited), so foreground priority is not
- *   required — and on WorkManager 2.9.0 it CRASHES the app on launch:
- *   setForeground() starts WorkManager's SystemForegroundService,
- *   which declares NO foregroundServiceType in the manifest, while
- *   the ForegroundInfo carried SPECIAL_USE (0x40000000) — the system
- *   rejects it (IllegalArgumentException, "not a subset", main
- *   thread) and runCatching around the setForegroundAsync call
- *   cannot catch it because the promotion happens asynchronously
- *   inside the service. Removing the call fixes the launch-bounce
- *   crash loop (1.21.0/1.22.0); the backstop check + FGS restart
- *   below are unchanged.
+ * - 1.23.0: NO setForeground() here, ever — in the form it had
+ *   then. The worker is a PLAIN periodic worker (NOT expedited),
+ *   so foreground priority is not required — and on WorkManager
+ *   2.9.0 the 1.23.0 form CRASHED the app on launch: setForeground()
+ *   starts WorkManager's SystemForegroundService, which declares NO
+ *   foregroundServiceType in the manifest, while the ForegroundInfo
+ *   carried SPECIAL_USE (0x40000000) — the system rejects it
+ *   (IllegalArgumentException, "not a subset", main thread) and
+ *   runCatching around the setForegroundAsync call cannot catch it
+ *   because the promotion happens asynchronously inside the service.
+ *   Removing the call fixed the launch-bounce crash loop (1.21.0/
+ *   1.22.0); the backstop check + FGS restart below are unchanged.
+ * - 1.34.0 (B4): setForeground() is BACK, in the ONLY safe form:
+ *   the 2-arg ForegroundInfo constructor, whose type defaults to
+ *   NONE (0) — exactly the form WhopClip's PollWorker ships
+ *   (ForegroundInfo(NOTIF_ID, notification)). Type 0 IS a subset
+ *   of the manifest's 0, so the "not a subset" check cannot fire
+ *   on any API level. BackstopWakePolicy.FOREGROUND_INFO_TYPE_SAFE
+ *   = 0 pins the type; the 3-arg constructor (with an explicit
+ *   type) must never be used here. Belt-and-braces runCatching
+ *   around the call: if promotion fails the worker still runs as
+ *   a plain periodic worker.
  */
 class JarvisBackstopWorker(
     ctx: Context,
@@ -74,13 +93,63 @@ class JarvisBackstopWorker(
         const val UNIQUE_NAME = "jarvis-backstop"
         /** T-5 (1.30.0): a BLOCKED plan is "long-parked" after this long. */
         const val BLOCKED_NUDGE_AFTER_MS = 6L * 60 * 60 * 1000
+        /** 1.34.0 (B4): the backstop worker's own notification. */
+        const val BACKSTOP_NOTIF_ID = 9101
+        const val BACKSTOP_CHANNEL_ID = "jarvis_backstop_channel"
+        /** 1.34.0 (B3): SharedPreferences holding the due-job handoff list (JSON string). */
+        const val HANDOFF_PREFS = "jarvis_due_job_handoffs"
+        const val HANDOFF_KEY = "handoffs_json"
+    }
+
+    /**
+     * 1.34.0 (B4): the worker's foreground notification. The
+     * 2-arg ForegroundInfo constructor is the SAFE form — its type
+     * defaults to NONE (0), a subset of WorkManager's typeless
+     * SystemForegroundService (see the class docstring). Never
+     * pass an explicit foregroundServiceType here.
+     */
+    private fun createBackstopForegroundInfo(): ForegroundInfo {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nm = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            val channel = NotificationChannel(
+                BACKSTOP_CHANNEL_ID, "Jarvis backstop",
+                NotificationManager.IMPORTANCE_LOW
+            )
+            runCatching { nm?.createNotificationChannel(channel) }
+        }
+        val notification = NotificationCompat.Builder(applicationContext, BACKSTOP_CHANNEL_ID)
+            .setContentTitle("Jarvis — backstop check")
+            .setContentText("Pending kaam check ho raha hai.")
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setOngoing(true)
+            .build()
+        return ForegroundInfo(BACKSTOP_NOTIF_ID, notification)
+    }
+
+    /** 1.34.0 (B3): read the persisted due-job handoff list. */
+    private fun readHandoffs(): List<BackstopWakePolicy.DueJobHandoff> {
+        val raw = applicationContext.getSharedPreferences(HANDOFF_PREFS, Context.MODE_PRIVATE)
+            .getString(HANDOFF_KEY, null)
+        return BackstopWakePolicy.decodeHandoffs(raw)
+    }
+
+    /** 1.34.0 (B3): persist the due-job handoff list. */
+    private fun writeHandoffs(handoffs: List<BackstopWakePolicy.DueJobHandoff>) {
+        applicationContext.getSharedPreferences(HANDOFF_PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString(HANDOFF_KEY, BackstopWakePolicy.encodeHandoffs(handoffs))
+            .apply()
     }
 
     override suspend fun doWork(): Result {
         return try {
-            // 1.23.0: NO setForeground() — see the class docstring.
-            // This is a plain periodic worker; it runs in the
-            // background without foreground priority.
+            // 1.34.0 (B4, SAFE form — see the class docstring):
+            // promote the worker to foreground with an UNTYPED
+            // ForegroundInfo (type NONE = 0) before handing jobs
+            // to the FGS, so a due job's handoff is not lost to a
+            // background execution limit. runCatching: if promotion
+            // fails the worker still runs as a plain periodic one.
+            runCatching { setForeground(createBackstopForegroundInfo()) }
             val pending = hasPendingPlan()
             if (pending) {
                 Log.i(TAG, "pending plan found — re-starting foreground service")
@@ -410,26 +479,52 @@ class JarvisBackstopWorker(
      * it); it never double-fires.
      */
     private fun fireDueLocalJobs() {
-        val due = LocalScheduler.checkDueJobs(applicationContext)
-        for (job in due) {
-            val intent = Intent(applicationContext, JarvisForegroundService::class.java).apply {
-                action = JarvisForegroundService.ACTION_TEXT_COMMAND
-                putExtra(JarvisForegroundService.EXTRA_COMMAND_TEXT, job.command)
-            }
-            val started = runCatching {
-                ContextCompat.startForegroundService(applicationContext, intent)
-                true
-            }.getOrDefault(false)
-            JarvisStateRepository.addDiagnostic(
-                "scheduler",
-                if (started) "LOCAL_JOB_FIRED" else "LOCAL_JOB_START_FAILED",
-                "job=${job.id} — " + if (started) {
-                    "command FGS ko bheja"
-                } else {
-                    "FGS start deny hua (job claim ho chuka hai — dobara bolo to phir se schedule hoga)"
-                }
+        // 1.34.0 (B3, GEN-1): handoffs from earlier denied starts
+        // retry FIRST, before fresh due jobs — a denied firing is
+        // never silently lost. One handoff per tick (FIFO) so a
+        // stuck queue cannot spam FGS starts.
+        val handoff = BackstopWakePolicy.nextRetry(readHandoffs())
+        if (handoff != null) {
+            val ok = fireOneLocalJob(handoff.jobId, handoff.command)
+            writeHandoffs(
+                if (ok) BackstopWakePolicy.removeHandoff(readHandoffs(), handoff.jobId)
+                else BackstopWakePolicy.addHandoff(readHandoffs(), handoff.jobId, handoff.command)
             )
         }
+        val due = LocalScheduler.checkDueJobs(applicationContext)
+        for (job in due) {
+            fireOneLocalJob(job.id, job.command)
+        }
+    }
+
+    /** Fire one due job at the FGS. Returns false when the FGS start was denied — the caller persists the handoff (B3). */
+    private fun fireOneLocalJob(jobId: String, command: String): Boolean {
+        val intent = Intent(applicationContext, JarvisForegroundService::class.java).apply {
+            action = JarvisForegroundService.ACTION_TEXT_COMMAND
+            putExtra(JarvisForegroundService.EXTRA_COMMAND_TEXT, command)
+        }
+        val started = runCatching {
+            ContextCompat.startForegroundService(applicationContext, intent)
+            true
+        }.getOrDefault(false)
+        if (!started) {
+            // 1.34.0 (B3): the job was claimed (at-most-once) — a
+            // denied start must NOT lose it. Persist the handoff;
+            // the next tick retries it.
+            writeHandoffs(
+                BackstopWakePolicy.addHandoff(readHandoffs(), jobId, command)
+            )
+        }
+        JarvisStateRepository.addDiagnostic(
+            "scheduler",
+            if (started) "LOCAL_JOB_FIRED" else "LOCAL_JOB_START_FAILED",
+            "job=$jobId — " + if (started) {
+                "command FGS ko bheja"
+            } else {
+                "FGS start deny hua — handoff save kiya, agle tick par retry hoga"
+            }
+        )
+        return started
     }
 
     /**
@@ -499,15 +594,20 @@ class JarvisBackstopWorker(
         )
     }
 
-    /** True when a persisted plan exists with unfinished steps (same rule as resumePersistedPlan). */
+    /** True when a persisted plan exists with unfinished steps (same rule as resumePersistedPlan) — or when unfinished browser tasks exist (1.34.0 multitask §3.2, A-F1 extension: the backstop also resumes pending browser tasks). */
     private fun hasPendingPlan(): Boolean {
         val plan = runCatching { AgentPlanStore.load(applicationContext) }.getOrNull()
-            ?: return false
-        if (plan.completed) return false
-        return plan.steps.any {
-            it.state == PlanState.PENDING || it.state == PlanState.RUNNING ||
-                it.state == PlanState.BLOCKED || it.state == PlanState.AWAITING_USER
+        if (plan != null && !plan.completed) {
+            val planPending = plan.steps.any {
+                it.state == PlanState.PENDING || it.state == PlanState.RUNNING ||
+                    it.state == PlanState.BLOCKED || it.state == PlanState.AWAITING_USER
+            }
+            if (planPending) return true
         }
+        val tasks = runCatching {
+            BrowserTaskStore.decode(JarvisStore.getSection(JarvisStore.SEC_BROWSER_TASKS))
+        }.getOrDefault(emptyList())
+        return BrowserTaskStore.unfinishedForResumeCard(tasks).isNotEmpty()
     }
 }
 
@@ -515,7 +615,17 @@ class JarvisBackstopWorker(
 object JarvisBackstop {
     fun enqueue(context: Context) {
         runCatching {
+            // 1.34.0 (B1): the backstop only fires when a network
+            // is connected — a tick with no network cannot start
+            // the service or sync anything, so it no longer burns
+            // a 15-min slot on a guaranteed no-op. Highest-value
+            // one-line change in the wake-parity set.
             val request = PeriodicWorkRequestBuilder<JarvisBackstopWorker>(15, TimeUnit.MINUTES)
+                .setConstraints(
+                    Constraints.Builder()
+                        .setRequiredNetworkType(NetworkType.CONNECTED)
+                        .build()
+                )
                 .build()
             WorkManager.getInstance(context.applicationContext)
                 .enqueueUniquePeriodicWork(

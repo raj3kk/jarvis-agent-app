@@ -471,6 +471,35 @@ object AgentPlanStore {
         return true
     }
 
+    /**
+     * 1.34.0 (multitask §3.2, GEN-2): the durable queue is full —
+     * spill the phase-2 goal into `browser_tasks` as a QUEUED
+     * record instead of dropping it. The backstop / Force-Stop
+     * resume card picks it up from there. Returns false only when
+     * the spill itself fails.
+     */
+    fun spillPlanGoalToBrowserTasks(goal: String): Boolean {
+        return runCatching {
+            val taskId = "spill-" + System.currentTimeMillis()
+            val existing = BrowserTaskStore.decode(
+                JarvisStore.getSection(JarvisStore.SEC_BROWSER_TASKS)
+            )
+            val record = BrowserTaskRecord(
+                taskId = taskId, goal = goal.take(200), kind = "loop",
+                status = "QUEUED", stepIndex = -1
+            )
+            JarvisStore.setSection(
+                JarvisStore.SEC_BROWSER_TASKS,
+                BrowserTaskStore.encode(existing + record)
+            )
+            JarvisStateRepository.addChatMessage(
+                "Jarvis",
+                "Plan queue bhari thi — '$goal' ko adhure kaam me save kar diya hai (resume card se dobara shuru kar sakte ho)."
+            )
+            true
+        }.getOrDefault(false)
+    }
+
     /** Removes + returns the oldest queued goal, or null when empty. */
     fun dequeuePlanGoal(context: Context): String? {
         val queue = loadQueue(context).toMutableList()

@@ -25,6 +25,10 @@ import com.jarvis.autonomous.data.JarvisEventLog
 import com.jarvis.autonomous.data.JarvisPreferences
 import com.jarvis.autonomous.data.JarvisStateRepository
 import com.jarvis.autonomous.data.JarvisStore
+import com.jarvis.autonomous.data.BrowserTaskRecord
+import com.jarvis.autonomous.data.BrowserTaskStore
+import com.jarvis.autonomous.data.ResumeCardAction
+import com.jarvis.autonomous.data.ResumeCardCommand
 import com.jarvis.autonomous.data.JarvisStorePatternStorage
 import com.jarvis.autonomous.data.LicenceKeyStore
 import com.jarvis.autonomous.data.LocalScheduler
@@ -67,12 +71,14 @@ import com.jarvis.autonomous.ui.LicencePrefs
 import com.jarvis.autonomous.ui.browserTargetForInput
 import com.jarvis.autonomous.ui.normalizeBrowserUrl
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import java.text.SimpleDateFormat
@@ -88,6 +94,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 
 class JarvisAgentEngine(
     private val context: Context,
@@ -326,6 +333,175 @@ class JarvisAgentEngine(
         job.invokeOnCompletion { maybeReplayParkedTurn() }
     }
 
+    // 1.34.0 (multitask §1.3, G13 fix) — the browser-task registry.
+    // The single activeTaskJob above stays the ONE foreground
+    // Executor job (the busy line, the card, the watchdog and the
+    // Talker/Executor bus all assume exactly one active command).
+    // Browser work is different: a search, a BROWSER_JOB and a
+    // loop browser turn are separate tasks with their own tabs and
+    // their own budgets, and they run in parallel (max 3: 2
+    // background + 1 foreground). The registry tracks them; the
+    // durable mirror lives in the `browser_tasks` Store section
+    // (data/BrowserTabs.kt). The engine owns the Jobs (one per
+    // running task) in [browserTaskJobs]; the registry owns the
+    // bookkeeping, never the Job objects.
+    private val taskRegistry = TaskRegistry()
+    private val browserTaskJobs = mutableMapOf<String, Job>()
+    private val browserTaskStartSignals = mutableMapOf<String, CompletableDeferred<Unit>>()
+
+    /**
+     * Run one browser task under the registry (§1.3): registers
+     * (starts now when a slot is free, else queues with a
+     * named-position chat line), runs [block], marks DONE/FAILED,
+     * then dispatches the next queued task. A queued task waits on
+     * its start signal — the dispatcher completes it when a slot
+     * frees. The task's durable record is written to
+     * `browser_tasks` on every status change and after every
+     * completed step (the caller updates stepIndex via
+     * [saveBrowserTaskRecord]).
+     */
+    internal suspend fun runBrowserTask(
+        taskId: String,
+        goal: String,
+        kind: BrowserTaskKind,
+        tabId: String?,
+        block: suspend () -> String
+    ): String {
+        // Scoped supersede (§1.3): a new browser task supersedes
+        // only a task of the SAME KIND on the SAME TAB. An
+        // unrelated background task keeps running (M3).
+        for (victim in taskRegistry.supersedeSameKindSameTab(kind, tabId)) {
+            browserTaskJobs.remove(victim)?.cancel()
+            browserTaskStartSignals.remove(victim)?.cancel()
+        }
+        val record = TaskRecord(
+            taskId = taskId, goal = goal, kind = kind,
+            status = BrowserTaskStatus.QUEUED, tabId = tabId,
+            createdAtMs = System.currentTimeMillis()
+        )
+        when (val outcome = taskRegistry.register(record)) {
+            is RegisterOutcome.Started -> Unit
+            is RegisterOutcome.Queued -> {
+                val line = taskRegistry.queueLine(outcome.record)
+                JarvisStateRepository.addChatMessage("Jarvis", line)
+                persistChat()
+                val signal = CompletableDeferred<Unit>()
+                browserTaskStartSignals[taskId] = signal
+                try {
+                    signal.await()
+                } catch (e: CancellationException) {
+                    taskRegistry.cancel(taskId)
+                    browserTaskStartSignals.remove(taskId)
+                    dispatchNextBrowserTask()
+                    throw e
+                }
+                browserTaskStartSignals.remove(taskId)
+                taskRegistry.promoteToRunning(taskId)
+            }
+        }
+        val job = currentCoroutineContext()[Job]
+        if (job != null) browserTaskJobs[taskId] = job
+        saveBrowserTaskRecord(toBrowserTaskRecord(record, "RUNNING"))
+        return try {
+            val summary = block()
+            taskRegistry.finish(taskId, BrowserTaskStatus.DONE)
+            saveBrowserTaskRecord(
+                toBrowserTaskRecord(record, "DONE", lastResult = summary.take(500))
+            )
+            summary
+        } catch (e: CancellationException) {
+            taskRegistry.cancel(taskId)
+            saveBrowserTaskRecord(toBrowserTaskRecord(record, "FAILED"))
+            throw e
+        } catch (e: Exception) {
+            taskRegistry.finish(taskId, BrowserTaskStatus.FAILED)
+            saveBrowserTaskRecord(
+                toBrowserTaskRecord(
+                    record, "FAILED",
+                    lastResult = (e.message ?: e.javaClass.simpleName).take(300)
+                )
+            )
+            throw e
+        } finally {
+            browserTaskJobs.remove(taskId)
+            dispatchNextBrowserTask()
+        }
+    }
+
+    /**
+     * Registry `TaskRecord` → durable `BrowserTaskRecord` (§3.1).
+     * Two types on purpose: the registry tracks live slots/budgets,
+     * the Store record is the resume card's durable memory. Kind
+     * maps by enum name (SEARCH → "search", BROWSER_JOB →
+     * "browser_job", LOOP → "loop").
+     */
+    private fun toBrowserTaskRecord(
+        record: TaskRecord,
+        status: String,
+        lastResult: String = ""
+    ): BrowserTaskRecord = BrowserTaskRecord(
+        taskId = record.taskId, goal = record.goal,
+        kind = record.kind.name.lowercase(), status = status,
+        tabId = record.tabId, lastResult = lastResult,
+        llmCallsUsed = record.llmCallsUsed,
+        workUnitsDone = record.workUnitsDone,
+        priority = record.priority, createdAtMs = record.createdAtMs
+    )
+
+    /** Dispatcher (§1.3): when a slot frees, wake the next queued browser task. */
+    private fun dispatchNextBrowserTask() {
+        if (!taskRegistry.hasFreeSlot()) return
+        val next = taskRegistry.nextQueued() ?: return
+        // The waiter promotes itself after the signal; a task whose
+        // waiter is gone (cancelled while queued) is dropped here.
+        val signal = browserTaskStartSignals.remove(next.taskId)
+        if (signal != null) {
+            signal.complete(Unit)
+        } else {
+            taskRegistry.cancel(next.taskId)
+            dispatchNextBrowserTask()
+        }
+    }
+
+    /** Cancel one browser task by id ("'X wala kaam' rok diya" — the other tasks keep running). */
+    internal fun cancelBrowserTask(taskId: String): Boolean {
+        browserTaskJobs.remove(taskId)?.cancel()
+        browserTaskStartSignals.remove(taskId)?.cancel()
+        return taskRegistry.cancel(taskId)
+    }
+
+    /** The running browser tasks (for per-task progress lines, so three tasks' lines never blur). */
+    internal fun runningBrowserTasks(): List<TaskRecord> = taskRegistry.runningTasks()
+
+    /** Work kind for the model router (§4.2) on a loop turn: chat turns are fast; a browser turn is strong. */
+    private fun loopWorkKind(goal: String, isChatTurn: Boolean): WorkKind {
+        if (isChatTurn) return WorkKind.CHAT
+        if (taskRegistry.runningTasks().any { it.kind == BrowserTaskKind.SEARCH || it.kind == BrowserTaskKind.BROWSER_JOB }) {
+            return WorkKind.BROWSER_PLAN
+        }
+        val lower = goal.lowercase()
+        if (lower.contains("browser") || lower.contains("search") || lower.contains("google") ||
+            lower.contains("website") || lower.contains("site pe") || lower.contains("site par")
+        ) {
+            return WorkKind.BROWSER_PLAN
+        }
+        return WorkKind.CHAT
+    }
+
+    /** Write one browser-task record into the durable `browser_tasks` section (§3.1). */
+    internal fun saveBrowserTaskRecord(record: BrowserTaskRecord) {
+        runCatching {
+            val existing = BrowserTaskStore.decode(JarvisStore.getSection(JarvisStore.SEC_BROWSER_TASKS))
+            val updated = (existing.filterNot { it.taskId == record.taskId } + record.copy(updatedAtMs = System.currentTimeMillis()))
+            JarvisStore.setSection(JarvisStore.SEC_BROWSER_TASKS, BrowserTaskStore.encode(updated))
+        }
+    }
+
+    /** Load the durable browser-task records (§3.1). */
+    internal fun loadBrowserTaskRecords(): List<BrowserTaskRecord> =
+        runCatching { BrowserTaskStore.decode(JarvisStore.getSection(JarvisStore.SEC_BROWSER_TASKS)) }
+            .getOrDefault(emptyList())
+
     /**
      * 1.32.0 (SPK-1/SPK-4): the currently running deterministic
      * speak (a delayed speak waiting out its delay, or an echo).
@@ -525,8 +701,6 @@ class JarvisAgentEngine(
     // A-C2/A-C5/B-M9 task-scoped state: confirmed sensitive actions
     // live only for the current attempt and expire at task end.
     private val confirmedSensitiveKeys = mutableSetOf<String>()
-    // B-M3: background loads deferred because the Browser tab was visible.
-    private val deferredBrowseUrls = mutableListOf<String>()
     // A-C4: an OPEN_URL awaiting approval must reopen externally on
     // yes, not via the background-browser path.
     private var pendingBrowserOpenExternal: Boolean = false
@@ -2697,6 +2871,139 @@ class JarvisAgentEngine(
                     "reaskSurvivingParkedQuestion fail: ${e.javaClass.simpleName}"
                 )
             }
+            // 1.34.0 (multitask §3.2): Force-Stop resume card —
+            // unfinished browser tasks are listed as "adhure kaam"
+            // with Resume/Discard per task. Silent when none.
+            runCatching { postBrowserTasksResumeCard() }.onFailure { e ->
+                JarvisStateRepository.addDiagnostic(
+                    "browser_tasks", "RESUME_CARD_FAIL",
+                    "postBrowserTasksResumeCard fail: ${e.javaClass.simpleName}"
+                )
+            }
+        }
+    }
+
+    /**
+     * 1.34.0 (multitask §3.2, M9): the Force-Stop resume card.
+     * Lists every unfinished browser task ("adhure kaam") with a
+     * Resume/Discard line per task. The card is chat-only (no
+     * auto-resume — the user picks); a discarded task stays as
+     * DONE-discarded, never silently deleted.
+     */
+    private fun postBrowserTasksResumeCard() {
+        val unfinished = BrowserTaskStore.unfinishedForResumeCard(loadBrowserTaskRecords())
+        if (unfinished.isEmpty()) return
+        val lines = unfinished.mapIndexed { i, t ->
+            "${i + 1}. ${t.goal.take(60)} — ${t.displayStatus()} (step ${t.stepIndex + 1})"
+        }
+        val body = "Adhure kaam (Force Stop / kill ke baad):\n" +
+            lines.joinToString("\n") +
+            "\n\"<kaam> dobara shuru karo\" ya \"<kaam> chhod do\" bolo — ya \"adhure kaam resume karo\" / \"adhure kaam discard karo\"."
+        JarvisStateRepository.addChatMessage("Jarvis", body)
+        persistChat()
+    }
+
+    /**
+     * 1.34.0 (multitask §3.2, M8): resume one browser task from
+     * stepIndex + 1 — NEVER step 0. The resume re-checks the live
+     * tab state first (BRW-4 DOM read): a step already done on the
+     * live page is marked SKIPPED with its reason, never
+     * re-executed. Extracts / lastResult are kept from the record.
+     */
+    internal fun resumeBrowserTask(taskId: String) {
+        scope.launch {
+            val record = loadBrowserTaskRecords().firstOrNull { it.taskId == taskId } ?: return@launch
+            val from = NextStepInference.resumeStepIndex(record.stepIndex)
+            val tabId = record.tabId
+            // BRW-4 re-check first: steps already done on the live
+            // page are SKIPPED, never re-executed.
+            var skipFrom = from
+            if (tabId != null) {
+                val dom = runCatching { JarvisBackgroundBrowser.readTabDom(tabId) }.getOrNull()
+                if (dom != null) {
+                    while (skipFrom < record.steps.size &&
+                        NextStepInference.shouldSkipStep(record.steps[skipFrom], dom.text)
+                    ) {
+                        skipFrom++
+                    }
+                    if (skipFrom > from) {
+                        JarvisStateRepository.addChatMessage(
+                            "Jarvis",
+                            "Resume: '${record.goal.take(60)}' — ${skipFrom - from} step(s) live page par pehle se ho chuke hain (SKIPPED), step ${skipFrom + 1} se aage badh raha hoon."
+                        )
+                        persistChat()
+                    }
+                }
+            }
+            saveBrowserTaskRecord(record.copy(status = "RUNNING", stepIndex = skipFrom - 1))
+            val decision = NextStepInference.infer(
+                persistedStepCount = record.steps.size,
+                resumeIndex = skipFrom,
+                planVersionNext = null,
+                patternMatch = false,
+                modelAvailable = true
+            )
+            when (decision) {
+                NextStepDecision.RUN_PERSISTED_STEP -> {
+                    val step = record.steps.getOrNull(skipFrom) ?: record.goal
+                    JarvisStateRepository.addChatMessage(
+                        "Jarvis",
+                        "Resume kar raha hoon: '${record.goal.take(60)}' (step ${skipFrom + 1} se, extracts kept)."
+                    )
+                    persistChat()
+                    // Re-enter through the single user-command choke
+                    // point — the step runs as a fresh command with
+                    // the full Talker/Executor path (no private
+                    // launcher overload exists for a bare goal).
+                    handleUserCommand(step)
+                }
+                NextStepDecision.RUN_PLAN_VERSION_STEP,
+                NextStepDecision.REPLAY_PATTERN,
+                NextStepDecision.MODEL_CALL -> {
+                    // No persisted step left — the loop re-plans
+                    // from the task goal (one model call, then park
+                    // with NeedInfo if it cannot proceed).
+                    JarvisStateRepository.addChatMessage(
+                        "Jarvis",
+                        "Resume kar raha hoon: '${record.goal.take(60)}' — aage ka step dobara plan kar raha hoon."
+                    )
+                    persistChat()
+                    handleUserCommand(record.goal)
+                }
+                NextStepDecision.SKIP_ALREADY_DONE -> {
+                    saveBrowserTaskRecord(record.copy(status = "DONE"))
+                    JarvisStateRepository.addChatMessage(
+                        "Jarvis",
+                        "Resume: '${record.goal.take(60)}' — live page par kaam pehle se pura hai (SKIPPED, DONE)."
+                    )
+                    persistChat()
+                }
+                NextStepDecision.PARK_NEED_INFO -> {
+                    saveBrowserTaskRecord(record.copy(status = "PARKED"))
+                    JarvisStateRepository.addChatMessage(
+                        "Jarvis",
+                        "Resume: '${record.goal.take(60)}' — aage ka step guess nahi kar raha (parked, NeedInfo). Batao kya karna hai."
+                    )
+                    persistChat()
+                }
+            }
+        }
+    }
+
+    /**
+     * 1.34.0 (multitask §3.2, M9): discard one browser task from
+     * the resume card — the record stays as DONE-discarded, never
+     * silently deleted.
+     */
+    internal fun discardBrowserTask(taskId: String) {
+        scope.launch {
+            val record = loadBrowserTaskRecords().firstOrNull { it.taskId == taskId } ?: return@launch
+            saveBrowserTaskRecord(BrowserTaskStore.markDiscarded(record))
+            JarvisStateRepository.addChatMessage(
+                "Jarvis",
+                "Chhod diya: '${record.goal.take(60)}' (DONE-discarded — record rehta hai, delete nahi hua)."
+            )
+            persistChat()
         }
     }
 
@@ -3320,7 +3627,19 @@ class JarvisAgentEngine(
                 .replace(Regex("^(par|pe|me)\\s+"), "").trim()
             if (query.isNotBlank()) {
                 if (acc == null) {
-                    scope.launch { speak("Accessibility service on nahi hai, isliye YouTube nahi khol sakta. Permissions screen se on karo.") }
+                    // 1.34.0 (BRW-5): opening YouTube search is
+                    // intent-only — it never needed Accessibility.
+                    // Only find-first-video / tap-to-play genuinely
+                    // need it, and the line says exactly that.
+                    val url = "https://www.youtube.com/results?search_query=" +
+                        URLEncoder.encode(query, "UTF-8")
+                    val ok = BrowserUrlOpener.openUrl(context, url)
+                    scope.launch {
+                        speak(
+                            if (ok) "YouTube khol diya — pehli video khud tap karni hogi, Accessibility band hai isliye main video dhoondh ke chala nahi sakta."
+                            else "YouTube nahi khul paya — Accessibility band hai, aur browser bhi nahi khula."
+                        )
+                    }
                     return true
                 }
                 activeTaskJob?.cancel()
@@ -3399,7 +3718,18 @@ class JarvisAgentEngine(
             val message = waMatch.groupValues[2].trim()
             if (contact.isNotBlank() && message.isNotBlank()) {
                 if (acc == null) {
-                    scope.launch { speak("Accessibility service on nahi hai, isliye WhatsApp nahi bhej sakta.") }
+                    // 1.34.0 (BRW-5): intent-only open — wa.me with
+                    // the message prefilled; the user picks the
+                    // contact and taps Send. The Send tap genuinely
+                    // needs Accessibility, and the line says so.
+                    val url = "https://wa.me/?text=" + URLEncoder.encode(message, "UTF-8")
+                    val ok = BrowserUrlOpener.openUrl(context, url)
+                    scope.launch {
+                        speak(
+                            if (ok) "WhatsApp khol diya — $contact ko khud chuno, message likha milega. Bhejne ke liye Accessibility on karni hogi."
+                            else "WhatsApp nahi khul paya — Accessibility band hai, aur WhatsApp bhi nahi khula."
+                        )
+                    }
                     return true
                 }
                 activeTaskJob?.cancel()
@@ -3867,6 +4197,27 @@ class JarvisAgentEngine(
             // listener — speaking it here too would double it.
             if (!hadExecutorCommand) {
                 scope.launch { speak("Theek hai bhai, ruk gaya.") }
+            }
+            return
+        }
+
+        // 1.34.0 (multitask §3.2): the Force-Stop resume card is
+        // answered by naming the task — "<kaam> dobara shuru karo"
+        // / "<kaam> chhod do" / "adhure kaam resume/discard karo".
+        // Checked before the loop/planner so a resume never becomes
+        // a fresh plan.
+        val unfinishedTasks = BrowserTaskStore.unfinishedForResumeCard(loadBrowserTaskRecords())
+        val resumeAction = ResumeCardCommand.parse(lower, unfinishedTasks)
+        if (resumeAction != null) {
+            when (resumeAction) {
+                is ResumeCardAction.Resume -> resumeBrowserTask(resumeAction.taskId)
+                is ResumeCardAction.Discard -> discardBrowserTask(resumeAction.taskId)
+                ResumeCardAction.ResumeAll -> {
+                    unfinishedTasks.forEach { resumeBrowserTask(it.taskId) }
+                }
+                ResumeCardAction.DiscardAll -> {
+                    unfinishedTasks.forEach { discardBrowserTask(it.taskId) }
+                }
             }
             return
         }
@@ -4423,6 +4774,24 @@ class JarvisAgentEngine(
                                 System.currentTimeMillis()
                             )
                         )
+                        // 1.34.0 (multitask §3.2, BUSY-6): the
+                        // parked TALK turn also persists into the
+                        // owning browser-task record (when a browser
+                        // task is running) — a kill no longer loses
+                        // the parked turn; the resume card revives
+                        // it with the task.
+                        val runningTask = taskRegistry.runningTasks().firstOrNull()
+                        if (runningTask != null) {
+                            val rec = loadBrowserTaskRecords().firstOrNull { it.taskId == runningTask.taskId }
+                            if (rec != null) {
+                                saveBrowserTaskRecord(
+                                    rec.copy(
+                                        parkedTurnText = effectiveGoal,
+                                        parkedTurnReceivedMs = System.currentTimeMillis()
+                                    )
+                                )
+                            }
+                        }
                         JarvisStateRepository.addDiagnostic(
                             "busy", "PARK",
                             "busy line di — turn park kiya (queue depth ${parkedTalkQueue.depth()}, dropped oldest: $superseded)"
@@ -4851,7 +5220,20 @@ class JarvisAgentEngine(
             "FLASHLIGHT" -> acc?.toggleFlashlight(step.target == "true") ?: false
             "VOLUME" -> acc?.setMediaVolumePercent(step.target.toIntOrNull() ?: 50) ?: false
             "WAIT" -> true
-            "YOUTUBE_SEARCH" -> acc?.searchYouTube(step.input ?: step.target) ?: false
+            "YOUTUBE_SEARCH" -> {
+                // 1.34.0 (BRW-5): intent-only fallback — the search
+                // page opens without Accessibility; finding/playing
+                // the first video still needs it.
+                if (acc == null) {
+                    val query = step.input ?: step.target
+                    if (query.isBlank()) return false
+                    val url = "https://www.youtube.com/results?search_query=" +
+                        URLEncoder.encode(query, "UTF-8")
+                    BrowserUrlOpener.openUrl(context, url)
+                } else {
+                    acc.searchYouTube(step.input ?: step.target)
+                }
+            }
             "SAVE_MEMORY" -> {
                 prefs.addMemory(step.input ?: step.target)
                 true
@@ -5495,7 +5877,7 @@ class JarvisAgentEngine(
                     answeredClarifications = answeredClarifications,
                     recentChat = recentChat,
                     recentNotifications = recentNotifs,
-                    screenTree = screenTreeForPlanner,
+                    screenTree = screenTreeForPlanner + backgroundTabDomContext(),
                     hasSensitivePaymentScreen = snapshot.hasSensitivePaymentPrompt,
                     isStuckWarning = isStuck,
                     screenImageBase64 = visionBase64,
@@ -5506,7 +5888,11 @@ class JarvisAgentEngine(
                     // 1.30.0 (S2): installed skills for this goal
                     // (keyword-overlap, ~2000 chars) — the planner
                     // sees what the phone can already do.
-                    skillsContext = planSkillsContext(currentGoal)
+                    skillsContext = planSkillsContext(currentGoal),
+                    // 1.34.0 (model router, design §4): chat turns
+                    // use the fast model; a browser turn uses the
+                    // strong model (multi-step browser plan).
+                    workKind = loopWorkKind(currentGoal, isChatTurn)
                 )
                 // 1.32.0 (SPK-3/SPK-5): sanitize the reply before
                 // anything speaks it — tone-echo repair + address
@@ -6557,25 +6943,31 @@ class JarvisAgentEngine(
                 speakSummary
             )
         }
-        // B-M3: never hijack the visible page. When the host says
-        // the Browser tab is visible, queue/defer — never navigate
-        // the shared WebView away silently. (Null host signal =
-        // coordinator has not wired visibility yet; the load
-        // proceeds as before and the gap is logged.)
-        if (isBrowserTabVisible?.invoke() == true) {
-            deferredBrowseUrls.add(url)
-            speak("Browser tab me abhi ek page khula hai, isliye is page ko background me load nahi kar raha — tab se hatne par dobara bolo.")
-            JarvisStateRepository.addChatMessage(
-                "Jarvis",
-                "Deferred (Browser tab visible, page hijack nahi kiya): $url"
-            )
-            return "OPEN_BROWSER deferred (browser tab visible): '$url'"
-        }
-        if (isBrowserTabVisible == null) {
-            JarvisStateRepository.addLog("B-M3 note: browser visibility signal not wired (coordinator) — background load proceeding.")
-        }
-        val result = JarvisBackgroundBrowser.browse(context, url)
-        return when (result.status) {
+        // 1.34.0 (multitask §1.1): the B-M3 defer is GONE — a
+        // background browse gets its OWN background tab now, so the
+        // visible page is never navigated away. No defer, no
+        // hijack: the load runs in the task's tab even while the
+        // user watches the Browser tab (M1).
+        val taskId = "search-" + System.currentTimeMillis()
+        val bgTab = JarvisBackgroundBrowser.acquireBackgroundTab(context, taskId)
+        return runBrowserTask(
+            taskId, question.ifBlank { url }.take(80), BrowserTaskKind.SEARCH, bgTab?.id
+        ) {
+            val tabNow = bgTab ?: JarvisBackgroundBrowser.acquireBackgroundTab(context, taskId)
+            if (tabNow == null) {
+                "OPEN_BROWSER queued (koi live tab slot khaali nahi — thodi der me dobara bolo)"
+            } else {
+                if (bgTab == null) {
+                    saveBrowserTaskRecord(
+                        BrowserTaskRecord(
+                            taskId = taskId, goal = question.ifBlank { url }.take(80),
+                            kind = "search", status = "RUNNING", tabId = tabNow.id,
+                            currentUrl = url
+                        )
+                    )
+                }
+                val result = JarvisBackgroundBrowser.browse(context, url, tabId = tabNow.id)
+                when (result.status) {
             BrowserBrowseStatus.COMPLETED -> {
                 lastBrowserLoadOk = true
                 if (result.isNonHttps) {
@@ -6630,6 +7022,8 @@ class JarvisAgentEngine(
                 speak(line, alreadyPostedToChat = true)
                 "OPEN_BROWSER failed '$url': ${result.errorMessage}"
             }
+                }
+            }
         }
     }
 
@@ -6669,42 +7063,52 @@ class JarvisAgentEngine(
                 }
                 return failSearchAnswer(url, "results page par kuch nahi mila")
             }
-            // Visible tab is showing something else — never hijack
-            // it (B-M3). Defer, honestly, in chat AND voice.
-            deferredBrowseUrls.add(url)
-            val line = "Browser tab me abhi ek page khula hai, isliye search background me nahi chala — tab se hatne par dobara bolo."
-            JarvisStateRepository.addChatMessage(
-                "Jarvis",
-                "Deferred (Browser tab visible): $url"
-            )
-            persistChat()
-            speak(line, alreadyPostedToChat = true)
-            return "OPEN_BROWSER deferred (browser tab visible): '$url'"
         }
-        if (isBrowserTabVisible == null) {
-            JarvisStateRepository.addLog("B-M3 note: browser visibility signal not wired (coordinator) — background search proceeding.")
-        }
-        val result = JarvisBackgroundBrowser.browseSearch(context, url)
-        return when (result.status) {
+        // 1.34.0 (multitask §1.1): the visible-tab defer is GONE —
+        // a background search gets its OWN background tab now, so
+        // the visible page is never navigated away (M1). The
+        // same-search read shortcut above stays (no hijack, no reload).
+        val taskId = "search-" + System.currentTimeMillis()
+        val bgTab = JarvisBackgroundBrowser.acquireBackgroundTab(context, taskId)
+        return runBrowserTask(
+            taskId, question.take(80), BrowserTaskKind.SEARCH, bgTab?.id
+        ) {
+            val tabNow = bgTab ?: JarvisBackgroundBrowser.acquireBackgroundTab(context, taskId)
+            if (tabNow == null) {
+                failSearchAnswer(url, "koi live tab slot khaali nahi — thodi der me dobara bolo")
+            } else {
+                if (bgTab == null) {
+                    saveBrowserTaskRecord(
+                        BrowserTaskRecord(
+                            taskId = taskId, goal = question.take(80),
+                            kind = "search", status = "RUNNING", tabId = tabNow.id,
+                            currentUrl = url
+                        )
+                    )
+                }
+                val result = JarvisBackgroundBrowser.browseSearch(context, url, tabId = tabNow.id)
+                when (result.status) {
             BrowserBrowseStatus.COMPLETED -> {
                 val parsed = BrowserSearchAnswer.parseSearchResultsJson(result.searchResultsJson)
                 val ranked = BrowserSearchAnswer.rankSearchResults(question, parsed)
                 if (ranked.isNotEmpty()) {
-                    return finishSearchAnswer(url, question, parsed, speakSummary, "background browse")
-                }
-                // Cards empty but the page loaded: fall back to
-                // the page's own text (non-standard results
-                // layout). No overlap -> honest failure, never
-                // an irrelevant dump.
-                val fallback = BrowserSearchAnswer.fallbackResultFromText(
-                    question, result.title, url, result.mainText
-                )
-                if (fallback != null) {
-                    return finishSearchAnswer(
-                        url, question, listOf(fallback), speakSummary, "background browse (page text)"
+                    finishSearchAnswer(url, question, parsed, speakSummary, "background browse")
+                } else {
+                    // Cards empty but the page loaded: fall back to
+                    // the page's own text (non-standard results
+                    // layout). No overlap -> honest failure, never
+                    // an irrelevant dump.
+                    val fallback = BrowserSearchAnswer.fallbackResultFromText(
+                        question, result.title, url, result.mainText
                     )
+                    if (fallback != null) {
+                        finishSearchAnswer(
+                            url, question, listOf(fallback), speakSummary, "background browse (page text)"
+                        )
+                    } else {
+                        failSearchAnswer(url, "page khul gayi par relevant kuch nahi mila")
+                    }
                 }
-                failSearchAnswer(url, "page khul gayi par relevant kuch nahi mila")
             }
             BrowserBrowseStatus.CAPTCHA -> {
                 speak("Captcha aaya hai — Browser tab me solve karo, phir main aage badhunga.")
@@ -6719,6 +7123,8 @@ class JarvisAgentEngine(
             }
             BrowserBrowseStatus.FAILED -> {
                 failSearchAnswer(url, result.errorMessage.ifBlank { "page nahi khuli" })
+            }
+                }
             }
         }
     }
@@ -6786,6 +7192,21 @@ class JarvisAgentEngine(
             val text = clip.getItemAt(0)?.coerceToText(context)?.toString()
             if (text.isNullOrBlank()) null else text
         }.getOrNull()
+    }
+
+    /**
+     * 1.34.0 (multitask §1.4, BRW-4): the running background
+     * browser task's tab DOM as a decision-context section
+     * (title + URL + page text). Empty when no background browser
+     * task is running. The Accessibility snapshot above stays the
+     * eyes for other apps; this is the loop seeing its OWN browser
+     * without Accessibility.
+     */
+    private suspend fun backgroundTabDomContext(): String {
+        val task = taskRegistry.runningTasks().firstOrNull { it.tabId != null } ?: return ""
+        val tabId = task.tabId ?: return ""
+        val dom = JarvisBackgroundBrowser.readTabDom(tabId) ?: return ""
+        return "\n[Background browser tab — ${task.goal.take(60)}]\nURL: ${dom.url}\nTitle: ${dom.title}\nPage text:\n${dom.text.take(2000)}"
     }
 
     /**
@@ -6884,30 +7305,75 @@ class JarvisAgentEngine(
             }
 
             "YOUTUBE_SEARCH" -> {
-                val ok = acc?.searchYouTube(d.text.ifBlank { d.appName }) ?: false
-                // 1.4.7 (B): no 900ms blind wait — the next loop
-                // step re-snapshots and observes the results.
-                ActionResult(ok, "YOUTUBE_SEARCH('${d.text}') -> success=$ok")
+                // 1.34.0 (BRW-5): opening the YouTube search page is
+                // intent-only (ACTION_VIEW) — it never needed
+                // Accessibility. Only find-first-video / tap-to-play
+                // genuinely need it.
+                if (acc == null) {
+                    val query = d.text.ifBlank { d.appName }
+                    val url = "https://www.youtube.com/results?search_query=" +
+                        URLEncoder.encode(query, "UTF-8")
+                    val ok = BrowserUrlOpener.openUrl(context, url)
+                    ActionResult(
+                        ok,
+                        "YOUTUBE_SEARCH('$query') -> YouTube search khola (intent-only, Accessibility off)" +
+                            if (ok) " — pehli video dhoondhna/chalana Accessibility ke bina nahi hoga, khud tap karo." else " — khul nahi paya."
+                    )
+                } else {
+                    val ok = acc.searchYouTube(d.text.ifBlank { d.appName })
+                    // 1.4.7 (B): no 900ms blind wait — the next loop
+                    // step re-snapshots and observes the results.
+                    ActionResult(ok, "YOUTUBE_SEARCH('${d.text}') -> success=$ok")
+                }
             }
 
             "YOUTUBE_PLAY" -> {
                 // Search + play the first video (LLM path: direct, no
                 // confirm — the voice routine path asks first instead).
                 val query = d.text.ifBlank { d.appName }
-                val opened = acc?.searchYouTube(query) ?: false
-                // 1.4.7 (B): no blind 3000ms wait — the poll
-                // inside findFirstYouTubeVideo covers the load.
-                val video = acc?.findFirstYouTubeVideo()
-                val ok = if (video != null) acc.tapNode(video.id) else false
-                ActionResult(opened && ok, "YOUTUBE_PLAY('$query') -> opened=$opened, video='${video?.text?.ifBlank { video?.contentDesc }}', played=$ok")
+                if (acc == null) {
+                    // 1.34.0 (BRW-5): intent-only open of the search
+                    // results — the first-video find + tap genuinely
+                    // need Accessibility, and the line says so.
+                    val url = "https://www.youtube.com/results?search_query=" +
+                        URLEncoder.encode(query, "UTF-8")
+                    val ok = BrowserUrlOpener.openUrl(context, url)
+                    ActionResult(
+                        false,
+                        "YOUTUBE_PLAY('$query') -> search results khole (intent-only)" +
+                            if (ok) " — pehli video chalane ke liye Accessibility chahiye, khud tap karo." else " — khul nahi paye."
+                    )
+                } else {
+                    val opened = acc.searchYouTube(query)
+                    // 1.4.7 (B): no blind 3000ms wait — the poll
+                    // inside findFirstYouTubeVideo covers the load.
+                    val video = acc.findFirstYouTubeVideo()
+                    val ok = if (video != null) acc.tapNode(video.id) else false
+                    ActionResult(opened && ok, "YOUTUBE_PLAY('$query') -> opened=$opened, video='${video?.text?.ifBlank { video?.contentDesc }}', played=$ok")
+                }
             }
 
             "WHATSAPP_SEND" -> {
                 // Caller (LLM prompt) must only use this after the user
                 // explicitly said send; the voice routine path confirms
                 // first. A sent message cannot be unsent reliably.
-                val ok = acc?.sendWhatsAppMessage(d.contact, d.text) ?: false
-                ActionResult(ok, "WHATSAPP_SEND(to='${d.contact}') -> success=$ok")
+                if (acc == null) {
+                    // 1.34.0 (BRW-5): intent-only open — wa.me with
+                    // the message prefilled opens WhatsApp's contact
+                    // picker; the user picks the contact and taps
+                    // Send. The tap-Send itself genuinely needs
+                    // Accessibility, and the line says so.
+                    val url = "https://wa.me/?text=" + URLEncoder.encode(d.text, "UTF-8")
+                    val ok = BrowserUrlOpener.openUrl(context, url)
+                    ActionResult(
+                        false,
+                        "WHATSAPP_SEND(to='${d.contact}') -> WhatsApp khola (intent-only, message likha milega)" +
+                            if (ok) " — '${d.contact}' ko khud chuno aur Send tap karo; bhejne ke liye Accessibility chahiye." else " — khul nahi paya."
+                    )
+                } else {
+                    val ok = acc.sendWhatsAppMessage(d.contact, d.text)
+                    ActionResult(ok, "WHATSAPP_SEND(to='${d.contact}') -> success=$ok")
+                }
             }
 
             "OPEN_URL" -> {

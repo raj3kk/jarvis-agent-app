@@ -27,6 +27,7 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebView.HitTestResult
 import android.webkit.WebViewClient
+import android.webkit.CookieManager
 import wendu.dsbridge.DWebView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -89,6 +90,12 @@ import com.jarvis.autonomous.data.CaptchaStatus
 import com.jarvis.autonomous.data.HubWsClient
 import com.jarvis.autonomous.data.JarvisPreferences
 import com.jarvis.autonomous.data.JarvisStateRepository
+import com.jarvis.autonomous.data.BrowserHistoryEntry
+import com.jarvis.autonomous.data.BrowserHistoryStore
+import com.jarvis.autonomous.data.BrowserTabKind
+import com.jarvis.autonomous.data.BrowserTabState
+import com.jarvis.autonomous.data.BrowserTabStore
+import com.jarvis.autonomous.data.JarvisStore
 import com.jarvis.autonomous.service.JarvisAccessibilityService
 import java.security.MessageDigest
 import kotlinx.coroutines.CancellationException
@@ -634,12 +641,133 @@ object JarvisBackgroundBrowser {
     // measurable from the app — the U7 diagnostics RAM sample
     // (whole-process) is the only number; a 5-tab session that
     // feels heavy is a phone-test observation (O-T10).
-    data class BrowserTab(val id: String, val webView: DWebView)
+    // 1.34.0 (multitask §1.1): two tab kinds. A FOREGROUND tab is
+    // the tab the user sees in the Browser tab — driven only by the
+    // user directly, or by a foreground job the user is watching.
+    // A BACKGROUND tab is a headless DWebView owned by ONE task —
+    // created by the engine, never shown as "active", never
+    // navigated by the user. Background work gets its OWN tabs;
+    // the active (user-visible) tab is NEVER navigated by
+    // background work. `taskId` binds a background tab to its task
+    // (null = no task bound — an idle finished-task tab).
+    data class BrowserTab(
+        val id: String,
+        val webView: DWebView,
+        val kind: BrowserTabKind = BrowserTabKind.FOREGROUND,
+        var taskId: String? = null,
+        var lastUsedMs: Long = System.currentTimeMillis()
+    )
 
     const val MAX_TABS = 5
 
+    /** Live tabs (a loaded WebView each). The invariant is live WebViews ≤ 5 (§1.2). */
     private val tabs = mutableListOf<BrowserTab>()
+
+    /**
+     * 1.34.0 (multitask §2.2): SAVED tabs — persisted records with
+     * no WebView (unlimited). A tab beyond the live cap is a saved
+     * record; tapping it, or its task needing it, loads it into a
+     * live slot (lazy restore). The UI must say this in one line
+     * ("5 live tabs — baaki saved hain, tap karte hi khul jayenge"),
+     * never pretend 20 tabs are all live.
+     */
+    private val savedTabStates = mutableListOf<BrowserTabState>()
+
     private var activeTabId: String? = null
+
+    /** Per-tab serialisation (§1.1): each background tab has its own mutex; different tabs run concurrently, the same tab never runs two steps at once. Replaces the global browseMutex for tab-scoped work. */
+    private val tabMutexes = mutableMapOf<String, Mutex>()
+
+    /** The mutex for one tab (created on demand). */
+    fun tabMutex(tabId: String): Mutex = synchronized(tabMutexes) {
+        tabMutexes.getOrPut(tabId) { Mutex() }
+    }
+
+    /** Snapshot of a live tab as a persistable state (URL/title read live from the WebView). */
+    private fun BrowserTab.toState(): BrowserTabState = BrowserTabState(
+        tabId = id,
+        kind = kind,
+        url = webView.url ?: "",
+        title = webView.title ?: "",
+        taskId = taskId,
+        createdAtMs = 0L,
+        lastUsedMs = lastUsedMs
+    )
+
+    /** Live + saved tab states, most-recently-used first (the tab strip reads this). */
+    fun listTabStates(): List<BrowserTabState> {
+        val live = tabs.map { it.toState() }
+        val liveIds = live.map { it.tabId }.toSet()
+        val saved = savedTabStates.filterNot { it.tabId in liveIds }
+        return (live + saved).sortedByDescending { it.lastUsedMs }
+    }
+
+    /** A live tab by id, or null. */
+    fun tabById(tabId: String): BrowserTab? = tabs.firstOrNull { it.id == tabId }
+
+    /** The tab bound to one task (background tabs only), or null. */
+    fun tabForTask(taskId: String): BrowserTab? =
+        tabs.firstOrNull { it.kind == BrowserTabKind.BACKGROUND && it.taskId == taskId }
+
+    /**
+     * 1.34.0 (multitask §1.2): get or create the background tab for
+     * one task. Reuses the tab already bound to the task; else
+     * creates a new background tab; when the live cap is hit, an
+     * idle background tab is evicted first (its state is saved
+     * before destroy, so nothing is lost). Returns null when no
+     * slot can be freed — the caller WAITS (the task stays queued,
+     * chat line says so). Never evicts a foreground/user tab and
+     * never evicts a background tab whose step is in flight (its
+     * per-tab mutex is locked).
+     */
+    fun acquireBackgroundTab(context: Context, taskId: String): BrowserTab? {
+        tabForTask(taskId)?.let {
+            it.lastUsedMs = System.currentTimeMillis()
+            return it
+        }
+        if (tabs.size < MAX_TABS) return newBackgroundTab(context, taskId)
+        val states = tabs.map { it.toState() }
+        val finishedIds = tabs.filter { it.kind == BrowserTabKind.BACKGROUND && it.taskId == null }
+            .map { it.id }.toSet()
+        val queuedIds = tabs.filter {
+            it.kind == BrowserTabKind.BACKGROUND && it.taskId != null && !tabMutex(it.id).isLocked
+        }.map { it.id }.toSet()
+        val midStepIds = tabs.filter { tabMutex(it.id).isLocked }.map { it.id }.toSet()
+        val victim = BrowserTabStore.evictionCandidate(states, finishedIds, queuedIds, midStepIds)
+            ?: return null
+        evictTabToSaved(victim.tabId)
+        return newBackgroundTab(context, taskId)
+    }
+
+    /** Evict one live background tab to a saved record (state saved before destroy — nothing is lost). */
+    private fun evictTabToSaved(tabId: String) {
+        val idx = tabs.indexOfFirst { it.id == tabId }
+        if (idx < 0) return
+        val tab = tabs.removeAt(idx)
+        savedTabStates.removeAll { it.tabId == tabId }
+        savedTabStates.add(tab.toState().copy(lastUsedMs = System.currentTimeMillis()))
+        runCatching { tab.webView.stopLoading() }
+        runCatching { tab.webView.destroy() }
+        if (activeTabId == tabId) {
+            activeTabId = tabs.firstOrNull()?.id
+        }
+        tabsVersion++
+    }
+
+    /** Create a background tab (not active, never shown in the strip as active). Null at the cap with no evictable tab. */
+    private fun newBackgroundTab(context: Context, taskId: String): BrowserTab? {
+        if (tabs.size >= MAX_TABS) return null
+        val id = "tab-bg-" + System.currentTimeMillis() + "-" + tabs.size
+        val tab = BrowserTab(
+            id = id,
+            webView = createTabWebView(context.applicationContext, id),
+            kind = BrowserTabKind.BACKGROUND,
+            taskId = taskId
+        )
+        tabs.add(tab)
+        tabsVersion++
+        return tab
+    }
 
     /** Bumped on every tab add/close/switch so the tab strip recomposes. */
     var tabsVersion by mutableStateOf(0)
@@ -686,27 +814,41 @@ object JarvisBackgroundBrowser {
 
     /**
      * Open a new tab (returns null at the cap of 5 — the caller
-     * shows "5 tabs max, pehle ek band karo"). The new tab becomes
-     * active. The tab starts blank (Google on first load, same as
-     * the old single-tab behaviour in JarvisWebView).
+     * shows the live-tabs line). The new tab becomes active. The
+     * tab starts blank (Google on first load, same as the old
+     * single-tab behaviour in JarvisWebView).
      */
     fun newTab(context: Context): BrowserTab? {
         if (tabs.size >= MAX_TABS) return null
+        val id = "tab-" + System.currentTimeMillis() + "-" + tabs.size
         val tab = BrowserTab(
-            id = "tab-" + System.currentTimeMillis() + "-" + tabs.size,
-            webView = createTabWebView(context.applicationContext)
+            id = id,
+            webView = createTabWebView(context.applicationContext, id)
         )
         tabs.add(tab)
         activeTabId = tab.id
         tabsVersion++
+        startTabSaveTimer(context)
+        persistTabsSoon(context)
         return tab
     }
 
-    /** Close a tab: destroy its WebView, activate a neighbour. */
+    /** Close a tab: destroy its WebView, activate a neighbour. A saved (not yet live) tab closes from its record. */
     fun closeTab(tabId: String) {
         val idx = tabs.indexOfFirst { it.id == tabId }
-        if (idx < 0) return
+        if (idx < 0) {
+            // Saved tab: drop the record (kept in recently-closed for re-open).
+            val saved = savedTabStates.firstOrNull { it.tabId == tabId }
+            if (saved != null) {
+                savedTabStates.removeAll { it.tabId == tabId }
+                recordClosedTab(saved)
+                tabsVersion++
+            }
+            return
+        }
         val tab = tabs.removeAt(idx)
+        val ctx = tab.webView.context
+        recordClosedTab(tab.toState())
         runCatching { tab.webView.stopLoading() }
         runCatching { tab.webView.destroy() }
         if (activeTabId == tabId) {
@@ -714,15 +856,98 @@ object JarvisBackgroundBrowser {
                 ?: tabs.firstOrNull()?.id
         }
         tabsVersion++
+        persistTabsSoon(ctx)
     }
 
-    /** Switch the active tab (no-op for an unknown id). */
+    /** Keep a closed tab in the recently-closed list (last 10, §2.4) so a mistaken close re-opens by tap. */
+    private fun recordClosedTab(state: BrowserTabState) {
+        if (state.url.isBlank()) return
+        runCatching {
+            val section = JarvisStore.getSection(JarvisStore.SEC_BROWSER_HISTORY)
+            val entries = BrowserHistoryStore.decodeEntries(section)
+            val closed = BrowserHistoryStore.recordClosed(
+                BrowserHistoryStore.decodeRecentlyClosed(section), state
+            )
+            JarvisStore.setSection(
+                JarvisStore.SEC_BROWSER_HISTORY,
+                BrowserHistoryStore.encode(entries, closed)
+            )
+        }
+    }
+
+    /** Re-open a recently-closed tab (creates a live tab from its saved record). */
+    fun reopenClosedTab(context: Context, tabId: String) {
+        val state = loadRecentlyClosed().firstOrNull { it.tabId == tabId } ?: return
+        savedTabStates.removeAll { it.tabId == tabId }
+        savedTabStates.add(state)
+        restoreSavedTab(context, tabId)
+    }
+
+    /** Switch the active tab (no-op for an unknown id; saved tabs use [restoreSavedTab]). */
     fun switchTab(tabId: String) {
         if (tabs.none { it.id == tabId }) return
         if (activeTabId != tabId) {
             activeTabId = tabId
+            tabs.firstOrNull { it.id == tabId }?.lastUsedMs = System.currentTimeMillis()
             tabsVersion++
+            persistTabsSoon(tabs.firstOrNull { it.id == tabId }?.webView?.context)
         }
+    }
+
+    /**
+     * 1.34.0 (multitask §2.2): open a SAVED tab — its WebView is
+     * created on demand (lazy restore) and its URL re-loaded with
+     * the saved scroll position (one retry). A live tab just
+     * switches. Creation runs off-main with the same timeout +
+     * main-thread fallback as new tabs.
+     */
+    fun restoreSavedTab(context: Context, tabId: String) {
+        if (tabs.any { it.id == tabId }) {
+            switchTab(tabId)
+            return
+        }
+        val state = savedTabStates.firstOrNull { it.tabId == tabId } ?: return
+        scope.launch {
+            val result = createTabOffMainThread { createLiveTabFromState(context, state) }
+            val tab = result.tab
+            if (tab != null) {
+                activeTabId = tab.id
+                tabsVersion++
+                persistTabsSoon(context)
+            }
+        }
+    }
+
+    /** Create a live tab from a saved record (URL re-loaded, scroll restore armed). Null at the live cap with no evictable tab. */
+    private fun createLiveTabFromState(context: Context, state: BrowserTabState): BrowserTab? {
+        if (tabs.size >= MAX_TABS) {
+            val states = tabs.map { it.toState() }
+            val finishedIds = tabs.filter { it.kind == BrowserTabKind.BACKGROUND && it.taskId == null }
+                .map { it.id }.toSet()
+            val queuedIds = tabs.filter {
+                it.kind == BrowserTabKind.BACKGROUND && it.taskId != null && !tabMutex(it.id).isLocked
+            }.map { it.id }.toSet()
+            val midStepIds = tabs.filter { tabMutex(it.id).isLocked }.map { it.id }.toSet()
+            val victim = BrowserTabStore.evictionCandidate(states, finishedIds, queuedIds, midStepIds)
+                ?: return null
+            evictTabToSaved(victim.tabId)
+        }
+        val tab = BrowserTab(
+            id = state.tabId,
+            webView = createTabWebView(context.applicationContext, state.tabId),
+            kind = state.kind,
+            taskId = state.taskId,
+            lastUsedMs = System.currentTimeMillis()
+        )
+        tabs.add(tab)
+        savedTabStates.removeAll { it.tabId == state.tabId }
+        if (state.url.isNotBlank()) {
+            runCatching { tab.webView.loadUrl(state.url) }
+            if (state.scrollY != 0 || state.scrollX != 0) {
+                pendingScrollRestores[state.tabId] = state.scrollX to state.scrollY
+            }
+        }
+        return tab
     }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var foregroundCallbacks: ForegroundCallbacks? = null
@@ -733,11 +958,175 @@ object JarvisBackgroundBrowser {
     // still works for plain text).
     @Volatile
     var onLongPress: ((BrowserLongPressTarget) -> Unit)? = null
-    private var pendingExtraction: PendingExtraction? = null
-    // B-M3: background browses are serialised. Without this, two
-    // concurrent browse() calls shared one WebView and one pending
-    // slot, and each call's clearPending() wiped the other's marker.
-    private val browseMutex = Mutex()
+    // 1.34.0 (multitask §1.1): per-tab pending extractions, keyed by
+    // tab id. The old single `pendingExtraction` slot + global
+    // `browseMutex` serialised ALL background browses (one at a
+    // time); each tab now has its own slot and its own mutex
+    // ([tabMutex]), so different tabs browse concurrently and the
+    // same tab never runs two browses at once.
+    private val pendingExtractions = mutableMapOf<String, PendingExtraction>()
+    // 1.34.0 (multitask §2.2): scroll restores armed by a lazy
+    // restore — consumed in onPageFinished (scrollTo + one retry).
+    private val pendingScrollRestores = mutableMapOf<String, Pair<Int, Int>>()
+
+    // -- 1.34.0 (multitask §2): tab persistence + history -----------
+    // Save triggers (§2.1): on navigation commit (onPageFinished),
+    // on tab switch, on tab close, on app backgrounding
+    // (MainActivity.onPause → persistTabsSoon), and every 30 s
+    // while any tab is live (the timer below, in the FGS scope —
+    // not per navigation). CookieManager.flush() runs on the same
+    // triggers so the newest cookies survive a kill.
+
+    /** Fire-and-forget tab save (null context = no-op). */
+    fun persistTabsSoon(context: Context?) {
+        val ctx = context ?: return
+        scope.launch { saveTabsNow(ctx) }
+    }
+
+    /** The 30 s periodic save while any tab is live (§2.1). Started once, on the first tab. */
+    private var tabSaveTimerStarted = false
+    fun startTabSaveTimer(context: Context) {
+        if (tabSaveTimerStarted) return
+        tabSaveTimerStarted = true
+        scope.launch {
+            while (true) {
+                delay(30_000L)
+                if (tabs.isEmpty() && savedTabStates.isEmpty()) continue
+                runCatching { saveTabsNow(context.applicationContext) }
+            }
+        }
+    }
+
+    /**
+     * Write the live + saved tab states to the `browser_tabs`
+     * section (atomic Store path) and flush cookies. URL/title are
+     * main-thread WebView getters — this runs on the Main scope.
+     * Scroll is read by JS eval per live tab (best-effort: a tab
+     * that fails its eval keeps its last saved scroll).
+     */
+    suspend fun saveTabsNow(context: Context) {
+        val states = ArrayList<BrowserTabState>()
+        for (tab in tabs.toList()) {
+            val scroll = runCatching {
+                val raw = evaluateJs(tab.webView, "(window.scrollX||0)+'|'+(window.scrollY||0)")
+                val parts = raw.split("|")
+                (parts.getOrNull(0)?.toIntOrNull() ?: 0) to (parts.getOrNull(1)?.toIntOrNull() ?: 0)
+            }.getOrDefault(0 to 0)
+            val prev = savedTabStates.firstOrNull { it.tabId == tab.id }
+            val state = tab.toState().copy(
+                scrollX = scroll.first, scrollY = scroll.second,
+                historyStack = prev?.historyStack ?: tab.toState().historyStack,
+                historyIndex = prev?.historyIndex ?: -1,
+                createdAtMs = prev?.createdAtMs ?: tab.lastUsedMs
+            )
+            states.add(state)
+        }
+        val liveIds = states.map { it.tabId }.toSet()
+        states.addAll(savedTabStates.filterNot { it.tabId in liveIds })
+        runCatching {
+            JarvisStore.setSection(JarvisStore.SEC_BROWSER_TABS, BrowserTabStore.encode(states))
+            CookieManager.getInstance().flush()
+        }
+    }
+
+    /**
+     * Lazy restore (§2.2): rebuild tabs from `browser_tabs`. The
+     * most-recently-used FOREGROUND tab gets its WebView now (URL
+     * re-loaded, scroll restore armed); every other tab stays a
+     * saved record until tapped or its task resumes. Idempotent —
+     * a second call is a no-op while tabs exist.
+     */
+    fun restoreTabsFromStore(context: Context) {
+        if (tabs.isNotEmpty() || savedTabStates.isNotEmpty()) return
+        val states = runCatching {
+            BrowserTabStore.decode(JarvisStore.getSection(JarvisStore.SEC_BROWSER_TABS))
+        }.getOrDefault(emptyList())
+        if (states.isEmpty()) return
+        val active = states.filter { it.kind == BrowserTabKind.FOREGROUND }
+            .maxByOrNull { it.lastUsedMs } ?: states.maxByOrNull { it.lastUsedMs } ?: return
+        savedTabStates.addAll(states.filterNot { it.tabId == active.tabId })
+        val tab = createLiveTabFromState(context, active)
+        if (tab != null) {
+            activeTabId = tab.id
+            tabsVersion++
+        }
+        startTabSaveTimer(context)
+    }
+
+    /** Record one navigation in the on-device history (§2.3: last 500, consecutive duplicates deduped). */
+    fun recordHistory(context: Context, url: String, title: String, tabId: String) {
+        if (url.isBlank()) return
+        runCatching {
+            val section = JarvisStore.getSection(JarvisStore.SEC_BROWSER_HISTORY)
+            val entries = BrowserHistoryStore.add(
+                BrowserHistoryStore.decodeEntries(section), url, title, tabId
+            )
+            val closed = BrowserHistoryStore.decodeRecentlyClosed(section)
+            JarvisStore.setSection(
+                JarvisStore.SEC_BROWSER_HISTORY,
+                BrowserHistoryStore.encode(entries, closed)
+            )
+        }
+    }
+
+    /** History entries, newest-first, for the History UI (§2.3). */
+    fun loadHistoryEntries(): List<BrowserHistoryEntry> = runCatching {
+        BrowserHistoryStore.newestFirst(
+            BrowserHistoryStore.decodeEntries(JarvisStore.getSection(JarvisStore.SEC_BROWSER_HISTORY))
+        )
+    }.getOrDefault(emptyList())
+
+    /** Long-press delete of one history entry (§2.3). */
+    fun deleteHistoryEntry(url: String, visitedAtMs: Long) {
+        runCatching {
+            val section = JarvisStore.getSection(JarvisStore.SEC_BROWSER_HISTORY)
+            val entries = BrowserHistoryStore.deleteOne(
+                BrowserHistoryStore.decodeEntries(section), url, visitedAtMs
+            )
+            val closed = BrowserHistoryStore.decodeRecentlyClosed(section)
+            JarvisStore.setSection(
+                JarvisStore.SEC_BROWSER_HISTORY,
+                BrowserHistoryStore.encode(entries, closed)
+            )
+        }
+    }
+
+    /** "Clear all" for history (§2.3) — the UI confirms first. */
+    fun clearHistory() {
+        runCatching {
+            val section = JarvisStore.getSection(JarvisStore.SEC_BROWSER_HISTORY)
+            val closed = BrowserHistoryStore.decodeRecentlyClosed(section)
+            JarvisStore.setSection(
+                JarvisStore.SEC_BROWSER_HISTORY,
+                BrowserHistoryStore.encode(emptyList(), closed)
+            )
+        }
+    }
+
+    /** Last-10 recently-closed tabs, re-openable by tap (§2.4). */
+    fun loadRecentlyClosed(): List<BrowserTabState> = runCatching {
+        BrowserHistoryStore.decodeRecentlyClosed(JarvisStore.getSection(JarvisStore.SEC_BROWSER_HISTORY))
+    }.getOrDefault(emptyList())
+
+    /**
+     * 1.34.0 (multitask §1.4, BRW-4): read a background tab's DOM
+     * into the loop's context — title, innerText (truncated, same
+     * prioritised truncation as the extraction path), current URL —
+     * without Accessibility. Null when the tab has no live WebView
+     * (a saved tab must be restored first).
+     */
+    data class TabDomSnapshot(val url: String, val title: String, val text: String)
+
+    suspend fun readTabDom(tabId: String): TabDomSnapshot? {
+        val tab = tabs.firstOrNull { it.id == tabId } ?: return null
+        val webView = tab.webView
+        val url = withContext(Dispatchers.Main) { runCatching { webView.url }.getOrNull() } ?: return null
+        val title = runCatching { evaluateJs(webView, "document.title") }.getOrDefault("")
+        val text = runCatching {
+            evaluateJs(webView, "(document.body?document.body.innerText:'').slice(0,2000)")
+        }.getOrDefault("")
+        return TabDomSnapshot(url = url, title = title, text = text)
+    }
 
     // -- 3c (D3 human-assist-first): captcha wait state ---------------
     // A URL with a live challenge is never re-loaded by the engine
@@ -1143,6 +1532,7 @@ object JarvisBackgroundBrowser {
     }
 
     private class PendingExtraction(
+        val tabId: String,
         val url: String,
         val deferred: CompletableDeferred<BrowserPageResult>,
         // 1.33.0: search mode rides on the pending extraction so
@@ -1181,7 +1571,7 @@ object JarvisBackgroundBrowser {
      * call into the app on its own.
      */
     @SuppressLint("SetJavaScriptEnabled")
-    private fun createTabWebView(appContext: Context): DWebView {
+    private fun createTabWebView(appContext: Context, tabId: String): DWebView {
         val created = DWebView(appContext).apply {
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1235,7 +1625,7 @@ object JarvisBackgroundBrowser {
             // pattern). Applied AFTER the generic settings so the
             // desktop UA/metadata win.
             JarvisBrowserSetup.applyDesktopMode(this)
-            webViewClient = SharedWebViewClient()
+            webViewClient = SharedWebViewClient(tabId)
             webChromeClient = SharedWebChromeClient()
             // R3.5: downloads are handled by JarvisBrowserFileHost
             // (DownloadManager → Downloads/Jarvis/). The listener is
@@ -1278,9 +1668,11 @@ object JarvisBackgroundBrowser {
             runCatching { tab.webView.destroy() }
         }
         tabs.clear()
+        savedTabStates.clear()
         activeTabId = null
         foregroundCallbacks = null
-        pendingExtraction = null
+        pendingExtractions.clear()
+        pendingScrollRestores.clear()
     }
 
     // -- Process-kill marker (FULL CHECK spec, notes §5) -------------------
@@ -1344,8 +1736,25 @@ object JarvisBackgroundBrowser {
         context: Context,
         rawUrl: String,
         timeoutMs: Long = 30_000L,
-        searchMode: Boolean = false
-    ): BrowserPageResult = browseMutex.withLock {
+        searchMode: Boolean = false,
+        // 1.34.0 (multitask §1.1): the tab to browse in. A
+        // background task passes its OWN background tab id — the
+        // active (user-visible) tab is never navigated by
+        // background work. Null = the active tab (the old path,
+        // kept for foreground callers). The per-tab mutex serialises
+        // browses on THIS tab only; different tabs browse in
+        // parallel (the old global browseMutex is gone).
+        tabId: String? = null
+    ): BrowserPageResult {
+        val tab = if (tabId != null) tabById(tabId) else activeTab(context)
+        if (tab == null) {
+            return BrowserPageResult(
+                url = rawUrl,
+                status = BrowserBrowseStatus.FAILED,
+                errorMessage = "Browser tab band ho gaya — dobara bolo to phir se kholunga."
+            )
+        }
+        return tabMutex(tab.id).withLock {
         val url = normalizeBrowserUrl(rawUrl)
         if (url.isEmpty()) {
             return@withLock BrowserPageResult(
@@ -1410,7 +1819,7 @@ object JarvisBackgroundBrowser {
         markPending(context, url)
         val result: BrowserPageResult = try {
             withContext(Dispatchers.Main) {
-                withTimeoutOrNull(timeoutMs) { loadAndExtract(url, context, searchMode) }
+                withTimeoutOrNull(timeoutMs) { loadAndExtract(url, context, searchMode, tab) }
                     ?: BrowserPageResult(
                         url = url,
                         status = BrowserBrowseStatus.FAILED,
@@ -1432,14 +1841,16 @@ object JarvisBackgroundBrowser {
         }
         clearPendingIfMine(context, url)
         if (result.status != BrowserBrowseStatus.COMPLETED) {
-            runCatching { obtainWebView(context).stopLoading() }
+            runCatching { tab.webView.stopLoading() }
         }
         // B-M3: only clear OUR pending slot — a newer browse (queued
-        // behind the mutex) must keep its own extraction alive.
-        if (pendingExtraction?.url == url) {
-            pendingExtraction = null
+        // behind the per-tab mutex) must keep its own extraction alive.
+        if (pendingExtractions[tab.id]?.url == url) {
+            pendingExtractions.remove(tab.id)
         }
+        tab.lastUsedMs = System.currentTimeMillis()
         result
+    }
     }
 
     /**
@@ -1452,14 +1863,17 @@ object JarvisBackgroundBrowser {
     suspend fun browseSearch(
         context: Context,
         rawUrl: String,
-        timeoutMs: Long = 30_000L
-    ): BrowserPageResult = browse(context, rawUrl, timeoutMs, searchMode = true)
+        timeoutMs: Long = 30_000L,
+        // 1.34.0 (multitask §1.1): the task's own background tab (null = active tab, old path).
+        tabId: String? = null
+    ): BrowserPageResult = browse(context, rawUrl, timeoutMs, searchMode = true, tabId = tabId)
 
-    private suspend fun loadAndExtract(url: String, context: Context, searchMode: Boolean = false): BrowserPageResult {
-        val webView = obtainWebView(context)
+    private suspend fun loadAndExtract(url: String, context: Context, searchMode: Boolean = false, tab: BrowserTab? = null): BrowserPageResult {
+        val webView = tab?.webView ?: obtainWebView(context)
+        val tabId = tab?.id ?: tabs.firstOrNull { it.webView == webView }?.id ?: ""
         val deferred = CompletableDeferred<BrowserPageResult>()
-        val pending = PendingExtraction(url, deferred, searchMode)
-        pendingExtraction = pending
+        val pending = PendingExtraction(tabId, url, deferred, searchMode)
+        pendingExtractions[tabId] = pending
         // B-M3: the already-loaded shortcut compares ignoring the
         // preview ?v= nonce — a preview page at "...?v=3" IS the page
         // the browse asked for, not a different URL to re-fetch.
@@ -1660,7 +2074,7 @@ object JarvisBackgroundBrowser {
 
     // -- The single shared client (foreground + background dispatch) -----
 
-    private class SharedWebViewClient : WebViewClient() {
+    private class SharedWebViewClient(private val tabId: String) : WebViewClient() {
         // 1.27.0 (B4): the main-frame URL, tracked from
         // onPageStarted (main frame only, by API contract) and
         // from main-frame navigations in
@@ -1727,8 +2141,27 @@ object JarvisBackgroundBrowser {
             // sub-frame finish must never move it.
             if (finishedUrl == mainFrameUrl || finishedUrl == webView.url) {
                 foregroundCallbacks?.onUrlChanged(finishedUrl)
+                // 1.34.0 (multitask §2.1/§2.3): navigation commit —
+                // history + tab persist (fire-and-forget; the 30 s
+                // timer is the backstop, this is the cheap
+                // per-navigation save). Consecutive-duplicate
+                // history entries collapse in the store.
+                val ctx = webView.context
+                recordHistory(ctx, finishedUrl, webView.title ?: "", tabId)
+                persistTabsSoon(ctx)
+                // 1.34.0 (multitask §2.2): scroll restore — JS
+                // scrollTo after the load settles, one retry if
+                // the page lazy-loads and the first attempt lands
+                // short. Then stop (no scroll-loop).
+                pendingScrollRestores.remove(tabId)?.let { (sx, sy) ->
+                    webView.evaluateJavascript("window.scrollTo($sx,$sy)", null)
+                    scope.launch {
+                        delay(1500L)
+                        runCatching { webView.evaluateJavascript("window.scrollTo($sx,$sy)", null) }
+                    }
+                }
             }
-            val pending = pendingExtraction ?: return
+            val pending = pendingExtractions[tabId] ?: return
             // B-C4: extract ONLY when the finished URL IS the requested
             // main-frame URL. onPageFinished also fires for sub-frames
             // and for intermediate redirect hops — the old code took
@@ -1760,7 +2193,7 @@ object JarvisBackgroundBrowser {
         ) {
             if (request?.isForMainFrame != true) return
             val raw = error?.description?.toString() ?: "Page load error"
-            val pending = pendingExtraction
+            val pending = pendingExtractions[tabId]
             // B-L3: a real-http load blocked by the manifest's
             // usesCleartextTraffic=false surfaces its specific cause
             // (ERR_CLEARTEXT_NOT_PERMITTED), not a generic error. Any
@@ -1788,7 +2221,7 @@ object JarvisBackgroundBrowser {
             val code = errorResponse?.statusCode ?: 0
             val message = "Page HTTP error ke saath fail hui (status $code) — content load nahi hua."
             foregroundCallbacks?.onError(message)
-            failPending(pendingExtraction, message)
+            failPending(pendingExtractions[tabId], message)
         }
 
         // B-M4: an SSL failure is FAILED with a clear message, and the
@@ -1801,7 +2234,7 @@ object JarvisBackgroundBrowser {
             handler?.cancel()
             val message = "SSL certificate error — ye page secure nahi hai, isliye load cancel kar diya gaya."
             foregroundCallbacks?.onError(message)
-            failPending(pendingExtraction, message)
+            failPending(pendingExtractions[tabId], message)
         }
 
         // B-M4: a dead renderer is FAILED, not a silent blank page.
@@ -1812,7 +2245,7 @@ object JarvisBackgroundBrowser {
         ): Boolean {
             val message = "Browser ka renderer crash ho gaya — page dobara load karo."
             foregroundCallbacks?.onError(message)
-            failPending(pendingExtraction, message)
+            failPending(pendingExtractions[tabId], message)
             return true
         }
     }
@@ -2395,11 +2828,16 @@ private fun WebViewBrowserScreen(
     }
 
     // Tab-strip inputs (read once here so both layouts share them).
+    // 1.34.0 (multitask §2.2): live + saved tab states — a saved
+    // tab shows in the strip and restores on tap (lazy restore).
     val tabsVersion = JarvisBackgroundBrowser.tabsVersion
-    val browserTabs = remember(tabsVersion) { JarvisBackgroundBrowser.listTabs() }
+    val browserTabs = remember(tabsVersion) { JarvisBackgroundBrowser.listTabStates() }
     val activeTabId = JarvisBackgroundBrowser.activeTabId()
+    // 1.34.0 (multitask §2.3): History dialog state.
+    var showHistory by remember { mutableStateOf(false) }
+    var historyConfirmClear by remember { mutableStateOf(false) }
 
-    // R3.4: tab strip (max 5). Chip = switch to that tab; × =
+    // R3.4: tab strip (max 5 live). Chip = switch to that tab; × =
     // close it; + = new tab. The chip label is the tab's live
     // title (or host); the active tab gets a ● prefix. The
     // WebView below re-keys on the active tab id, so switching
@@ -2413,14 +2851,25 @@ private fun WebViewBrowserScreen(
             modifier = Modifier.fillMaxWidth()
         ) {
             for (tab in browserTabs) {
-                val label = (tab.webView.title?.takeIf { it.isNotBlank() }
-                    ?: tab.webView.url?.let { hostOfUrl(it) }
+                val liveTab = JarvisBackgroundBrowser.tabById(tab.tabId)
+                val label = (tab.title.takeIf { it.isNotBlank() }
+                    ?: tab.url.let { hostOfUrl(it) }
                     ?: "Naya tab").take(14)
-                val isActive = tab.id == activeTabId
+                val isActive = tab.tabId == activeTabId
                 OutlinedButton(
                     onClick = {
-                        JarvisBackgroundBrowser.switchTab(tab.id)
-                        val shown = tab.webView.url
+                        if (liveTab == null) {
+                            // Saved tab — restore on tap (lazy restore).
+                            JarvisBackgroundBrowser.restoreSavedTab(context, tab.tabId)
+                            if (tab.url.isNotBlank()) {
+                                currentUrl = tab.url
+                                userNavigated = !isGoogleHomeUrl(tab.url)
+                                urlInput = if (userNavigated) tab.url else ""
+                            }
+                            return@OutlinedButton
+                        }
+                        JarvisBackgroundBrowser.switchTab(tab.tabId)
+                        val shown = liveTab.webView.url
                         if (!shown.isNullOrBlank()) {
                             currentUrl = shown
                             // 1.28.2: a switch to a fresh home tab must
@@ -2434,8 +2883,8 @@ private fun WebViewBrowserScreen(
                         // to the tab's real progress (a loaded tab
                         // must never trip the watchdog) and restart
                         // the stall timers.
-                        progress = tab.webView.progress
-                        resetWatchdog(tab.webView.progress > 0)
+                        progress = liveTab.webView.progress
+                        resetWatchdog(liveTab.webView.progress > 0)
                     }
                 ) {
                     Text(
@@ -2446,7 +2895,7 @@ private fun WebViewBrowserScreen(
                 if (browserTabs.size > 1) {
                     OutlinedButton(
                         onClick = {
-                            JarvisBackgroundBrowser.closeTab(tab.id)
+                            JarvisBackgroundBrowser.closeTab(tab.tabId)
                             val shown = JarvisBackgroundBrowser.activeTabUrl()
                             currentUrl = shown ?: ""
                             // 1.28.2: same gate as a switch — a home tab
@@ -2466,13 +2915,12 @@ private fun WebViewBrowserScreen(
             }
             OutlinedButton(
                 onClick = {
-                    // The 5-tab cap is checked synchronously so the
-                    // user still gets the "close a tab first"
-                    // message (newTab returns null for the cap too,
-                    // and the creation below cannot tell the two
-                    // nulls apart).
+                    // The 5-live-tab cap is checked synchronously so
+                    // the user still gets the cap line (newTab returns
+                    // null for the cap too, and the creation below
+                    // cannot tell the two nulls apart).
                     if (JarvisBackgroundBrowser.listTabs().size >= JarvisBackgroundBrowser.MAX_TABS) {
-                        statusMessage = "5 tabs max — pehle ek tab band karo."
+                        statusMessage = "5 live tabs — baaki saved hain, tap karte hi khul jayenge."
                         return@OutlinedButton
                     }
                     // 1.28.1 (F2/G5): a new tab's WebView is created
@@ -2506,7 +2954,88 @@ private fun WebViewBrowserScreen(
             ) {
                 Text("+", fontSize = 14.sp)
             }
+            // 1.34.0 (multitask §2.3): History — newest-first list,
+            // tap to open, long-press to delete one, Clear all with
+            // confirm. On-device only, never synced.
+            OutlinedButton(
+                onClick = { showHistory = true }
+            ) {
+                Text("History", fontSize = 11.sp)
+            }
         }
+    }
+
+    // 1.34.0 (multitask §2.3): the History dialog.
+    @Composable
+    fun HistoryDialog() {
+        val entries = remember(showHistory) { JarvisBackgroundBrowser.loadHistoryEntries() }
+        val closed = remember(showHistory) { JarvisBackgroundBrowser.loadRecentlyClosed() }
+        var entryList by remember(showHistory) { mutableStateOf(entries) }
+        AlertDialog(
+            onDismissRequest = { showHistory = false },
+            title = { Text("History — sirf is phone par") },
+            text = {
+                Column {
+                    if (closed.isNotEmpty()) {
+                        Text("Haal me band kiye gaye tab:", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        for (tab in closed) {
+                            TextButton(
+                                onClick = {
+                                    JarvisBackgroundBrowser.reopenClosedTab(context, tab.tabId)
+                                    showHistory = false
+                                }
+                            ) {
+                                Text((tab.title.ifBlank { hostOfUrl(tab.url) ?: tab.url }).take(40), fontSize = 12.sp)
+                            }
+                        }
+                    }
+                    if (entryList.isEmpty()) {
+                        Text("Koi history nahi hai.", fontSize = 12.sp)
+                    } else {
+                        for (entry in entryList) {
+                            TextButton(
+                                onClick = {
+                                    val active = JarvisBackgroundBrowser.activeTabDWebView(context)
+                                    if (active != null) {
+                                        active.loadUrl(entry.url)
+                                        currentUrl = entry.url
+                                        userNavigated = !isGoogleHomeUrl(entry.url)
+                                        urlInput = if (userNavigated) entry.url else ""
+                                    }
+                                    showHistory = false
+                                }
+                            ) {
+                                Text((entry.title.ifBlank { hostOfUrl(entry.url) ?: entry.url }).take(40), fontSize = 12.sp)
+                            }
+                        }
+                    }
+                    Text(
+                        "History sirf is phone par rehti hai — kabhi sync nahi hoti.",
+                        fontSize = 11.sp
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        if (historyConfirmClear) {
+                            JarvisBackgroundBrowser.clearHistory()
+                            entryList = emptyList()
+                            historyConfirmClear = false
+                        } else {
+                            historyConfirmClear = true
+                        }
+                    }
+                ) {
+                    Text(if (historyConfirmClear) "Pakka saaf kar dun?" else "Clear all", fontSize = 12.sp)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showHistory = false }) {
+                    Text("Band karo", fontSize = 12.sp)
+                }
+            }
+        )
     }
 
     // B-M3: the Browser tab's visibility is host state the engine's
@@ -2814,6 +3343,10 @@ private fun WebViewBrowserScreen(
             }
             if (showTabStripOverlay) {
                 TabStripRow()
+                // 1.34.0 (multitask §2.3): History dialog.
+                if (showHistory) {
+                    HistoryDialog()
+                }
                 // 1.28.2: Share + "Bahari browser" moved here — they
                 // lived in the tall chrome-mode button row. Still
                 // reachable (one tap behind Tabs), so the top bar
@@ -3046,7 +3579,7 @@ private fun WebViewBrowserScreen(
                                     JarvisBackgroundBrowser.newTab(context)
                                 }
                                 if (result.tab == null) {
-                                    statusMessage = "Naya tab nahi khul paya — 5 tabs max ho sakta hai."
+                                    statusMessage = "Naya tab nahi khul paya — 5 live tabs hain, baaki saved hain."
                                 } else {
                                     currentUrl = lpLink
                                     urlInput = lpLink
