@@ -284,12 +284,13 @@ class TurnDetectorTest {
     }
 
     @Test
-    fun twoTokenMismatchIsNotEcho() {
-        // Two words differ — beyond the one-token slack, so this
-        // is genuine speech, not Jarvis's tail.
+    fun threeTokenMismatchIsNotEcho() {
+        // 1.34.1 (E1): the echo gate now tolerates TWO mismatched
+        // tokens, so this case moved to three — beyond the slack,
+        // this is genuine speech, not Jarvis's tail.
         assertFalse(
             BargeInDetector.isEchoTranscript(
-                "ho gaya kal yahin hoon", "Ho raha hai, main yahin hoon."
+                "ho gaya kal parso aaj", "Ho raha hai, main yahin hoon."
             )
         )
     }

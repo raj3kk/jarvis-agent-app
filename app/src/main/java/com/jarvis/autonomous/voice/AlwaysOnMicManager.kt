@@ -195,7 +195,16 @@ class AlwaysOnMicManager(
      * keyword still barges in during speech.
      */
     private val echoFingerprintStack: ArrayDeque<String> = ArrayDeque()
-    private val ECHO_STACK_MAX = 6
+    // 1.34.1 (E4): 12, not 6 — a whole reply's fragments must stay
+    // covered (S3): the streaming speaker pushes one entry per
+    // fragment, and a 7+-fragment reply evicted the earliest
+    // entries, so a late final for an evicted fragment found no
+    // fingerprint and fed as a turn.
+    private val ECHO_STACK_MAX = 12
+    // 1.34.1 (E2): a suspect tail final held, not fed — released
+    // when more non-echo speech follows, dropped on silence (the
+    // hold only lives until the next transcript or the next speak).
+    private val tailFinalHold = TailFinalHold()
     /**
      * 1.4.18 (SCREEN/MEDIA GATING): fresh user direction — set
      * on loop-enable tap and on wake-trigger match, consumed
@@ -454,14 +463,17 @@ class AlwaysOnMicManager(
             override fun onRmsChanged(rmsdB: Float) {
                 if (sessionId != currentSessionId) return
                 if (!enabled) return
-                // RMS for the barge-in loud gate, straight from the
-                // recognizer (no PCM pump any more). lastRmsDb is
-                // ALWAYS updated (even while speaking) so the loud
-                // gate can see an interruption during speech; the
-                // BASELINE stays frozen while speaking (Jarvis's own
-                // playback must never raise it).
-                lastRmsDb = rmsdB
+                // 1.34.1 (E3): lastRmsDb is FROZEN while speaking —
+                // the live value during playback is Jarvis's own
+                // audio, and it let a reply starting with "Bas…"
+                // satisfy the barge-in loud gate and stop its own
+                // speech (S2). The gate now compares only the
+                // pre-TTS user level against the frozen baseline
+                // (see BargeInDetector's kdoc) — playback RMS can
+                // never pass it. The baseline stays frozen too, as
+                // before.
                 if (!isSpeaking) {
+                    lastRmsDb = rmsdB
                     rmsBaselineDb = if (rmsBaselineDb == null) {
                         rmsdB
                     } else {
@@ -1497,6 +1509,10 @@ class AlwaysOnMicManager(
             // resets — turn complete, loop stop, echo drop,
             // retire — are unchanged.)
             consecutiveNonEchoFinals = 0
+            // 1.34.1 (E2): a new speak also drops any held tail
+            // final — it belonged to the previous speak's tail,
+            // and a lone held final is the TTS tail by definition.
+            tailFinalHold.clear()
         } else {
             if (speakingDepth > 0) speakingDepth--
             if (speakingDepth > 0) return
@@ -1552,7 +1568,7 @@ class AlwaysOnMicManager(
                         }
                         continue
                     }
-                    if (echoFingerprintStack.any { isEchoOfSpoken(item.text, it) }) continue
+                    if (isEchoOfAnySpoken(item.text)) continue
                     // 1.4.19: same shared wake matcher as the
                     // live path, applied to every held item
                     // (flush items are already-finalized
@@ -1768,7 +1784,7 @@ class AlwaysOnMicManager(
         // UNCHANGED by this block (coordinator Reading A).
         var effectiveText = text
         if (isFinal && turnDetector.currentText().isBlank()) {
-            val rawIsEcho = echoFingerprintStack.any { isEchoOfSpoken(text, it) }
+            val rawIsEcho = isEchoOfAnySpoken(text)
             if (!rawIsEcho) {
                 val wakeMatched = TurnDetector.matchWakeTrigger(text)
                 if (wakeMatched != null) {
@@ -1840,9 +1856,7 @@ class AlwaysOnMicManager(
         // transcript (new segment onset, interim or final)
         // retires the stack, as does any non-echo FINAL even
         // without a boundary. No timer or grace window is added.
-        val echoMatch = echoFingerprintStack.any { entry ->
-            isEchoOfSpoken(effectiveText, entry)
-        }
+        val echoMatch = isEchoOfAnySpoken(effectiveText)
         if (echoMatch) {
             // 1.27.0 (R3): an echo breaks the consecutive
             // non-echo-final sequence — the two-strike count
@@ -1859,6 +1873,18 @@ class AlwaysOnMicManager(
             }
             return
         }
+        // 1.34.1 (E2): a held tail final releases when more
+        // non-echo speech follows — the held text feeds first,
+        // then this transcript feeds normally below. A held final
+        // with no following speech simply stays held until the
+        // next speak clears it (never fed, never a turn).
+        tailFinalHold.release()?.let { (held, heldMs) ->
+            JarvisStateRepository.addDiagnostic(
+                "stt", "TAIL_FINAL_FED",
+                "Held tail final fed: more non-echo speech followed (content-free)."
+            )
+            feedAssembled(held, true, System.currentTimeMillis(), dedupeNowMs = heldMs)
+        }
         // Guarded by non-empty: without it every genuine
         // final would log a spurious retire for an empty stack.
         if (echoFingerprintStack.isNotEmpty() &&
@@ -1873,16 +1899,27 @@ class AlwaysOnMicManager(
             // consecutive non-echo final retires it. A segment
             // boundary (a completed tail segment + a new
             // segment's onset) still retires at once — that onset
-            // IS a genuine turn starting. The transcript still
-            // feeds below either way; only the stack's lifetime
-            // changes.
+            // IS a genuine turn starting.
+            // 1.34.1 (E2): the two-strike rule now gates the FEED
+            // too, not just the stack — the first tail final is
+            // HELD below instead of feeding unconditionally (S1).
             val nowMs = System.currentTimeMillis()
-            val firstTailFinal = isFinal &&
-                !echoSegmentBoundaryPending &&
-                consecutiveNonEchoFinals == 0 &&
-                nowMs - lastSpeakEndMs <= NON_ECHO_FINAL_TAIL_WINDOW_MS
+            val firstTailFinal = isFirstTailFinal(
+                isFinal, echoSegmentBoundaryPending, consecutiveNonEchoFinals,
+                nowMs - lastSpeakEndMs, NON_ECHO_FINAL_TAIL_WINDOW_MS
+            )
             if (firstTailFinal) {
                 consecutiveNonEchoFinals = 1
+                // HOLD this suspect tail final — do NOT feed it.
+                // A lone held final followed by silence is the
+                // TTS tail and drops; it feeds only when more
+                // non-echo speech follows (released above).
+                tailFinalHold.hold(effectiveText, nowMs)
+                JarvisStateRepository.addDiagnostic(
+                    "stt", "TAIL_FINAL_HELD",
+                    "First non-echo final within 2s of speak end held, not fed (content-free)."
+                )
+                return
             } else {
                 // Segment-boundary retire (pending armed by a
                 // dropped speechFinal final, new segment onset
@@ -1931,6 +1968,22 @@ class AlwaysOnMicManager(
      */
     private fun isEchoOfSpoken(held: String, spoken: String): Boolean {
         return BargeInDetector.isEchoTranscript(held, spoken)
+    }
+
+    /**
+     * 1.34.1 (E4): cross-fragment echo test. The recognizer
+     * merges the tail of one spoken fragment with the head of
+     * the next (P3) — a transcript spanning two fragments
+     * matches NEITHER entry singly. Check the concatenation of
+     * the whole stack (in order) as well as each entry singly.
+     */
+    private fun isEchoOfAnySpoken(text: String): Boolean {
+        if (echoFingerprintStack.any { isEchoOfSpoken(text, it) }) return true
+        if (echoFingerprintStack.size > 1) {
+            val joined = echoFingerprintStack.joinToString(" ")
+            if (isEchoOfSpoken(text, joined)) return true
+        }
+        return false
     }
 
     // ---- Wake-word session (system recognizer, loop OFF only) ----
@@ -2050,6 +2103,19 @@ class AlwaysOnMicManager(
                 wakeSessionHadTranscript = true
                 wakeLanguage = LANGUAGE_PRIMARY_HI_IN
                 wakeEmptySessionFallbackUsed = false
+                // 1.34.1 (E5): the wake session is a separate
+                // recognizer run with no live-gate echo check — a
+                // misheard fragment of Jarvis's own reply would
+                // fire the callback and open a loop turn (S6).
+                // Echo → drop, restart the session, no callback.
+                if (isEchoOfAnySpoken(text)) {
+                    JarvisStateRepository.addDiagnostic(
+                        "stt", "WAKE_ECHO_DROPPED",
+                        "Wake result echo-matched spoken text — dropped, session restarted (content-free)."
+                    )
+                    restartWakeSessionNow()
+                    return
+                }
                 val cb = wakeCallback
                 if (cb != null) {
                     mainHandler.post { if (wakeActive) cb(text) }
@@ -2267,6 +2333,18 @@ class AlwaysOnMicManager(
                 val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     ?.firstOrNull().orEmpty()
                 stopOneShotRecognizer()
+                // 1.34.1 (E5): a one-shot listen has no live-gate
+                // echo check — a misheard fragment of Jarvis's own
+                // reply would return as a user command and open a
+                // loop turn (S6). Echo → null, same as silence.
+                if (text.isNotBlank() && isEchoOfAnySpoken(text)) {
+                    JarvisStateRepository.addDiagnostic(
+                        "stt", "ONE_SHOT_ECHO_DROPPED",
+                        "One-shot result echo-matched spoken text — dropped (content-free)."
+                    )
+                    mainHandler.post { callback(null) }
+                    return
+                }
                 mainHandler.post { callback(text.ifBlank { null }) }
             }
             override fun onPartialResults(partialResults: Bundle?) {}

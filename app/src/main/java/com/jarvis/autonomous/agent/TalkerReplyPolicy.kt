@@ -799,27 +799,30 @@ object TalkerReplyPolicy {
 
     // ---- 1.33.2 (J1/J3/J4): streaming-path helpers ---------
 
-    /** Decision-JSON field keys — a streamed fragment carrying
-     *  one of these as `"key":` is JSON syntax, never speech. */
+    /** Any `"key":` — a streamed fragment carrying a JSON field
+     *  is JSON syntax, never speech. (1.34.1, F2: the old listed
+     *  decision keys missed non-decision JSON — "answer",
+     *  "sources" — so a model returning structured data spoke
+     *  its field names aloud. Any key now matches.) */
     private val JSON_KEY_PATTERN = Regex(
-        """\"(reply|thought|action|appName|nodeId|browserUrl|browserSpeakSummary|browserShowPage|pasteTarget|askUser|isCompleted|waitMs|contact|alarmHour|alarmMinute|memoryNote|projectName|fileName|fileContent|pressEnter|direction|navTarget|enableFlag|volumePercent|text)\"\s*:"""
+        """"[^"]+"\s*:"""
     )
 
     /**
-     * True when a streamed sentence is decision-JSON syntax, not
-     * a speakable line: it opens/closes a JSON object/array, or
-     * carries a decision-JSON field (`"reply":`, `"action":`,
-     * ...). The streaming splitter chops a JSON answer into
-     * sentence-shaped fragments — the reply's inner text passes
-     * [isInternalLine] (no braces), so this check is the second
-     * layer: field-name fragments are skipped, never spoken.
+     * True when a streamed sentence is JSON syntax, not a
+     * speakable line: it carries a brace ANYWHERE, or a JSON
+     * field (`"anyKey":`). The streaming splitter chops a JSON
+     * answer into sentence-shaped fragments — the reply's inner
+     * text passes [isInternalLine] (no braces), so this check is
+     * the second layer: field-name fragments are skipped, never
+     * spoken. (1.34.1, F2: the old check matched braces only at
+     * the fragment START and only 25 listed decision keys — a
+     * non-decision JSON embedded in prose sailed through to TTS.)
      */
     fun looksLikeJsonSyntax(text: String): Boolean {
         val t = text.trim()
         if (t.isEmpty()) return false
-        if (t.startsWith("{") || t.startsWith("}") ||
-            t.startsWith("[") || t.startsWith("]")
-        ) return true
+        if (t.contains('{') || t.contains('}')) return true
         return JSON_KEY_PATTERN.containsMatchIn(t)
     }
 

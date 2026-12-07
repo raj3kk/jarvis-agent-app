@@ -144,10 +144,42 @@ internal fun resolveStreamedTurn(fullText: String): StreamedTurnResolution {
         )
     }
     val trimmed = fullText.trim()
-    if (trimmed.startsWith("{")) {
+    if (trimmed.contains('{')) {
+        // 1.34.1 (F1): the lenient parse above rejects objects
+        // with trailing content, so a decision JSON wrapped in
+        // prose on either side fell through to the RAW text (L1)
+        // — and a non-decision JSON did the same (L2). Never
+        // again: any '{…}' in the text means the raw text never
+        // posts. (a) Parse the SUBSTRING from the first '{' to
+        // its matching '}' — trailing prose no longer vetoes the
+        // parse; a decision with a reply posts ONLY the reply and
+        // routes a known non-NONE action.
+        val start = trimmed.indexOf('{')
+        val end = findJsonObjectEnd(trimmed, start)
+        if (end >= 0) {
+            val subDecision = parseStreamDecisionLenient(trimmed.substring(start, end + 1))
+            if (subDecision != null && subDecision.reply.isNotBlank()) {
+                return StreamedTurnResolution(
+                    chatReply = subDecision.reply,
+                    routeDecision = subDecision.takeIf { it.action != "NONE" }
+                )
+            }
+        }
+        // (b) Reply field out of the whole text (non-decision
+        // JSON, unparseable object, truncated JSON).
         val reply = extractReplyFieldLenient(trimmed)
+        if (reply != null) {
+            return StreamedTurnResolution(chatReply = reply, routeDecision = null)
+        }
+        // (c) No reply anywhere: post the PROSE parts only (the
+        // text with JSON-looking spans removed) — never the raw
+        // text, never silence.
+        val proseOnly = stripJsonSpans(trimmed)
+        if (proseOnly.isNotBlank()) {
+            return StreamedTurnResolution(chatReply = proseOnly, routeDecision = null)
+        }
         return StreamedTurnResolution(
-            chatReply = reply ?: TalkerReplyPolicy.TONE_ECHO_FALLBACK,
+            chatReply = TalkerReplyPolicy.TONE_ECHO_FALLBACK,
             routeDecision = null
         )
     }
@@ -240,6 +272,125 @@ internal fun extractReplyFieldLenient(jsonText: String): String? {
         .replace("\\t", "\t")
         .trim()
         .takeIf { it.isNotBlank() }
+}
+
+/**
+ * 1.34.1 (F1): string-aware scan for the matching close bracket
+ * of the JSON array starting at [start] (which must point at
+ * '['). Returns the index of the matching ']', or -1 when the
+ * array is truncated. Mirror of [findJsonObjectEnd].
+ */
+internal fun findJsonArrayEnd(text: String, start: Int): Int {
+    var depth = 0
+    var inString = false
+    var escaped = false
+    for (i in start until text.length) {
+        val c = text[i]
+        if (inString) {
+            if (escaped) escaped = false
+            else if (c == '\\') escaped = true
+            else if (c == '"') inString = false
+            continue
+        }
+        when (c) {
+            '"' -> inString = true
+            '[' -> depth++
+            ']' -> {
+                depth--
+                if (depth == 0) return i
+            }
+        }
+    }
+    return -1
+}
+
+/**
+ * 1.34.1 (F1c): remove every JSON-looking span from [text] and
+ * return the remaining prose, whitespace-collapsed. A `{…}` span
+ * is removed string-aware (braces inside string values do not
+ * end it); an unbalanced `{` removes to the end of the text. A
+ * `[…]` span is removed only when it holds a JSON string (a
+ * quote) — bare brackets in prose survive.
+ */
+internal fun stripJsonSpans(text: String): String {
+    val out = StringBuilder()
+    var i = 0
+    while (i < text.length) {
+        val c = text[i]
+        if (c == '{') {
+            val end = findJsonObjectEnd(text, i)
+            i = if (end < 0) text.length else end + 1
+            out.append(' ')
+        } else if (c == '[') {
+            val end = findJsonArrayEnd(text, i)
+            if (end >= 0 && text.substring(i, end + 1).contains('"')) {
+                i = end + 1
+                out.append(' ')
+            } else {
+                out.append(c)
+                i++
+            }
+        } else {
+            out.append(c)
+            i++
+        }
+    }
+    return out.toString().replace(Regex("\\s+"), " ").trim()
+}
+
+/**
+ * 1.34.1 (F3): a loop reply that IS JSON (or carries a JSON
+ * object) must never post/speak raw. The stream resolver does
+ * the work — a decision JSON yields its reply, a non-decision
+ * JSON yields its prose parts, anything else posts as-is. Only
+ * the chat reply is returned: an action embedded in the reply
+ * text is never routed (the loop's own decision is the
+ * authority). Plain prose (no '{') is returned untouched.
+ */
+internal fun stripJsonFromReply(reply: String): String {
+    if (!reply.contains('{')) return reply
+    return resolveStreamedTurn(reply).chatReply
+}
+
+/**
+ * 1.34.1 (F4): an API error's chat/diagnostic line must never
+ * carry the raw error BODY (JSON). "HTTP 400: {\"error\":
+ * {\"code\": 400, \"message\": \"API key not valid…\"}}" becomes
+ * "HTTP 400: API key not valid…" — the HTTP code + the body's
+ * `message` text only. Non-HTTP errors pass through unchanged
+ * (they carry no body). Pure — unit-tested in StreamDecisionTest.
+ */
+internal fun sanitizeApiErrorDetail(detail: String): String {
+    val codeMatch = Regex("""HTTP\s+(\d{3})""").find(detail) ?: return detail
+    val code = codeMatch.groupValues[1]
+    val message = extractErrorBodyMessage(detail)
+    return if (message.isNullOrBlank()) "HTTP $code" else "HTTP $code: $message"
+}
+
+/**
+ * Pull the `error.message` string out of an API error body
+ * ("HTTP 400: {\"error\": {\"message\": \"…\"}}"). Tries a real
+ * JSON parse first; the body may be truncated (the callers cap
+ * it), so a `"message": "…"` regex is the fallback. Returns null
+ * when no message exists — or when the message itself carries
+ * braces (never let JSON-shaped text through).
+ */
+internal fun extractErrorBodyMessage(detail: String): String? {
+    val start = detail.indexOf('{')
+    if (start < 0) return null
+    val body = detail.substring(start)
+    val fromJson = runCatching {
+        JSONObject(body).optJSONObject("error")?.optString("message", "")?.takeIf { it.isNotBlank() }
+    }.getOrNull()
+    val raw = fromJson
+        ?: Regex(""""message"\s*:\s*"((?:[^"\\]|\\.)*)"""").find(body)?.groupValues?.get(1)
+            ?.replace("\\\"", "\"")
+            ?.replace("\\\\", "\\")
+            ?.replace("\\n", " ")
+            ?.trim()
+    if (raw.isNullOrBlank()) return null
+    if (raw.contains('{') || raw.contains('}')) return null
+    return raw.take(200).trim().trimEnd('.')
 }
 
 /**
@@ -698,6 +849,11 @@ class LlmClient(private val prefs: JarvisPreferences) {
             // or index as a success, and a rate limit is surfaced
             // distinctly (retry), never as completion.
             val detail = (e.message ?: "Unknown error").take(300)
+            // 1.34.1 (F4): the chat/diagnostic line carries the
+            // HTTP code + the body's message text only — never
+            // the raw error body (JSON). "API error: HTTP 400:
+            // {\"error\": ...}" was the L3b leak.
+            val safeDetail = sanitizeApiErrorDetail(detail)
             val kind = when {
                 e is DecisionParseException -> "PARSE_ERROR"
                 detail.contains("429") -> "RATE_LIMITED"
@@ -707,15 +863,17 @@ class LlmClient(private val prefs: JarvisPreferences) {
                 "PARSE_ERROR" -> "Model ka jawab adhoora/gadbad aaya, dobara koshish kar raha hoon."
                 "RATE_LIMITED" -> "Rate limit lag gaya hai, thodi der me dobara koshish karunga."
                 else -> {
-                    val hint = if (detail.contains("404")) {
+                    val hint = if (safeDetail.contains("404")) {
                         " Model nahi mila — AI Brain me provider ka default model check karo."
                     } else ""
-                    "API error: $detail.$hint"
+                    "API error: $safeDetail.$hint"
                 }
             }
             // 1.4.2: record the failure for the bug report (HTTP
             // code + body message only — never the key or URL).
-            JarvisStateRepository.addDiagnostic("llm", kind, detail)
+            // The diagnostic carries the same sanitized line as
+            // the chat reply, never the raw body.
+            JarvisStateRepository.addDiagnostic("llm", kind, safeDetail)
             runCatching {
                 JarvisStateRepository.addDiagnostic(
                     "llm", "LLM_END",
@@ -1286,7 +1444,11 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
                         put("parts", JSONArray().put(JSONObject().apply {
                             put(
                                 "text",
-                                "Answer concisely in 2-3 short sentences, based on the live search results: $question"
+                                // 1.34.1 (F5): prose-only instruction —
+                                // this path sent the model NO system
+                                // instruction at all, so a grounded
+                                // JSON answer posted/spoke verbatim (L4).
+                                "Answer concisely in 2-3 short sentences, based on the live search results. Reply with PLAIN TEXT ONLY, never a JSON object: $question"
                             )
                         }))
                     }))
@@ -1368,7 +1530,15 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
                             if (q.isNotBlank()) queries.add(q)
                         }
                     }
-                    LiveSearchResult.Grounded(answer, sources, queries)
+                    // 1.34.1 (F5): the grounded answer runs through
+                    // the same resolve guard as the streaming path
+                    // (F1) before it is posted/spoken — a model
+                    // that returns JSON despite the prose-only
+                    // instruction yields its reply/prose, never
+                    // the raw object (L4).
+                    LiveSearchResult.Grounded(
+                        resolveStreamedTurn(answer).chatReply, sources, queries
+                    )
                 }
             } catch (e: CancellationException) {
                 throw e

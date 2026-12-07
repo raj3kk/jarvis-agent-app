@@ -728,7 +728,67 @@ object BargeInDetector {
                 if (isTokenSubsequence(reduced, spokenTokens)) return true
             }
         }
+        // 1.34.1 (E1): TWO-token slack for >= 4-token transcripts
+        // — STT routinely mishears two words of Jarvis's own line
+        // ("hi/seen" for "hii/scene"). Bounded pair removal, same
+        // subsequence test — O(n²). Three or more mismatches still
+        // fail, so genuine speech stays safe.
+        if (tokens.size >= 4) {
+            for (i in tokens.indices) {
+                for (j in i + 1 until tokens.size) {
+                    val reduced = tokens.toMutableList().apply { removeAt(j); removeAt(i) }
+                    if (isTokenSubsequence(reduced, spokenTokens)) return true
+                }
+            }
+        }
+        // 1.34.1 (E1): SHORT transcripts (1-2 tokens) get the
+        // drop-one retry ONLY when the dropped token is a near-miss
+        // of a spoken token (same first letter or edit distance 1)
+        // — "bus karo" → "bas karo" and "thik hai" → "Theek hai"
+        // drop, while a genuine "ho gaya" never echo-matches
+        // "ho raha hai".
+        if (tokens.size <= 2) {
+            for (i in tokens.indices) {
+                val dropped = tokens[i]
+                val reduced = tokens.toMutableList().apply { removeAt(i) }
+                if (reduced.isNotEmpty() && isTokenSubsequence(reduced, spokenTokens) &&
+                    spokenTokens.any { isNearMissToken(dropped, it) }
+                ) return true
+            }
+        }
         return false
+    }
+
+    /**
+     * 1.34.1 (E1): two tokens are a near-miss when they share a
+     * first letter or differ by one edit (insert/delete/substitute).
+     * Only used by the echo gate's short-transcript slack.
+     */
+    private fun isNearMissToken(a: String, b: String): Boolean {
+        if (a.isEmpty() || b.isEmpty()) return false
+        if (a[0] == b[0]) return true
+        return editDistance(a, b) <= 1
+    }
+
+    /** Classic Levenshtein distance — tokens are short. */
+    private fun editDistance(a: String, b: String): Int {
+        val m = a.length
+        val n = b.length
+        if (m == 0) return n
+        if (n == 0) return m
+        var prev = IntArray(n + 1) { it }
+        var curr = IntArray(n + 1)
+        for (i in 1..m) {
+            curr[0] = i
+            for (j in 1..n) {
+                val cost = if (a[i - 1] == b[j - 1]) 0 else 1
+                curr[j] = minOf(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost)
+            }
+            val tmp = prev
+            prev = curr
+            curr = tmp
+        }
+        return prev[n]
     }
 
     /** True when [needle] appears inside [haystack] in order
@@ -762,3 +822,55 @@ object BargeInDetector {
         return tokens.joinToString(" ").trim()
     }
 }
+
+/**
+ * 1.34.1 (E2) — pure hold/release decision for suspect TTS-tail
+ * finals (S1). The two-strike retire rule used to gate only the
+ * STACK: the first non-echo final within the tail window still
+ * fed a turn unconditionally, and the TTS tail became a turn.
+ * The rule now gates the FEED: a first tail final is HELD, not
+ * fed. A lone held final followed by silence is the TTS tail
+ * and drops; it feeds only when more non-echo speech follows.
+ * The manager owns the timing (speak-end stamp, tail window);
+ * this class owns only the hold state, so the rule is
+ * unit-testable without the recognizer.
+ */
+internal class TailFinalHold {
+    private var held: Pair<String, Long>? = null
+
+    /** Hold [text] as a suspect tail final, stamped at [ms]. */
+    fun hold(text: String, ms: Long) {
+        held = text to ms
+    }
+
+    /** The held (text, hold-time) pair, if any — released when
+     *  more non-echo speech follows. Clears the hold. */
+    fun release(): Pair<String, Long>? {
+        val text = held
+        held = null
+        return text
+    }
+
+    /** Drop the held text without feeding it. */
+    fun clear() {
+        held = null
+    }
+
+    fun hasHeld(): Boolean = held != null
+}
+
+/**
+ * 1.34.1 (E2): true when this non-echo final is the FIRST tail
+ * final of the current speak — i.e. it must be HELD, not fed.
+ * Same condition the retire rule already used for the first
+ * strike (final, no segment boundary pending, zero consecutive
+ * non-echo finals, inside the tail window after speak end).
+ */
+internal fun isFirstTailFinal(
+    isFinal: Boolean,
+    boundaryPending: Boolean,
+    consecutiveNonEchoFinals: Int,
+    msSinceSpeakEnd: Long,
+    tailWindowMs: Long
+): Boolean = isFinal && !boundaryPending && consecutiveNonEchoFinals == 0 &&
+    msSinceSpeakEnd <= tailWindowMs
