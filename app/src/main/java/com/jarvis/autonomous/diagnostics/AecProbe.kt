@@ -209,7 +209,7 @@ class AecProbeRunner(private val appContext: Context) {
         val clip = readClipBytes()
             ?: return AecProbeResult(
                 id, title, AecProbeStatus.UNKNOWN,
-                "Bundled clip asset nahi mila (R.raw.aec_probe_clip_pcm).", ""
+                "Bundled clip asset nahi mila (R.raw.aec_probe_clip).", ""
             )
         if (clip.size != AecProbeVerdict.CLIP_BYTES) {
             return AecProbeResult(
@@ -575,7 +575,7 @@ class AecProbeRunner(private val appContext: Context) {
 
     private fun readClipBytes(): ByteArray? {
         return try {
-            appContext.resources.openRawResource(R.raw.aec_probe_clip_pcm).use { it.readBytes() }
+            appContext.resources.openRawResource(R.raw.aec_probe_clip).use { it.readBytes() }
         } catch (e: Exception) {
             null
         }
