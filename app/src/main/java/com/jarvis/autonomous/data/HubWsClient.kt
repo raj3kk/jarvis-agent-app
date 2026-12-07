@@ -131,7 +131,7 @@ class HubWsClient(
          * once per hour (backstop tick) — never a tight loop.
          */
         private const val TERMINAL_RETRY_MIN_MS = 3_600_000L
-        private const val APP_VERSION = "1.7.0"
+        private const val APP_VERSION = "1.36.1"
         private const val CAPTCHA_NOTIFICATION_ID = 9101
     }
 
@@ -709,6 +709,14 @@ class HubWsClient(
      * the frame is lost — the local tap flow never waits on the hub.
      */
     fun sendLiveScreenEvent(text: String, boxes: JSONArray, screenKind: String) {
+        // 1.36.1 (LIVE_SCREEN WS_KEY_ERROR): check the socket
+        // BEFORE signing — a disconnected client used to pay for a
+        // keystore sign and only then discover sent=false, and the
+        // diag could not tell "socket band" from "sign fail".
+        if (webSocket == null) {
+            diag("WS_LIVE_SCREEN_NO_SOCKET", "LIVE_SCREEN nahi bheja — socket band (sign nahi kiya)")
+            return
+        }
         val payloadRaw = JSONObject()
             .put("text", text)
             .put("boxes", boxes)
@@ -716,7 +724,16 @@ class HubWsClient(
             .put("ts", System.currentTimeMillis())
             .toString()
         val msg = runCatching { signedMessage("LIVE_SCREEN", payloadRaw) }.getOrNull() ?: run {
-            diag("WS_KEY_ERROR", "LIVE_SCREEN sign nahi hua")
+            // 1.36.1: a sign failure used to vanish with ONE diag
+            // line and no status — the next key break killed the
+            // feed silently. Same loudness as HELLO's failure path:
+            // status detail + the per-store diagnosis in the diag,
+            // so the next report names the failing store/step.
+            // State kept (socket is still up); only the detail
+            // changes — the key, not the session, is broken.
+            val diagnosis = PairingManager.lastKeyDiagnosisText()
+            setStatus(_status.value.state, detail = LiveScreenWsPolicy.signFailureDetail(diagnosis))
+            diag("WS_KEY_ERROR", LiveScreenWsPolicy.signFailureDiag(diagnosis))
             return
         }
         val sent = webSocket?.send(msg) ?: false
@@ -765,7 +782,7 @@ class HubWsClient(
         val nonceBytes = ByteArray(16).also { SecureRandom().nextBytes(it) }
         val nonce = nonceBytes.joinToString("") { "%02x".format(it) }
         val ts = System.currentTimeMillis()
-        val canonical = "$deviceId\n$nonce\n$ts\n$payloadRaw"
+        val canonical = LiveScreenWsPolicy.canonicalMessage(deviceId, nonce, ts, payloadRaw)
         val sig = Base64.encodeToString(
             PairingManager.sign(context, canonical.toByteArray(Charsets.UTF_8)),
             Base64.NO_WRAP

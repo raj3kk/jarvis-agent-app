@@ -168,7 +168,19 @@ class JarvisAgentEngine(
                 )
             }
         }
-        HubWsClient.instance?.sendLiveScreenEvent(frame.text, boxesJson, frame.screenKind)
+        // 1.36.1 (LIVE_SCREEN WS_KEY_ERROR): a null WS client used
+        // to drop the frame with zero trace — the next "live screen
+        // nahi ja raha" report could not tell a dead client from
+        // no frames. The send itself still never waits on the hub.
+        val ws = HubWsClient.instance
+        if (ws == null) {
+            JarvisStateRepository.addDiagnostic(
+                "ws", "WS_LIVE_SCREEN_NO_CLIENT",
+                "LIVE_SCREEN frame drop — WS client nahi bana (pairing / service check karo)"
+            )
+            return
+        }
+        ws.sendLiveScreenEvent(frame.text, boxesJson, frame.screenKind)
     }
 
     /**
