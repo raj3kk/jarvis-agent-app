@@ -50,7 +50,11 @@ android {
         minSdk = 26
         targetSdk = 34
         versionCode = 79
-        versionName = "1.34.0-PRO"
+        // AEC probe (diagnostics build only): same versionCode as
+        // 1.34.0 so it installs OVER 1.34.0, and 1.34.1 (vc 80)
+        // upgrades cleanly over it. The -PROBE name makes it
+        // obvious on the phone that this is NOT the release.
+        versionName = "1.34.0-PROBE"
 
         // 1.19.0 (R4.4 AppAuth plumbing): AppAuth's
         // RedirectUriReceiverActivity needs a redirect scheme at

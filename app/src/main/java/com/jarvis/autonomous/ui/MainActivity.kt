@@ -3335,6 +3335,13 @@ fun MemoryRoutinesLogsScreen(
         // Diagnostics, because it IS a diagnostic.
         PhoneHealthCard(prefs = prefs)
 
+        // AEC probe (DIAGNOSTICS BUILD ONLY): does Google's
+        // recognizer honor EXTRA_AUDIO_SOURCE on this phone? The
+        // go/no-go for the 1.36.0 echo-cancellation pipeline.
+        // Placed here, right after Phone Health, because it IS a
+        // diagnostic. Not in any release build.
+        AecProbeCard(prefs = prefs)
+
         // Section 1: Custom Voice Routines (Macros)
         Card(
             modifier = Modifier.fillMaxWidth(),

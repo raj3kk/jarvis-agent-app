@@ -365,6 +365,16 @@ class JarvisPreferences(context: Context) {
         get() = prefs.getString("m0_probe_results_json", "").orEmpty()
         set(value) = prefs.edit().putString("m0_probe_results_json", value).apply()
 
+    /** Last AEC probe results as plain text (AecProbeVerdict.summarize). */
+    var aecProbeResultsText: String
+        get() = prefs.getString("aec_probe_results_text", "").orEmpty()
+        set(value) = prefs.edit().putString("aec_probe_results_text", value).apply()
+
+    /** When the AEC probe last ran (ms since epoch, 0 = never). */
+    var aecProbeRanAtMs: Long
+        get() = prefs.getLong("aec_probe_ran_at_ms", 0L)
+        set(value) = prefs.edit().putLong("aec_probe_ran_at_ms", value).apply()
+
     /** Last folder opened in the Files tab ("" = /sdcard). */
     var filesLastPath: String
         get() = prefs.getString("files_last_path", "").orEmpty()
