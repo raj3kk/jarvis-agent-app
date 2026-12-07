@@ -1,0 +1,103 @@
+package com.jarvis.autonomous.agent
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * 1.36.0 (F7) — Gemini structured output for the decision call.
+ *
+ * The decision prompt ([LlmClient.buildSystemPrompt]) already
+ * asks for a JSON object, and the non-streaming Gemini call
+ * already sets responseMimeType=application/json — but a MIME
+ * type alone is only a strong hint: the model can still emit a
+ * malformed object, a second merged object, or prose around
+ * the JSON (leak paths L1–L4 in the 2026-12-07 JSON-leak
+ * investigation). responseSchema turns the hint into a
+ * CONTRACT: Gemini validates the output against this schema
+ * before returning it, so the reply is a single well-formed
+ * object with exactly these fields.
+ *
+ * The schema MIRRORS the prompt's OUTPUT FORMAT field-for-field
+ * (same names, same types, same action enum as
+ * [LlmClient.parseDecisionJson]'s knownActions allowlist — 26
+ * values). If a field is ever added to the prompt or the
+ * parser, it MUST be added here too, or the model will be
+ * forbidden from emitting it and the parser's optString/optInt
+ * defaults will silently fill it in. The unit test
+ * (DecisionSchemaTest) fails the build if the action enum
+ * drifts from the parser's allowlist.
+ *
+ * The schema is HARDENING, not the mechanism: the F1–F6 guards
+ * (strict brace-scan parsing, per-action validation, the
+ * stream lenient parser, the API-error sanitizer) stay exactly
+ * as they are and still own malformed input. The schema only
+ * applies to the Gemini decision path ([LlmClient.decideNextStep]
+ * -> callGeminiApi); the streaming prose call, the live-search
+ * call and the research call never carry a schema, and
+ * non-Gemini providers (Groq/OpenAI-compatible) are untouched.
+ * If a model rejects the schema (400), the decision call
+ * retries that model ONCE without it (see
+ * LlmClient.callGeminiDecisionApi) instead of failing the turn.
+ */
+object DecisionSchema {
+
+    /** The 26 actions parseDecisionJson accepts (exact strings). */
+    val ACTIONS: List<String> = listOf(
+        "NONE", "OPEN_APP", "YOUTUBE_SEARCH", "YOUTUBE_PLAY",
+        "WHATSAPP_SEND", "OPEN_URL", "OPEN_BROWSER", "BROWSER_CLICK",
+        "REPLY_NOTIFICATION", "TAP_NODE", "TAP_XY", "LONG_PRESS_XY",
+        "TYPE_TEXT", "SCROLL", "NAVIGATE", "MEDIA_CONTROL",
+        "COPY_CLIPBOARD", "WAIT", "PASTE_CLIPBOARD", "FLASHLIGHT",
+        "VOLUME", "CALL", "SET_ALARM", "SAVE_MEMORY",
+        "CREATE_PROJECT", "WRITE_PROJECT_FILE"
+    )
+
+    private fun stringProp(): JSONObject = JSONObject().put("type", "STRING")
+    private fun intProp(): JSONObject = JSONObject().put("type", "INTEGER")
+    private fun boolProp(): JSONObject = JSONObject().put("type", "BOOLEAN")
+
+    /**
+     * Builds the Gemini response_schema for the decision object.
+     * A fresh JSONObject on every call (the caller puts it into
+     * the request body; nothing mutates it afterwards).
+     */
+    fun build(): JSONObject {
+        val properties = JSONObject().apply {
+            put("reply", stringProp())
+            put("thought", stringProp())
+            put("action", JSONObject().apply {
+                put("type", "STRING")
+                put("enum", JSONArray(ACTIONS))
+            })
+            put("appName", stringProp())
+            put("nodeId", intProp())
+            put("x", intProp())
+            put("y", intProp())
+            put("text", stringProp())
+            put("pressEnter", boolProp())
+            put("direction", stringProp())
+            put("navTarget", stringProp())
+            put("enableFlag", boolProp())
+            put("volumePercent", intProp())
+            put("waitMs", intProp())
+            put("contact", stringProp())
+            put("alarmHour", intProp())
+            put("alarmMinute", intProp())
+            put("memoryNote", stringProp())
+            put("projectName", stringProp())
+            put("fileName", stringProp())
+            put("fileContent", stringProp())
+            put("browserUrl", stringProp())
+            put("browserSpeakSummary", boolProp())
+            put("browserShowPage", boolProp())
+            put("pasteTarget", stringProp())
+            put("askUser", boolProp())
+            put("isCompleted", boolProp())
+        }
+        return JSONObject().apply {
+            put("type", "OBJECT")
+            put("properties", properties)
+            put("required", JSONArray(listOf("reply", "thought", "action")))
+        }
+    }
+}

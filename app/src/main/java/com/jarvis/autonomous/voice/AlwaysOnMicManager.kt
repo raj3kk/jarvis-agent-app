@@ -9,9 +9,11 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.ParcelFileDescriptor
 import android.provider.Settings
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
@@ -365,6 +367,26 @@ class AlwaysOnMicManager(
     // SR_REUSED_SESSION diagnostic so the routine-reuse path logs
     // it once per recreate, not on every routine restart.
     private var lastRestartWasRecreate: Boolean = false
+    // ---- 1.36.0 AEC (SpeexDSP) session state ----
+    // The live AEC pipeline for the current session (null =
+    // direct path). One pipeline per recognizer session; the mic
+    // is held ONLY while a session is listening. Loop and wake
+    // never run together (A-H3 gate), so one flag + one kind
+    // string cover both.
+    private var aecPipeline: AecAudioPipeline? = null
+    /** True while the current loop/wake session runs on the AEC path. */
+    private var aecSessionActive: Boolean = false
+    /** "loop" or "wake" — which session owns the live AEC pipeline. */
+    private var aecSessionKind: String = "loop"
+    /** Consecutive AEC mechanism failures (latch at 3). */
+    private var aecConsecutiveFailures: Int = 0
+    /** Latched off for this loop/wake enable after 3 consecutive AEC failures. */
+    private var aecLatchedOff: Boolean = false
+    /** The path ("aec"/"system") already reported this enable (dedupe). */
+    private var aecPathReported: String? = null
+    /** Echo-gate drops while an AEC session is active (suspected-ignore signal). */
+    private var aecSuspectedIgnoredDrops: Int = 0
+    private var aecSuspectedIgnoredLogged: Boolean = false
     // 1.4.17: true while the loop is paused for Live mode. The
     // loop stays enabled (so stop()/start() semantics are
     // untouched) but scheduleReconnect()/enterReconnecting()
@@ -419,6 +441,220 @@ class AlwaysOnMicManager(
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
             putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, appContext.packageName)
         }
+    }
+
+    // ---- 1.36.0 AEC (SpeexDSP) session plumbing ----
+    //
+    // The AEC path is attempted for the loop AND the wake
+    // session (they share one pipeline slot and never run
+    // together); the one-shot session keeps the direct path
+    // (E5-guarded, short-lived — no AEC). E1–E8 stays as
+    // second-line defence behind the AEC in all three paths
+    // (never removed): the canceller reduces echo, the gate
+    // drops whatever survives it.
+    //
+    // FALLBACK LADDER (never crash, never hang, never drop the
+    // turn silently): ineligible (API < 33 / native missing /
+    // latched off) -> direct intent; pipeline start fails ->
+    // direct intent; startListening throws on the AEC intent ->
+    // ONE direct retry on the same recognizer; pipeline breaks
+    // mid-session -> the recognizer ends the session on EOF and
+    // the loop restarts (that session's audio is lost, the loop
+    // is not). Every fallback logs its reason (diagnostics).
+    // After 3 CONSECUTIVE AEC mechanism failures the path
+    // latches off for the rest of this loop/wake enable
+    // (reset on the next start()/startWakeListening()).
+    // Recognizer onError codes are NOT counted (they are
+    // dominated by network/server causes) EXCEPT hard errors
+    // in the else-branch while an AEC session is live — a
+    // recognizer that errors on every AEC session would flap
+    // otherwise, and the cost of a wrong latch is small (the
+    // direct path + E1–E8 still guard).
+
+    /** Consecutive AEC failures that latch the path off. */
+    private val AEC_FAILURE_LATCH = 3
+
+    /**
+     * Builds the recognizer intent for a session: the AEC
+     * intent (cleaned PCM via EXTRA_AUDIO_SOURCE) when eligible
+     * and the pipeline starts, else the direct intent. Ends
+     * any previous AEC session first (idempotent). A null
+     * pipeline start is already diagnosed by the pipeline's
+     * onStopped callback ([onAecPipelineStopped]); this only
+     * picks the intent.
+     */
+    private fun beginAecIntent(language: String, partialResults: Boolean, kind: String): Intent {
+        endAecSession()
+        val ineligible = AecEligibility.decide(
+            Build.VERSION.SDK_INT, AecNative.isAvailable, aecLatchedOff
+        )
+        if (ineligible != null) {
+            reportAecPath("system", "AEC unavailable ($ineligible) — direct recognizer.")
+            return buildRecognizerIntent(language, partialResults)
+        }
+        val pipeline = AecAudioPipeline.createReal(
+            onRms = { rmsDb -> onAecRms(rmsDb) },
+            onStopped = { reason, requested -> onAecPipelineStopped(reason, requested, kind) }
+        )
+        val readFd: ParcelFileDescriptor? = try {
+            pipeline.start()
+        } catch (e: Exception) {
+            null
+        }
+        if (readFd == null) {
+            reportAecPath("system", "AEC pipeline failed to start — direct recognizer.")
+            return buildRecognizerIntent(language, partialResults)
+        }
+        aecPipeline = pipeline
+        aecSessionActive = true
+        aecSessionKind = kind
+        aecSuspectedIgnoredDrops = 0
+        aecSuspectedIgnoredLogged = false
+        reportAecPath("aec", "Echo-cancelled mic (SpeexDSP) + system recognizer.")
+        return buildRecognizerIntent(language, partialResults).apply {
+            putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, readFd)
+        }
+    }
+
+    /**
+     * startListening with the AEC -> direct fallback. If the
+     * session's intent was AEC and startListening throws, the
+     * AEC session is ended, the failure counts toward the
+     * latch, and the direct intent is tried ONCE on the same
+     * recognizer. Returns the (possibly retried) result, so
+     * the caller's existing failure handling applies to it.
+     */
+    private fun startListeningWithAecFallback(
+        recognizer: SpeechRecognizer,
+        language: String,
+        partialResults: Boolean,
+        kind: String
+    ): Result<Unit> {
+        val first = runCatching {
+            recognizer.startListening(beginAecIntent(language, partialResults, kind))
+        }
+        if (first.isSuccess) return first
+        if (!aecSessionActive) return first
+        // The recognizer rejected the AEC intent (or errored on
+        // the supplied audio): end the AEC session, count it,
+        // retry once direct.
+        endAecSession()
+        noteAecFailure(AecUnavailableReason.RECOGNIZER_START_FAILED, kind)
+        reportAecPath("system", "Recognizer rejected the AEC audio source — direct recognizer.")
+        return runCatching {
+            recognizer.startListening(buildRecognizerIntent(language, partialResults))
+        }
+    }
+
+    /** Ends the current AEC session, if any (idempotent). */
+    private fun endAecSession() {
+        val pipeline = aecPipeline
+        aecPipeline = null
+        aecSessionActive = false
+        if (pipeline == null) return
+        // 1.36.0: a pipe the recognizer never read from is the
+        // second suspected-ignore signal (the first is the
+        // echo-drop counter in handleTranscript). Diagnostic
+        // only — the E1–E8 gate already holds, and the path
+        // never switches mid-session.
+        val dropped = pipeline.droppedFrames
+        val processed = pipeline.framesProcessed
+        if (processed > 0 && dropped * 2 > processed) {
+            JarvisStateRepository.addDiagnostic(
+                "stt", "AEC_PIPE_UNREAD",
+                "AEC pipe mostly unread (dropped=$dropped/$processed) — the recognizer may be ignoring the supplied audio; E1–E8 gate still holds."
+            )
+        }
+        // Nominal reason: a requested stop is ignored by the
+        // handler (see onAecPipelineStopped).
+        pipeline.stop(AecUnavailableReason.PIPELINE_BROKEN)
+    }
+
+    /** Reports the active STT path, deduplicated per enable. */
+    private fun reportAecPath(path: String, reason: String) {
+        if (aecPathReported == path) return
+        aecPathReported = path
+        sttPath = path
+        sttPathReason = reason
+        JarvisStateRepository.setSttPath(path, reason)
+        JarvisStateRepository.addDiagnostic(
+            "stt", if (path == "aec") "PATH_AEC" else "PATH_SYSTEM", reason
+        )
+        listener.onSttPathChanged(path, reason)
+    }
+
+    /** Counts one AEC mechanism failure toward the latch. */
+    private fun noteAecFailure(reason: AecUnavailableReason, kind: String) {
+        aecConsecutiveFailures++
+        if (aecConsecutiveFailures >= AEC_FAILURE_LATCH && !aecLatchedOff) {
+            aecLatchedOff = true
+            JarvisStateRepository.addDiagnostic(
+                "stt", "AEC_LATCHED_OFF",
+                "AEC latched off after $aecConsecutiveFailures consecutive $kind failures ($reason) — direct recognizer for the rest of this enable."
+            )
+        }
+    }
+
+    /**
+     * The pipeline stopped. Requested stops (manager-initiated)
+     * are not failures and are ignored. A break or a start
+     * failure is diagnosed and counts toward the latch; a
+     * mid-session break also clears the active flag (the
+     * session's audio is lost, but the recognizer ends the
+     * session on EOF and the loop restarts — the loop is not).
+     */
+    private fun onAecPipelineStopped(
+        reason: AecUnavailableReason,
+        requested: Boolean,
+        kind: String
+    ) {
+        if (requested) return
+        if (aecSessionActive) {
+            JarvisStateRepository.addDiagnostic(
+                "stt", "AEC_PIPELINE_STOPPED",
+                "AEC $kind pipeline stopped mid-session ($reason) — session falls back on restart."
+            )
+            aecSessionActive = false
+        } else {
+            JarvisStateRepository.addDiagnostic(
+                "stt", "AEC_START_FAILED",
+                "AEC $kind pipeline failed to start ($reason) — direct recognizer."
+            )
+        }
+        noteAecFailure(reason, kind)
+    }
+
+    /**
+     * 1.36.0: RMS of the CLEANED AEC audio (writer thread).
+     * Posted to the main thread and run through the SAME E3
+     * freeze as onRmsChanged: while speaking, the live value
+     * is Jarvis's own audio and must never raise the barge-in
+     * baseline. The recognizer's own onRmsChanged may also
+     * fire on AEC sessions (it computes RMS from the piped
+     * audio); both update the same fields with the same rule,
+     * so they cannot disagree.
+     */
+    private fun onAecRms(rmsDb: Float) {
+        mainHandler.post {
+            if (!enabled) return@post
+            if (!isSpeaking) {
+                lastRmsDb = rmsDb
+                rmsBaselineDb = if (rmsBaselineDb == null) {
+                    rmsDb
+                } else {
+                    rmsBaselineDb!! * 0.9f + rmsDb * 0.1f
+                }
+            }
+        }
+    }
+
+    /** Resets the AEC latch + counters on a fresh loop/wake enable. */
+    private fun resetAecState() {
+        aecConsecutiveFailures = 0
+        aecLatchedOff = false
+        aecPathReported = null
+        aecSuspectedIgnoredDrops = 0
+        aecSuspectedIgnoredLogged = false
     }
 
     private fun makeLoopListener(sessionId: Int): RecognitionListener {
@@ -606,6 +842,24 @@ class AlwaysOnMicManager(
                 }
             }
             else -> {
+                // 1.36.0: a hard recognizer error while an AEC
+                // session is live counts toward the AEC latch
+                // (a recognizer that errors on every AEC session
+                // must not flap; BUSY/CLIENT are races, not AEC
+                // failures, and are excluded). Known over-count:
+                // network/server errors during an AEC session
+                // also count — the latch resets on the next
+                // start(), and the direct path is unaffected.
+                if (aecSessionActive &&
+                    error != SpeechRecognizer.ERROR_RECOGNIZER_BUSY &&
+                    error != SpeechRecognizer.ERROR_CLIENT
+                ) {
+                    JarvisStateRepository.addDiagnostic(
+                        "stt", "AEC_SESSION_ERROR",
+                        "Recognizer hard error $error during an AEC session — counts toward the AEC latch."
+                    )
+                    noteAecFailure(AecUnavailableReason.RECOGNIZER_ERROR, aecSessionKind)
+                }
                 listeningActive = false
                 listener.onListeningStateChanged(false)
                 // 1.4.24-PRO step 1 (RC-B): BUSY (8) / CLIENT (5)
@@ -826,6 +1080,9 @@ class AlwaysOnMicManager(
         userDirectedTurnPending = false
         resetTurnAssembly()
         resetLanguageToPrimary()
+        // 1.36.0: a fresh loop enable retries the AEC path (the
+        // latch + counters from the previous enable do not carry).
+        resetAecState()
         sttPath = "system"
         sttPathReason = if (hasNetwork()) {
             "System mic ready + network OK"
@@ -891,9 +1148,7 @@ class AlwaysOnMicManager(
         }
         loopRecognizer = recognizer
         recognizer.setRecognitionListener(makeLoopListener(sessionId))
-        val started = runCatching {
-            recognizer.startListening(buildRecognizerIntent(currentLanguage, true))
-        }
+        val started = startListeningWithAecFallback(recognizer, currentLanguage, true, "loop")
         if (started.isFailure) {
             val e = started.exceptionOrNull()
             loopRecognizer = null
@@ -959,9 +1214,7 @@ class AlwaysOnMicManager(
         }
         lastRestartWasRecreate = false
         recognizer.setRecognitionListener(makeLoopListener(sessionId))
-        val started = runCatching {
-            recognizer.startListening(buildRecognizerIntent(currentLanguage, true))
-        }
+        val started = startListeningWithAecFallback(recognizer, currentLanguage, true, "loop")
         if (started.isFailure) {
             val e = started.exceptionOrNull()
             loopRecognizer = null
@@ -991,6 +1244,10 @@ class AlwaysOnMicManager(
      * recognizer is ignored by the id guard.
      */
     private fun stopRecognizerSession() {
+        // 1.36.0: the AEC pipeline lives and dies with the
+        // session — every path through here (startSession,
+        // stop, stopPermanently, pauseForLive, watchdog) ends it.
+        endAecSession()
         currentSessionId++
         sessionActive = false
         sessionStarting = false
@@ -1867,6 +2124,23 @@ class AlwaysOnMicManager(
                     "stt", "ECHO_DROPPED_LIVE",
                     "Live transcript dropped as echo of a stacked spoken text (content gate, no timer; stack kept for tail-segment finals)."
                 )
+                // 1.36.0: an echo drop while the AEC path is
+                // active means the canceller did NOT remove this
+                // echo (or the recognizer is ignoring the supplied
+                // audio and listening to the raw mic). Count it;
+                // at 3 drops in one session log once (diagnostic
+                // only — never switches path mid-session; the
+                // E1–E8 gate already dropped the turn correctly).
+                if (aecSessionActive) {
+                    aecSuspectedIgnoredDrops++
+                    if (aecSuspectedIgnoredDrops >= 3 && !aecSuspectedIgnoredLogged) {
+                        aecSuspectedIgnoredLogged = true
+                        JarvisStateRepository.addDiagnostic(
+                            "stt", "AEC_SUSPECTED_IGNORED",
+                            "Echo-gate drops while AEC active (count=$aecSuspectedIgnoredDrops) — the recognizer may be ignoring the supplied audio; E1–E8 gate still holds."
+                        )
+                    }
+                }
                 if (speechFinal) {
                     echoSegmentBoundaryPending = true
                 }
@@ -2020,6 +2294,9 @@ class AlwaysOnMicManager(
         wakeBackoffMs = WAKE_RESTART_BASE_MS
         wakeLanguage = LANGUAGE_PRIMARY_HI_IN
         wakeEmptySessionFallbackUsed = false
+        // 1.36.0: a fresh wake enable retries the AEC path (same
+        // reset as the loop — see start()).
+        resetAecState()
         startWakeSession()
         return true
     }
@@ -2083,6 +2360,18 @@ class AlwaysOnMicManager(
                         restartWakeSessionNow()
                     }
                     else -> {
+                        // 1.36.0: same latch rule as the loop (see
+                        // handleLoopRecognizerError).
+                        if (aecSessionActive &&
+                            error != SpeechRecognizer.ERROR_RECOGNIZER_BUSY &&
+                            error != SpeechRecognizer.ERROR_CLIENT
+                        ) {
+                            JarvisStateRepository.addDiagnostic(
+                                "stt", "AEC_SESSION_ERROR",
+                                "Wake recognizer hard error $error during an AEC session — counts toward the AEC latch."
+                            )
+                            noteAecFailure(AecUnavailableReason.RECOGNIZER_ERROR, "wake")
+                        }
                         JarvisStateRepository.addDiagnostic(
                             "stt", "WAKE_ERROR",
                             "Wake session error $error — restarting in ${wakeBackoffMs / 1000}s."
@@ -2155,9 +2444,7 @@ class AlwaysOnMicManager(
         }
         wakeRecognizer = recognizer
         recognizer.setRecognitionListener(makeWakeListener(sessionId))
-        val started = runCatching {
-            recognizer.startListening(buildRecognizerIntent(wakeLanguage, false))
-        }
+        val started = startListeningWithAecFallback(recognizer, wakeLanguage, false, "wake")
         if (started.isFailure) {
             JarvisStateRepository.addDiagnostic(
                 "stt", "WAKE_START_FAILED",
@@ -2199,9 +2486,7 @@ class AlwaysOnMicManager(
         wakeSessionId++
         val sessionId = wakeSessionId
         recognizer.setRecognitionListener(makeWakeListener(sessionId))
-        val started = runCatching {
-            recognizer.startListening(buildRecognizerIntent(wakeLanguage, false))
-        }
+        val started = startListeningWithAecFallback(recognizer, wakeLanguage, false, "wake")
         if (started.isFailure) {
             val e = started.exceptionOrNull()
             wakeRecognizer = null
@@ -2238,6 +2523,9 @@ class AlwaysOnMicManager(
     }
 
     private fun stopWakeRecognizer() {
+        // 1.36.0: same session rule as the loop (see
+        // stopRecognizerSession) — the wake AEC pipeline ends here.
+        endAecSession()
         wakeSessionId++
         val recognizer = wakeRecognizer
         wakeRecognizer = null

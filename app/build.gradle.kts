@@ -49,8 +49,8 @@ android {
         applicationId = "com.jarvis.autonomous"
         minSdk = 26
         targetSdk = 34
-        versionCode = 81
-        versionName = "1.35.0-PRO"
+        versionCode = 82
+        versionName = "1.36.0-PRO"
 
         // 1.19.0 (R4.4 AppAuth plumbing): AppAuth's
         // RedirectUriReceiverActivity needs a redirect scheme at
@@ -83,6 +83,20 @@ android {
             abiFilters += "arm64-v8a"
         }
 
+    }
+
+    // 1.36.0 (AEC): native SpeexDSP echo canceller
+    // (app/src/main/cpp/). The NDK/CMake versions are pinned
+    // here AND installed by CI (see
+    // .github/workflows/build-apk.yml) — the two must match, or
+    // the build fails on a version skew instead of silently
+    // using a different toolchain.
+    ndkVersion = "27.2.12479018"
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
     }
 
     buildTypes {

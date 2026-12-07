@@ -1,0 +1,127 @@
+package com.jarvis.autonomous.agent
+
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * 1.36.0 (F7) — the Gemini structured-output schema mirrors the
+ * decision prompt's OUTPUT FORMAT field-for-field, and the
+ * action enum is the SAME list the parser accepts
+ * ([DecisionSchema.ACTIONS] is the parser's allowlist too, so
+ * the two cannot drift). These tests pin the shape: if a field
+ * is added to the prompt/parser, the schema must gain it here.
+ */
+class DecisionSchemaTest {
+
+    private fun schema(): JSONObject = DecisionSchema.build()
+
+    @Test
+    fun schemaIsObjectWithRequiredCoreFields() {
+        val s = schema()
+        assertEquals("OBJECT", s.getString("type"))
+        val required = s.getJSONArray("required")
+        assertEquals(3, required.length())
+        assertEquals("reply", required.getString(0))
+        assertEquals("thought", required.getString(1))
+        assertEquals("action", required.getString(2))
+    }
+
+    @Test
+    fun schemaHasAllDecisionFields() {
+        val props = schema().getJSONObject("properties")
+        val expected = listOf(
+            "reply", "thought", "action", "appName", "nodeId", "x", "y",
+            "text", "pressEnter", "direction", "navTarget", "enableFlag",
+            "volumePercent", "waitMs", "contact", "alarmHour", "alarmMinute",
+            "memoryNote", "projectName", "fileName", "fileContent",
+            "browserUrl", "browserSpeakSummary", "browserShowPage",
+            "pasteTarget", "askUser", "isCompleted"
+        )
+        assertEquals(expected.size, props.length())
+        for (field in expected) {
+            assertTrue("missing field $field", props.has(field))
+        }
+    }
+
+    @Test
+    fun schemaFieldTypesMatchParser() {
+        val props = schema().getJSONObject("properties")
+        assertEquals("STRING", props.getJSONObject("reply").getString("type"))
+        assertEquals("STRING", props.getJSONObject("thought").getString("type"))
+        assertEquals("STRING", props.getJSONObject("action").getString("type"))
+        assertEquals("INTEGER", props.getJSONObject("nodeId").getString("type"))
+        assertEquals("INTEGER", props.getJSONObject("x").getString("type"))
+        assertEquals("INTEGER", props.getJSONObject("volumePercent").getString("type"))
+        assertEquals("INTEGER", props.getJSONObject("waitMs").getString("type"))
+        assertEquals("BOOLEAN", props.getJSONObject("pressEnter").getString("type"))
+        assertEquals("BOOLEAN", props.getJSONObject("enableFlag").getString("type"))
+        assertEquals("BOOLEAN", props.getJSONObject("askUser").getString("type"))
+        assertEquals("BOOLEAN", props.getJSONObject("isCompleted").getString("type"))
+        assertEquals("BOOLEAN", props.getJSONObject("browserShowPage").getString("type"))
+    }
+
+    @Test
+    fun actionEnumHasAll26ParserActions() {
+        assertEquals(26, DecisionSchema.ACTIONS.size)
+        assertEquals(26, DecisionSchema.ACTIONS.toSet().size) // no duplicates
+        val expected = listOf(
+            "NONE", "OPEN_APP", "YOUTUBE_SEARCH", "YOUTUBE_PLAY",
+            "WHATSAPP_SEND", "OPEN_URL", "OPEN_BROWSER", "BROWSER_CLICK",
+            "REPLY_NOTIFICATION", "TAP_NODE", "TAP_XY", "LONG_PRESS_XY",
+            "TYPE_TEXT", "SCROLL", "NAVIGATE", "MEDIA_CONTROL",
+            "COPY_CLIPBOARD", "WAIT", "PASTE_CLIPBOARD", "FLASHLIGHT",
+            "VOLUME", "CALL", "SET_ALARM", "SAVE_MEMORY",
+            "CREATE_PROJECT", "WRITE_PROJECT_FILE"
+        )
+        assertEquals(expected, DecisionSchema.ACTIONS)
+        val enumJson = schema().getJSONObject("properties")
+            .getJSONObject("action").getJSONArray("enum")
+        assertEquals(26, enumJson.length())
+        for (i in expected.indices) {
+            assertEquals(expected[i], enumJson.getString(i))
+        }
+    }
+
+    @Test
+    fun buildReturnsFreshObjectEachTime() {
+        val a = schema()
+        val b = schema()
+        assertTrue(a !== b)
+        a.getJSONObject("properties").put("reply", JSONObject().put("type", "NUMBER"))
+        assertEquals("STRING", b.getJSONObject("properties").getJSONObject("reply").getString("type"))
+    }
+
+    // ---- isSchemaRejection (top-level helper in LlmClient.kt) ----
+
+    @Test
+    fun schemaRejectionDetected() {
+        assertTrue(
+            isSchemaRejection(
+                IllegalStateException(
+                    "HTTP 400: {\"error\": {\"message\": \"Invalid JSON payload received. Unknown name \\\"responseSchema\\\" at 'generation_config'\"}}"
+                )
+            )
+        )
+        assertTrue(
+            isSchemaRejection(
+                IllegalStateException("HTTP 400: response_schema is not supported for this model")
+            )
+        )
+    }
+
+    @Test
+    fun nonSchemaErrorsAreNotRejections() {
+        assertFalse(isSchemaRejection(IllegalStateException("HTTP 429: quota exceeded")))
+        assertFalse(isSchemaRejection(IllegalStateException("HTTP 401: API key not valid")))
+        assertFalse(
+            isSchemaRejection(
+                IllegalStateException("HTTP 400: model gemini-9.9-flash not found")
+            )
+        )
+        assertFalse(isSchemaRejection(IllegalStateException("Network error: timeout")))
+        assertFalse(isSchemaRejection(IllegalStateException("")))
+    }
+}
