@@ -124,6 +124,17 @@
                 <action android:name="android.intent.action.ASSIST" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
+            <!-- 1.36.1: app deep-link entry (manifest-only) — jarvis://
+                 opens the Command Center. No routing yet: the link
+                 just launches the app (singleTop); per-section
+                 routing (e.g. jarvis://admin) is a follow-up. Hub
+                 side (Slice 6 sec-* sections) is already done. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="jarvis" />
+            </intent-filter>
         </activity>
 
         <!-- Autonomous Accessibility Service (Tap, Scroll, Type, Read Screen, Navigate) -->

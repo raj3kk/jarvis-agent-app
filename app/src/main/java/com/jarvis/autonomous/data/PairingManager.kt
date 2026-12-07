@@ -175,6 +175,14 @@ object PairingManager {
     @Volatile
     private var lastKeyDiagnosis: String = ""
 
+    /**
+     * 1.36.1 (LIVE_SCREEN WS_KEY_ERROR): read-only view of the
+     * last per-store key diagnosis, for WS sign-failure diags.
+     * Never contains key material (same invariant as
+     * [KeyHealth.diagnosis]).
+     */
+    fun lastKeyDiagnosisText(): String = lastKeyDiagnosis
+
     /** The device key's health: which store serves it, the per-store
      *  diagnosis, and whether a usable pair exists. Never throws. */
     data class KeyHealth(val kind: KeyStoreKind?, val diagnosis: String, val usable: Boolean)
