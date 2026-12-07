@@ -394,6 +394,22 @@ internal fun extractErrorBodyMessage(detail: String): String? {
 }
 
 /**
+ * 1.36.0 (F7): true when [e] is the API refusing the
+ * responseSchema (HTTP 400 naming it). Used by
+ * [LlmClient.callGeminiDecisionApi] for the schema-less retry.
+ * Pure (top-level, like the other helpers) so the unit test can
+ * call it without an LlmClient instance.
+ */
+internal fun isSchemaRejection(e: Exception): Boolean {
+    val m = (e.message ?: "").lowercase()
+    if (!m.contains("400")) return false
+    return m.contains("responseschema") ||
+        m.contains("response_schema") ||
+        m.contains("response schema") ||
+        m.contains("invalid json payload")
+}
+
+/**
  * 1.31.0 (E13): prioritised screen-tree truncation — pure, so
  * the harness covers it. A full 120-element tree is ~10k chars
  * of tokens on EVERY step, so it must be capped — but the old
@@ -748,7 +764,7 @@ class LlmClient(private val prefs: JarvisPreferences) {
                         )
                     }
                     rawJson = when (prefs.provider) {
-                        AiProvider.GEMINI -> callGeminiApi(
+                        AiProvider.GEMINI -> callGeminiDecisionApi(
                             apiKey = apiKey,
                             model = candidate,
                             systemPrompt = systemInstruction,
@@ -1165,12 +1181,67 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
         throw (lastError ?: IllegalStateException("No model responded"))
     }
 
-    private fun callGeminiApi(
+    /**
+     * 1.36.0 (F7): the decision call with the structured-output
+     * schema ([DecisionSchema.build]). The schema is hardening
+     * AFTER the F1–F6 guards (they still own malformed input);
+     * this only makes well-formed output the contract instead of
+     * a hint. If a model rejects the schema outright (HTTP 400
+     * naming responseSchema — e.g. an older/saved model without
+     * structured-output support), that model is retried ONCE
+     * without the schema instead of failing the turn: the
+     * guards still parse whatever comes back. A rejection is
+     * diagnosed (LLM_SCHEMA_FALLBACK) so it is visible, never
+     * silent. Cancellation is never retried.
+     */
+    private fun callGeminiDecisionApi(
         apiKey: String,
         model: String,
         systemPrompt: String,
         userPrompt: String,
         imageBase64: String? = null
+    ): String {
+        return try {
+            callGeminiApi(
+                apiKey = apiKey,
+                model = model,
+                systemPrompt = systemPrompt,
+                userPrompt = userPrompt,
+                imageBase64 = imageBase64,
+                responseSchema = DecisionSchema.build()
+            )
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            if (!isSchemaRejection(e)) throw e
+            runCatching {
+                JarvisStateRepository.addDiagnostic(
+                    "llm", "LLM_SCHEMA_FALLBACK",
+                    "Model $model rejected responseSchema (${(e.message ?: "").take(120)}) — retrying without it."
+                )
+            }
+            callGeminiApi(
+                apiKey = apiKey,
+                model = model,
+                systemPrompt = systemPrompt,
+                userPrompt = userPrompt,
+                imageBase64 = imageBase64
+            )
+        }
+    }
+
+    private fun callGeminiApi(
+        apiKey: String,
+        model: String,
+        systemPrompt: String,
+        userPrompt: String,
+        imageBase64: String? = null,
+        // 1.36.0 (F7): Gemini structured output — responseSchema
+        // alongside the responseMimeType below. Null = no schema
+        // (research + any future non-decision caller). The
+        // decision path passes DecisionSchema.build(); a schema
+        // rejection (400) is retried schema-less by the caller
+        // (callGeminiDecisionApi), never by this function.
+        responseSchema: JSONObject? = null
     ): String {
         // 1.4.5 (item 8): key via HEADER, never the URL query.
         // The step-call path put the key in ?key= (logged URLs,
@@ -1202,6 +1273,13 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
             put("generationConfig", JSONObject().apply {
                 put("temperature", 0.25)
                 put("responseMimeType", "application/json")
+                // 1.36.0 (F7): the schema turns the MIME hint into
+                // a contract — Gemini validates the decision object
+                // against it before returning. Only the decision
+                // path passes one (see callGeminiDecisionApi).
+                if (responseSchema != null) {
+                    put("responseSchema", responseSchema)
+                }
             })
         }
 
@@ -1652,14 +1730,12 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
         // Coordinates are range-checked against the screen again in
         // the engine gate; here negatives are rejected outright.
         val action = obj.optString("action", "NONE").uppercase()
-        val knownActions = setOf(
-            "NONE", "OPEN_APP", "YOUTUBE_SEARCH", "YOUTUBE_PLAY",
-            "WHATSAPP_SEND", "OPEN_URL", "OPEN_BROWSER", "BROWSER_CLICK", "REPLY_NOTIFICATION",
-            "TAP_NODE", "TAP_XY", "LONG_PRESS_XY", "TYPE_TEXT", "SCROLL",
-            "NAVIGATE", "MEDIA_CONTROL", "COPY_CLIPBOARD", "WAIT",
-            "PASTE_CLIPBOARD", "FLASHLIGHT", "VOLUME", "CALL", "SET_ALARM", "SAVE_MEMORY",
-            "CREATE_PROJECT", "WRITE_PROJECT_FILE"
-        )
+        // 1.36.0 (F7): the allowlist is DecisionSchema.ACTIONS —
+        // the SAME list the response_schema constrains the model
+        // to. One source, so the schema and the parser can never
+        // drift (a model forbidden from emitting an action the
+        // parser accepts, or vice versa).
+        val knownActions = DecisionSchema.ACTIONS.toSet()
         if (action !in knownActions) throw DecisionParseException("Unknown action: $action")
         val appName = obj.optString("appName", "")
         val nodeId = obj.optInt("nodeId", -1)

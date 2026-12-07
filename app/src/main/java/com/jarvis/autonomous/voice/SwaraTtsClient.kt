@@ -247,6 +247,46 @@ object SwaraTtsClient {
     private val cancelled = AtomicBoolean(false)
     private val speaking = AtomicBoolean(false)
 
+    /**
+     * 1.36.0 — far-end reference tap for the on-device AEC
+     * ([AecAudioPipeline]). The decoded Swara PCM written to
+     * the AudioTrack is ALSO offered to one registered
+     * listener, with its rate/channels, so the echo canceller
+     * knows exactly what the speaker is playing. The listener
+     * runs on the TTS drain thread and must never block (the
+     * pipeline copies the bytes and returns). Registered by
+     * the AEC pipeline when a session starts, cleared
+     * (owner-matched) when it stops; between sessions there is
+     * no listener and the PCM is simply not tapped. Live-mode
+     * TTS (FGS createLiveTrack) and the SystemTtsFallbackSpeaker
+     * do NOT flow through writePcm, so they have no far-end
+     * reference — the E1–E8 echo gate covers residual echo
+     * there. No audio leaves the phone: the tap is in-process
+     * only, listener -> native canceller -> recognizer pipe.
+     */
+    fun interface FarEndListener {
+        fun onFarEndPcm(pcm: ByteArray, sampleRateHz: Int, channels: Int)
+    }
+
+    @Volatile
+    private var farEndListener: FarEndListener? = null
+
+    @Volatile
+    private var farEndListenerOwner: Any? = null
+
+    fun setFarEndListener(listener: FarEndListener?, owner: Any?) {
+        farEndListener = listener
+        farEndListenerOwner = owner
+    }
+
+    /** Clears the listener only if [owner] is the current owner. */
+    fun clearFarEndListener(owner: Any?) {
+        if (farEndListenerOwner === owner) {
+            farEndListener = null
+            farEndListenerOwner = null
+        }
+    }
+
     @Volatile
     private var currentSocket: WebSocket? = null
 
@@ -1050,6 +1090,11 @@ object SwaraTtsClient {
                 off += written
                 totalFramesWritten += written / (2 * trackChannels)
             }
+            // 1.36.0: far-end tap — the bytes DID reach the
+            // speaker, so they are echo the mic will hear.
+            // Best-effort and non-blocking: a throwing listener
+            // must never kill playback.
+            runCatching { farEndListener?.onFarEndPcm(pcm, trackRate, trackChannels) }
         }
 
         /** Queues decoder EOS and drains until EOS output (bounded by the overall deadline). */

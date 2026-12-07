@@ -85,10 +85,10 @@ jobs:
         run: |
           set -e
           VC=$(grep -oP 'versionCode\s*=\s*\K[0-9]+' app/build.gradle.kts | head -1)
-          echo "versionCode in tree: $VC (floor PREV_VC=54, previous delivered 1.18.0)"
+          echo "versionCode in tree: $VC (floor PREV_VC=80, previous merged 1.34.1)"
           test -n "$VC"
           # NOTE: bump PREV_VC below on every release.
-          PREV_VC=54
+          PREV_VC=80
           if [ "$VC" -le "$PREV_VC" ]; then
             echo "FAIL: versionCode $VC is not greater than previous delivered $PREV_VC — bump versionCode first."
             exit 1
@@ -184,12 +184,17 @@ jobs:
       # 1.13.0: platform 36 added (compileSdk 36 — CI proved it
       # installs on the runner). GeckoView is gone in 1.15.0, but
       # compileSdk stays 36, so platform 36 stays required.
-      - name: Ensure Android SDK packages (platform 34 + 36, build-tools 34.0.0)
+      # 1.36.0: NDK 27.2.12479018 + CMake 3.22.1 added (the native
+      # SpeexDSP AEC library) — pinned to match ndkVersion /
+      # externalNativeBuild in app/build.gradle.kts. If CI cannot
+      # install them, the build fails here (loud) instead of
+      # shipping an APK without the native lib.
+      - name: Ensure Android SDK packages (platform 34 + 36, build-tools 34.0.0, NDK, CMake)
         run: |
           echo "ANDROID_HOME=$ANDROID_HOME"
           ls "$ANDROID_HOME/cmdline-tools" || true
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" "platforms;android-36" "build-tools;34.0.0" "platform-tools"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" "platforms;android-36" "build-tools;34.0.0" "platform-tools" "ndk;27.2.12479018" "cmake;3.22.1"
 
       - name: Set up Gradle (uses gradlew wrapper, Gradle 8.13)
         uses: gradle/actions/setup-gradle@v3
@@ -281,6 +286,22 @@ jobs:
             echo "Checking no LiteRT lib in $APK"
             if unzip -l "$APK" | grep -qiE "litertlm"; then echo "FAIL: LiteRT present in $APK"; exit 1; fi
           done
+          # 1.36.0 POSITIVE gate: the release APK MUST carry
+          # the native AEC library (arm64-v8a). A build that
+          # silently dropped the native lib would ship the AEC
+          # path as a permanent fallback — fail loudly instead.
+          for APK in app/build/outputs/apk/release/*.apk; do
+            echo "Checking native AEC lib in $APK"
+            if ! unzip -l "$APK" | grep -q "lib/arm64-v8a/libjarvis_aec.so"; then echo "FAIL: libjarvis_aec.so missing from $APK"; exit 1; fi
+          done
+          # 1.36.0 GENERIC-ANDROID gate: the AEC files must not
+          # contain any device-model check — the AEC path
+          # activates on any Android 13+ phone, never on a model
+          # allowlist. (Scoped to the AEC files: MainActivity
+          # has a pre-existing Build.MODEL diagnostics line
+          # that only DISPLAYS the model, never branches on it.)
+          if grep -rn "Build\.MODEL\|Build\.MANUFACTURER" app/src/main/java/com/jarvis/autonomous/voice/AecNative.kt app/src/main/java/com/jarvis/autonomous/voice/AecAudioPipeline.kt app/src/main/java/com/jarvis/autonomous/voice/AlwaysOnMicManager.kt app/src/main/java/com/jarvis/autonomous/voice/SwaraTtsClient.kt app/src/main/java/com/jarvis/autonomous/agent/DecisionSchema.kt; then echo "FAIL: device-model check in AEC path"; exit 1; fi
+          echo "AEC gates OK: libjarvis_aec.so present, no model checks"
 
       - name: Rename release APK to Jarvis2026.apk
         run: |
