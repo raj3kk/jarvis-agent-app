@@ -3035,19 +3035,25 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
                 bgTabId = bgTab?.id
                 bgTab?.webView
             }
-            val result = jobEngine.run(job, externalWebView = external) { idx, action ->
-                // 1.34.0 (multitask §3.1): auto-save after EVERY
-                // completed step — resume starts at stepIndex + 1,
-                // never step 0 (M8).
-                engine.saveBrowserTaskRecord(
-                    BrowserTaskRecord(
-                        taskId = taskId, goal = step.detail.take(80),
-                        kind = "browser_job", status = "RUNNING",
-                        tabId = bgTabId, stepIndex = idx,
-                        steps = stepTexts, lastResult = action.take(200)
+            // NOTE: onStep must be a NAMED argument — a trailing
+            // lambda would bind to onFrame ((String) -> Unit), not
+            // onStep ((Int, String) -> Unit).
+            val result = jobEngine.run(
+                job, externalWebView = external,
+                onStep = { idx, action ->
+                    // 1.34.0 (multitask §3.1): auto-save after EVERY
+                    // completed step — resume starts at stepIndex + 1,
+                    // never step 0 (M8).
+                    engine.saveBrowserTaskRecord(
+                        BrowserTaskRecord(
+                            taskId = taskId, goal = step.detail.take(80),
+                            kind = "browser_job", status = "RUNNING",
+                            tabId = bgTabId, stepIndex = idx,
+                            steps = stepTexts, lastResult = action.take(200)
+                        )
                     )
-                )
-            }
+                }
+            )
             val finalUrl = result.optString("finalUrl", "")
             val extract = result.optJSONObject("extract")?.toString()?.take(300) ?: ""
             // 1.30.0 (W7): the JobEngine's screenshot frames are

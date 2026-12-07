@@ -401,22 +401,25 @@ class JarvisAgentEngine(
         }
         val job = currentCoroutineContext()[Job]
         if (job != null) browserTaskJobs[taskId] = job
-        saveBrowserTaskRecord(record.copy(status = BrowserTaskStatus.RUNNING, tabId = tabId))
+        saveBrowserTaskRecord(toBrowserTaskRecord(record, "RUNNING"))
         return try {
             val summary = block()
             taskRegistry.finish(taskId, BrowserTaskStatus.DONE)
             saveBrowserTaskRecord(
-                record.copy(status = BrowserTaskStatus.DONE, tabId = tabId, lastResult = summary.take(500))
+                toBrowserTaskRecord(record, "DONE", lastResult = summary.take(500))
             )
             summary
         } catch (e: CancellationException) {
             taskRegistry.cancel(taskId)
-            saveBrowserTaskRecord(record.copy(status = BrowserTaskStatus.FAILED, tabId = tabId))
+            saveBrowserTaskRecord(toBrowserTaskRecord(record, "FAILED"))
             throw e
         } catch (e: Exception) {
             taskRegistry.finish(taskId, BrowserTaskStatus.FAILED)
             saveBrowserTaskRecord(
-                record.copy(status = BrowserTaskStatus.FAILED, tabId = tabId, lastResult = (e.message ?: e.javaClass.simpleName).take(300))
+                toBrowserTaskRecord(
+                    record, "FAILED",
+                    lastResult = (e.message ?: e.javaClass.simpleName).take(300)
+                )
             )
             throw e
         } finally {
@@ -424,6 +427,26 @@ class JarvisAgentEngine(
             dispatchNextBrowserTask()
         }
     }
+
+    /**
+     * Registry `TaskRecord` → durable `BrowserTaskRecord` (§3.1).
+     * Two types on purpose: the registry tracks live slots/budgets,
+     * the Store record is the resume card's durable memory. Kind
+     * maps by enum name (SEARCH → "search", BROWSER_JOB →
+     * "browser_job", LOOP → "loop").
+     */
+    private fun toBrowserTaskRecord(
+        record: TaskRecord,
+        status: String,
+        lastResult: String = ""
+    ): BrowserTaskRecord = BrowserTaskRecord(
+        taskId = record.taskId, goal = record.goal,
+        kind = record.kind.name.lowercase(), status = status,
+        tabId = record.tabId, lastResult = lastResult,
+        llmCallsUsed = record.llmCallsUsed,
+        workUnitsDone = record.workUnitsDone,
+        priority = record.priority, createdAtMs = record.createdAtMs
+    )
 
     /** Dispatcher (§1.3): when a slot frees, wake the next queued browser task. */
     private fun dispatchNextBrowserTask() {
