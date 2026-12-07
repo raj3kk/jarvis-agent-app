@@ -4,6 +4,9 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.OutOfQuotaPolicy
+import androidx.work.WorkManager
 import com.jarvis.autonomous.data.JarvisPreferences
 import com.jarvis.autonomous.data.LocalScheduler
 import com.jarvis.autonomous.shizuku.ShizukuManager
@@ -34,12 +37,7 @@ class BootCompletedReceiver : BroadcastReceiver() {
         if (action == Intent.ACTION_MY_PACKAGE_REPLACED) {
             val prefs = JarvisPreferences(context)
             if (prefs.autoStartOnBoot) {
-                val serviceIntent = Intent(context, JarvisForegroundService::class.java)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    context.startForegroundService(serviceIntent)
-                } else {
-                    context.startService(serviceIntent)
-                }
+                startServiceWithExpeditedFallback(context)
             }
             JarvisBackstop.enqueue(context)
             return
@@ -47,12 +45,7 @@ class BootCompletedReceiver : BroadcastReceiver() {
         if (action == Intent.ACTION_BOOT_COMPLETED || action == "android.intent.action.QUICKBOOT_POWERON") {
             val prefs = JarvisPreferences(context)
             if (prefs.autoStartOnBoot) {
-                val serviceIntent = Intent(context, JarvisForegroundService::class.java)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    context.startForegroundService(serviceIntent)
-                } else {
-                    context.startService(serviceIntent)
-                }
+                startServiceWithExpeditedFallback(context)
             }
             // 1.15.0 (R0 backstop): re-arm the periodic worker after
             // every boot, unconditionally — the worker itself is a
@@ -76,6 +69,46 @@ class BootCompletedReceiver : BroadcastReceiver() {
             // notification, never blocks boot — goAsync() is finished
             // by the manager within 25 s at most.
             ShizukuManager.reapplyOnBootAsync(context, goAsync())
+        }
+    }
+
+    /**
+     * 1.34.0 (B2): boot/update fallback. Android 12+ denies a
+     * background startForegroundService from a receiver when the
+     * app has no battery exemption (or the OEM blocks it) — the
+     * throw used to end the boot path silently. Now the throw
+     * falls back to an EXPEDITED one-time backstop worker
+     * (WorkManager 2.9.0 supports setExpedited), which runs with
+     * foreground priority and starts the service itself; when the
+     * expedited quota is spent it degrades to a normal
+     * non-expedited work request instead of dropping the start.
+     * Decided by BackstopWakePolicy.shouldFallbackToExpeditedWorker.
+     */
+    private fun startServiceWithExpeditedFallback(context: Context) {
+        val serviceIntent = Intent(context, JarvisForegroundService::class.java)
+        val threw = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(serviceIntent)
+            } else {
+                context.startService(serviceIntent)
+            }
+        }.exceptionOrNull()
+        val prefs = JarvisPreferences(context)
+        if (BackstopWakePolicy.shouldFallbackToExpeditedWorker(
+                fgsStartThrew = threw != null, autoStartOn = prefs.autoStartOnBoot
+            )
+        ) {
+            runCatching {
+                val request = OneTimeWorkRequestBuilder<JarvisBackstopWorker>()
+                    .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+                    .build()
+                WorkManager.getInstance(context.applicationContext)
+                    .enqueueUniqueWork(
+                        "jarvis-backstop-boot-fallback",
+                        androidx.work.ExistingWorkPolicy.REPLACE,
+                        request
+                    )
+            }
         }
     }
 }

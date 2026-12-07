@@ -71,6 +71,24 @@ object JarvisStore {
     // InstalledSkills (data/InstalledSkills.kt) — the Store only
     // holds the section; it never interprets it.
     const val SEC_INSTALLED_SKILLS = "installed_skills"
+    // 1.34.0 (multitask): browser tabs — one record per tab (live
+    // or saved), see data/BrowserTabs.kt. JSONObject
+    // {tabs:[{tabId,kind,url,title,scrollX,scrollY,historyStack,
+    // historyIndex,taskId,createdAtMs,lastUsedMs}],updatedAtMs}.
+    const val SEC_BROWSER_TABS = "browser_tabs"
+    // 1.34.0 (multitask): browser history — last 500 entries,
+    // ON-DEVICE ONLY (never synced, never in training payloads or
+    // diagnostics). JSONObject {entries:[{url,title,visitedAtMs,
+    // tabId}],recentlyClosed:[BrowserTabState...]}.
+    const val SEC_BROWSER_HISTORY = "browser_history"
+    // 1.34.0 (multitask): browser tasks — one record per browser
+    // task (search | browser_job | loop), auto-saved after every
+    // completed step and on every status change. JSONObject
+    // {tasks:[{taskId,goal,kind,status,tabId,currentUrl,stepIndex,
+    // steps,lastResult,llmCallsUsed,workUnitsDone,priority,
+    // createdAtMs,updatedAtMs,parkedTurnText,parkedTurnReceivedMs,
+    // discarded}],updatedAtMs}.
+    const val SEC_BROWSER_TASKS = "browser_tasks"
 
     private val lock = Any()
     private var filesDir: File? = null

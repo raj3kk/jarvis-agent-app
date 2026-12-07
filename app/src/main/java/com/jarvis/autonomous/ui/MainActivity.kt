@@ -600,6 +600,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         JarvisStateRepository.addDiagnostic("nav", "LIFE_PAUSE", "MainActivity paused.")
+        // 1.34.0 (multitask §2.1): app backgrounding is a tab-save
+        // trigger — tabs + scroll + cookies flush now, so a kill
+        // after this pause still restores (M5).
+        JarvisBackgroundBrowser.persistTabsSoon(this)
         super.onPause()
     }
 

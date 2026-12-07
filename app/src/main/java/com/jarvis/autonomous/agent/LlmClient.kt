@@ -471,7 +471,15 @@ class LlmClient(private val prefs: JarvisPreferences) {
         // 1.30.0 (S2): installed-skills text for the prompt
         // (name + when to use + steps, capped by the caller).
         // Blank = no skills installed or none matched.
-        skillsContext: String = ""
+        skillsContext: String = "",
+        // 1.34.0 (model router, design §4): the work kind for this
+        // call — the router picks the first candidate model from
+        // it (fast for chat, strong for multi-step browser work).
+        // The LlmClient retry loop still walks the chain on
+        // 429/5xx/timeout; the router only changes which model is
+        // tried FIRST. Default CHAT keeps every existing caller on
+        // the fast model.
+        workKind: WorkKind = WorkKind.CHAT
     ): AgentDecision = withContext(Dispatchers.IO) {
         // 1.20.0: the on-device LOCAL (Gemma) fast path that lived
         // here is deleted — all chat goes through the cloud LLM
@@ -550,9 +558,12 @@ class LlmClient(private val prefs: JarvisPreferences) {
             // network / JSON-shape / empty body) is fallback-eligible
             // — the old code only fell back on 404/503, so one rate
             // limit or dead key bricked the whole agent.
-            val candidates = (listOf(prefs.modelName) + prefs.provider.fallbackModels)
-                .map { it.trim().removePrefix("models/") }
-                .filter { it.isNotBlank() }.distinct()
+            // 1.34.0 (model router, design §4): the first candidate
+            // is the routed model for this call's work kind, then
+            // the saved model, then the provider fallbacks. The
+            // retry loop below still walks the whole chain on
+            // 429/5xx/timeout.
+            val candidates = ModelRouter.candidateChain(workKind, prefs.provider, prefs.modelName)
             runCatching {
                 JarvisStateRepository.addDiagnostic(
                     "llm", "LLM_START",
@@ -1655,7 +1666,10 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
         // 1.30.0 (T-1): phone context for the planner (IST date/
         // time, network/battery/foreground-app state, memory
         // summaries) — the planner was blind to all of it.
-        contextBlock: String = ""
+        contextBlock: String = "",
+        // 1.34.0 (model router, design §4): planning is multi-step
+        // work — the strong model is tried first by default.
+        workKind: WorkKind = WorkKind.BROWSER_PLAN
     ): PlanResult = withContext(Dispatchers.IO) {
         val apiKey = prefs.apiKey
         if (apiKey.isBlank()) {
@@ -1668,9 +1682,9 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
         val systemPrompt = "You are JARVIS, an Android agent planner. " +
             "Respond ONLY with the plan JSON object described in the user message — " +
             "no prose, no markdown fences, no explanation."
-        val candidates = (listOf(prefs.modelName) + prefs.provider.fallbackModels)
-            .map { it.trim().removePrefix("models/") }
-            .filter { it.isNotBlank() }.distinct()
+        // 1.34.0 (model router, design §4): routed model first,
+        // then the saved model, then the provider fallbacks.
+        val candidates = ModelRouter.candidateChain(workKind, prefs.provider, prefs.modelName)
         // 1.4.25 (Item 3): latency markers — diagnostics-only, same
         // shape as decideNextStep. planStartMs is declared OUTSIDE
         // the loop so every catch can report totalMs. Markers never
