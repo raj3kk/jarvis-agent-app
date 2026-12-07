@@ -256,6 +256,10 @@ class MemoryIndex(context: Context) {
         JarvisStore.setSection(JarvisStore.SEC_MEMORY_INDEX, obj)
     }
 
+    /** 1.35.0 (export appendix): the pre-80 one-line summaries —
+     *  appendix only, never presented as full text. */
+    fun summaries(): Map<String, String> = loadStringMap(KEY_SUMMARIES)
+
     private fun loadStringMap(key: String): MutableMap<String, String> {
         if (JarvisStore.isMigrated()) {
             val field = sectionFieldFor(key) ?: return HashMap()

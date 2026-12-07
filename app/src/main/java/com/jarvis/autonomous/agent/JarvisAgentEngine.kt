@@ -380,7 +380,14 @@ class JarvisAgentEngine(
             status = BrowserTaskStatus.QUEUED, tabId = tabId,
             createdAtMs = System.currentTimeMillis()
         )
-        when (val outcome = taskRegistry.register(record)) {
+        val outcome = taskRegistry.register(record)
+        // 1.35.0 (§1.2.1): while this task runs, its turns form the
+        // task's section (title = goal, shortened). Set after
+        // register returns (a register throw must not leak the hint)
+        // and before the queue line, so even a queued task's line
+        // lands in its section. Cleared in both exit paths below.
+        JarvisStateRepository.setActiveTaskSection(taskId, goal)
+        when (outcome) {
             is RegisterOutcome.Started -> Unit
             is RegisterOutcome.Queued -> {
                 val line = taskRegistry.queueLine(outcome.record)
@@ -394,6 +401,7 @@ class JarvisAgentEngine(
                     taskRegistry.cancel(taskId)
                     browserTaskStartSignals.remove(taskId)
                     dispatchNextBrowserTask()
+                    JarvisStateRepository.clearActiveTaskSection(taskId)
                     throw e
                 }
                 browserTaskStartSignals.remove(taskId)
@@ -424,6 +432,7 @@ class JarvisAgentEngine(
             )
             throw e
         } finally {
+            JarvisStateRepository.clearActiveTaskSection(taskId)
             browserTaskJobs.remove(taskId)
             dispatchNextBrowserTask()
         }
@@ -1277,6 +1286,11 @@ class JarvisAgentEngine(
         runCatching {
             prefs.saveChatHistory(JarvisStateRepository.chatHistory.value)
         }
+        // 1.35.0: sections ride the same save as the messages, so
+        // assignment and message can never diverge.
+        runCatching {
+            prefs.saveChatSections(JarvisStateRepository.chatSections.value)
+        }
     }
 
     // 1.15.0 memory-loss fix (F2): the once-per-process restore, in one
@@ -1286,6 +1300,7 @@ class JarvisAgentEngine(
     private fun ensureChatRestored() {
         runCatching {
             JarvisStateRepository.restoreChatHistory(prefs.getSavedChatHistory())
+            JarvisStateRepository.restoreChatSections(prefs.getChatSections())
         }
     }
 

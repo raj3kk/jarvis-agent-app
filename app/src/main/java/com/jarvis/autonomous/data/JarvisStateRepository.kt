@@ -43,7 +43,13 @@ data class ChatEntry(
     val id: Long = System.currentTimeMillis(),
     val sender: String, // "You", "Jarvis", "System"
     val message: String,
-    val timestamp: String = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
+    // 1.35.0: tsMs is the source of truth for display/export.
+    // tsMs == -1 means unknown (pre-1.35.0 entries) — timestamp is
+    // then "" and the UI/export show "samay pata nahi", never a
+    // fabricated time.
+    val tsMs: Long = System.currentTimeMillis(),
+    val sectionId: String = "",
+    val timestamp: String = if (tsMs < 0) "" else SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(tsMs))
 )
 
 /** 1.4.2 bug-catcher: one structured diagnostics line. `area` is one
@@ -152,6 +158,52 @@ object JarvisStateRepository {
         )
     )
     val chatHistory: StateFlow<List<ChatEntry>> = _chatHistory.asStateFlow()
+
+    // 1.35.0 (chat sections): the sections list + detector. Sections
+    // are loaded by the restore paths (engine / FGS / MainActivity)
+    // via restoreChatSections(); the detector is seeded from the
+    // restored history there. Persistence is the caller's job
+    // (engine.persistChat saves history + sections together;
+    // MainActivity persists after gestures).
+    private val _chatSections = MutableStateFlow<List<ChatSection>>(emptyList())
+    val chatSections: StateFlow<List<ChatSection>> = _chatSections.asStateFlow()
+    private val sectionDetector = SectionDetector()
+
+    // 1.35.0 (§1.2.1): the browser task currently running (set by
+    // the engine's runBrowserTask, cleared in its finally). While
+    // set, turns form that task's section. Single slot, last writer
+    // wins — concurrent tasks can misattribute lines in the overlap
+    // window; the user can move them (manual beats automatic).
+    @Volatile
+    private var activeTaskSection: Pair<String, String>? = null
+
+    fun setActiveTaskSection(taskId: String?, goal: String?) {
+        activeTaskSection = if (taskId != null) taskId to (goal ?: "") else null
+        if (taskId != null) ensureTaskSection(taskId, goal ?: "")
+    }
+
+    fun clearActiveTaskSection(taskId: String) {
+        if (activeTaskSection?.first == taskId) activeTaskSection = null
+    }
+
+    /** The running section's id ("" when no section exists yet). */
+    fun currentSectionId(): String = _chatSections.value.lastOrNull()?.id ?: ""
+
+    /** Create the task's section now (if absent) so the queued line
+     *  and the result lines land in it even before any user turn.
+     *  The id is stable per taskId (not time-based) so a resumed
+     *  task rejoins its section instead of splintering. */
+    private fun ensureTaskSection(taskId: String, goal: String) {
+        val sectionId = "sec-task-$taskId"
+        if (_chatSections.value.any { it.id == sectionId }) return
+        val now = System.currentTimeMillis()
+        val title = ChatSectionTitles.titleFor(goal.ifBlank { taskId }, now)
+        _chatSections.value = _chatSections.value + ChatSection(
+            id = sectionId,
+            title = title,
+            createdAtMs = now
+        )
+    }
 
     private val _executionLogs = MutableStateFlow<List<String>>(emptyList())
     val executionLogs: StateFlow<List<String>> = _executionLogs.asStateFlow()
@@ -590,7 +642,54 @@ object JarvisStateRepository {
 
     fun addChatMessage(sender: String, message: String) {
         if (message.isBlank()) return
-        val combined = _chatHistory.value + ChatEntry(sender = sender, message = message)
+        val now = System.currentTimeMillis()
+        val task = activeTaskSection
+        var history = _chatHistory.value
+        val sectionId: String = when {
+            // 1.35.0 (§1.2.1): a running browser task's turns form
+            // the task's section.
+            task != null -> {
+                ensureTaskSection(task.first, task.second)
+                sectionDetector.noteTurn(now)
+                "sec-task-${task.first}"
+            }
+            sender == "You" -> {
+                val decision = sectionDetector.onUserTurn(message, now, null, null)
+                when {
+                    decision.retitleTitle != null -> {
+                        renameSection(currentSectionId(), decision.retitleTitle)
+                        currentSectionId()
+                    }
+                    decision.newSection -> {
+                        val id = ChatSectionStore.newId(now, _chatSections.value.size)
+                        _chatSections.value = _chatSections.value + ChatSection(id, decision.title, now)
+                        id
+                    }
+                    else -> currentSectionId()
+                }
+            }
+            else -> {
+                // Jarvis / System lines inherit the running section
+                // and never start one (§1.2.6).
+                sectionDetector.noteTurn(now)
+                currentSectionId()
+            }
+        }
+        var finalSectionId = sectionId
+        if (finalSectionId.isBlank()) {
+            // No section yet (fresh install, first turn): create one.
+            val id = ChatSectionStore.newId(now, 0)
+            val title = if (sender == "You") ChatSectionTitles.titleFor(message, now)
+                else ChatSectionStore.MIGRATION_TITLE
+            _chatSections.value = _chatSections.value + ChatSection(id, title, now)
+            sectionDetector.seedFrom(listOf(message to now), now)
+            finalSectionId = id
+        }
+        // Pre-section lines (the greeting seed) join the running section.
+        if (history.any { it.sectionId.isBlank() }) {
+            history = history.map { if (it.sectionId.isBlank()) it.copy(sectionId = finalSectionId) else it }
+        }
+        val combined = history + ChatEntry(sender = sender, message = message, tsMs = now, sectionId = finalSectionId)
         // G10 (1.30.0): rolling summary — the turns that fall off
         // the 80-turn cap are summarised BEFORE they are dropped
         // (see chatTrimHook, wired by the FGS: MemoryIndex +
@@ -646,13 +745,120 @@ object JarvisStateRepository {
         // G10: the merge can also drop turns (saved + fresh > 80)
         // — the dropped head of the merged list goes through the
         // same hook, computed here from the merged list itself.
-        val mergedAll = (saved + current).distinct()
+        // 1.35.0: ChatEntry now carries tsMs/sectionId, so distinct()
+        // would no longer dedupe the same line — dedupe on
+        // (sender, message) explicitly.
+        val mergedAll = (saved + current).distinctBy { it.sender to it.message }
         val mergedDropped =
             if (mergedAll.size > 80) mergedAll.take(mergedAll.size - 80) else emptyList()
         _chatHistory.value = mergedAll.takeLast(80)
         if (mergedDropped.isNotEmpty()) {
             runCatching { chatTrimHook?.invoke(mergedDropped) }
         }
+    }
+
+    /**
+     * 1.35.0: load the sections (called by the restore paths right
+     * after restoreChatHistory). Seeds the detector from the
+     * restored turns of the running section; entries with a blank
+     * sectionId join the running (last) section. Exactly once per
+     * process, like restoreChatHistory — later calls are no-ops so
+     * in-memory renames/moves are never clobbered by stale disk
+     * state (persistChat calls ensureChatRestored on every save).
+     */
+    private val chatSectionsRestored = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    fun restoreChatSections(sections: List<ChatSection>) {
+        if (!chatSectionsRestored.compareAndSet(false, true)) return
+        if (sections.isNotEmpty()) _chatSections.value = sections
+        val runningId = currentSectionId()
+        if (runningId.isNotBlank() && _chatHistory.value.any { it.sectionId.isBlank() }) {
+            _chatHistory.value = _chatHistory.value.map {
+                if (it.sectionId.isBlank()) it.copy(sectionId = runningId) else it
+            }
+        }
+        reseedDetector()
+    }
+
+    /** Re-seed the detector from the running section's last 3 user turns. */
+    private fun reseedDetector() {
+        val runningId = currentSectionId()
+        val userTurns = _chatHistory.value
+            .filter { it.sender == "You" && (runningId.isBlank() || it.sectionId == runningId) }
+            .map { it.message to it.tsMs }.takeLast(3)
+        val lastTurnMs = _chatHistory.value.maxOfOrNull { it.tsMs } ?: -1L
+        sectionDetector.seedFrom(userTurns, lastTurnMs)
+    }
+
+    // 1.35.0 (§1.4): manual section control — always beats
+    // auto-detection. Callers persist (history + sections) after.
+    fun renameSection(sectionId: String, newTitle: String) {
+        val title = newTitle.trim().take(80)
+        if (sectionId.isBlank() || title.isBlank()) return
+        _chatSections.value = _chatSections.value.map {
+            if (it.id == sectionId) it.copy(title = title) else it
+        }
+    }
+
+    fun moveMessageToSection(entryId: Long, sectionId: String) {
+        if (sectionId.isBlank()) return
+        if (_chatSections.value.none { it.id == sectionId }) return
+        _chatHistory.value = _chatHistory.value.map {
+            if (it.id == entryId) it.copy(sectionId = sectionId) else it
+        }
+        reseedDetector()
+    }
+
+    /** Creates an empty section (the "+" chip). Returns its id. The
+     *  next user turn retitles it from its own text (§1.4). */
+    fun createEmptySection(): String {
+        val now = System.currentTimeMillis()
+        val id = ChatSectionStore.newId(now, _chatSections.value.size)
+        _chatSections.value = _chatSections.value + ChatSection(
+            id = id,
+            title = SectionDetector.COMMAND_TITLE,
+            createdAtMs = now
+        )
+        sectionDetector.armRetitle()
+        return id
+    }
+
+    fun mergeSectionIntoPrevious(sectionId: String) {
+        val sections = _chatSections.value
+        val idx = sections.indexOfFirst { it.id == sectionId }
+        if (idx <= 0) return
+        val prevId = sections[idx - 1].id
+        _chatHistory.value = _chatHistory.value.map {
+            if (it.sectionId == sectionId) it.copy(sectionId = prevId) else it
+        }
+        _chatSections.value = sections.filter { it.id != sectionId }
+        reseedDetector()
+    }
+
+    /** Split the section at this message: the message and every later
+     *  message of the same section move into a new section right
+     *  after the original in the list. */
+    fun splitSectionAt(entryId: Long) {
+        val history = _chatHistory.value
+        val idx = history.indexOfFirst { it.id == entryId }
+        if (idx <= 0) return
+        val entry = history[idx]
+        val now = System.currentTimeMillis()
+        val id = ChatSectionStore.newId(now, _chatSections.value.size)
+        val title = ChatSectionTitles.titleFor(entry.message, now)
+        val movedIds = history.drop(idx)
+            .filter { it.sectionId == entry.sectionId }
+            .map { it.id }.toSet()
+        if (movedIds.isEmpty()) return
+        _chatHistory.value = history.map {
+            if (it.id in movedIds) it.copy(sectionId = id) else it
+        }
+        val sections = _chatSections.value.toMutableList()
+        val at = sections.indexOfFirst { it.id == entry.sectionId }.takeIf { it >= 0 }
+            ?: (sections.size - 1)
+        sections.add(at + 1, ChatSection(id = id, title = title, createdAtMs = now))
+        _chatSections.value = sections
+        reseedDetector()
     }
 
     fun addLog(log: String) {
