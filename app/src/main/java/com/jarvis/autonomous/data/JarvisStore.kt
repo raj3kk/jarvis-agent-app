@@ -89,6 +89,14 @@ object JarvisStore {
     // createdAtMs,updatedAtMs,parkedTurnText,parkedTurnReceivedMs,
     // discarded}],updatedAtMs}.
     const val SEC_BROWSER_TASKS = "browser_tasks"
+    // 1.35.0 (chat sections + export): chat sections — one row per
+    // section, see data/ChatSections.kt. JSONObject
+    // {sections:[{id,title,createdAtMs}]}.
+    const val SEC_CHAT_SECTIONS = "chat_sections"
+    // 1.35.0 (chat sections + export): chat archive — dropped turns,
+    // verbatim, bounded 500 entries / ~1 MB (ChatArchivePolicy).
+    // JSONArray [{sender,message,tsMs,sectionId}].
+    const val SEC_CHAT_ARCHIVE = "chat_archive"
 
     private val lock = Any()
     private var filesDir: File? = null

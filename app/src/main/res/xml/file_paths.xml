@@ -15,5 +15,10 @@
          else is exposed through this path. -->
     <cache-path name="camera_captures" path="." />
     <external-files-path name="bounce_reports" path="JarvisDiagnostics/" />
+    <!-- 1.35.0 (chat export): generated export files live in
+         getExternalFilesDir("JarvisExports") and are shared via the
+         share sheet (FileProvider). The external-path "." entry
+         already covers them; this names the intent explicitly. -->
+    <external-files-path name="chat_exports" path="JarvisExports/" />
     <external-path name="sdcard" path="." />
 </paths>

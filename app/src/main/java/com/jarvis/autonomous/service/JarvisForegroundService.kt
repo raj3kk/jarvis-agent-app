@@ -35,6 +35,7 @@ import com.jarvis.autonomous.data.JarvisEventLog
 import com.jarvis.autonomous.data.JarvisPreferences
 import com.jarvis.autonomous.data.ChatSummary
 import com.jarvis.autonomous.data.EventSyncClient
+import com.jarvis.autonomous.data.ExportTurn
 import com.jarvis.autonomous.data.MemoryIndex
 import com.jarvis.autonomous.data.SkillsClient
 import com.jarvis.autonomous.data.JarvisStateRepository
@@ -469,6 +470,19 @@ class JarvisForegroundService : Service() {
         JarvisStateRepository.chatTrimHook = { dropped ->
             serviceScope.launch(Dispatchers.IO) {
                 runCatching {
+                    // 1.35.0 (§2.2): dropped turns go to the archive
+                    // verbatim FIRST (bounded 500 / ~1 MB, oldest-first
+                    // prune) — this is what makes "pura chat" honest
+                    // — then the existing summary/index step runs as
+                    // today. The archive is read-only history, never
+                    // re-injected into the live 80.
+                    runCatching {
+                        JarvisPreferences(this@JarvisForegroundService).appendChatArchive(
+                            dropped.map {
+                                ExportTurn(it.sender, it.message, it.tsMs, it.sectionId)
+                            }
+                        )
+                    }
                     val index = MemoryIndex(this@JarvisForegroundService)
                     var indexed = 0
                     for ((i, entry) in dropped.withIndex()) {
@@ -530,8 +544,12 @@ class JarvisForegroundService : Service() {
                 )
             }
             runCatching {
-                val saved = JarvisPreferences(this).getSavedChatHistory()
+                val prefs = JarvisPreferences(this)
+                val saved = prefs.getSavedChatHistory()
                 JarvisStateRepository.restoreChatHistory(saved)
+                // 1.35.0: sections + detector seeding, right after the
+                // history restore (same background thread).
+                JarvisStateRepository.restoreChatSections(prefs.getChatSections())
             }
             Handler(Looper.getMainLooper()).post { finishServiceInit() }
         }.start()

@@ -449,12 +449,21 @@ class JarvisPreferences(context: Context) {
         if (JarvisStore.isMigrated()) {
             val arr = JarvisStore.getSection(JarvisStore.SEC_CHAT) as? JSONArray
                 ?: return emptyList()
+            // 1.35.0: entries are {sender,message,tsMs,sectionId}.
+            // Old {sender,message} entries load with tsMs = -1
+            // (unknown — never fabricated) and the migration section.
+            val sections = getChatSections()
+            val migrationId = sections.firstOrNull { it.title == ChatSectionStore.MIGRATION_TITLE }?.id
+                ?: sections.firstOrNull()?.id ?: ""
             return runCatching {
                 (0 until arr.length()).map { i ->
                     val obj = arr.getJSONObject(i)
+                    val tsMs = if (obj.has("tsMs")) obj.optLong("tsMs", -1L) else -1L
                     ChatEntry(
                         sender = obj.optString("sender", "Jarvis"),
-                        message = obj.optString("message", "")
+                        message = obj.optString("message", ""),
+                        tsMs = tsMs,
+                        sectionId = obj.optString("sectionId", "").ifBlank { migrationId }
                     )
                 }.filter { it.message.isNotBlank() }
             }.getOrDefault(emptyList())
@@ -466,7 +475,11 @@ class JarvisPreferences(context: Context) {
                 val obj = arr.getJSONObject(i)
                 ChatEntry(
                     sender = obj.optString("sender", "Jarvis"),
-                    message = obj.optString("message", "")
+                    message = obj.optString("message", ""),
+                    // Pre-Store entries have no timestamp either —
+                    // tsMs = -1 (unknown), never fabricated.
+                    tsMs = if (obj.has("tsMs")) obj.optLong("tsMs", -1L) else -1L,
+                    sectionId = obj.optString("sectionId", "")
                 )
             }.filter { it.message.isNotBlank() }
         }.getOrDefault(emptyList())
@@ -478,6 +491,8 @@ class JarvisPreferences(context: Context) {
             arr.put(JSONObject().apply {
                 put("sender", e.sender)
                 put("message", e.message)
+                put("tsMs", e.tsMs)
+                put("sectionId", e.sectionId)
             })
         }
         if (JarvisStore.isMigrated()) {
@@ -485,6 +500,71 @@ class JarvisPreferences(context: Context) {
             return
         }
         prefs.edit().putString("chat_history_json", arr.toString()).commit()
+    }
+
+    // 1.35.0 (chat sections): the sections list. First launch after
+    // the release, all surviving messages go into ONE section titled
+    // "Purani baat-cheet" (§1.5) — their timestamps are unknown, so
+    // the UI/export show "samay pata nahi", never a fabricated time.
+    // Written in the same Store save as the message write wherever
+    // the caller saves both, so assignment and message never diverge.
+    fun getChatSections(): List<ChatSection> {
+        if (!JarvisStore.isMigrated()) return emptyList()
+        val stored = ChatSectionStore.decode(
+            JarvisStore.getSection(JarvisStore.SEC_CHAT_SECTIONS) as? JSONObject
+        )
+        if (stored.isNotEmpty()) return stored
+        val chatArr = JarvisStore.getSection(JarvisStore.SEC_CHAT) as? JSONArray
+        if (chatArr == null || chatArr.length() == 0) return emptyList()
+        val now = System.currentTimeMillis()
+        val migration = ChatSection(
+            id = ChatSectionStore.newId(now, 0),
+            title = ChatSectionStore.MIGRATION_TITLE,
+            createdAtMs = now
+        )
+        saveChatSections(listOf(migration))
+        return listOf(migration)
+    }
+
+    fun saveChatSections(sections: List<ChatSection>) {
+        if (JarvisStore.isMigrated()) {
+            JarvisStore.setSection(JarvisStore.SEC_CHAT_SECTIONS, ChatSectionStore.encode(sections))
+        }
+    }
+
+    // 1.35.0 (chat archive): dropped turns, verbatim, bounded
+    // (ChatArchivePolicy: 500 entries / ~1 MB, oldest-first prune).
+    // Read-only history — never re-injected into the live 80.
+    fun getChatArchive(): List<ExportTurn> {
+        if (!JarvisStore.isMigrated()) return emptyList()
+        val arr = JarvisStore.getSection(JarvisStore.SEC_CHAT_ARCHIVE) as? JSONArray
+            ?: return emptyList()
+        return runCatching {
+            (0 until arr.length()).mapNotNull { i ->
+                val obj = arr.optJSONObject(i) ?: return@mapNotNull null
+                val message = obj.optString("message", "")
+                if (message.isBlank()) null else ExportTurn(
+                    sender = obj.optString("sender", "Jarvis"),
+                    message = message,
+                    tsMs = obj.optLong("tsMs", -1L),
+                    sectionId = obj.optString("sectionId", "")
+                )
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun appendChatArchive(entries: List<ExportTurn>) {
+        if (!JarvisStore.isMigrated() || entries.isEmpty()) return
+        val arr = (JarvisStore.getSection(JarvisStore.SEC_CHAT_ARCHIVE) as? JSONArray) ?: JSONArray()
+        entries.forEach { e ->
+            arr.put(JSONObject().apply {
+                put("sender", e.sender)
+                put("message", e.message)
+                put("tsMs", e.tsMs)
+                put("sectionId", e.sectionId)
+            })
+        }
+        JarvisStore.setSection(JarvisStore.SEC_CHAT_ARCHIVE, ChatArchivePolicy.trim(arr))
     }
 
     // Long-term Friend Memory Notes

@@ -29,6 +29,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -71,7 +72,9 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -108,6 +111,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -142,7 +146,14 @@ import com.jarvis.autonomous.data.PlanState
 import com.jarvis.autonomous.data.PlanView
 import com.jarvis.autonomous.voice.SwaraTtsClient
 import com.jarvis.autonomous.data.AiProvider
+import com.jarvis.autonomous.data.ChatEntry
+import com.jarvis.autonomous.data.ChatExportPdf
+import com.jarvis.autonomous.data.ChatExportText
+import com.jarvis.autonomous.data.ChatSection
+import com.jarvis.autonomous.data.ChatSectionStore
+import com.jarvis.autonomous.data.ExportTurn
 import com.jarvis.autonomous.data.JarvisPreferences
+import com.jarvis.autonomous.data.MemoryIndex
 import com.jarvis.autonomous.data.SkillApprovalClient
 import com.jarvis.autonomous.data.JarvisStateRepository
 import com.jarvis.autonomous.data.LaunchSession
@@ -240,6 +251,39 @@ class MainActivity : ComponentActivity() {
                 "Camera permission nahi mili — file picker khul raha hai."
             )
             launchBrowserPicker()
+        }
+    }
+
+    // 1.35.0 (chat export): SAF save for the generated export file.
+    // The bytes + name are staged by the Command tab, then the
+    // user picks where the file lands (Downloads, Drive, ...).
+    private var pendingExportBytes: ByteArray? = null
+    private var pendingExportName: String = ""
+
+    private val createExportDocument = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("*/*")
+    ) { uri ->
+        val bytes = pendingExportBytes
+        val name = pendingExportName
+        pendingExportBytes = null
+        pendingExportName = ""
+        if (uri != null && bytes != null) {
+            runCatching {
+                contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                JarvisStateRepository.addLog("Chat export save hua: $name")
+            }.onFailure {
+                JarvisStateRepository.addLog("Chat export save nahi hua: ${it.message?.take(100)}")
+            }
+        }
+    }
+
+    private fun launchExportSave(bytes: ByteArray, fileName: String) {
+        pendingExportBytes = bytes
+        pendingExportName = fileName
+        runCatching { createExportDocument.launch(fileName) }.onFailure {
+            pendingExportBytes = null
+            pendingExportName = ""
+            JarvisStateRepository.addLog("Save picker nahi khula: ${it.message?.take(100)}")
         }
     }
 
@@ -398,8 +442,12 @@ class MainActivity : ComponentActivity() {
                 // even if the service restores too.
                 Thread {
                     runCatching {
-                        val saved = JarvisPreferences(this).getSavedChatHistory()
+                        val prefs = JarvisPreferences(this)
+                        val saved = prefs.getSavedChatHistory()
                         JarvisStateRepository.restoreChatHistory(saved)
+                        // 1.35.0: sections + detector seeding, right
+                        // after the history restore.
+                        JarvisStateRepository.restoreChatSections(prefs.getChatSections())
                     }
                 }.start()
                 // 1.4.21 Agent Mode: seed the plan card from the persisted
@@ -525,7 +573,12 @@ class MainActivity : ComponentActivity() {
                         },
                         onRefreshServiceSettings = {
                             sendServiceAction(JarvisForegroundService.ACTION_REFRESH_OVERLAY)
-                        }
+                        },
+                        // 1.35.0: SAF chat-export save — the Activity
+                        // member launchExportSave is not visible from
+                        // the top-level JarvisMainApp composable, so
+                        // it is threaded in here (Activity scope).
+                        onSaveExportFile = { bytes, name -> launchExportSave(bytes, name) }
                     )
                     } else {
                         Box(
@@ -651,7 +704,8 @@ fun JarvisMainApp(
     onSendTextCommand: (String) -> Unit,
     onRefreshServiceSettings: () -> Unit,
     onStopMic: () -> Unit = {},
-    onRetryMic: () -> Unit = {}
+    onRetryMic: () -> Unit = {},
+    onSaveExportFile: (ByteArray, String) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
     val prefs = remember { JarvisPreferences(context) }
@@ -858,6 +912,7 @@ fun JarvisMainApp(
                     voiceDisabled = micPermissionDenied,
                     onStopMic = onStopMic,
                     onRetryMic = onRetryMic,
+                    onSaveExportFile = onSaveExportFile,
                     onNavigateBrowser = { selectedTab = 5 }
                 )
 
@@ -944,7 +999,9 @@ fun CommandCenterScreen(
     onStopMic: () -> Unit = {},
     onRetryMic: () -> Unit = {},
     /** 3c: captcha card's [Main solve karta hun] — opens tab 5. */
-    onNavigateBrowser: () -> Unit = {}
+    onNavigateBrowser: () -> Unit = {},
+    /** 1.35.0: export file save (SAF) — the Activity owns the launcher. */
+    onSaveExportFile: (ByteArray, String) -> Unit = { _, _ -> }
 ) {
     val agentState by JarvisStateRepository.agentState.collectAsState()
     // WAVE-2 (§D-8): true playback state — the avatar ring /
@@ -1842,7 +1899,351 @@ fun CommandCenterScreen(
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        // Conversation & Action Transcript
+        // 1.35.0 (chat sections §3 + export §4): section state, chip
+        // row, export sheet, and the section-grouped transcript.
+        val chatSections by JarvisStateRepository.chatSections.collectAsState()
+        var selectedSectionId by remember { mutableStateOf<String?>(null) }
+        var showExportSheet by remember { mutableStateOf(false) }
+        var renameSection by remember { mutableStateOf<ChatSection?>(null) }
+        var renameText by remember { mutableStateOf("") }
+        var moveMessage by remember { mutableStateOf<ChatEntry?>(null) }
+        val exportScope = rememberCoroutineScope()
+        val sectionById = chatSections.associateBy { it.id }
+        // Blank sectionId (greeting seed, pre-section lines) counts
+        // under the first section.
+        val effectiveSectionId: (ChatEntry) -> String = { entry ->
+            entry.sectionId.ifBlank { chatSections.firstOrNull()?.id ?: "" }
+        }
+        val persistChatNow: () -> Unit = {
+            runCatching {
+                val prefs = JarvisPreferences(whiteboardContext)
+                prefs.saveChatHistory(JarvisStateRepository.chatHistory.value)
+                prefs.saveChatSections(JarvisStateRepository.chatSections.value)
+            }
+        }
+        val filteredHistory = if (selectedSectionId == null) chatHistory
+            else chatHistory.filter { effectiveSectionId(it) == selectedSectionId }
+        val selectedSection = selectedSectionId?.let { sectionById[it] }
+
+        // Header row: transcript title + Export karo button.
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Conversation & Action Transcript",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                color = Color(0xFFB85C38)
+            )
+            Button(
+                onClick = { showExportSheet = true },
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D5B))
+            ) {
+                Text("Export karo", color = Color.White, fontSize = 12.sp)
+            }
+        }
+
+        Spacer(modifier = Modifier.height(6.dp))
+
+        // Chip row (§3.1): Sabhi + one chip per section (title +
+        // count) + "+" chip. The current section is always visible.
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            FilterChip(
+                selected = selectedSectionId == null,
+                onClick = { selectedSectionId = null },
+                label = { Text("Sabhi • ${chatHistory.size}", fontSize = 11.sp) }
+            )
+            chatSections.forEach { section ->
+                val count = chatHistory.count { effectiveSectionId(it) == section.id }
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    FilterChip(
+                        selected = selectedSectionId == section.id,
+                        onClick = { selectedSectionId = section.id },
+                        label = { Text("${section.title} • $count", fontSize = 11.sp) }
+                    )
+                    if (selectedSectionId == section.id) {
+                        Box(
+                            modifier = Modifier
+                                .width(24.dp)
+                                .height(2.dp)
+                                .background(Color(0xFFB85C38))
+                        )
+                    }
+                }
+            }
+            FilterChip(
+                selected = false,
+                onClick = {
+                    JarvisStateRepository.createEmptySection()
+                    persistChatNow()
+                },
+                label = { Text("+", fontSize = 11.sp) }
+            )
+        }
+
+        Spacer(modifier = Modifier.height(6.dp))
+
+        // Export sheet (§4.1): format + scope + options → generate
+        // on Dispatchers.IO with a progress line → Share / Save.
+        var exportFormat by remember { mutableStateOf("PDF") }
+        var exportIncludeSystem by remember { mutableStateOf(false) }
+        var exportBusy by remember { mutableStateOf(false) }
+        var exportStatus by remember { mutableStateOf("") }
+        var exportFile by remember { mutableStateOf<File?>(null) }
+        var exportBytes by remember { mutableStateOf<ByteArray?>(null) }
+        var exportName by remember { mutableStateOf("") }
+        if (showExportSheet) {
+            AlertDialog(
+                onDismissRequest = { if (!exportBusy) showExportSheet = false },
+                title = { Text("Chat export karo") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Format", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf("PDF", "Text", "JSON").forEach { fmt ->
+                                FilterChip(
+                                    selected = exportFormat == fmt,
+                                    onClick = { exportFormat = fmt },
+                                    label = { Text(fmt, fontSize = 11.sp) }
+                                )
+                            }
+                        }
+                        Text("Scope", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            FilterChip(
+                                selected = selectedSectionId == null,
+                                onClick = { selectedSectionId = null },
+                                label = { Text("Sabhi sections", fontSize = 11.sp) }
+                            )
+                            FilterChip(
+                                selected = selectedSectionId != null,
+                                enabled = selectedSectionId != null,
+                                onClick = {},
+                                label = { Text("Ye section", fontSize = 11.sp) }
+                            )
+                        }
+                        FilterChip(
+                            selected = exportIncludeSystem,
+                            onClick = { exportIncludeSystem = !exportIncludeSystem },
+                            label = { Text("System lines bhi shamil karein", fontSize = 11.sp) }
+                        )
+                        Text(
+                            "Live 80 + archive (500 tak) verbatim. Purana chat sirf summaries me. " +
+                                "1.35.0 se pehle ke timestamps unknown hain. Sirf chat text — documents alag se share karein.",
+                            fontSize = 11.sp, color = Color.Gray
+                        )
+                        if (exportBusy) {
+                            Text("Ban raha hai…", fontSize = 12.sp)
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        }
+                        if (exportStatus.isNotBlank()) {
+                            Text(exportStatus, fontSize = 12.sp, color = Color(0xFF2E7D5B))
+                        }
+                    }
+                },
+                confirmButton = {
+                    if (exportFile == null) {
+                        TextButton(
+                            enabled = !exportBusy,
+                            onClick = {
+                                exportBusy = true
+                                exportStatus = ""
+                                val scopeId = selectedSectionId
+                                val fmt = exportFormat
+                                val includeSys = exportIncludeSystem
+                                exportScope.launch(Dispatchers.IO) {
+                                    val result = runCatching {
+                                        val ctx = whiteboardContext
+                                        val prefs = JarvisPreferences(ctx)
+                                        val sections = JarvisStateRepository.chatSections.value
+                                        val live = JarvisStateRepository.chatHistory.value.map {
+                                            ExportTurn(it.sender, it.message, it.tsMs, effectiveSectionId(it))
+                                        }
+                                        val archive = prefs.getChatArchive()
+                                        val summaries = MemoryIndex(ctx).summaries().values.filter { it.isNotBlank() }
+                                        val now = System.currentTimeMillis()
+                                        val base = ChatExportText.fileNameBase(now)
+                                        val (bytes, ext) = when (fmt) {
+                                            "PDF" -> ChatExportPdf.render(
+                                                sections, live, archive, summaries, includeSys, scopeId, now
+                                            ) to "pdf"
+                                            "JSON" -> ChatExportText.buildJson(
+                                                sections, live, archive, now
+                                            ).toByteArray(Charsets.UTF_8) to "json"
+                                            else -> ChatExportText.buildMarkdown(
+                                                sections, live, archive, summaries, includeSys, scopeId, now
+                                            ).toByteArray(Charsets.UTF_8) to "txt"
+                                        }
+                                        val dir = File(ctx.getExternalFilesDir(null), "JarvisExports").apply { mkdirs() }
+                                        val file = File(dir, "$base.$ext")
+                                        file.writeBytes(bytes)
+                                        Triple(file, bytes, file.name)
+                                    }
+                                    withContext(Dispatchers.Main) {
+                                        result.onSuccess { (file, bytes, name) ->
+                                            exportFile = file
+                                            exportBytes = bytes
+                                            exportName = name
+                                            exportStatus = "Taiyaar: $name (${bytes.size / 1024} KB)"
+                                        }.onFailure {
+                                            exportStatus = "Export nahi bana: ${it.message?.take(120)}"
+                                        }
+                                        exportBusy = false
+                                    }
+                                }
+                            }
+                        ) { Text("Generate karo") }
+                    } else {
+                        TextButton(onClick = {
+                            val file = exportFile
+                            if (file != null) {
+                                runCatching {
+                                    val uri = FileProvider.getUriForFile(
+                                        whiteboardContext,
+                                        "${whiteboardContext.packageName}.fileprovider", file
+                                    )
+                                    val intent = Intent(Intent.ACTION_SEND).apply {
+                                        type = "*/*"
+                                        putExtra(Intent.EXTRA_STREAM, uri)
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    }
+                                    whiteboardContext.startActivity(
+                                        Intent.createChooser(intent, "Share ${file.name}").apply {
+                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        }
+                                    )
+                                }
+                            }
+                        }) { Text("Share karo") }
+                    }
+                },
+                dismissButton = {
+                    Row {
+                        if (exportFile != null) {
+                            TextButton(onClick = {
+                                val bytes = exportBytes
+                                if (bytes != null) onSaveExportFile(bytes, exportName)
+                            }) { Text("Save karein") }
+                        }
+                        TextButton(onClick = {
+                            if (!exportBusy) {
+                                showExportSheet = false
+                                exportFile = null
+                                exportBytes = null
+                                exportStatus = ""
+                            }
+                        }) { Text("Band karo") }
+                    }
+                }
+            )
+        }
+
+        // Rename / merge dialog (§1.4): long-press a section header.
+        if (renameSection != null) {
+            val section = renameSection!!
+            AlertDialog(
+                onDismissRequest = { renameSection = null },
+                title = { Text("Section ka naam badlo") },
+                text = {
+                    Column {
+                        OutlinedTextField(
+                            value = renameText,
+                            onValueChange = { renameText = it },
+                            label = { Text("Section ka naam") },
+                            singleLine = true
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            "Merge: is section ko pichle se jodo — iske saare messages pichle section me chale jayenge.",
+                            fontSize = 11.sp, color = Color.Gray
+                        )
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        JarvisStateRepository.renameSection(section.id, renameText)
+                        persistChatNow()
+                        renameSection = null
+                    }) { Text("Rename karo") }
+                },
+                dismissButton = {
+                    Row {
+                        TextButton(onClick = {
+                            JarvisStateRepository.mergeSectionIntoPrevious(section.id)
+                            persistChatNow()
+                            if (selectedSectionId == section.id) selectedSectionId = null
+                            renameSection = null
+                        }) { Text("Pichle se jodo") }
+                        TextButton(onClick = { renameSection = null }) { Text("Band karo") }
+                    }
+                }
+            )
+        }
+
+        // Move / split dialog (§1.4): long-press a message.
+        if (moveMessage != null) {
+            val entry = moveMessage!!
+            AlertDialog(
+                onDismissRequest = { moveMessage = null },
+                title = { Text("Message ko section badlo") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        chatSections.forEach { section ->
+                            TextButton(onClick = {
+                                JarvisStateRepository.moveMessageToSection(entry.id, section.id)
+                                persistChatNow()
+                                moveMessage = null
+                            }) { Text(section.title, fontSize = 13.sp) }
+                        }
+                        TextButton(onClick = {
+                            val id = JarvisStateRepository.createEmptySection()
+                            JarvisStateRepository.moveMessageToSection(entry.id, id)
+                            persistChatNow()
+                            moveMessage = null
+                        }) { Text("Naya section", fontSize = 13.sp) }
+                        TextButton(onClick = {
+                            JarvisStateRepository.splitSectionAt(entry.id)
+                            persistChatNow()
+                            moveMessage = null
+                        }) { Text("Yahan se alag section", fontSize = 13.sp) }
+                    }
+                },
+                confirmButton = {},
+                dismissButton = {
+                    TextButton(onClick = { moveMessage = null }) { Text("Band karo") }
+                }
+            )
+        }
+
+        // Conversation & Action Transcript — section-grouped (§3.2/§3.3).
+        // Sabhi view: header row before each section's messages.
+        // Filtered view: one header pinned at the top.
+        val grouped: List<Pair<String, List<ChatEntry>>> = run {
+            val groups = filteredHistory.groupBy { effectiveSectionId(it) }
+            val orderedIds = chatSections.map { it.id } +
+                groups.keys.filter { it !in chatSections.map { s -> s.id } }
+            val out = ArrayList<Pair<String, List<ChatEntry>>>()
+            for (sectionId in orderedIds) {
+                val items = groups[sectionId].orEmpty()
+                if (items.isEmpty()) continue
+                val section = sectionById[sectionId]
+                val firstTs = items.firstOrNull()?.tsMs ?: -1L
+                val whenPart = if (firstTs >= 0) {
+                    " • ${ChatExportText.formatDay(firstTs)}, ${ChatExportText.formatTime(firstTs)}"
+                } else ""
+                val title = section?.title ?: ChatSectionStore.MIGRATION_TITLE
+                out.add("— $title • ${items.size} msgs$whenPart —" to items)
+            }
+            out
+        }
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1851,40 +2252,71 @@ fun CommandCenterScreen(
                 .padding(10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            chatHistory.forEach { item ->
-                val isUser = item.sender == "You"
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start
+            grouped.forEach { (header, items) ->
+                val headerSectionId = items.firstOrNull()?.let { effectiveSectionId(it) } ?: ""
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .pointerInput(headerSectionId) {
+                            detectTapGestures(onLongPress = {
+                                sectionById[headerSectionId]?.let {
+                                    renameSection = it
+                                    renameText = it.title
+                                }
+                            })
+                        }
                 ) {
-                    Surface(
-                        color = if (isUser) Color(0xFFF5D6C6) else Color(0xFFFFFFFF),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth(0.86f)
-                    ) {
-                        Column(modifier = Modifier.padding(10.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    text = item.sender,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (isUser) Color(0xFF8D4A2B) else Color(0xFF2E7D5B)
-                                )
-                                Text(
-                                    text = item.timestamp,
-                                    fontSize = 10.sp,
-                                    color = Color.Gray
-                                )
+                    Text(
+                        text = header,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFF8D4A2B)
+                    )
+                }
+                items.forEach { item ->
+                    val isUser = item.sender == "You"
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .pointerInput(item.id) {
+                                detectTapGestures(onLongPress = { moveMessage = item })
                             }
-                            Spacer(modifier = Modifier.height(3.dp))
-                            Text(
-                                text = item.message,
-                                fontSize = 13.sp,
-                                color = Color(0xFF3B2F2A)
-                            )
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start
+                        ) {
+                            Surface(
+                                color = if (isUser) Color(0xFFF5D6C6) else Color(0xFFFFFFFF),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth(0.86f)
+                            ) {
+                                Column(modifier = Modifier.padding(10.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = item.sender,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (isUser) Color(0xFF8D4A2B) else Color(0xFF2E7D5B)
+                                        )
+                                        // tsMs == -1 (migrated old): no time, never fabricated.
+                                        Text(
+                                            text = item.timestamp,
+                                            fontSize = 10.sp,
+                                            color = Color.Gray
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(3.dp))
+                                    Text(
+                                        text = item.message,
+                                        fontSize = 13.sp,
+                                        color = Color(0xFF3B2F2A)
+                                    )
+                                }
+                            }
                         }
                     }
                 }
