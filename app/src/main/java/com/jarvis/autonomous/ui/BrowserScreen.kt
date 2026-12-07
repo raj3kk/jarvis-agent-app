@@ -8,6 +8,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.net.Uri
+import android.os.Message
 import android.util.Base64
 import android.view.View
 import android.view.ViewGroup
@@ -74,9 +75,11 @@ import java.net.URLEncoder
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import com.jarvis.autonomous.agent.BrowserSearchAnswer
+import com.jarvis.autonomous.browser.BrowserSignInPolicy
 import com.jarvis.autonomous.browser.GoogleSignInGuard
 import com.jarvis.autonomous.browser.GoogleSignInOpener
 import com.jarvis.autonomous.browser.JarvisBrowserFileHost
+import com.jarvis.autonomous.browser.JarvisCookieLogin
 import com.jarvis.autonomous.browser.JarvisUploadBridge
 import com.jarvis.autonomous.browser.JarvisBrowserSetup
 import com.jarvis.autonomous.data.AgentPlanStore
@@ -818,12 +821,12 @@ object JarvisBackgroundBrowser {
      * tab starts blank (Google on first load, same as the old
      * single-tab behaviour in JarvisWebView).
      */
-    fun newTab(context: Context): BrowserTab? {
+    fun newTab(context: Context, isPopup: Boolean = false): BrowserTab? {
         if (tabs.size >= MAX_TABS) return null
         val id = "tab-" + System.currentTimeMillis() + "-" + tabs.size
         val tab = BrowserTab(
             id = id,
-            webView = createTabWebView(context.applicationContext, id)
+            webView = createTabWebView(context.applicationContext, id, isPopup)
         )
         tabs.add(tab)
         activeTabId = tab.id
@@ -1023,9 +1026,15 @@ object JarvisBackgroundBrowser {
         }
         val liveIds = states.map { it.tabId }.toSet()
         states.addAll(savedTabStates.filterNot { it.tabId in liveIds })
-        runCatching {
+        // 1.36.2 (F5b): the cookie flush is its own step — a
+        // Store-write failure must never silently skip it (the old
+        // single runCatching skipped the flush when setSection
+        // threw, so a login's cookies could stay in memory until
+        // the next 30 s tick or navigation).
+        try {
             JarvisStore.setSection(JarvisStore.SEC_BROWSER_TABS, BrowserTabStore.encode(states))
-            CookieManager.getInstance().flush()
+        } finally {
+            runCatching { CookieManager.getInstance().flush() }
         }
     }
 
@@ -1541,6 +1550,13 @@ object JarvisBackgroundBrowser {
         // extract result cards, not just page text.
         val searchMode: Boolean = false
     ) {
+        // 1.36.2 (F7): the URL actually being extracted. Starts as
+        // the requested [url]; an accepted login redirect updates
+        // it to the final URL (same-host + login flag). [url] itself
+        // never mutates — browse() cleanup and the pending marker
+        // still match on the requested URL.
+        var effectiveUrl: String = url
+
         // onPageFinished can fire for sub-frames too; only the first win
         // starts extraction.
         val extractionStarted = AtomicBoolean(false)
@@ -1571,14 +1587,20 @@ object JarvisBackgroundBrowser {
      * call into the app on its own.
      */
     @SuppressLint("SetJavaScriptEnabled")
-    private fun createTabWebView(appContext: Context, tabId: String): DWebView {
+    private fun createTabWebView(appContext: Context, tabId: String, isPopup: Boolean = false): DWebView {
         val created = DWebView(appContext).apply {
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
-            // No credential autofill into the WebView, ever.
-            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+            // 1.36.2 (F3): autofill ALLOWED. The 1.15.0 line
+            // `importantForAutofill = IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS`
+            // ("No credential autofill into the WebView, ever") is
+            // REVERSED here — under the user's full CEO permission
+            // (2026-12-07 23:51 IST) — so saved passwords fill in
+            // the browser. See APP_NOTES for the disclosure. The
+            // default (AUTO) applies now that the line is gone; no
+            // other autofill surface is touched.
             settings.javaScriptEnabled = true
             // JavaScript ON is a deliberate, narrow choice: normal
             // browsing only. NO addJavascriptInterface is ever added,
@@ -1610,8 +1632,13 @@ object JarvisBackgroundBrowser {
             isVerticalScrollBarEnabled = true
             overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
             settings.cacheMode = WebSettings.LOAD_DEFAULT
-            settings.javaScriptCanOpenWindowsAutomatically = false
-            settings.setSupportMultipleWindows(false)
+            // 1.36.2 (F2): popups ON — desktop OAuth flows need
+            // window.open, and the old `false` made "Sign in" a dead
+            // tap. The popup opens in a new tab (onCreateWindow in
+            // SharedWebChromeClient); a Google popup URL is routed
+            // to Custom Tabs instead (guard in SharedWebViewClient).
+            settings.javaScriptCanOpenWindowsAutomatically = true
+            settings.setSupportMultipleWindows(true)
             settings.allowFileAccess = false
             settings.allowContentAccess = false
             settings.allowFileAccessFromFileURLs = false
@@ -1625,7 +1652,7 @@ object JarvisBackgroundBrowser {
             // pattern). Applied AFTER the generic settings so the
             // desktop UA/metadata win.
             JarvisBrowserSetup.applyDesktopMode(this)
-            webViewClient = SharedWebViewClient(tabId)
+            webViewClient = SharedWebViewClient(tabId, isPopup)
             webChromeClient = SharedWebChromeClient()
             // R3.5: downloads are handled by JarvisBrowserFileHost
             // (DownloadManager → Downloads/Jarvis/). The listener is
@@ -1889,10 +1916,12 @@ object JarvisBackgroundBrowser {
 
     /** Fails the pending browse when the displayed URL is no longer
      *  the requested one (nonce-ignored: a preview "?v=" bump is not a
-     *  navigation). Returns true when it failed the browse (caller
-     *  stops), false when the URL is still ours. */
+     *  navigation). Compares against the EFFECTIVE url (1.36.2 F7) —
+     *  an accepted login redirect updated it to the final URL.
+     *  Returns true when it failed the browse (caller stops), false
+     *  when the URL is still ours. */
     private fun failIfUrlMoved(webView: WebView, pending: PendingExtraction, why: String): Boolean {
-        if (urlsEqualIgnoringPreviewNonce(webView.url, pending.url)) return false
+        if (urlsEqualIgnoringPreviewNonce(webView.url, pending.effectiveUrl)) return false
         pending.deferred.complete(
             BrowserPageResult(
                 url = pending.url,
@@ -1924,14 +1953,16 @@ object JarvisBackgroundBrowser {
             // fabricated text. Auto-solve (if gated in) runs inside
             // handleCaptchaFound; true = it cleared the challenge,
             // so extraction continues in this same browse.
-            val challenge = checkCaptcha(webView, pending.url)
+            // (1.36.2 F7: the effective URL — the page actually
+            // showing after an accepted login redirect.)
+            val challenge = checkCaptcha(webView, pending.effectiveUrl)
             if (challenge != "none") {
                 if (!handleCaptchaFound(webView, pending, challenge)) {
                     return@launch
                 }
             }
             try {
-                val title = evaluateJs(webView, "document.title", pending.url)
+                val title = evaluateJs(webView, "document.title", pending.effectiveUrl)
                 if (failIfUrlMoved(
                         webView, pending,
                         "Page title nikaalte waqt badal gayi — galat page ka text nahi liya."
@@ -1942,7 +1973,7 @@ object JarvisBackgroundBrowser {
                 val rawText = evaluateJs(
                     webView,
                     "document.body ? document.body.innerText.slice(0, 2000) : ''",
-                    pending.url
+                    pending.effectiveUrl
                 )
                 if (failIfUrlMoved(
                         webView, pending,
@@ -1957,7 +1988,7 @@ object JarvisBackgroundBrowser {
                 if (title.isBlank() && cleaned.isBlank()) {
                     pending.deferred.complete(
                         BrowserPageResult(
-                            url = pending.url,
+                            url = pending.effectiveUrl,
                             status = BrowserBrowseStatus.FAILED,
                             errorMessage = "Page khaali mili — na title mila, na padhne layak text."
                         )
@@ -1976,20 +2007,20 @@ object JarvisBackgroundBrowser {
                 if (pending.deferred.isCompleted) return@launch
                 pending.deferred.complete(
                     BrowserPageResult(
-                        url = pending.url,
+                        url = pending.effectiveUrl,
                         title = title,
                         mainText = cleaned,
                         searchResultsJson = searchJson,
                         // B-L3: loopback preview pages are exempt from
                         // the non-HTTPS warning.
-                        isNonHttps = isNonHttpsUrl(pending.url) && !isLoopbackUrl(pending.url),
+                        isNonHttps = isNonHttpsUrl(pending.effectiveUrl) && !isLoopbackUrl(pending.effectiveUrl),
                         status = BrowserBrowseStatus.COMPLETED
                     )
                 )
             } catch (e: Exception) {
                 pending.deferred.complete(
                     BrowserPageResult(
-                        url = pending.url,
+                        url = pending.effectiveUrl,
                         status = BrowserBrowseStatus.FAILED,
                         errorMessage = e.message ?: "Extraction fail ho gaya."
                     )
@@ -2014,12 +2045,12 @@ object JarvisBackgroundBrowser {
         pageText: String
     ): String {
         var cards = runCatching {
-            evaluateJs(webView, BrowserSearchAnswer.SEARCH_RESULTS_JS, pending.url)
+            evaluateJs(webView, BrowserSearchAnswer.SEARCH_RESULTS_JS, pending.effectiveUrl)
         }.getOrDefault("")
         if (cards.isBlank() || cards.trim() == "[]") {
             if (BrowserSearchAnswer.looksLikeConsentWall(pageText)) {
                 runCatching {
-                    evaluateJs(webView, BrowserSearchAnswer.CONSENT_ACCEPT_JS, pending.url)
+                    evaluateJs(webView, BrowserSearchAnswer.CONSENT_ACCEPT_JS, pending.effectiveUrl)
                 }
                 delay(1200L)
                 if (pending.deferred.isCompleted) return "[]"
@@ -2031,13 +2062,13 @@ object JarvisBackgroundBrowser {
                     return "[]"
                 }
                 cards = runCatching {
-                    evaluateJs(webView, BrowserSearchAnswer.SEARCH_RESULTS_JS, pending.url)
+                    evaluateJs(webView, BrowserSearchAnswer.SEARCH_RESULTS_JS, pending.effectiveUrl)
                 }.getOrDefault("")
             }
         }
         if (cards.isBlank() || cards.trim() == "[]") {
             runCatching {
-                evaluateJs(webView, BrowserSearchAnswer.SCROLL_DOWN_JS, pending.url)
+                evaluateJs(webView, BrowserSearchAnswer.SCROLL_DOWN_JS, pending.effectiveUrl)
             }
             delay(800L)
             if (pending.deferred.isCompleted) return "[]"
@@ -2049,7 +2080,7 @@ object JarvisBackgroundBrowser {
                 return "[]"
             }
             cards = runCatching {
-                evaluateJs(webView, BrowserSearchAnswer.SEARCH_RESULTS_JS, pending.url)
+                evaluateJs(webView, BrowserSearchAnswer.SEARCH_RESULTS_JS, pending.effectiveUrl)
             }.getOrDefault("")
         }
         return if (cards.isBlank()) "[]" else cards.trim()
@@ -2074,7 +2105,13 @@ object JarvisBackgroundBrowser {
 
     // -- The single shared client (foreground + background dispatch) -----
 
-    private class SharedWebViewClient(private val tabId: String) : WebViewClient() {
+    private class SharedWebViewClient(
+        private val tabId: String,
+        // 1.36.2 (F2): true when this tab was opened as a popup
+        // (window.open). Its first Google sign-in load is routed
+        // to Custom Tabs and the tab is closed (see onPageStarted).
+        private val isPopup: Boolean = false
+    ) : WebViewClient() {
         // 1.27.0 (B4): the main-frame URL, tracked from
         // onPageStarted (main frame only, by API contract) and
         // from main-frame navigations in
@@ -2085,20 +2122,27 @@ object JarvisBackgroundBrowser {
         // client instance (see createTabWebView).
         private var mainFrameUrl: String? = null
 
+        // 1.36.2 (F5c): the last finished main-frame URL — the
+        // login detector compares it with the new finish (left a
+        // login path -> landed elsewhere with cookies).
+        private var lastFinishedMainFrameUrl: String? = null
+
+        // 1.36.2 (F6a): the Google URL the redirect guard already
+        // offered once — a repeat load of the same URL must not
+        // re-open Custom Tabs in a loop. Reset when a non-Google
+        // main-frame URL starts.
+        private var lastGoogleOfferUrl: String? = null
+
         override fun shouldOverrideUrlLoading(
             view: WebView?,
             request: WebResourceRequest?
         ): Boolean {
             val target = request?.url?.toString() ?: return false
             val scheme = request.url?.scheme?.lowercase() ?: ""
-            // http/https stay INSIDE the app (return false). Everything
-            // else is blocked with a generic error — including tel:,
-            // which this app deliberately does NOT auto-dial (the old
-            // comment claimed tel: was "handled by the app itself"
-            // while the code blocked it like every other scheme; the
-            // comment now says what the code actually does). The
-            // browser never hands the user off to Chrome or another
-            // app on its own.
+            // http/https stay INSIDE the app (return false). The
+            // non-http(s) branch below (1.36.2 F4) routes intent://
+            // and OAuth callbacks instead of blanket-blocking them;
+            // tel:/mailto: stay blocked (deliberate).
             if (scheme == "http" || scheme == "https") {
                 // 1.33.1: Google sign-in never loads in the
                 // WebView — Google blocks it (disallowed_useragent).
@@ -2119,15 +2163,107 @@ object JarvisBackgroundBrowser {
                 if (request?.isForMainFrame == true) mainFrameUrl = target
                 return false
             }
-            foregroundCallbacks?.onError("Blocked link (sirf http/https khulte hain): $target")
-            return true
+            // 1.36.2 (F4): non-http(s) schemes. The old code blocked
+            // every one with "Blocked link" — OAuth flows that
+            // redirect to a custom scheme or intent:// failed.
+            when (val route = BrowserSignInPolicy.classifyNonHttpScheme(target)) {
+                is BrowserSignInPolicy.NonHttpScheme.Blocked -> {
+                    foregroundCallbacks?.onError("Blocked link (sirf http/https khulte hain): $target")
+                    return true
+                }
+                is BrowserSignInPolicy.NonHttpScheme.IntentScheme -> {
+                    // intent:// — parse and forward to the target
+                    // app. When no app handles it, open the
+                    // browser fallback URL the intent carried.
+                    val context = view?.context
+                    var launched = false
+                    if (context != null) {
+                        launched = runCatching {
+                            val intent = Intent.parseUri(target, Intent.URI_INTENT_SCHEME)
+                            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            context.startActivity(intent)
+                            true
+                        }.getOrDefault(false)
+                        if (!launched && route.fallbackUrl != null) {
+                            view?.loadUrl(route.fallbackUrl)
+                            launched = true
+                        }
+                    }
+                    if (!launched) {
+                        foregroundCallbacks?.onError("Is link ko kholne wala app nahi mila: $target")
+                    }
+                    return true
+                }
+                is BrowserSignInPolicy.NonHttpScheme.AppDeepLink -> {
+                    // jarvis:// — our own deep link: route back
+                    // into the app (manifest VIEW filter, 1.36.1).
+                    val context = view?.context
+                    val launched = context != null && runCatching {
+                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(target)).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        context.startActivity(intent)
+                        true
+                    }.getOrDefault(false)
+                    if (!launched) {
+                        foregroundCallbacks?.onError("App link nahi khul paya: $target")
+                    }
+                    return true
+                }
+                is BrowserSignInPolicy.NonHttpScheme.ExternalApp -> {
+                    // Any other custom scheme — an installed app
+                    // may own it (e.g. an OAuth provider's app).
+                    val context = view?.context
+                    val launched = context != null && runCatching {
+                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(target)).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        context.startActivity(intent)
+                        true
+                    }.getOrDefault(false)
+                    if (!launched) {
+                        foregroundCallbacks?.onError("Is scheme ko kholne wala app nahi mila: $target")
+                    }
+                    return true
+                }
+            }
         }
 
         // 1.27.0 (B4): onPageStarted fires for the main frame
         // only — this is the authoritative main-frame URL for
         // the onPageFinished gate below.
         override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-            if (url != null) mainFrameUrl = url
+            if (url != null) {
+                mainFrameUrl = url
+                // 1.36.2 (F6a): a redirect can land on
+                // accounts.google.com WITHOUT shouldOverrideUrlLoading
+                // firing (meta-refresh / JS redirect / popup initial
+                // load). Google would show its error page — stop the
+                // load and offer Custom Tabs instead of leaving it.
+                if (GoogleSignInGuard.isGoogleSignInUrl(url)) {
+                    if (url != lastGoogleOfferUrl) {
+                        lastGoogleOfferUrl = url
+                        view?.stopLoading()
+                        val opened = view?.context?.let {
+                            GoogleSignInOpener.openGoogleSignIn(it, url)
+                        } == true
+                        foregroundCallbacks?.onError(
+                            if (opened) "Google sign-in apne browser me nahi hota — system browser me khol diya hai."
+                            else "Google sign-in apne browser me nahi hota — system browser nahi khul paya, Chrome install karke dobara koshish karo."
+                        )
+                        // 1.36.2 (F2): a popup tab whose load IS a
+                        // Google sign-in has served its purpose in
+                        // Chrome — close it once Custom Tabs opened.
+                        // Deferred (scope) — never destroy the
+                        // WebView inside its own callback.
+                        if (isPopup && opened) {
+                            scope.launch { closeTab(tabId) }
+                        }
+                    }
+                } else {
+                    lastGoogleOfferUrl = null
+                }
+            }
         }
 
         override fun onPageFinished(view: WebView?, url: String?) {
@@ -2149,6 +2285,26 @@ object JarvisBackgroundBrowser {
                 val ctx = webView.context
                 recordHistory(ctx, finishedUrl, webView.title ?: "", tabId)
                 persistTabsSoon(ctx)
+                // 1.36.2 (F5a): flush cookies directly here — not
+                // only inside saveTabsNow's runCatching (F5b), so a
+                // flush never waits on the next tab-save trigger.
+                runCatching { CookieManager.getInstance().flush() }
+                // 1.36.2 (F5c): login detection — the previous
+                // finished page was a login page, this page is not,
+                // and the cookie jar has cookies for this host: the
+                // login just landed. Flush now (not on the 30 s
+                // timer) and confirm once. Cookie VALUES never leave
+                // the store and are never shown.
+                val leftLogin = lastFinishedMainFrameUrl?.let {
+                    BrowserSignInPolicy.isLoginPath(it)
+                } == true
+                if (leftLogin && !BrowserSignInPolicy.isLoginPath(finishedUrl) &&
+                    JarvisCookieLogin.hasSessionCookies(finishedUrl)
+                ) {
+                    JarvisCookieLogin.flush()
+                    foregroundCallbacks?.onError("Login save ho gaya — cookies permanent hain.")
+                }
+                lastFinishedMainFrameUrl = finishedUrl
                 // 1.34.0 (multitask §2.2): scroll restore — JS
                 // scrollTo after the load settles, one retry if
                 // the page lazy-loads and the first attempt lands
@@ -2162,6 +2318,17 @@ object JarvisBackgroundBrowser {
                 }
             }
             val pending = pendingExtractions[tabId] ?: return
+            // 1.36.2 (F7): login-redirect acceptance — a login
+            // redirect whose final URL is same-host as the request
+            // AND either side is a login path is accepted: the
+            // pending URL is updated to the final URL instead of
+            // FAILED. Anything else keeps the exact-URL gate below
+            // (a same-host redirect with no login flag still fails).
+            if (finishedUrl != pending.effectiveUrl &&
+                BrowserSignInPolicy.acceptLoginRedirect(pending.effectiveUrl, finishedUrl)
+            ) {
+                pending.effectiveUrl = finishedUrl
+            }
             // B-C4: extract ONLY when the finished URL IS the requested
             // main-frame URL. onPageFinished also fires for sub-frames
             // and for intermediate redirect hops — the old code took
@@ -2170,7 +2337,7 @@ object JarvisBackgroundBrowser {
             // intermediate under the requested URL's name. A redirect
             // whose final URL differs from the request therefore ends
             // as a timeout FAILED, never as wrong-page text.
-            if (finishedUrl != pending.url) return
+            if (finishedUrl != pending.effectiveUrl) return
             startExtraction(webView, pending)
         }
 
@@ -2259,6 +2426,31 @@ object JarvisBackgroundBrowser {
             if (!title.isNullOrBlank()) {
                 foregroundCallbacks?.onTitle(title)
             }
+        }
+
+        // 1.36.2 (F2): popup windows (window.open) open in a NEW
+        // tab — desktop OAuth flows need them, and the old code
+        // disabled them entirely (a dead tap on "Sign in"). The
+        // popup URL is NOT available here (the transport carries
+        // only the WebView), so the Google guard runs at the popup
+        // tab's first main-frame load (SharedWebViewClient
+        // .onPageStarted, isPopup) — see F6. The tab is created
+        // synchronously: onCreateWindow must hand a WebView to the
+        // transport before returning (no async option exists); a
+        // popup is rare, and the freeze risk is the same as the old
+        // synchronous "+" path.
+        override fun onCreateWindow(
+            view: WebView?,
+            isDialog: Boolean,
+            isUserGesture: Boolean,
+            resultMsg: Message?
+        ): Boolean {
+            val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+            val context = view?.context ?: return false
+            val popupTab = newTab(context, isPopup = true) ?: return false
+            transport.webView = popupTab.webView
+            resultMsg.sendToTarget()
+            return true
         }
 
         // 1.15.0 (R0): permission prompts are denied silently — the
@@ -2836,6 +3028,12 @@ private fun WebViewBrowserScreen(
     // 1.34.0 (multitask §2.3): History dialog state.
     var showHistory by remember { mutableStateOf(false) }
     var historyConfirmClear by remember { mutableStateOf(false) }
+    // 1.36.2 (F5e): Cookies dialog state — read-only count for
+    // the current site + "Clear site cookies" with confirm.
+    // Cookie VALUES are never read, shown, or sent anywhere.
+    var showCookies by remember { mutableStateOf(false) }
+    var cookiesConfirmClear by remember { mutableStateOf(false) }
+    var cookieCount by remember { mutableStateOf(0) }
 
     // R3.4: tab strip (max 5 live). Chip = switch to that tab; × =
     // close it; + = new tab. The chip label is the tab's live
@@ -2962,6 +3160,18 @@ private fun WebViewBrowserScreen(
             ) {
                 Text("History", fontSize = 11.sp)
             }
+            // 1.36.2 (F5e): Cookies — how many cookies this site
+            // has stored (count only, values never shown) + a
+            // "Clear site cookies" escape hatch for a stuck login.
+            OutlinedButton(
+                onClick = {
+                    cookieCount = JarvisCookieLogin.cookieCount(currentUrl)
+                    cookiesConfirmClear = false
+                    showCookies = true
+                }
+            ) {
+                Text("Cookies", fontSize = 11.sp)
+            }
         }
     }
 
@@ -3032,6 +3242,57 @@ private fun WebViewBrowserScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showHistory = false }) {
+                    Text("Band karo", fontSize = 12.sp)
+                }
+            }
+        )
+    }
+
+    // 1.36.2 (F5e): the Cookies dialog — read-only COUNT for the
+    // current site (values are never read or shown) + "Clear site
+    // cookies" for a stuck login. Clearing expires the site's
+    // cookies, so that site logs OUT; path-scoped cookies outside
+    // "/" may survive (a documented limit).
+    @Composable
+    fun CookiesDialog() {
+        val site = hostOfUrl(currentUrl) ?: currentUrl
+        AlertDialog(
+            onDismissRequest = { showCookies = false },
+            title = { Text("Cookies — $site") },
+            text = {
+                Column {
+                    Text(
+                        "Is site ke $cookieCount cookies save hain. Cookies permanent hain — app band ho, phone restart ho, ya update aaye, login bana rehta hai.",
+                        fontSize = 12.sp
+                    )
+                    Text(
+                        "Cookie values kabhi dikhayi nahi jati, aur kabhi phone se bahar nahi jati.",
+                        fontSize = 11.sp
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        if (cookiesConfirmClear) {
+                            val cleared = JarvisCookieLogin.clearSiteCookies(currentUrl)
+                            cookieCount = JarvisCookieLogin.cookieCount(currentUrl)
+                            cookiesConfirmClear = false
+                            statusMessage = if (cleared > 0) {
+                                "$cleared cookies saaf kar diye — is site se logout ho gaya."
+                            } else {
+                                "Is site ke koi cookies nahi mile."
+                            }
+                        } else {
+                            cookiesConfirmClear = true
+                        }
+                    }
+                ) {
+                    Text(if (cookiesConfirmClear) "Pakka saaf kar dun?" else "Clear site cookies", fontSize = 12.sp)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCookies = false }) {
                     Text("Band karo", fontSize = 12.sp)
                 }
             }
@@ -3346,6 +3607,10 @@ private fun WebViewBrowserScreen(
                 // 1.34.0 (multitask §2.3): History dialog.
                 if (showHistory) {
                     HistoryDialog()
+                }
+                // 1.36.2 (F5e): Cookies dialog.
+                if (showCookies) {
+                    CookiesDialog()
                 }
                 // 1.28.2: Share + "Bahari browser" moved here — they
                 // lived in the tall chrome-mode button row. Still

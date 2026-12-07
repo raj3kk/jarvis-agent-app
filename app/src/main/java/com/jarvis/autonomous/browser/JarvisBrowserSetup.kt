@@ -56,12 +56,19 @@ object JarvisBrowserSetup {
      * NOT enough — WebView keeps sending `Sec-CH-UA-Mobile: ?1`, so the
      * server serves the mobile bundle anyway. Also accepts cookies
      * (login persists across restarts in the WebView cookie store).
+     *
+     * 1.36.2 (F1, R2): `setAcceptThirdPartyCookies(webView, true)` —
+     * the old line called the GETTER `acceptThirdPartyCookies`
+     * (return value discarded: a no-op), so third-party cookies
+     * stayed DISALLOWED on targetSdk 34 and OAuth/SSO logins looped
+     * back to the login page. The setter applies to every WebView
+     * that goes through here (tab + headless engine).
      */
     @SuppressLint("SetJavaScriptEnabled")
     fun applyDesktopMode(webView: WebView) {
         val cm = CookieManager.getInstance()
         cm.setAcceptCookie(true)
-        cm.acceptThirdPartyCookies(webView)
+        cm.setAcceptThirdPartyCookies(webView, true)
         if (DESKTOP_MODE) {
             webView.settings.userAgentString = DESKTOP_UA
             try {

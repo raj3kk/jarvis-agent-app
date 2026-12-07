@@ -41,4 +41,33 @@ object JarvisCookieLogin {
     /** Login-state boolean for a URL (same contract as [hasSessionCookies]). */
     fun loginState(url: String, vararg names: String): Boolean =
         hasSessionCookies(url, *names)
+
+    /**
+     * 1.36.2 (F5e) — how many cookies the store holds for [url].
+     * COUNT only — names and values are never returned, logged, or
+     * shown. Used by the Cookies dialog's read-only count line.
+     */
+    fun cookieCount(url: String): Int =
+        BrowserSignInPolicy.cookieCount(rawCookies(url))
+
+    /**
+     * 1.36.2 (F5e) — expire every cookie for [url]'s host: the
+     * "Clear site cookies" escape hatch when a login is stuck on a
+     * stale cookie. Names only are read (via [BrowserSignInPolicy]);
+     * values are never returned, logged, or shown. Returns how many
+     * names were expired. Path-scoped cookies outside "/" may
+     * survive — a limit, not a silent pass.
+     */
+    fun clearSiteCookies(url: String): Int {
+        val names = BrowserSignInPolicy.cookieNames(rawCookies(url))
+        if (names.isEmpty()) return 0
+        val cm = CookieManager.getInstance()
+        for (name in names) {
+            runCatching {
+                cm.setCookie(url, "$name=; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/")
+            }
+        }
+        flush()
+        return names.size
+    }
 }
