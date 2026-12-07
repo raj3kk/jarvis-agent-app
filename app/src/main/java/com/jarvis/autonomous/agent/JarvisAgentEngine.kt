@@ -65,6 +65,7 @@ import com.jarvis.autonomous.service.ScreenSnapshot
 import com.jarvis.autonomous.ui.BrowserBrowseStatus
 import com.jarvis.autonomous.ui.GOOGLE_HOME_URL
 import com.jarvis.autonomous.ui.JarvisBackgroundBrowser
+import com.jarvis.autonomous.voice.BargeInDetector
 import com.jarvis.autonomous.voice.TurnDetector
 import com.jarvis.autonomous.ui.LICENCE_SERVER_URL
 import com.jarvis.autonomous.ui.LicencePrefs
@@ -534,6 +535,15 @@ class JarvisAgentEngine(
      */
     private var lastSpokenLine: String = ""
 
+    /**
+     * 1.34.1 (E6): the last 3 lines Jarvis spoke, oldest first
+     * (lastSpokenLine is the newest). A parked turn echo-matching
+     * any of these is Jarvis's own speech the recognizer fed
+     * back as a "turn" — maybeReplayParkedTurn drops it instead
+     * of running it (S4).
+     */
+    private val recentSpokenLines: ArrayDeque<String> = ArrayDeque()
+
     // R2.2: the current turn's id for the on-device event log.
     private var currentTurnId: String = ""
 
@@ -910,7 +920,13 @@ class JarvisAgentEngine(
         val sanitized = TalkerReplyPolicy.sanitizeReply(text, prefs.addressName)
         if (sanitized.isBlank()) return false
         val spoken = onSpeakAndAwait(sanitized, origin)
-        if (spoken) lastSpokenLine = sanitized
+        if (spoken) {
+            lastSpokenLine = sanitized
+            // 1.34.1 (E6): track the last 3 spoken lines for the
+            // parked-turn replay echo check.
+            recentSpokenLines.addLast(sanitized)
+            while (recentSpokenLines.size > 3) recentSpokenLines.removeFirst()
+        }
         // G8 F2: callers that already posted this exact line to chat
         // before calling speak() must not get a duplicate line on
         // TTS failure — the failure re-post exists only for callers
@@ -935,7 +951,13 @@ class JarvisAgentEngine(
     ): Boolean {
         if (text.isBlank()) return false
         val spoken = onSpeakAndAwait(text, origin)
-        if (spoken) lastSpokenLine = text
+        if (spoken) {
+            lastSpokenLine = text
+            // 1.34.1 (E6): track the last 3 spoken lines for the
+            // parked-turn replay echo check.
+            recentSpokenLines.addLast(text)
+            while (recentSpokenLines.size > 3) recentSpokenLines.removeFirst()
+        }
         if (!spoken && !alreadyPostedToChat) {
             JarvisStateRepository.addChatMessage("Jarvis", text)
         }
@@ -2621,6 +2643,26 @@ class JarvisAgentEngine(
             expired = parkedTalkQueue.takeExpired(nowMs)
         }
         val parked = parkedTalkQueue.takeIfFresh(nowMs) ?: return
+        // 1.34.1 (E6): a parked turn that echo-matches a line
+        // Jarvis just spoke is the recognizer feeding Jarvis's own
+        // speech back as a "turn" — running it would dispatch a
+        // turn the user never gave (S4). Same for a repeat of the
+        // just-dispatched turn (the late final that parked the
+        // turn IS the same utterance). Drop silently, content-free.
+        val echoOfSpoken = recentSpokenLines.any { spokenLine ->
+            BargeInDetector.isEchoTranscript(parked.goal, spokenLine)
+        }
+        val echoOfLoopCommand = loopUserCommand.isNotBlank() && (
+            BargeInDetector.isEchoTranscript(parked.goal, loopUserCommand) ||
+            BargeInDetector.isEchoTranscript(loopUserCommand, parked.goal)
+        )
+        if (echoOfSpoken || echoOfLoopCommand) {
+            JarvisStateRepository.addDiagnostic(
+                "stt", "PARKED_ECHO_DROPPED",
+                "Parked turn echo-matched spoken/dispatched text — dropped, not replayed (content-free)."
+            )
+            return
+        }
         answerTalkTurn(parked.goal, parked.docContext, parked.recallHitCount)
     }
 
@@ -5899,8 +5941,16 @@ class JarvisAgentEngine(
                 // name grounding. The chat line keeps the original
                 // text (speak() re-sanitizes; the log below keeps
                 // the raw thought).
+                // 1.34.1 (F3): strip JSON FIRST — a reply that IS
+                // JSON (or carries a JSON object) must never post/
+                // speak raw (L3). This single point covers every
+                // loop post/speak below (ERROR chat line, the
+                // completion-held reply, the deferred completion
+                // reply): they all read decision.reply.
                 val decision = rawDecision.copy(
-                    reply = TalkerReplyPolicy.sanitizeReply(rawDecision.reply, prefs.addressName)
+                    reply = TalkerReplyPolicy.sanitizeReply(
+                        stripJsonFromReply(rawDecision.reply), prefs.addressName
+                    )
                 )
                 val llmMs = System.currentTimeMillis() - llmStartMs
 
@@ -5912,10 +5962,13 @@ class JarvisAgentEngine(
                 // NEVER persist a routine, NEVER index as success.
                 when (decision.decisionKind) {
                     "ERROR" -> {
-                        // 1.32.0 (SPK-2): an ERROR reply may carry
-                        // the raw API error — it goes to CHAT only.
-                        // Speech is the fixed template, never the
-                        // raw reply (which must never reach TTS).
+                        // 1.32.0 (SPK-2): an ERROR reply goes to
+                        // CHAT only. Speech is the fixed template,
+                        // never the raw reply (which must never
+                        // reach TTS). 1.34.1 (F3/F4): the reply
+                        // carries no raw API body any more — the
+                        // catch builds code + message only, and
+                        // the JSON guard above strips any object.
                         JarvisStateRepository.addChatMessage("Jarvis", decision.reply)
                         persistChat()
                         speak(

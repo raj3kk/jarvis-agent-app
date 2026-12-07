@@ -1,6 +1,7 @@
 package com.jarvis.autonomous.agent
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -147,5 +148,117 @@ class StreamDecisionTest {
         val json = """{"reply": "Usne kaha \"karo\" bhai.", "thought": "x"}"""
         assertEquals("Usne kaha \"karo\" bhai.", extractReplyFieldLenient(json))
         assertNull(extractReplyFieldLenient("""{"thought": "no reply here"}"""))
+    }
+
+    // ---- 1.34.1 (F6): ported from the 2026-12-07 JSON-leak probe
+    // (JsonLeakProbeTest) — the DESIRED behaviour on every
+    // model-output shape. ----
+
+    /** Simulates the engine speaker job (launchStreamingChatTurn):
+     *  skip looksLikeJsonSyntax fragments, stop after the first
+     *  JSON fragment. Returns the fragments that WOULD be spoken. */
+    private fun spokenFragments(fullText: String): List<String> {
+        var buffer = ""
+        var jsonSeen = false
+        val spoken = mutableListOf<String>()
+        // Feed the text in two chunks the way SSE does, then the tail.
+        val chunks = listOf(fullText.take(fullText.length / 2), fullText.drop(fullText.length / 2))
+        for (chunk in chunks) {
+            buffer += chunk
+            val (done, rest) = splitStreamSentences(buffer)
+            buffer = rest
+            for (sentence in done) {
+                if (TalkerReplyPolicy.looksLikeJsonSyntax(sentence)) { jsonSeen = true; continue }
+                if (jsonSeen) continue
+                spoken.add(sentence)
+            }
+        }
+        if (buffer.isNotBlank()) {
+            val tail = buffer.trim()
+            if (!TalkerReplyPolicy.looksLikeJsonSyntax(tail) && !jsonSeen) spoken.add(tail)
+        }
+        return spoken
+    }
+
+    @Test
+    fun proseJsonProseMustNotPostRaw() {
+        // L1: prose + decision JSON + trailing prose.
+        val mixed = "Yeh lo bhai: {\"reply\": \"Flow99 WhatsApp automation hai.\", \"thought\": \"x\", \"action\": \"NONE\", \"isCompleted\": true} Aur kuch chahiye?"
+        val resolved = resolveStreamedTurn(mixed)
+        assertFalse("chat must not contain raw JSON braces", resolved.chatReply.contains("{"))
+        assertFalse("chat must not contain the thought field", resolved.chatReply.contains("thought"))
+    }
+
+    @Test
+    fun proseNonDecisionJsonMustNotPostRaw() {
+        // L2: prose + a NON-decision JSON object (unknown action
+        // shape) + trailing prose.
+        val mixed = "Yeh raha jawab: {\"answer\": \"Flow99 ek automation tool hai.\", \"sources\": [\"flow99.in\"]} Bas itna hi."
+        val resolved = resolveStreamedTurn(mixed)
+        assertFalse("chat must not contain raw JSON braces", resolved.chatReply.contains("{"))
+        assertFalse("chat must not contain the answer key", resolved.chatReply.contains("\"answer\""))
+    }
+
+    @Test
+    fun proseNonDecisionJsonMustNotBeSpoken() {
+        // L2 spoken side: fragments of a non-decision JSON
+        // embedded in prose must never reach TTS.
+        val mixed = "Yeh raha jawab: {\"answer\": \"Flow99 ek automation tool hai. Ye bulk messaging karta hai.\", \"sources\": [\"flow99.in\"]} Bas itna hi."
+        val spoken = spokenFragments(mixed)
+        val joined = spoken.joinToString(" ")
+        assertFalse("speech must not contain JSON syntax: $spoken", joined.contains("{") || joined.contains("\"answer\"") || joined.contains("\"sources\""))
+    }
+
+    @Test
+    fun pureDecisionJsonSpokenFilterStillHolds() {
+        // Control: the pure decision-JSON shape (the 1.33.2 fix)
+        // must stay silent on the speaker side.
+        val json = "{\"reply\": \"Hii bhai! Batao, kya scene hai aaj?\", \"thought\": \"Greeting.\", \"action\": \"NONE\", \"isCompleted\": true}"
+        val spoken = spokenFragments(json)
+        assertTrue("pure decision JSON must speak nothing: $spoken", spoken.isEmpty())
+    }
+
+    @Test
+    fun jsonPlusTrailingProseStillExtractsReply() {
+        // Control: JSON + trailing prose (starts with '{') is
+        // already handled by extractReplyFieldLenient.
+        val mixed = "{\"reply\": \"Hii bhai, sun raha hoon.\", \"thought\": \"x\", \"action\": \"NONE\"} Hope this helps!"
+        val resolved = resolveStreamedTurn(mixed)
+        assertFalse("chat must not contain raw JSON braces", resolved.chatReply.contains("{"))
+    }
+
+    // ---- 1.34.1 (F4): API-error lines carry only the HTTP code
+    // + the body's `message` text — never the raw JSON body. ----
+
+    @Test
+    fun apiErrorDetailCarriesCodeAndMessageOnly() {
+        val detail = "HTTP 400: {\"error\": {\"code\": 400, \"message\": \"API key not valid. Please pass a valid API key.\"}}"
+        assertEquals("HTTP 400: API key not valid. Please pass a valid API key", sanitizeApiErrorDetail(detail))
+    }
+
+    @Test
+    fun apiErrorDetailWithoutMessageCarriesCodeOnly() {
+        val detail = "HTTP 503: {\"error\": {\"code\": 503, \"status\": \"UNAVAILABLE\"}}"
+        assertEquals("HTTP 503", sanitizeApiErrorDetail(detail))
+    }
+
+    @Test
+    fun nonHttpErrorDetailPassesThrough() {
+        assertEquals("timeout after 30s", sanitizeApiErrorDetail("timeout after 30s"))
+    }
+
+    @Test
+    fun errorBodyMessageRejectsBracedMessage() {
+        // A message that itself carries braces is never let through.
+        val detail = "HTTP 500: {\"error\": {\"message\": \"bad {json} here\"}}"
+        assertNull(extractErrorBodyMessage(detail))
+        assertEquals("HTTP 500", sanitizeApiErrorDetail(detail))
+    }
+
+    @Test
+    fun stripJsonFromReplyKeepsPlainProse() {
+        // F3's guard: plain prose passes through untouched.
+        assertEquals("Hii bhai! Batao, kya karna hai?", stripJsonFromReply("Hii bhai! Batao, kya karna hai?"))
+        assertFalse(stripJsonFromReply("Yeh lo: {\"reply\": \"Hii bhai!\", \"action\": \"NONE\"} aur kuch?").contains("{"))
     }
 }
