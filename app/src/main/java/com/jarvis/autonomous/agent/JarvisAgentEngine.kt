@@ -514,8 +514,17 @@ class JarvisAgentEngine(
     internal fun saveBrowserTaskRecord(record: BrowserTaskRecord) {
         runCatching {
             val existing = BrowserTaskStore.decode(JarvisStore.getSection(JarvisStore.SEC_BROWSER_TASKS))
-            val updated = (existing.filterNot { it.taskId == record.taskId } + record.copy(updatedAtMs = System.currentTimeMillis()))
+            // 1.36.7 (§1.2): keep the previous record's step info
+            // when this write carries none (the terminal DONE/FAILED
+            // saves build a fresh record — without the merge the
+            // per-step progress was wiped on finish).
+            val prev = existing.firstOrNull { it.taskId == record.taskId }
+            val merged = BrowserTaskStore.mergeStepInfo(prev, record)
+            val updated = (existing.filterNot { it.taskId == record.taskId } + merged.copy(updatedAtMs = System.currentTimeMillis()))
             JarvisStore.setSection(JarvisStore.SEC_BROWSER_TASKS, BrowserTaskStore.encode(updated))
+            // 1.36.7 (Work tab §1.1): publish the live list — the
+            // tab recomposes on every task write, no polling.
+            JarvisStateRepository.setBrowserTasks(updated)
         }
     }
 
@@ -4270,6 +4279,26 @@ class JarvisAgentEngine(
             return
         }
 
+        // 1.36.7 (Work tab §1.3): "[Kaam: <goal>] <instruction>" —
+        // the Work tab's per-task instruction. The named unfinished
+        // task is resumed, then the instruction runs as a normal
+        // command through this same choke point (the resume launches
+        // in scope; the instruction is the new turn). An
+        // unresolvable name or a DONE task just runs the text as a
+        // normal command — never a crash, never a silent drop.
+        // Checked before the resume-card check so an instruction
+        // that contains "dobara shuru" is not misread as a bare
+        // resume command.
+        val taskInstruction = WorkTaskPolicy.parseTaskInstruction(trimmed)
+        if (taskInstruction != null) {
+            val (taskGoal, instruction) = taskInstruction
+            val target = WorkTaskPolicy.resolveTaskRef(taskGoal, loadBrowserTaskRecords())
+            if (target != null && target.status in setOf("RUNNING", "QUEUED", "PARKED") && !target.discarded) {
+                resumeBrowserTask(target.taskId)
+            }
+            return handleUserCommand(instruction)
+        }
+
         // 1.34.0 (multitask §3.2): the Force-Stop resume card is
         // answered by naming the task — "<kaam> dobara shuru karo"
         // / "<kaam> chhod do" / "adhure kaam resume/discard karo".
@@ -7760,6 +7789,31 @@ class JarvisAgentEngine(
             "SAVE_MEMORY" -> {
                 prefs.addMemory(d.memoryNote)
                 ActionResult(true, "SAVE_MEMORY('${d.memoryNote}')")
+            }
+
+            // 1.36.7 (Work tab, audit 0031 §3 gap #3): the planner
+            // RESUME action — the agent resumes a stopped/unfinished
+            // browser task by voice/chat, the same resume the Work
+            // tab button runs (stepIndex+1, BRW-4 re-check inside
+            // resumeBrowserTask). A DONE/FAILED task is never
+            // silently re-run by a resume — restarting it is a
+            // separate, explicit step (Work tab Restart).
+            "RESUME_TASK" -> {
+                val record = WorkTaskPolicy.resolveTaskRef(d.taskRef, loadBrowserTaskRecords())
+                if (record == null) {
+                    val line = "Wo kaam nahi mila — '${d.taskRef.take(60)}' naam ka koi kaam Work tab me nahi hai."
+                    JarvisStateRepository.addChatMessage("Jarvis", line)
+                    persistChat()
+                    ActionResult(false, "RESUME_TASK('${d.taskRef}') -> not found")
+                } else if (record.status in setOf("RUNNING", "QUEUED", "PARKED") && !record.discarded) {
+                    resumeBrowserTask(record.taskId)
+                    ActionResult(true, "RESUME_TASK('${record.goal.take(60)}') -> resumed from step ${record.stepIndex + 2}")
+                } else {
+                    val line = "'${record.goal.take(60)}' pehle se ${record.displayStatus()} hai — resume nahi hoga, dobara shuru karna ho to Work tab se Restart karo."
+                    JarvisStateRepository.addChatMessage("Jarvis", line)
+                    persistChat()
+                    ActionResult(false, "RESUME_TASK('${record.goal.take(60)}') -> already ${record.displayStatus()}")
+                }
             }
 
             "CREATE_PROJECT" -> {

@@ -68,6 +68,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.filled.Work
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -571,6 +572,30 @@ class MainActivity : ComponentActivity() {
                             }
                             startServiceCompat(intent)
                         },
+                        // 1.36.7-PRO: Work tab buttons — direct
+                        // service actions (same Intent pattern as
+                        // onSendTextCommand above).
+                        onResumeWorkTask = { taskId ->
+                            val intent = Intent(this, JarvisForegroundService::class.java).apply {
+                                action = JarvisForegroundService.ACTION_WORK_RESUME
+                                putExtra(JarvisForegroundService.EXTRA_TASK_ID, taskId)
+                            }
+                            startServiceCompat(intent)
+                        },
+                        onRestartWorkTask = { goal ->
+                            val intent = Intent(this, JarvisForegroundService::class.java).apply {
+                                action = JarvisForegroundService.ACTION_WORK_RESTART
+                                putExtra(JarvisForegroundService.EXTRA_TASK_GOAL, goal)
+                            }
+                            startServiceCompat(intent)
+                        },
+                        onDiscardWorkTask = { taskId ->
+                            val intent = Intent(this, JarvisForegroundService::class.java).apply {
+                                action = JarvisForegroundService.ACTION_WORK_DISCARD
+                                putExtra(JarvisForegroundService.EXTRA_TASK_ID, taskId)
+                            }
+                            startServiceCompat(intent)
+                        },
                         onRefreshServiceSettings = {
                             sendServiceAction(JarvisForegroundService.ACTION_REFRESH_OVERLAY)
                         },
@@ -705,7 +730,13 @@ fun JarvisMainApp(
     onRefreshServiceSettings: () -> Unit,
     onStopMic: () -> Unit = {},
     onRetryMic: () -> Unit = {},
-    onSaveExportFile: (ByteArray, String) -> Unit = { _, _ -> }
+    onSaveExportFile: (ByteArray, String) -> Unit = { _, _ -> },
+    // 1.36.7-PRO: Work tab buttons — direct service actions
+    // (Resume / Restart / Discard), threaded from setContent
+    // like onSendTextCommand.
+    onResumeWorkTask: (String) -> Unit = {},
+    onRestartWorkTask: (String) -> Unit = {},
+    onDiscardWorkTask: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val prefs = remember { JarvisPreferences(context) }
@@ -834,7 +865,11 @@ fun JarvisMainApp(
                     Triple(11, Icons.Default.Folder, "Files"),
                     // 1.26.0-PRO: Calls — dial pad + in-call controls
                     // via the Telecom companion service.
-                    Triple(12, Icons.Default.Call, "Calls")
+                    Triple(12, Icons.Default.Call, "Calls"),
+                    // 1.36.7-PRO: Work — ACTIVE + DONE tasks with
+                    // remarks/reports, Resume / Restart / Discard
+                    // and per-task instructions (WorkScreen.kt).
+                    Triple(13, Icons.Default.Work, "Work")
                 )
                 val tabListState = rememberLazyListState()
                 LaunchedEffect(selectedTab) {
@@ -949,6 +984,14 @@ fun JarvisMainApp(
                 11 -> FilesScreen()
 
                 12 -> CallsScreen()
+
+                // 1.36.7-PRO: Work tab — the task list (WorkScreen).
+                13 -> WorkScreen(
+                    onResumeTask = onResumeWorkTask,
+                    onRestartTask = onRestartWorkTask,
+                    onDiscardTask = onDiscardWorkTask,
+                    onSendTextCommand = onSendTextCommand
+                )
             }
         }
         }

@@ -48,6 +48,11 @@ data class AgentDecision(
     val browserUrl: String = "",
     val browserSpeakSummary: Boolean = true,
     val browserShowPage: Boolean = false,
+    // 1.36.7 (Work tab, audit 0031 §3 gap #3): RESUME_TASK
+    // reference — task goal text or task id. Resolved by
+    // WorkTaskPolicy.resolveTaskRef (exact id first, then
+    // goal substring, newest unfinished run wins).
+    val taskRef: String = "",
     // 1.28.4 (G1): PASTE_CLIPBOARD target — "BROWSER" (open a copied
     // link), "TYPE" (type the copied text into the focused field),
     // "AUTO" (default: a link opens, other text is typed). Blank
@@ -211,14 +216,12 @@ internal fun parseStreamDecisionLenient(raw: String): AgentDecision? {
     if (cleaned.substring(end + 1).trim().removePrefix("```").trim().isNotEmpty()) return null
     val obj = runCatching { JSONObject(cleaned.substring(start, end + 1)) }.getOrNull() ?: return null
     val action = obj.optString("action", "NONE").uppercase()
-    val knownActions = setOf(
-        "NONE", "OPEN_APP", "YOUTUBE_SEARCH", "YOUTUBE_PLAY",
-        "WHATSAPP_SEND", "OPEN_URL", "OPEN_BROWSER", "BROWSER_CLICK", "REPLY_NOTIFICATION",
-        "TAP_NODE", "TAP_XY", "LONG_PRESS_XY", "TYPE_TEXT", "SCROLL",
-        "NAVIGATE", "MEDIA_CONTROL", "COPY_CLIPBOARD", "WAIT",
-        "PASTE_CLIPBOARD", "FLASHLIGHT", "VOLUME", "CALL", "SET_ALARM", "SAVE_MEMORY",
-        "CREATE_PROJECT", "WRITE_PROJECT_FILE"
-    )
+    // 1.36.7: the allowlist is DecisionSchema.ACTIONS — the SAME
+    // list the response_schema constrains the model to (and the
+    // strict parser reads). One source, so the lenient parser can
+    // never drift from the schema (it used to carry its own
+    // hardcoded copy of the 26 actions).
+    val knownActions = DecisionSchema.ACTIONS.toSet()
     if (action !in knownActions) return null
     val pasteTarget = obj.optString("pasteTarget", "AUTO").uppercase()
         .takeIf { it in setOf("AUTO", "BROWSER", "TYPE") } ?: "AUTO"
@@ -249,6 +252,7 @@ internal fun parseStreamDecisionLenient(raw: String): AgentDecision? {
         browserUrl = obj.optString("browserUrl", ""),
         browserSpeakSummary = obj.optBoolean("browserSpeakSummary", true),
         browserShowPage = obj.optBoolean("browserShowPage", false),
+        taskRef = obj.optString("taskRef", ""),
         pasteTarget = pasteTarget,
         askUser = obj.optBoolean("askUser", false),
         isCompleted = obj.optBoolean("isCompleted", false)
@@ -1005,13 +1009,14 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
             - "SAVE_MEMORY": Save a fact to long-term friend memory. Fill `memoryNote`.
             - "CREATE_PROJECT": Create a new website/app project in its own folder. Fill `projectName` and `fileContent` (complete index.html).
             - "WRITE_PROJECT_FILE": Write/overwrite one file inside a project. Fill `projectName`, `fileName`, `fileContent`.
+            - "RESUME_TASK": Resume a stopped/unfinished browser task (from the Work tab list) — continue from where it stopped, never from the start. Fill `taskRef` (the task's goal text or task id, as shown on its Work tab card). A task that is already DONE is never resumed by this action — restarting it is a separate, explicit step.
 
             OUTPUT FORMAT:
             Respond ONLY with a valid JSON object matching this exact schema (no markdown fences):
             {
               "reply": "Short natural spoken response in ${prefs.languageMode} — talk exactly like a close playful friend, concisely: 1-2 short sentences for EVERY reply (not just progress updates), never a lecture, never 'As an AI'; concise but complete — never drop file names, preview lines, or details the user asked for",
               "thought": "Your internal reasoning for this turn",
-              "action": "NONE | OPEN_APP | YOUTUBE_SEARCH | YOUTUBE_PLAY | WHATSAPP_SEND | OPEN_URL | OPEN_BROWSER | BROWSER_CLICK | REPLY_NOTIFICATION | TAP_NODE | TAP_XY | LONG_PRESS_XY | TYPE_TEXT | SCROLL | NAVIGATE | MEDIA_CONTROL | COPY_CLIPBOARD | PASTE_CLIPBOARD | WAIT | FLASHLIGHT | VOLUME | CALL | SET_ALARM | SAVE_MEMORY | CREATE_PROJECT | WRITE_PROJECT_FILE",
+              "action": "NONE | OPEN_APP | YOUTUBE_SEARCH | YOUTUBE_PLAY | WHATSAPP_SEND | OPEN_URL | OPEN_BROWSER | BROWSER_CLICK | REPLY_NOTIFICATION | TAP_NODE | TAP_XY | LONG_PRESS_XY | TYPE_TEXT | SCROLL | NAVIGATE | MEDIA_CONTROL | COPY_CLIPBOARD | PASTE_CLIPBOARD | WAIT | FLASHLIGHT | VOLUME | CALL | SET_ALARM | SAVE_MEMORY | CREATE_PROJECT | WRITE_PROJECT_FILE | RESUME_TASK",
               "appName": "",
               "nodeId": -1,
               "x": -1,
@@ -1033,6 +1038,7 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
               "browserUrl": "",
               "browserSpeakSummary": true,
               "browserShowPage": false,
+              "taskRef": "",
               "pasteTarget": "AUTO",
               "askUser": false,
               "isCompleted": false
@@ -1751,6 +1757,7 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
         val memoryNote = obj.optString("memoryNote", "")
         val fileContent = obj.optString("fileContent", "")
         val browserUrl = obj.optString("browserUrl", "")
+        val taskRef = obj.optString("taskRef", "")
         // 1.28.4 (G1): blank from the model means AUTO — the
         // engine resolves it from the clipboard text (a link
         // opens, other text is typed). A stray value fails
@@ -1807,6 +1814,10 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
             )
             "SAVE_MEMORY" -> need(memoryNote.isNotBlank(), "SAVE_MEMORY memoryNote blank")
             "WRITE_PROJECT_FILE" -> need(fileContent.isNotBlank(), "WRITE_PROJECT_FILE fileContent blank")
+            // 1.36.7 (Work tab, audit 0031 §3 gap #3): a resume
+            // without a reference is not executable — the engine
+            // cannot guess which task to resume.
+            "RESUME_TASK" -> need(taskRef.isNotBlank(), "RESUME_TASK taskRef blank")
         }
         return AgentDecision(
             reply = obj.optString("reply", ""),
@@ -1833,6 +1844,7 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
             browserUrl = obj.optString("browserUrl", ""),
             browserSpeakSummary = obj.optBoolean("browserSpeakSummary", true),
             browserShowPage = obj.optBoolean("browserShowPage", false),
+            taskRef = taskRef,
             pasteTarget = pasteTarget,
             askUser = obj.optBoolean("askUser", false),
             // A-H1 (1.4.25-PRO Step 1A): isCompleted defaults FALSE
