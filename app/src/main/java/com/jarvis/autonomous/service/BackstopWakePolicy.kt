@@ -28,11 +28,8 @@ import org.json.JSONObject
  *   ("jarvis_due_job_handoffs"); the worker retries the oldest
  *   first, then runs the normal due-check.
  * - B4 — foreground worker for the backstop (WhopClip W4 parity):
- *   `setForeground` in `JarvisBackstopWorker.doWork` before handing
- *   jobs to the FGS — in the SAFE form only. The 1.23.0 crash
- *   context was re-checked FIRST (see below); the safe form is
- *   the one WhopClip ships: an UNTYPED ForegroundInfo
- *   (2-arg constructor, type defaults to NONE = 0).
+ *   REMOVED in 1.36.6 (see the 1.36.6 note below). The worker
+ *   never promotes itself to foreground.
  *
  * 1.23.0 crash, re-checked (work/1.23.0/BUILD_NOTES.md): the
  * crasher was NOT setForeground itself — it was the
@@ -44,16 +41,24 @@ import org.json.JSONObject
  * on the main thread, inside SystemForegroundService.startForeground
  * — NOT catchable by the worker's runCatching around the
  * setForegroundAsync call (the promotion happens asynchronously
- * inside the service). The fix then was removal. The safe
- * re-introduction is the untyped ForegroundInfo: type 0 IS a
- * subset of the manifest's 0, so no IllegalArgumentException can
- * fire on that check. WhopClip's PollWorker ships exactly this
- * (`ForegroundInfo(PollService.NOTIF_ID, notif)`, 2-arg) in
- * production. B4 therefore uses the 2-arg constructor and NEVER
- * passes a foregroundServiceType. The call stays inside
- * runCatching as belt-and-braces (it guards the async-call side,
- * not the promotion side — the promotion side is guarded by the
- * untyped ForegroundInfo itself).
+ * inside the service). The fix then was removal.
+ *
+ * 1.36.6 (B4 withdrawn): the 1.34.0 re-introduction used the
+ * untyped ForegroundInfo (type NONE = 0) on the theory that
+ * "type 0 IS a subset of the manifest's 0, so no
+ * IllegalArgumentException can fire". True about the OLD
+ * subset check — and it tripped the NEW API-34 check instead:
+ * starting an FGS with type NONE is prohibited on targetSdk
+ * 34 (InvalidForegroundServiceTypeException, "Starting FGS
+ * with type none ... has been prohibited"), thrown
+ * asynchronously inside SystemForegroundService on the main
+ * thread, uncatchable — and it killed the app at launch 4
+ * times on 2026-12-08. No valid type exists for this
+ * promotion (non-zero fails the subset check; zero fails
+ * the none check), so the worker never promotes. The
+ * WhopClip-parity claim is withdrawn: WhopClip ships the
+ * same form on the same stack (work-runtime 2.9.0,
+ * targetSdk 34), which proves it runs, not that it is safe.
  */
 object BackstopWakePolicy {
     /** B1: the backstop request carries NetworkType.CONNECTED. */
@@ -64,15 +69,17 @@ object BackstopWakePolicy {
         fgsStartThrew && autoStartOn
 
     /**
-     * B4 safe form: the ForegroundInfo type passed to
-     * setForeground. 0 = FOREGROUND_SERVICE_TYPE_NONE (the 2-arg
-     * ForegroundInfo constructor default). NEVER SPECIAL_USE
-     * (0x40000000) — that is the 1.23.0 launch crash (see the
-     * file docstring). The test pins this to 0.
+     * 1.36.6: the backstop worker must NEVER promote itself to
+     * foreground. On targetSdk 34 + WorkManager 2.9.0 (whose
+     * SystemForegroundService declares NO foregroundServiceType)
+     * no valid promotion type exists: any non-zero type fails
+     * the subset check against the manifest's 0, and type 0
+     * fails the API-34 none-prohibition — which crashed the app
+     * at launch 4 times on 2026-12-08. The worker runs as a
+     * plain periodic worker (1.23.0 form); B3 handoffs still
+     * protect due jobs. The test pins this false.
      */
-    const val FOREGROUND_INFO_TYPE_SAFE = 0
-
-    fun foregroundInfoType(): Int = FOREGROUND_INFO_TYPE_SAFE
+    const val WORKER_FOREGROUND_PROMOTION_ALLOWED = false
 
     // ---- B3: persisted due-job handoffs (GEN-1 fix) ----
 

@@ -28,13 +28,13 @@ class BackstopWakePolicyTest {
     }
 
     @Test
-    fun `B4 foreground info type is NONE zero, never SPECIAL_USE`() {
-        // The 1.23.0 launch crash: SPECIAL_USE (0x40000000) vs the
-        // manifest's SystemForegroundService type 0. The safe form
-        // is the untyped ForegroundInfo — type 0.
-        assertEquals(0, BackstopWakePolicy.foregroundInfoType())
-        assertEquals(0, BackstopWakePolicy.FOREGROUND_INFO_TYPE_SAFE)
-        assertFalse(BackstopWakePolicy.foregroundInfoType() == 0x40000000)
+    fun `B4 worker never promotes itself to foreground`() {
+        // The 1.34.0 "safe form" (untyped ForegroundInfo, type 0)
+        // crashed the app at launch on 2026-12-08: on targetSdk 34
+        // an FGS start with type NONE is prohibited, and any
+        // non-zero type fails the subset check against WorkManager's
+        // typeless SystemForegroundService — no valid type exists.
+        assertFalse(BackstopWakePolicy.WORKER_FOREGROUND_PROMOTION_ALLOWED)
     }
 
     @Test

@@ -1,20 +1,15 @@
 package com.jarvis.autonomous.service
 
 import android.app.ActivityManager
-import android.app.NotificationChannel
-import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
-import android.os.Build
 import android.util.Log
-import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
-import androidx.work.ForegroundInfo
 import androidx.work.NetworkType
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
@@ -72,15 +67,23 @@ import java.util.concurrent.TimeUnit
  *   Removing the call fixed the launch-bounce crash loop (1.21.0/
  *   1.22.0); the backstop check + FGS restart below are unchanged.
  * - 1.34.0 (B4): setForeground() is BACK, in the ONLY safe form:
- *   the 2-arg ForegroundInfo constructor, whose type defaults to
- *   NONE (0) — exactly the form WhopClip's PollWorker ships
- *   (ForegroundInfo(NOTIF_ID, notification)). Type 0 IS a subset
- *   of the manifest's 0, so the "not a subset" check cannot fire
- *   on any API level. BackstopWakePolicy.FOREGROUND_INFO_TYPE_SAFE
- *   = 0 pins the type; the 3-arg constructor (with an explicit
- *   type) must never be used here. Belt-and-braces runCatching
- *   around the call: if promotion fails the worker still runs as
- *   a plain periodic worker.
+ *   (superseded by 1.36.6 — see below).
+ * - 1.36.6: B4 is REMOVED — the "safe form" was not safe. The
+ *   2-arg ForegroundInfo (type NONE = 0) dodges the OLD subset
+ *   check but trips the NEW API-34 check: starting an FGS with
+ *   type NONE is prohibited on targetSdk 34
+ *   (InvalidForegroundServiceTypeException, "Starting FGS with
+ *   type none ... has been prohibited"), thrown asynchronously
+ *   inside WorkManager's typeless SystemForegroundService on
+ *   the main thread — uncatchable by the worker's runCatching
+ *   — and it killed the app at launch 4 times on 2026-12-08.
+ *   No valid type exists for this promotion (non-zero fails
+ *   the subset check against the manifest's 0; zero fails the
+ *   none check), so the worker never promotes again. The plain
+ *   periodic form (1.23.0) is back; B3 handoffs still protect
+ *   due jobs. The WhopClip-parity claim is withdrawn (WhopClip
+ *   ships the same form on the same stack — work-runtime 2.9.0,
+ *   targetSdk 34 — which proves it runs, not that it is safe).
  */
 class JarvisBackstopWorker(
     ctx: Context,
@@ -93,37 +96,9 @@ class JarvisBackstopWorker(
         const val UNIQUE_NAME = "jarvis-backstop"
         /** T-5 (1.30.0): a BLOCKED plan is "long-parked" after this long. */
         const val BLOCKED_NUDGE_AFTER_MS = 6L * 60 * 60 * 1000
-        /** 1.34.0 (B4): the backstop worker's own notification. */
-        const val BACKSTOP_NOTIF_ID = 9101
-        const val BACKSTOP_CHANNEL_ID = "jarvis_backstop_channel"
         /** 1.34.0 (B3): SharedPreferences holding the due-job handoff list (JSON string). */
         const val HANDOFF_PREFS = "jarvis_due_job_handoffs"
         const val HANDOFF_KEY = "handoffs_json"
-    }
-
-    /**
-     * 1.34.0 (B4): the worker's foreground notification. The
-     * 2-arg ForegroundInfo constructor is the SAFE form — its type
-     * defaults to NONE (0), a subset of WorkManager's typeless
-     * SystemForegroundService (see the class docstring). Never
-     * pass an explicit foregroundServiceType here.
-     */
-    private fun createBackstopForegroundInfo(): ForegroundInfo {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val nm = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-            val channel = NotificationChannel(
-                BACKSTOP_CHANNEL_ID, "Jarvis backstop",
-                NotificationManager.IMPORTANCE_LOW
-            )
-            runCatching { nm?.createNotificationChannel(channel) }
-        }
-        val notification = NotificationCompat.Builder(applicationContext, BACKSTOP_CHANNEL_ID)
-            .setContentTitle("Jarvis — backstop check")
-            .setContentText("Pending kaam check ho raha hai.")
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setOngoing(true)
-            .build()
-        return ForegroundInfo(BACKSTOP_NOTIF_ID, notification)
     }
 
     /** 1.34.0 (B3): read the persisted due-job handoff list. */
@@ -143,13 +118,12 @@ class JarvisBackstopWorker(
 
     override suspend fun doWork(): Result {
         return try {
-            // 1.34.0 (B4, SAFE form — see the class docstring):
-            // promote the worker to foreground with an UNTYPED
-            // ForegroundInfo (type NONE = 0) before handing jobs
-            // to the FGS, so a due job's handoff is not lost to a
-            // background execution limit. runCatching: if promotion
-            // fails the worker still runs as a plain periodic one.
-            runCatching { setForeground(createBackstopForegroundInfo()) }
+            // 1.36.6: NO setForeground() here, ever — the 1.34.0
+            // (B4) promotion crashed the app at launch
+            // (InvalidForegroundServiceTypeException, "type none",
+            // targetSdk 34; see the class docstring). The worker
+            // is a plain periodic worker (1.23.0 form): the
+            // backstop check + FGS restart below run unchanged.
             val pending = hasPendingPlan()
             if (pending) {
                 Log.i(TAG, "pending plan found — re-starting foreground service")

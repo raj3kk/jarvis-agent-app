@@ -84,4 +84,56 @@ class ForegroundServiceTypeErrorTest {
             )
         )
     }
+
+    // 1.36.6 — the exact message from the 2026-12-08 launch-bounce
+    // report. The real exception (InvalidForegroundServiceTypeException)
+    // is an Android class whose stub constructor cannot run on the
+    // plain JVM, so the message branch is tested with a
+    // RuntimeException carrying the exact text, and the name branch
+    // with local fakes carrying the exact simple names.
+    private val typeNoneMessage =
+        "Starting FGS with type none callerApp=ProcessRecord{c714faf " +
+            "4961:com.jarvis.autonomous/u0a354} targetSDK=34 has been prohibited"
+
+    @Test
+    fun `type-none message is a foreground-service type error`() {
+        assertTrue(isForegroundServiceTypeError(RuntimeException(typeNoneMessage)))
+    }
+
+    @Test
+    fun `exception named InvalidForegroundServiceTypeException is a foreground-service type error`() {
+        assertTrue(
+            isForegroundServiceTypeError(
+                InvalidForegroundServiceTypeException(typeNoneMessage)
+            )
+        )
+    }
+
+    @Test
+    fun `exception named ForegroundServiceTypeException is a foreground-service type error`() {
+        assertTrue(
+            isForegroundServiceTypeError(
+                ForegroundServiceTypeException(typeNoneMessage)
+            )
+        )
+    }
+
+    @Test
+    fun `type none without FGS is not a foreground-service type error`() {
+        assertFalse(isForegroundServiceTypeError(RuntimeException("type none")))
+    }
+
+    @Test
+    fun `FGS without type none is not a foreground-service type error`() {
+        assertFalse(
+            isForegroundServiceTypeError(
+                RuntimeException("Starting FGS with type microphone requires permission")
+            )
+        )
+    }
+
+    // Local stand-ins for the Android exception family (same simple
+    // names as the real classes — the classifier matches on the name).
+    private class InvalidForegroundServiceTypeException(message: String?) : RuntimeException(message)
+    private class ForegroundServiceTypeException(message: String?) : RuntimeException(message)
 }
