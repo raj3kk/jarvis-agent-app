@@ -2153,8 +2153,11 @@ object JarvisBackgroundBrowser {
                     val context = view?.context
                     val opened = context != null && GoogleSignInOpener.openGoogleSignIn(context, target)
                     foregroundCallbacks?.onError(
-                        if (opened) "Google sign-in apne browser me nahi hota — system browser me khol diya hai."
-                        else "Google sign-in apne browser me nahi hota — system browser nahi khul paya, Chrome install karke dobara koshish karo."
+                        // 1.36.4: point at the native in-app sign-in —
+                        // the account can be connected without Chrome
+                        // (AI Brain > Google > "Google se sign in karo").
+                        if (opened) "Google sign-in apne browser me nahi hota — system browser me khol diya hai. App me hi sign in karna ho to AI Brain > Google me 'Google se sign in karo' dabao."
+                        else "Google sign-in apne browser me nahi hota — system browser nahi khul paya. AI Brain > Google me 'Google se sign in karo' dabao — usme Chrome nahi chahiye."
                     )
                     return true
                 }
@@ -2248,8 +2251,8 @@ object JarvisBackgroundBrowser {
                             GoogleSignInOpener.openGoogleSignIn(it, url)
                         } == true
                         foregroundCallbacks?.onError(
-                            if (opened) "Google sign-in apne browser me nahi hota — system browser me khol diya hai."
-                            else "Google sign-in apne browser me nahi hota — system browser nahi khul paya, Chrome install karke dobara koshish karo."
+                            if (opened) "Google sign-in apne browser me nahi hota — system browser me khol diya hai. App me hi sign in karna ho to AI Brain > Google me 'Google se sign in karo' dabao."
+                            else "Google sign-in apne browser me nahi hota — system browser nahi khul paya. AI Brain > Google me 'Google se sign in karo' dabao — usme Chrome nahi chahiye."
                         )
                         // 1.36.2 (F2): a popup tab whose load IS a
                         // Google sign-in has served its purpose in
@@ -2854,9 +2857,9 @@ private fun WebViewBrowserScreen(
         if (GoogleSignInGuard.isGoogleSignInUrl(normalized)) {
             val opened = GoogleSignInOpener.openGoogleSignIn(context, normalized)
             statusMessage = if (opened) {
-                "Google sign-in apne browser me nahi hota — system browser me khol diya hai."
+                "Google sign-in apne browser me nahi hota — system browser me khol diya hai. App me hi sign in karna ho to AI Brain > Google me 'Google se sign in karo' dabao."
             } else {
-                "Google sign-in apne browser me nahi hota — system browser nahi khul paya, Chrome install karke dobara koshish karo."
+                "Google sign-in apne browser me nahi hota — system browser nahi khul paya. AI Brain > Google me 'Google se sign in karo' dabao — usme Chrome nahi chahiye."
             }
             return
         }

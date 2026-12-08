@@ -49,8 +49,8 @@ android {
         applicationId = "com.jarvis.autonomous"
         minSdk = 26
         targetSdk = 34
-        versionCode = 85
-        versionName = "1.36.3-PRO"
+        versionCode = 86
+        versionName = "1.36.4-PRO"
 
         // 1.19.0 (R4.4 AppAuth plumbing): AppAuth's
         // RedirectUriReceiverActivity needs a redirect scheme at
@@ -201,6 +201,25 @@ dependencies {
     // so sign-in URLs open in the system browser instead. No
     // WebView User-Agent spoofing anywhere.
     implementation("androidx.browser:browser:1.8.0")
+
+    // 1.36.4: native Google Sign-In — Credential Manager (account
+    // sheet + ID token) + Authorization API (server auth code for
+    // the hub). Google blocks OAuth in a WebView; WhopClip defeats
+    // that check by stripping "; wv" from the UA — Jarvis does NOT
+    // replicate that. Versions are the latest stable on Google
+    // Maven, verified live 2026-12-08 (credentials 1.7.0 is
+    // alpha-only; googleid 1.2.1 and play-services-auth 22.0.0 are
+    // the current releases). API signatures were verified by javap
+    // against the AARs before landing (see BUILD_NOTES §6):
+    // CredentialManager.getCredential(Context, GetCredentialRequest)
+    // has NO Activity overload in 1.6.0 (the Activity is passed as
+    // the Context); authorize() failures are ApiException, not
+    // AuthorizationException (that class does not exist in
+    // play-services-auth 22.0.0).
+    implementation("androidx.credentials:credentials:1.6.0")
+    implementation("androidx.credentials:credentials-play-services-auth:1.6.0")
+    implementation("com.google.android.libraries.identity.googleid:googleid:1.2.1")
+    implementation("com.google.android.gms:play-services-auth:22.0.0")
 
     // 1.15.0 (R0 Whop browser): DSBridge (MIT, wendux/DSBridge-Android
     // via JitPack) — the JobEngine's 1-method JS bridge (DWebView +
