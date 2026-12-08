@@ -107,8 +107,26 @@ object SkillsClient {
         data class Ok(val deduped: Boolean, val skill: CatalogSkill) : InstallOutcome
         data class TierRequired(val requiredTier: String, val planTier: String) : InstallOutcome
         data class CapReached(val planTier: String, val installed: Int, val cap: Int) : InstallOutcome
+        /**
+         * 1.36.9 — hub 403 `forbidden`: the tenant id sent in the body
+         * does not match the tenant the hub resolves for this device
+         * (stale stored pairingTenantId after a server-side rebind —
+         * the device row was rebound to the real tenant while the
+         * phone still holds the pairing-time derived label). Retryable
+         * after a tenant refresh; never a fake success.
+         */
+        data object Forbidden : InstallOutcome
         data class Err(val message: String) : InstallOutcome
     }
+
+    /**
+     * 1.36.9 — the user-facing line for a Forbidden install/uninstall.
+     * Plain Hinglish, actionable: the fix is a re-pair (Pairing card),
+     * after which the stored tenant is fresh and the install goes
+     * through. Never "Fail: forbidden".
+     */
+    const val FORBIDDEN_MESSAGE =
+        "Tenant badal gaya hai — Pairing card se dobara pair karo, phir install hoga."
 
     // ---- Pure helpers (JVM unit test seam — no Android, no network) ----
 
@@ -140,6 +158,44 @@ object SkillsClient {
             val keys = props.keys()
             while (keys.hasNext()) names.add(keys.next())
             names.sorted()
+        }.getOrDefault(emptyList())
+    }
+
+    /**
+     * 1.36.9 — one arg of a skill's `args` schema: name, JSON type,
+     * and the enum values when the schema lists them. What the skill
+     * detail dialog shows ("action: string — search, draft, send,
+     * summarize"). Sorted by name (org.json does not preserve key
+     * order). Pure, no network, never throws.
+     */
+    data class SkillArgDetail(
+        val name: String,
+        val type: String,
+        val enumValues: List<String> = emptyList()
+    )
+
+    fun argDetails(skill: CatalogSkill): List<SkillArgDetail> {
+        if (skill.argsJson.isBlank()) return emptyList()
+        return runCatching {
+            val args = JSONObject(skill.argsJson)
+            val props = args.optJSONObject("properties") ?: return emptyList()
+            val out = ArrayList<SkillArgDetail>()
+            val keys = props.keys()
+            while (keys.hasNext()) {
+                val name = keys.next()
+                val prop = props.optJSONObject(name) ?: continue
+                val type = prop.optString("type", "").ifBlank { "string" }
+                val enumArr = prop.optJSONArray("enum")
+                val enums = ArrayList<String>()
+                if (enumArr != null) {
+                    for (i in 0 until enumArr.length()) {
+                        val v = enumArr.optString(i, "")
+                        if (v.isNotBlank()) enums.add(v)
+                    }
+                }
+                out.add(SkillArgDetail(name, type, enums))
+            }
+            out.sortedBy { it.name }
         }.getOrDefault(emptyList())
     }
 
@@ -307,6 +363,7 @@ object SkillsClient {
             return InstallOutcome.Ok(json.optBoolean("deduped", false), skill)
         }
         return when (json.optString("error", "")) {
+            "forbidden" -> InstallOutcome.Forbidden
             "skill_tier_required" -> InstallOutcome.TierRequired(
                 requiredTier = json.optString("required_tier", ""),
                 planTier = json.optString("plan_tier", "")
@@ -317,6 +374,32 @@ object SkillsClient {
                 cap = json.optInt("cap", 0)
             )
             else -> InstallOutcome.Err(mapError(json))
+        }
+    }
+
+    /** Frozen payload for POST /api/skills/catalog/uninstall (hub.ts, HUB-5, hub v36). */
+    fun uninstallPayloadRaw(tenantId: String, skillId: String): String =
+        "catalog-uninstall:$tenantId:$skillId"
+
+    sealed interface UninstallOutcome {
+        data class Ok(val removed: Boolean, val deduped: Boolean) : UninstallOutcome
+        /** 1.36.9 — same stale-tenant 403 as install (see InstallOutcome.Forbidden). */
+        data object Forbidden : UninstallOutcome
+        data class Err(val message: String) : UninstallOutcome
+    }
+
+    /** Parse the POST /api/skills/catalog/uninstall body (any HTTP code — the
+     * caller passes the parsed JSON; the error field decides the outcome). */
+    fun parseUninstallJson(json: JSONObject): UninstallOutcome {
+        if (json.optBoolean("ok", false)) {
+            return UninstallOutcome.Ok(
+                removed = json.optBoolean("removed", false),
+                deduped = json.optBoolean("deduped", false)
+            )
+        }
+        return when (json.optString("error", "")) {
+            "forbidden" -> UninstallOutcome.Forbidden
+            else -> UninstallOutcome.Err(mapError(json))
         }
     }
 
@@ -439,8 +522,28 @@ object SkillsClient {
         return CatalogOutcome.Err(mapError(json))
     }
 
-    /** Install one catalog skill. Tier/cap 403s are honest outcomes, not errors. */
+    /**
+     * Install one catalog skill. Tier/cap 403s are honest outcomes, not errors.
+     *
+     * 1.36.9 — stale-tenant self-heal: a 403 `forbidden` means the stored
+     * pairingTenantId no longer matches the tenant the hub resolves for
+     * this device (server-side rebind). The stored value is cleared,
+     * re-resolved via one idempotent /api/pairing/auto call, and the
+     * install is retried ONCE. The retry succeeds only when the hub
+     * returns the device's CURRENT tenant (hub pairing fix); on hub v37
+     * the re-resolve returns the same derived label and the retry fails
+     * again — honestly, as Forbidden, never as a fake success. Exactly
+     * one retry: a second Forbidden is returned as-is, never looped.
+     */
     suspend fun installSkill(context: Context, skillId: String): InstallOutcome {
+        val first = installSkillOnce(context, skillId)
+        if (first !is InstallOutcome.Forbidden) return first
+        JarvisPreferences(context).pairingTenantId = ""
+        return installSkillOnce(context, skillId)
+    }
+
+    /** One install attempt with the currently resolved tenant id. */
+    private suspend fun installSkillOnce(context: Context, skillId: String): InstallOutcome {
         val tenantId = ensureTenantId(context)
             ?: return InstallOutcome.Err("Tenant nahi mila — pairing check karo.")
         val body = JSONObject()
@@ -463,18 +566,50 @@ object SkillsClient {
     }
 
     /**
-     * 1.30.0 (S5) — the hub has NO uninstall route: a grep of the
-     * server tree (skills-catalog.ts, skills.ts, hub.ts, 2026-12-05)
-     * finds no POST /api/skills/catalog/uninstall — only the word
-     * "uninstall" inside one skill's instructions text. Catalog
-     * uninstall is therefore LOCAL-ONLY on the phone (see
-     * InstalledSkills.remove + SkillsScreen); the hub keeps the
-     * install row, so a Free plan's 1-install slot stays burned
-     * server-side until the hub route lands (audit S5, server-side
-     * owed item). Flip this to true only when the route is live on
-     * the hub AND a client call for it exists.
+     * 1.36.9 — the hub HAS an uninstall route since hub v36 (HUB-5:
+     * POST /api/skills/catalog/uninstall, hub.ts). The 1.30.0 comment
+     * below said it did not exist (true on 2026-12-05, stale now) —
+     * the app's uninstall was local-only while the hub kept the install
+     * row and a Free plan's slot stayed burned. The route is live on
+     * the hub AND this client call exists, so the flag is true.
      */
-    const val HUB_UNINSTALL_AVAILABLE = false
+    const val HUB_UNINSTALL_AVAILABLE = true
+
+    /**
+     * Uninstall one catalog skill on the hub (HUB-5, hub v36+), then
+     * the caller removes it locally (InstalledSkills.remove) so the
+     * card flips back to Install. Same stale-tenant self-heal as
+     * install: one re-resolve + one retry on Forbidden.
+     */
+    suspend fun uninstallSkill(context: Context, skillId: String): UninstallOutcome {
+        val first = uninstallSkillOnce(context, skillId)
+        if (first !is UninstallOutcome.Forbidden) return first
+        JarvisPreferences(context).pairingTenantId = ""
+        return uninstallSkillOnce(context, skillId)
+    }
+
+    /** One uninstall attempt with the currently resolved tenant id. */
+    private suspend fun uninstallSkillOnce(context: Context, skillId: String): UninstallOutcome {
+        val tenantId = ensureTenantId(context)
+            ?: return UninstallOutcome.Err("Tenant nahi mila — pairing check karo.")
+        val body = JSONObject()
+            .put("tenant_id", tenantId)
+            .put("skill_id", skillId)
+        val result = postSignedRaw(
+            context,
+            "/api/skills/catalog/uninstall",
+            body,
+            uninstallPayloadRaw(tenantId, skillId)
+        )
+        val json = when (result) {
+            is SignedResult.Ok -> result.json
+            SignedResult.SignFailed ->
+                return UninstallOutcome.Err("Device key se sign nahi ho paya — Pairing card check karo.")
+            SignedResult.TransportFailed ->
+                return UninstallOutcome.Err("Hub se jawab nahi mila — pairing ya network check karo.")
+        }
+        return parseUninstallJson(json)
+    }
 
     sealed interface SyncOutcome {
         data class Ok(
@@ -550,6 +685,8 @@ object SkillsClient {
             "tenant_not_found" -> "Tenant nahi mila — pairing check karo."
             "skill_not_found" -> "Skill nahi mili — list refresh karo."
             "unauthorized" -> "Hub ne mana kar diya — pairing check karo."
+            // 1.36.9: the hub 403 on a tenant mismatch — never "Fail: forbidden".
+            "forbidden" -> FORBIDDEN_MESSAGE
             "" -> "Hub se jawab nahi mila — pairing ya network check karo."
             else -> "Fail: $error"
         }
