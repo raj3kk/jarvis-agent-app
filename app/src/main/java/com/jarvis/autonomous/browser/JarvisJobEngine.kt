@@ -1,12 +1,16 @@
 package com.jarvis.autonomous.browser
 
 import android.annotation.SuppressLint
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
+import android.view.MotionEvent
 import android.webkit.JavascriptInterface
 import android.webkit.URLUtil
 import android.webkit.WebResourceError
@@ -30,6 +34,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 /**
  * 1.15.0-PRO (redesign R0) — WhopClip-style browser job engine on the
@@ -146,7 +151,14 @@ class JarvisJobEngine(private val ctx: Context) {
             // steps wire JarvisCookieLogin to the agent (audit 0031
             // §3.1 — previously only the manual Cookies dialog).
             "list_links", "click_link", "fill_form",
-            "cookies_count", "cookies_clear"
+            "cookies_count", "cookies_clear",
+            // 1.36.13 (vc 95): vision actions — a real MotionEvent
+            // tap at screenshot coordinates, a real touch drag,
+            // and clipboard copy/paste. tap_xy / swipe are the
+            // agent's answer to elements JS clicks cannot reach
+            // (icons, canvas, sliders, maps); copy/paste move text
+            // through the clipboard (no new permission).
+            "tap_xy", "swipe", "copy", "paste"
         )
 
         /**
@@ -269,6 +281,42 @@ class JarvisJobEngine(private val ctx: Context) {
                     "cookies_count", "cookies_clear" ->
                         if (s.optString("url").isBlank())
                             throw JobFailed("step $i ($action): url missing")
+                    // 1.36.13 (vc 95): vision actions. Coordinates
+                    // are 0-1000 in the screenshot's space — the
+                    // policy parse already enforces the range, this
+                    // is the engine's own check (a job built by
+                    // hand, not by the agent, is validated the same
+                    // way). swipe takes two points or a direction;
+                    // copy takes a selector or literal text; paste
+                    // takes an optional selector (blank = focused).
+                    "tap_xy" -> {
+                        val x = s.optInt("x", -1)
+                        val y = s.optInt("y", -1)
+                        if (!BrowserVision.isValidCoord(x) || !BrowserVision.isValidCoord(y))
+                            throw JobFailed("step $i (tap_xy): x and y must be 0-1000")
+                    }
+                    "swipe" -> {
+                        val direction = s.optString("direction", "").trim().lowercase()
+                        if (direction.isNotBlank()) {
+                            if (direction !in setOf("up", "down", "left", "right"))
+                                throw JobFailed("step $i (swipe): direction must be up/down/left/right")
+                        } else {
+                            val x1 = s.optInt("x1", -1)
+                            val y1 = s.optInt("y1", -1)
+                            val x2 = s.optInt("x2", -1)
+                            val y2 = s.optInt("y2", -1)
+                            if (!BrowserVision.isValidCoord(x1) || !BrowserVision.isValidCoord(y1) ||
+                                !BrowserVision.isValidCoord(x2) || !BrowserVision.isValidCoord(y2)
+                            ) throw JobFailed("step $i (swipe): x1/y1/x2/y2 must be 0-1000")
+                            if (x1 == x2 && y1 == y2)
+                                throw JobFailed("step $i (swipe): start and end are the same point")
+                        }
+                    }
+                    "copy" -> {
+                        if (s.optString("selector").isBlank() && !s.has("text"))
+                            throw JobFailed("step $i (copy): selector or text missing")
+                    }
+                    "paste" -> Unit // selector optional — blank = focused field
                     else -> throw JobFailed("step $i: unknown action: $action")
                 }
             }
@@ -592,6 +640,97 @@ class JarvisJobEngine(private val ctx: Context) {
             Log.i(TAG, "screenshot saved: ${out.absolutePath} (${out.length()} bytes)")
             out.absolutePath
         }
+
+    /**
+     * 1.36.13 (vc 95) — vision gesture helpers. All dispatch on the
+     * main thread (View methods) and assume the WebView is laid out
+     * — callers read [viewSizeOnMain] first (it lays a background
+     * tab out to the vision viewport when it has no size yet).
+     * A real touch, not a JS click: the WebView's own gesture
+     * handling runs (touchstart handlers, :active states, sliders,
+     * canvas, maps) — the things `element.click()` never reaches.
+     * No Accessibility, no new permission.
+     */
+    private suspend fun viewSizeOnMain(wv: WebView): Pair<Int, Int> =
+        suspendCancellableCoroutine { cont ->
+            mainHandler.post {
+                try {
+                    BrowserVision.ensureLaidOut(wv)
+                    cont.resume(wv.width.coerceAtLeast(1) to wv.height.coerceAtLeast(1))
+                } catch (e: Exception) {
+                    if (cont.isActive) cont.resumeWithException(e)
+                }
+            }
+        }
+
+    /** A real tap: ACTION_DOWN + ACTION_UP at (xPx, yPx). */
+    private suspend fun dispatchTap(wv: WebView, xPx: Float, yPx: Float) {
+        suspendCancellableCoroutine<Unit> { cont ->
+            mainHandler.post {
+                try {
+                    val downTime = SystemClock.uptimeMillis()
+                    val down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, xPx, yPx, 0)
+                    val up = MotionEvent.obtain(downTime, downTime + 60, MotionEvent.ACTION_UP, xPx, yPx, 0)
+                    try {
+                        wv.dispatchTouchEvent(down)
+                        wv.dispatchTouchEvent(up)
+                    } finally {
+                        down.recycle()
+                        up.recycle()
+                    }
+                    cont.resume(Unit)
+                } catch (e: Exception) {
+                    if (cont.isActive) cont.resumeWithException(e)
+                }
+            }
+        }
+    }
+
+    /**
+     * A real drag: DOWN, interpolated MOVEs (16 ms apart — the
+     * WebView's gesture pipeline reads eventTime, so the spacing
+     * is what makes it a drag, not wall-clock delays), UP.
+     */
+    private suspend fun dispatchSwipe(wv: WebView, x1: Float, y1: Float, x2: Float, y2: Float) {
+        suspendCancellableCoroutine<Unit> { cont ->
+            mainHandler.post {
+                try {
+                    val downTime = SystemClock.uptimeMillis()
+                    val steps = 12
+                    val down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, x1, y1, 0)
+                    try {
+                        wv.dispatchTouchEvent(down)
+                        for (i in 1..steps) {
+                            val t = i.toFloat() / steps
+                            val x = x1 + (x2 - x1) * t
+                            val y = y1 + (y2 - y1) * t
+                            val move = MotionEvent.obtain(
+                                downTime, downTime + i * 16L, MotionEvent.ACTION_MOVE, x, y, 0
+                            )
+                            try {
+                                wv.dispatchTouchEvent(move)
+                            } finally {
+                                move.recycle()
+                            }
+                        }
+                        val up = MotionEvent.obtain(
+                            downTime, downTime + (steps + 1) * 16L, MotionEvent.ACTION_UP, x2, y2, 0
+                        )
+                        try {
+                            wv.dispatchTouchEvent(up)
+                        } finally {
+                            up.recycle()
+                        }
+                    } finally {
+                        down.recycle()
+                    }
+                    cont.resume(Unit)
+                } catch (e: Exception) {
+                    if (cont.isActive) cont.resumeWithException(e)
+                }
+            }
+        }
+    }
 
     /**
      * Enqueues a download via [JarvisBrowserFileHost] on the main
@@ -1319,6 +1458,129 @@ class JarvisJobEngine(private val ctx: Context) {
                         "cookies_clear" -> {
                             val url = resolveGotoUrl(s.getString("url"), extracted)
                             extracted.put("cookies_cleared", JarvisCookieLogin.clearSiteCookies(url))
+                        }
+                        // ---- 1.36.13 (vc 95): vision actions ----
+                        "tap_xy" -> {
+                            // A REAL tap at the screenshot point
+                            // (normalized 0-1000 → view pixels). The
+                            // WebView converts to page coordinates
+                            // internally (scroll + scale). The next
+                            // sense round verifies the state changed.
+                            val nx = s.optInt("x")
+                            val ny = s.optInt("y")
+                            val (vw, vh) = viewSizeOnMain(wv)
+                            val (px, py) = BrowserVision.toViewPoint(nx, ny, vw, vh)
+                            dispatchTap(wv, px, py)
+                            extracted.put("tap_xy", "$nx,$ny")
+                            delay(800)
+                        }
+                        "swipe" -> {
+                            // A REAL touch drag. Direction form uses
+                            // the viewport centre ±40% (up = finger
+                            // moves up, content scrolls down).
+                            val direction = s.optString("direction", "").trim().lowercase()
+                            val sx: Int
+                            val sy: Int
+                            val ex: Int
+                            val ey: Int
+                            if (direction.isNotBlank()) {
+                                when (direction) {
+                                    "up" -> { sx = 500; sy = 700; ex = 500; ey = 300 }
+                                    "down" -> { sx = 500; sy = 300; ex = 500; ey = 700 }
+                                    "left" -> { sx = 700; sy = 500; ex = 300; ey = 500 }
+                                    else -> { sx = 300; sy = 500; ex = 700; ey = 500 }
+                                }
+                            } else {
+                                sx = s.optInt("x1"); sy = s.optInt("y1")
+                                ex = s.optInt("x2"); ey = s.optInt("y2")
+                            }
+                            val (vw, vh) = viewSizeOnMain(wv)
+                            val (px1, py1) = BrowserVision.toViewPoint(sx, sy, vw, vh)
+                            val (px2, py2) = BrowserVision.toViewPoint(ex, ey, vw, vh)
+                            dispatchSwipe(wv, px1, py1, px2, py2)
+                            extracted.put("swipe", "$sx,$sy->$ex,$ey")
+                            delay(800)
+                        }
+                        "copy" -> {
+                            // Page text → clipboard. `text` (when
+                            // given) is literal; otherwise the
+                            // selector's innerText/value is read.
+                            // The extract stores only the char count
+                            // — the text itself lives on the
+                            // clipboard, never in the job record.
+                            val text = if (s.has("text")) {
+                                s.optString("text", "")
+                            } else {
+                                val sel = s.getString("selector").replace("'", "\\'")
+                                decodeJsResult(
+                                    evalJs(
+                                        wv,
+                                        "(function(){var el=document.querySelector('$sel');if(!el)return '';return (el.innerText||el.value||'');})()"
+                                    )
+                                )
+                            }
+                            if (text.isEmpty()) throw JobFailed("copy failed: kuch copy karne layak nahi mila")
+                            val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cm.setPrimaryClip(ClipData.newPlainText("JarvisCopy", text))
+                            extracted.put("copied_chars", text.length)
+                            delay(300)
+                        }
+                        "paste" -> {
+                            // Clipboard → field. The clipboard READ
+                            // can be blocked when the app is fully
+                            // backgrounded (Android 10+); a null or
+                            // empty clip fails honestly instead of
+                            // pasting nothing and reporting Done.
+                            // The agent can fall back to `type` with
+                            // literal text when paste is blocked.
+                            val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            val clip = cm.primaryClip
+                            val text = if (clip != null && clip.itemCount > 0) {
+                                clip.getItemAt(0)?.coerceToText(ctx)?.toString() ?: ""
+                            } else {
+                                ""
+                            }
+                            if (text.isEmpty()) {
+                                throw JobFailed(
+                                    "paste failed: clipboard khaali hai ya background me read nahi ho raha"
+                                )
+                            }
+                            val t = text.replace("\\", "\\\\").replace("'", "\\'").replace("\n", "\\n")
+                            val selector = s.optString("selector", "")
+                            val r = if (selector.isNotBlank()) {
+                                val sel = selector.replace("'", "\\'")
+                                decodeJsResult(
+                                    evalJs(
+                                        wv, """
+                                        (function(){var el=document.querySelector('$sel');if(!el)return 'no-el';
+                                        el.focus();document.execCommand('selectAll',false,null);
+                                        document.execCommand('insertText',false,'$t');
+                                        el.dispatchEvent(new Event('input',{bubbles:true}));
+                                        el.dispatchEvent(new Event('change',{bubbles:true}));return 'ok';})()
+                                        """.trimIndent()
+                                    )
+                                )
+                            } else {
+                                decodeJsResult(
+                                    evalJs(
+                                        wv, """
+                                        (function(){var el=document.activeElement;
+                                        if(!el||(el.tagName!=='INPUT'&&el.tagName!=='TEXTAREA'&&!el.isContentEditable))return 'no-el';
+                                        el.focus();document.execCommand('selectAll',false,null);
+                                        document.execCommand('insertText',false,'$t');
+                                        el.dispatchEvent(new Event('input',{bubbles:true}));
+                                        el.dispatchEvent(new Event('change',{bubbles:true}));return 'ok';})()
+                                        """.trimIndent()
+                                    )
+                                )
+                            }
+                            if (r != "ok") {
+                                throw JobFailed(
+                                    "paste failed: field nahi mila (${if (selector.isNotBlank()) selector else "focused"})"
+                                )
+                            }
+                            extracted.put("pasted_chars", text.length)
+                            delay(500)
                         }
                         else -> throw JobFailed("unknown action: $action")
                     }

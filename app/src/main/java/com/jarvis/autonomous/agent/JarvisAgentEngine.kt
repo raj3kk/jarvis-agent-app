@@ -7622,6 +7622,10 @@ class JarvisAgentEngine(
         // value for the record + the OTP-gate checks.
         var currentUrl = first?.url ?: startUrl
         var stepCount = 0
+        // 1.36.13 (vc 95): vision failures are logged once per task,
+        // not every round (a background tab that never renders would
+        // otherwise spam the diagnostics on every sense round).
+        var visionFailedLogged = false
         while (stepCount < BrowserAgentPolicy.MAX_AGENT_STEPS) {
             if (System.currentTimeMillis() > deadline) {
                 val line = "Time zyada lag gaya — kaam adhura reh gaya. Dobara bolo to wahi se aage badhunga."
@@ -7660,7 +7664,20 @@ class JarvisAgentEngine(
                 saveAgentRecord(taskId, goal, tabId, currentUrl, stepCount, "PARKED", "need_info: otp")
                 return false to line
             }
-            val step = llmClient.decideBrowserAgentStep(goal, pageText, history)
+            // 1.36.13 (vc 95): VISION — the agent SEES the tab.
+            // A null frame means text-only this round (the tab never
+            // rendered, or the provider has no image input); the
+            // loop never fails on vision. The frame is in-memory
+            // only — never saved, never in chat, never spoken.
+            val visionFrame = JarvisBackgroundBrowser.captureTabVision(tabId)
+            if (visionFrame == null && !visionFailedLogged) {
+                visionFailedLogged = true
+                JarvisStateRepository.addDiagnostic(
+                    "browser", "BROWSER_VISION_NULL",
+                    "Browser vision frame nahi mila — text-only sense chal raha hai (tab=$tabId)."
+                )
+            }
+            val step = llmClient.decideBrowserAgentStep(goal, pageText, history, imageBase64 = visionFrame)
             if (step == null) {
                 val line = "Browser agent ka jawab samajh nahi aaya — kaam ruk gaya. Dobara bolo to phir se koshish karunga."
                 JarvisStateRepository.addChatMessage("Jarvis", line)
@@ -7794,6 +7811,11 @@ class JarvisAgentEngine(
             "extract" -> "data nikala (${step.key})"
             "cookies_count" -> "cookies: ${extract?.optInt("cookies_count", 0) ?: 0}"
             "cookies_clear" -> "cookies clear: ${extract?.optInt("cookies_cleared", 0) ?: 0}"
+            // 1.36.13 (vc 95): vision actions.
+            "tap_xy" -> "tap kiya (${step.x},${step.y})"
+            "swipe" -> "swipe kiya"
+            "copy" -> "copy kiya (${extract?.optInt("copied_chars", 0) ?: 0} chars)"
+            "paste" -> "paste kiya (${extract?.optInt("pasted_chars", 0) ?: 0} chars)"
             else -> step.action
         }
     }

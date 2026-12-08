@@ -972,7 +972,13 @@ class LlmClient(private val prefs: JarvisPreferences) {
         goal: String,
         pageContext: String,
         history: List<String>,
-        deadlineMs: Long = 30_000L
+        deadlineMs: Long = 30_000L,
+        // 1.36.13 (vc 95): a base64 JPEG of the current page (the
+        // agent SEES the page now). Null = text-only (capture
+        // failed, or a non-Gemini provider — the OpenAI-compatible
+        // caller has no image input, so vision is Gemini-only).
+        // The image is in-memory only — never saved, never logged.
+        imageBase64: String? = null
     ): BrowserAgentPolicy.BrowserAgentStep? = withContext(Dispatchers.IO) {
         val apiKey = prefs.apiKey
         if (apiKey.isBlank()) {
@@ -985,11 +991,16 @@ class LlmClient(private val prefs: JarvisPreferences) {
         }
         val systemPrompt = """
             You drive a browser for the user. Return ONLY one JSON object — no markdown, no explanation.
+            ${if (imageBase64.isNullOrBlank()) "No screenshot this round — decide from the page text below." else "A screenshot of the CURRENT page is attached. Look at it: it shows exactly what is on screen right now (buttons, icons, forms, sliders, carousels). Coordinates are 0-1000: x is left (0) to right (1000), y is top (0) to bottom (1000) of the screenshot. A point you pick in the screenshot is the point that gets tapped."}
             Actions (pick exactly one):
             - {"action":"goto","url":"https://..."} — open a page.
             - {"action":"click_link","index":N} — click link N from the Links list (preferred), or {"action":"click_link","text":"Login"} by exact visible text.
             - {"action":"fill_form","fields":[{"match":"email","value":"a@b.c"}],"submit":true} — fill a form's fields (match = the field's label/name, e.g. "email", "password", "naam"); submit=true clicks the form's submit button. NEVER fill a payment form and NEVER submit a payment — return need_info instead.
             - {"action":"type","selector":"#q","text":"..."} — type into one field by CSS selector.
+            - {"action":"tap_xy","x":500,"y":300} — tap the point (x,y) in the screenshot (0-1000). Use this for icons, images, canvas, sliders, map pins, and anything the text lists cannot name — a REAL tap, not a text click. Prefer click_link / fill_form for text links and forms (more reliable than coordinates).
+            - {"action":"swipe","x1":500,"y1":700,"x2":500,"y2":300} — drag from one screenshot point to another (carousels, sliders, maps, pull to refresh). Or {"action":"swipe","direction":"up"} (up/down/left/right).
+            - {"action":"copy","selector":"#result"} — copy the text of one element to the clipboard. Or {"action":"copy","text":"..."} to copy literal text.
+            - {"action":"paste","selector":"#notes"} — paste the clipboard into one field (blank selector pastes into the focused field).
             - {"action":"extract","key":"name","code":"...js..."} — run JS and store the result under key.
             - {"action":"cookies_count","url":"https://..."} — how many cookies the site has (count only).
             - {"action":"cookies_clear","url":"https://..."} — clear the site's cookies (only when the user asked, or a login is stuck on a stale cookie).
@@ -1023,7 +1034,11 @@ class LlmClient(private val prefs: JarvisPreferences) {
                                 apiKey = apiKey,
                                 model = candidate,
                                 systemPrompt = systemPrompt,
-                                userPrompt = userPrompt
+                                userPrompt = userPrompt,
+                                // 1.36.13 (vc 95): the screenshot rides
+                                // with the step call (Gemini inlineData).
+                                // Non-Gemini providers get text-only.
+                                imageBase64 = imageBase64
                             )
                             else -> callOpenAiCompatibleApi(
                                 provider = prefs.provider,

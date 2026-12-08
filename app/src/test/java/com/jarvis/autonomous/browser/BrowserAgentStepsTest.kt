@@ -126,4 +126,89 @@ class BrowserAgentStepsTest {
             assertTrue("step $a must not replay", !JarvisJobEngine.replaysOnResume(a))
         }
     }
+
+    // ---- 1.36.13 (vc 95): vision actions ----
+
+    @Test
+    fun `vision steps pass validation after goto`() {
+        val steps = job(
+            step("goto") { put("url", "https://example.com") },
+            step("tap_xy") { put("x", 500); put("y", 300) },
+            step("swipe") { put("x1", 500); put("y1", 700); put("x2", 500); put("y2", 300) },
+            step("swipe") { put("direction", "up") },
+            step("copy") { put("selector", "#result") },
+            step("copy") { put("text", "hello") },
+            step("paste") { put("selector", "#notes") },
+            step("paste"),
+            step("assert_text") { put("text", "Welcome") }
+        )
+        JarvisJobEngine.validateSteps(steps, requireGotoFirst = true, requireAssertion = true)
+    }
+
+    @Test
+    fun `vision steps are in the ACTIONS set and do not replay on resume`() {
+        for (a in listOf("tap_xy", "swipe", "copy", "paste")) {
+            assertTrue("missing action $a", JarvisJobEngine.ACTIONS.contains(a))
+            assertTrue("step $a must not replay", !JarvisJobEngine.replaysOnResume(a))
+        }
+    }
+
+    @Test
+    fun `tap_xy with out of range coordinates fails validation`() {
+        val bad = listOf(
+            step("tap_xy") { put("x", 1200); put("y", 300) },
+            step("tap_xy") { put("x", 500); put("y", -1) },
+            step("tap_xy")
+        )
+        for (s in bad) {
+            val steps = job(step("goto") { put("url", "https://example.com") }, s)
+            assertThrows(JarvisJobEngine.JobFailed::class.java) {
+                JarvisJobEngine.validateSteps(steps)
+            }
+        }
+    }
+
+    @Test
+    fun `swipe with no points and no direction fails validation`() {
+        val steps = job(
+            step("goto") { put("url", "https://example.com") },
+            step("swipe")
+        )
+        assertThrows(JarvisJobEngine.JobFailed::class.java) {
+            JarvisJobEngine.validateSteps(steps)
+        }
+    }
+
+    @Test
+    fun `swipe with same start and end fails validation`() {
+        val steps = job(
+            step("goto") { put("url", "https://example.com") },
+            step("swipe") { put("x1", 500); put("y1", 500); put("x2", 500); put("y2", 500) }
+        )
+        assertThrows(JarvisJobEngine.JobFailed::class.java) {
+            JarvisJobEngine.validateSteps(steps)
+        }
+    }
+
+    @Test
+    fun `swipe with bad direction fails validation`() {
+        val steps = job(
+            step("goto") { put("url", "https://example.com") },
+            step("swipe") { put("direction", "diagonal") }
+        )
+        assertThrows(JarvisJobEngine.JobFailed::class.java) {
+            JarvisJobEngine.validateSteps(steps)
+        }
+    }
+
+    @Test
+    fun `copy without selector or text fails validation`() {
+        val steps = job(
+            step("goto") { put("url", "https://example.com") },
+            step("copy")
+        )
+        assertThrows(JarvisJobEngine.JobFailed::class.java) {
+            JarvisJobEngine.validateSteps(steps)
+        }
+    }
 }
