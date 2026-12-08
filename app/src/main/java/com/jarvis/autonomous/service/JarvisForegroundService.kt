@@ -67,22 +67,6 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
-/**
- * 1.22.0: classifies a foreground-service start failure — the
- * decision point that breaks the launch-bounce loop. A
- * foregroundServiceType IllegalArgumentException (the 2026-11-25
- * report: "foregroundServiceType 0x40000000 is not a subset of
- * foregroundServiceType attribute 0x00000000") must NOT rethrow out
- * of onCreate: the service survives without foreground state and
- * the mic restore retries on the next open. Any other exception
- * keeps the 1.4.2 crash behaviour (record + rethrow). Pure function
- * (JVM unit test seam — no Android runtime).
- */
-internal fun isForegroundServiceTypeError(e: Exception): Boolean {
-    return e is IllegalArgumentException &&
-        (e.message?.contains("foregroundServiceType") == true)
-}
-
 class JarvisForegroundService : Service() {
 
     companion object {
