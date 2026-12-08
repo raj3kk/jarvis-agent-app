@@ -2997,7 +2997,7 @@ class JarvisAgentEngine(
      * executing an action beside a running task would collide
      * with it).
      */
-    private suspend fun runStreamingChatBody(
+    private suspend fun CoroutineScope.runStreamingChatBody(
         goal: String, memoryContext: String, routeDecisions: Boolean = true
     ): Boolean {
         val prompt = buildString {
@@ -4791,11 +4791,35 @@ class JarvisAgentEngine(
                 JarvisStateRepository.addChatMessage("You", effectiveGoal)
                 JarvisStateRepository.addChatMessage("Jarvis", ack)
                 persistChat()
-                speak(ack, alreadyPostedToChat = true)
+                scope.launch { speak(ack, alreadyPostedToChat = true) }
                 // NOTE: no supersedeRunningCommand() here — the
                 // agent's command already ended (BLOCKED) and
                 // supersede would clear the need this resume reads.
-                val cmd = newExecutorCommand(effectiveGoal, ExecutorWorkKind.LOOP)
+                // The command goes through the bus like any EXECUTE
+                // turn (so status queries see it), mirroring the
+                // parked-question relaunch path below.
+                val cmd = ExecutorCommand(
+                    kind = ExecutorCommandKind.EXECUTE_TASK,
+                    workKind = ExecutorWorkKind.LOOP,
+                    goal = effectiveGoal,
+                    params = emptyMap()
+                )
+                when (talkerBus.submit(cmd)) {
+                    TalkerExecutorBus.SubmitResult.INVALID -> {
+                        scope.launch {
+                            speak(TalkerReplyPolicy.invalidCommandLine(cmd.validate()))
+                        }
+                        return
+                    }
+                    TalkerExecutorBus.SubmitResult.DUPLICATE_ID -> {
+                        scope.launch { speak("Ye kaam pehle se chal raha hai — dobara bhejne ki zaroorat nahi.") }
+                        return
+                    }
+                    TalkerExecutorBus.SubmitResult.ACCEPTED -> Unit
+                }
+                lastDeliveredCommand = cmd
+                lastExecutorWorkKind = ExecutorWorkKind.LOOP
+                executorTurnAlreadyPosted = true
                 launchExecutorCommand(cmd) {
                     // resumeBrowserAgentTask clears the need up
                     // front; if it parks again it sets a fresh one.
