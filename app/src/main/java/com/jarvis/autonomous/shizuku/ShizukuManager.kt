@@ -19,6 +19,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -579,22 +580,31 @@ object ShizukuManager {
     private suspend fun checkUsageAccess(context: Context): Boolean {
         val appop = exec("cmd appops get $JARVIS_PACKAGE GET_USAGE_STATS")
             .getOrNull().orEmpty()
-        if (!appop.contains("allow", ignoreCase = true)) return false
-        // App-side check (spec §2.2 P-08): UsageStatsManager must
-        // actually return usage — an allow with no data means the
-        // grant did not take.
-        return queryUsageStatsCount(context) > 0
+        // 1.36.15: the appop read-back IS the grant. The old code
+        // also required queryUsageStatsCount() > 0, but that gate
+        // could never pass (see usageAccessStep) and can still
+        // false-negative on a real fresh grant (aggregation lag).
+        // The usage count is now a diagnostic, reported in the
+        // step detail — not a gate.
+        return ExtraGrantVerifyPolicy.usageAccessPassed(appop)
     }
 
-    /** Non-empty usage in the last 24 h (0 when the grant is missing or there is no usage yet). */
+    /**
+     * Usage entries in the last 7 days (diagnostic only — see
+     * [ExtraGrantVerifyPolicy]). INTERVAL_BEST + a 7-day window so
+     * a real grant with lagging aggregation still shows data; the
+     * old INTERVAL_DAILY 24 h window returned 0 right after a
+     * grant even when the grant was real. 0 when the grant is
+     * missing or there is no usage yet.
+     */
     private fun queryUsageStatsCount(context: Context): Int {
         return runCatching {
             val usm = context.getSystemService(Context.USAGE_STATS_SERVICE)
                 as? UsageStatsManager ?: return 0
             val now = System.currentTimeMillis()
             val stats = usm.queryUsageStats(
-                UsageStatsManager.INTERVAL_DAILY,
-                now - 24L * 3_600_000L,
+                UsageStatsManager.INTERVAL_BEST,
+                now - 7L * 24L * 3_600_000L,
                 now
             ).orEmpty()
             stats.size
@@ -604,8 +614,9 @@ object ShizukuManager {
     private suspend fun checkWriteSettings(context: Context): Boolean {
         val appop = exec("cmd appops get $JARVIS_PACKAGE WRITE_SETTINGS")
             .getOrNull().orEmpty()
-        if (!appop.contains("allow", ignoreCase = true)) return false
-        return Settings.System.canWrite(context)
+        return ExtraGrantVerifyPolicy.writeSettingsPassed(
+            appop, Settings.System.canWrite(context)
+        )
     }
 
     private suspend fun checkAutoRevokeIgnored(): Boolean =
@@ -848,13 +859,29 @@ object ShizukuManager {
      * P-08 — Usage access (GET_USAGE_STATS): lets Jarvis know which
      * app is in the foreground / recent usage (agent context). Does
      * NOT read other apps' private data. Verified by the appop
-     * read-back AND an app-side UsageStatsManager query returning
-     * non-empty.
+     * read-back ([ExtraGrantVerifyPolicy]); the usage count is
+     * reported in the detail as a diagnostic, not a gate.
+     *
+     * 1.36.15 root cause (user phone report 2026-12-08): the grant
+     * never landed because the app never declared
+     * PACKAGE_USAGE_STATS in the manifest — the shell set exited 0
+     * but the mode stayed "default", and queryUsageStats() could
+     * never return data (SecurityException → 0), so the old
+     * `usageCount > 0` gate could never pass. The manifest now
+     * declares it; the set is followed by a 1 s settle delay and
+     * a re-read before deciding.
      */
     private suspend fun usageAccessStep(context: Context): ProtectionStep {
-        val title = "Usage access"
+        val title = ExtraGrantVerifyPolicy.USAGE_ACCESS_TITLE
         if (checkUsageAccess(context)) {
-            return ProtectionStep(title, true, "pehle se allowed hai")
+            return ProtectionStep(
+                title, true,
+                ExtraGrantVerifyPolicy.usageAccessDetail(
+                    exec("cmd appops get $JARVIS_PACKAGE GET_USAGE_STATS")
+                        .getOrNull().orEmpty(),
+                    queryUsageStatsCount(context)
+                )
+            )
         }
         val set = exec("cmd appops set $JARVIS_PACKAGE GET_USAGE_STATS allow")
         if (set.isFailure) {
@@ -863,18 +890,22 @@ object ShizukuManager {
                 "appops set failed: ${set.exceptionOrNull()?.message}"
             )
         }
+        // The set exits 0 even when the system has not applied it
+        // yet — settle, then read back (appop + usage count) once
+        // more before deciding.
+        delay(1_000L)
         val appop = exec("cmd appops get $JARVIS_PACKAGE GET_USAGE_STATS")
             .getOrNull().orEmpty()
         val usageCount = queryUsageStatsCount(context)
-        return if (appop.contains("allow", ignoreCase = true) && usageCount > 0) {
+        return if (ExtraGrantVerifyPolicy.usageAccessPassed(appop)) {
             ProtectionStep(
                 title, true,
-                "GET_USAGE_STATS allow — usage stats: $usageCount entries (foreground app pehchanne ke liye)"
+                ExtraGrantVerifyPolicy.usageAccessDetail(appop, usageCount)
             )
         } else {
             ProtectionStep(
                 title, false,
-                "verify: appop=[$appop] usageEntries=$usageCount"
+                ExtraGrantVerifyPolicy.usageAccessDetail(appop, usageCount)
             )
         }
     }
@@ -885,9 +916,18 @@ object ShizukuManager {
      * ringtone, screen timeout) without sending the user to the
      * Settings toggle. Verified by the appop read-back AND
      * Settings.System.canWrite().
+     *
+     * 1.36.15 root cause (user phone report 2026-12-08): same
+     * missing-declaration bug as P-08 — the app never declared
+     * WRITE_SETTINGS, so the shell set exited 0 but the mode
+     * stayed "default" and canWrite() stayed false. The manifest
+     * now declares it; the set is followed by a 1 s settle delay
+     * and a re-check. If it still fails, the card shows the
+     * Settings fallback button (ACTION_MANAGE_WRITE_SETTINGS) —
+     * the official path that always works.
      */
     private suspend fun writeSettingsStep(context: Context): ProtectionStep {
-        val title = "Modify system settings"
+        val title = ExtraGrantVerifyPolicy.WRITE_SETTINGS_TITLE
         if (checkWriteSettings(context)) {
             return ProtectionStep(
                 title, true, "pehle se allowed hai", group = "extra"
@@ -901,6 +941,12 @@ object ShizukuManager {
                 group = "extra"
             )
         }
+        // Settle, then re-check (appop + canWrite()) once more
+        // before deciding — the set exits 0 before the system
+        // applies it.
+        delay(1_000L)
+        val appop = exec("cmd appops get $JARVIS_PACKAGE WRITE_SETTINGS")
+            .getOrNull().orEmpty()
         return if (checkWriteSettings(context)) {
             ProtectionStep(
                 title, true,
@@ -910,7 +956,9 @@ object ShizukuManager {
         } else {
             ProtectionStep(
                 title, false,
-                "verify failed: appop ya canWrite() ne allow nahi dikhaya",
+                ExtraGrantVerifyPolicy.writeSettingsDetail(
+                    appop, Settings.System.canWrite(context)
+                ),
                 group = "extra"
             )
         }
