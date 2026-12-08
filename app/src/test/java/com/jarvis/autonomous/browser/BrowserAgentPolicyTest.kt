@@ -170,4 +170,90 @@ class BrowserAgentPolicyTest {
         assertNull(BrowserAgentPolicy.stepToJobJson(BrowserAgentPolicy.BrowserAgentStep(action = "done", result = "ok")))
         assertNull(BrowserAgentPolicy.stepToJobJson(BrowserAgentPolicy.BrowserAgentStep(action = "need_info", question = "q?")))
     }
+
+    // ---- 1.36.13 (vc 95): vision actions ----
+
+    @Test
+    fun parseStep_visionActionsValid() {
+        val tap = BrowserAgentPolicy.parseStep("""{"action":"tap_xy","x":500,"y":300}""")
+        assertNotNull(tap)
+        assertEquals(500, tap!!.x)
+        assertEquals(300, tap.y)
+        // Edge coordinates are valid.
+        assertNotNull(BrowserAgentPolicy.parseStep("""{"action":"tap_xy","x":0,"y":1000}"""))
+        val swipePoints = BrowserAgentPolicy.parseStep(
+            """{"action":"swipe","x1":500,"y1":700,"x2":500,"y2":300}"""
+        )
+        assertNotNull(swipePoints)
+        assertEquals(500, swipePoints!!.x)
+        assertEquals(700, swipePoints.y)
+        assertEquals(500, swipePoints.x2)
+        assertEquals(300, swipePoints.y2)
+        val swipeDir = BrowserAgentPolicy.parseStep("""{"action":"swipe","direction":"up"}""")
+        assertNotNull(swipeDir)
+        assertEquals("up", swipeDir!!.direction)
+        val copySel = BrowserAgentPolicy.parseStep("""{"action":"copy","selector":"#result"}""")
+        assertNotNull(copySel)
+        assertEquals("#result", copySel!!.selector)
+        val copyText = BrowserAgentPolicy.parseStep("""{"action":"copy","text":"hello"}""")
+        assertNotNull(copyText)
+        assertEquals("hello", copyText!!.text)
+        val pasteSel = BrowserAgentPolicy.parseStep("""{"action":"paste","selector":"#notes"}""")
+        assertNotNull(pasteSel)
+        // Selector is optional for paste (blank = focused field).
+        assertNotNull(BrowserAgentPolicy.parseStep("""{"action":"paste"}"""))
+    }
+
+    @Test
+    fun parseStep_visionActionsRejectBadCoordinates() {
+        // Out of the 0-1000 space.
+        assertNull(BrowserAgentPolicy.parseStep("""{"action":"tap_xy","x":1200,"y":300}"""))
+        assertNull(BrowserAgentPolicy.parseStep("""{"action":"tap_xy","x":500,"y":-1}"""))
+        assertNull(BrowserAgentPolicy.parseStep("""{"action":"tap_xy"}"""))
+        // Swipe with no points and no direction.
+        assertNull(BrowserAgentPolicy.parseStep("""{"action":"swipe"}"""))
+        // Swipe start == end is not a drag.
+        assertNull(BrowserAgentPolicy.parseStep("""{"action":"swipe","x1":500,"y1":500,"x2":500,"y2":500}"""))
+        // Bad direction.
+        assertNull(BrowserAgentPolicy.parseStep("""{"action":"swipe","direction":"diagonal"}"""))
+        // Copy with neither selector nor text.
+        assertNull(BrowserAgentPolicy.parseStep("""{"action":"copy"}"""))
+        assertNull(BrowserAgentPolicy.parseStep("""{"action":"copy","text":""}"""))
+    }
+
+    @Test
+    fun stepToJobJson_visionActions() {
+        val tap = BrowserAgentPolicy.BrowserAgentStep(action = "tap_xy", x = 500, y = 300)
+        val tapJob = BrowserAgentPolicy.stepToJobJson(tap)
+        assertNotNull(tapJob)
+        assertEquals("tap_xy", tapJob!!.optString("action"))
+        assertEquals(500, tapJob.optInt("x"))
+        assertEquals(300, tapJob.optInt("y"))
+        val swipe = BrowserAgentPolicy.BrowserAgentStep(action = "swipe", direction = "left")
+        val swipeJob = BrowserAgentPolicy.stepToJobJson(swipe)
+        assertNotNull(swipeJob)
+        assertEquals("left", swipeJob!!.optString("direction"))
+        val copy = BrowserAgentPolicy.BrowserAgentStep(action = "copy", selector = "#result")
+        val copyJob = BrowserAgentPolicy.stepToJobJson(copy)
+        assertNotNull(copyJob)
+        assertEquals("#result", copyJob!!.optString("selector"))
+        val paste = BrowserAgentPolicy.BrowserAgentStep(action = "paste")
+        val pasteJob = BrowserAgentPolicy.stepToJobJson(paste)
+        assertNotNull(pasteJob)
+        assertEquals("paste", pasteJob!!.optString("action"))
+    }
+
+    @Test
+    fun requiresUserForStep_visionActionsAreNotGated() {
+        // Ordinary interaction — the safety gates (payment / OTP /
+        // delete) apply to what the page IS, not to the input method.
+        assertFalse(BrowserAgentPolicy.requiresUserForStep(BrowserAgentPolicy.BrowserAgentStep(action = "tap_xy", x = 500, y = 300)))
+        assertFalse(BrowserAgentPolicy.requiresUserForStep(BrowserAgentPolicy.BrowserAgentStep(action = "swipe", direction = "up")))
+        assertFalse(BrowserAgentPolicy.requiresUserForStep(BrowserAgentPolicy.BrowserAgentStep(action = "copy", selector = "#x")))
+        assertFalse(BrowserAgentPolicy.requiresUserForStep(BrowserAgentPolicy.BrowserAgentStep(action = "paste")))
+        assertTrue("tap_xy" in BrowserAgentPolicy.AGENT_ACTIONS)
+        assertTrue("swipe" in BrowserAgentPolicy.AGENT_ACTIONS)
+        assertTrue("copy" in BrowserAgentPolicy.AGENT_ACTIONS)
+        assertTrue("paste" in BrowserAgentPolicy.AGENT_ACTIONS)
+    }
 }

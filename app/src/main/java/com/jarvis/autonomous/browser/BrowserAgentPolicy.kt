@@ -44,6 +44,20 @@ import org.json.JSONObject
  * `cat-browser-cookies` executable (skills audit 0031 §3.1) —
  * the catalog row itself is a server-side step that follows
  * once this executor lands; it is NOT added here.
+ *
+ * 1.36.13-PRO (vc 95) — vision actions. The agent now SEES the
+ * page (a screenshot rides with the sense round), so it can act
+ * on what the text inventory cannot name: `tap_xy` taps a point
+ * in the screenshot's 0-1000 coordinate space (icons, canvas,
+ * sliders, map pins — a real MotionEvent tap, not a JS click),
+ * `swipe` drags (carousels, sliders, maps — a real touch drag),
+ * `copy` / `paste` move text through the clipboard. Coordinates
+ * are validated 0-1000 here ([BrowserVision.isValidCoord]) and
+ * again in the engine — a model coordinate outside the space
+ * never becomes a tap. These are ordinary interaction, not
+ * gated by themselves; the payment / destructive / OTP gates
+ * above still own the dangerous cases (and the page-level OTP
+ * gate parks before any step on an OTP page).
  */
 object BrowserAgentPolicy {
 
@@ -56,7 +70,10 @@ object BrowserAgentPolicy {
     /** The actions the agent's model may emit (parseStep allowlist). */
     val AGENT_ACTIONS = setOf(
         "goto", "click_link", "fill_form", "type", "extract",
-        "cookies_count", "cookies_clear", "done", "need_info"
+        "cookies_count", "cookies_clear", "done", "need_info",
+        // 1.36.13 (vc 95): vision actions — tap_xy / swipe / copy /
+        // paste. Coordinates are 0-1000 in the screenshot's space.
+        "tap_xy", "swipe", "copy", "paste"
     )
 
     // ---- 1. Speak rule -----------------------------------------
@@ -145,7 +162,14 @@ object BrowserAgentPolicy {
         val key: String = "",
         val code: String = "",
         val result: String = "",
-        val question: String = ""
+        val question: String = "",
+        // 1.36.13 (vc 95): vision coordinates (0-1000 in the
+        // screenshot's space) and swipe direction. -1 = absent.
+        val x: Int = -1,
+        val y: Int = -1,
+        val x2: Int = -1,
+        val y2: Int = -1,
+        val direction: String = ""
     )
 
     /**
@@ -204,6 +228,45 @@ object BrowserAgentPolicy {
                     if (url.isEmpty()) return null
                     BrowserAgentStep(action = action, url = url)
                 }
+                // 1.36.13 (vc 95): vision actions. Coordinates are
+                // 0-1000 in the screenshot's space — outside the
+                // space is a malformed step (null), never a clamped
+                // guess: the model must report a point it actually
+                // saw. swipe takes either two points or a direction.
+                "tap_xy" -> {
+                    val x = obj.optInt("x", -1)
+                    val y = obj.optInt("y", -1)
+                    if (!BrowserVision.isValidCoord(x) || !BrowserVision.isValidCoord(y)) return null
+                    BrowserAgentStep(action = action, x = x, y = y)
+                }
+                "swipe" -> {
+                    val direction = obj.optString("direction", "").trim().lowercase()
+                    if (direction.isNotBlank()) {
+                        if (direction !in setOf("up", "down", "left", "right")) return null
+                        BrowserAgentStep(action = action, direction = direction)
+                    } else {
+                        val x1 = obj.optInt("x1", -1)
+                        val y1 = obj.optInt("y1", -1)
+                        val x2 = obj.optInt("x2", -1)
+                        val y2 = obj.optInt("y2", -1)
+                        if (!BrowserVision.isValidCoord(x1) || !BrowserVision.isValidCoord(y1) ||
+                            !BrowserVision.isValidCoord(x2) || !BrowserVision.isValidCoord(y2)
+                        ) return null
+                        if (x1 == x2 && y1 == y2) return null
+                        BrowserAgentStep(action = action, x = x1, y = y1, x2 = x2, y2 = y2)
+                    }
+                }
+                "copy" -> {
+                    val selector = obj.optString("selector", "").trim()
+                    val text = obj.optString("text", "")
+                    if (selector.isEmpty() && text.isEmpty()) return null
+                    BrowserAgentStep(action = action, selector = selector, text = text)
+                }
+                "paste" -> {
+                    // Selector optional — blank pastes into the
+                    // focused field (the agent tapped it first).
+                    BrowserAgentStep(action = action, selector = obj.optString("selector", "").trim())
+                }
                 "done" -> {
                     val result = obj.optString("result", "").trim()
                     if (result.isEmpty()) return null
@@ -258,6 +321,28 @@ object BrowserAgentPolicy {
             }
             "cookies_clear" -> JSONObject().apply {
                 put("action", "cookies_clear"); put("url", step.url)
+            }
+            // 1.36.13 (vc 95): vision actions — the engine owns
+            // the MotionEvent / clipboard work.
+            "tap_xy" -> JSONObject().apply {
+                put("action", "tap_xy"); put("x", step.x); put("y", step.y)
+            }
+            "swipe" -> JSONObject().apply {
+                put("action", "swipe")
+                if (step.direction.isNotBlank()) put("direction", step.direction)
+                else {
+                    put("x1", step.x); put("y1", step.y)
+                    put("x2", step.x2); put("y2", step.y2)
+                }
+            }
+            "copy" -> JSONObject().apply {
+                put("action", "copy")
+                if (step.selector.isNotBlank()) put("selector", step.selector)
+                if (step.text.isNotEmpty()) put("text", step.text)
+            }
+            "paste" -> JSONObject().apply {
+                put("action", "paste")
+                if (step.selector.isNotBlank()) put("selector", step.selector)
             }
             else -> null
         }

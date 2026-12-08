@@ -78,6 +78,7 @@ import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import com.jarvis.autonomous.agent.BrowserSearchAnswer
 import com.jarvis.autonomous.browser.BrowserPageInventory
+import com.jarvis.autonomous.browser.BrowserVision
 import com.jarvis.autonomous.browser.BrowserSignInPolicy
 import com.jarvis.autonomous.browser.GoogleSignInGuard
 import com.jarvis.autonomous.browser.GoogleSignInOpener
@@ -1242,6 +1243,22 @@ object JarvisBackgroundBrowser {
         val webView = tab.webView
         val url = withContext(Dispatchers.Main) { runCatching { webView.url }.getOrNull() } ?: return null
         return collectPageInventory(webView, url)
+    }
+
+    /**
+     * 1.36.13 (vc 95) — VISION: a base64 JPEG of the tab's current
+     * page for the agent's sense round (the agent SEES the page —
+     * no Accessibility). The capture lays a background tab out to
+     * the vision viewport first (it has no size until then) and
+     * returns null when the tab never rendered — the driver falls
+     * back to text-only. In-memory only: the frame is never written
+     * to disk, never to the Store, never synced, never in chat,
+     * never spoken. Best-effort by design — callers never fail a
+     * sense round on it.
+     */
+    suspend fun captureTabVision(tabId: String): String? {
+        val tab = tabs.firstOrNull { it.id == tabId } ?: return null
+        return runCatching { BrowserVision.capture(tab.webView) }.getOrNull()
     }
     // -- 3c (D3 human-assist-first): captcha wait state ---------------
     // A URL with a live challenge is never re-loaded by the engine
