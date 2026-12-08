@@ -3,6 +3,7 @@ package com.jarvis.autonomous.ui
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.provider.Settings
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -35,6 +36,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jarvis.autonomous.data.JarvisPreferences
+import com.jarvis.autonomous.shizuku.ExtraGrantVerifyPolicy
 import com.jarvis.autonomous.shizuku.ShizukuGuard
 import com.jarvis.autonomous.shizuku.ShizukuManager
 import java.text.SimpleDateFormat
@@ -363,6 +365,55 @@ fun ShizukuCard(onApplied: () -> Unit = {}) {
                     )
                     for (step in extraSteps) {
                         ProtectionStepLine(step)
+                    }
+                }
+                // 1.36.15: when an Extra grant failed, the shell
+                // path did not land — show the official Settings
+                // button for that grant (the path that always
+                // works on Vivo), so the user is never stuck on a
+                // bare ✗. After allowing in Settings, the main
+                // button above re-verifies.
+                val fallbacks = steps
+                    .mapNotNull {
+                        ExtraGrantVerifyPolicy.fallbackFor(it.title, it.ok)
+                    }.distinct()
+                if (fallbacks.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = "Shizuku se grant nahi hua — Settings se ek baar allow karo, phir upar wala button dobara dabao.",
+                        fontSize = 12.sp,
+                        color = Color(0xFFFFAB00)
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    for (fb in fallbacks) {
+                        val (label, intent) = when (fb) {
+                            ExtraGrantVerifyPolicy.FallbackAction.USAGE_ACCESS_SETTINGS ->
+                                "Settings me Usage access do" to Intent(
+                                    Settings.ACTION_USAGE_ACCESS_SETTINGS
+                                )
+                            ExtraGrantVerifyPolicy.FallbackAction.MANAGE_WRITE_SETTINGS ->
+                                "Settings me Modify system settings do" to Intent(
+                                    Settings.ACTION_MANAGE_WRITE_SETTINGS,
+                                    Uri.parse("package:${context.packageName}")
+                                )
+                        }
+                        Button(
+                            onClick = {
+                                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                runCatching { context.startActivity(intent) }
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFFB85C38)
+                            )
+                        ) {
+                            Text(
+                                text = label,
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
                     }
                 }
             }

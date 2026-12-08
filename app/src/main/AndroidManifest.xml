@@ -48,6 +48,21 @@
     <!-- Overlay HUD on top of all apps -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
+    <!-- 1.36.15 (Shizuku Extra grants P-08/P-09): the two special
+         (appop) permissions behind the one-tap grants. BOTH WERE
+         MISSING before 1.36.15 — that is why the shell grants never
+         landed: `cmd appops set ... GET_USAGE_STATS allow` /
+         `WRITE_SETTINGS allow` exit 0 but the mode stays "default"
+         for an app that never declared the backing permission, and
+         UsageStatsManager.queryUsageStats() can never return data
+         without PACKAGE_USAGE_STATS (SecurityException → 0).
+         Neither is a RUNTIME permission — no requestPermission
+         flow, no new prompt; the grant still comes from the
+         Shizuku shell run (or the Settings fallback button on the
+         card). Source permissions 21 → 23, effective 26 → 28. -->
+    <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" />
+    <uses-permission android:name="android.permission.WRITE_SETTINGS" />
+
     <!-- App discovery & Hardware Control -->
     <!-- NOTE (1.4.1, C-B17): QUERY_ALL_PACKAGES was dropped. Launcher
          discovery keeps working WITHOUT it via the scoped <queries>
