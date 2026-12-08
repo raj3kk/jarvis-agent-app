@@ -641,6 +641,44 @@ object JarvisStateRepository {
         _openTabRequest.value = null
     }
 
+    // ---- 1.36.10: one-shot permission requests ---------------------
+    // The engine asks for a runtime permission the agent needs
+    // (Health Connect, SMS) the same way intents ask for a tab:
+    // one-shot, MainActivity consumes + clears. The engine asks
+    // ONCE per turn and stops — it never loops the request, never
+    // opens Settings itself, and never proceeds without the grant.
+    enum class PermissionKind { HEALTH, SMS }
+
+    private val _pendingPermissionRequest = MutableStateFlow<PermissionKind?>(null)
+    val pendingPermissionRequest: StateFlow<PermissionKind?> = _pendingPermissionRequest.asStateFlow()
+
+    fun requestPermission(kind: PermissionKind) {
+        _pendingPermissionRequest.value = kind
+    }
+
+    fun clearPermissionRequest() {
+        _pendingPermissionRequest.value = null
+    }
+
+    // ---- 1.36.10: agent-staged export ------------------------------
+    // The CHAT_EXPORT branch stages its file here (path + name) so
+    // the Command tab export card can offer Share/Save on it —
+    // the same card the UI-only export uses. One-shot: the card
+    // consumes + clears. The file itself lives in JarvisExports
+    // (external files dir); the repository holds no bytes.
+    data class AgentExport(val path: String, val name: String)
+
+    private val _pendingAgentExport = MutableStateFlow<AgentExport?>(null)
+    val pendingAgentExport: StateFlow<AgentExport?> = _pendingAgentExport.asStateFlow()
+
+    fun setPendingAgentExport(export: AgentExport) {
+        _pendingAgentExport.value = export
+    }
+
+    fun clearPendingAgentExport() {
+        _pendingAgentExport.value = null
+    }
+
     private val _recentNotifications = MutableStateFlow<List<NotificationItem>>(emptyList())
     val recentNotifications: StateFlow<List<NotificationItem>> = _recentNotifications.asStateFlow()
 

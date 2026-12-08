@@ -19,7 +19,7 @@ import org.json.JSONObject
  *
  * The schema MIRRORS the prompt's OUTPUT FORMAT field-for-field
  * (same names, same types, same action enum as
- * [LlmClient.parseDecisionJson]'s knownActions allowlist — 28
+ * [LlmClient.parseDecisionJson]'s knownActions allowlist — 31
  * values). If a field is ever added to the prompt or the
  * parser, it MUST be added here too, or the model will be
  * forbidden from emitting it and the parser's optString/optInt
@@ -41,7 +41,7 @@ import org.json.JSONObject
  */
 object DecisionSchema {
 
-    /** The 28 actions parseDecisionJson accepts (exact strings). */
+    /** The 31 actions parseDecisionJson accepts (exact strings). */
     val ACTIONS: List<String> = listOf(
         "NONE", "OPEN_APP", "YOUTUBE_SEARCH", "YOUTUBE_PLAY",
         "WHATSAPP_SEND", "OPEN_URL", "OPEN_BROWSER", "BROWSER_CLICK",
@@ -50,12 +50,18 @@ object DecisionSchema {
         "TYPE_TEXT", "SCROLL", "NAVIGATE", "MEDIA_CONTROL",
         "COPY_CLIPBOARD", "WAIT", "PASTE_CLIPBOARD", "FLASHLIGHT",
         "VOLUME", "CALL", "SET_ALARM", "SAVE_MEMORY",
-        "CREATE_PROJECT", "WRITE_PROJECT_FILE", "RESUME_TASK"
+        "CREATE_PROJECT", "WRITE_PROJECT_FILE", "RESUME_TASK",
+        // 1.36.10 (audit 0031 §3 gaps 5, 8): the missing skill
+        // executors — HEALTH_READ (cat-health-connect),
+        // UPI_HELPER (cat-upi-helper), CHAT_EXPORT (chat export
+        // as an agent skill).
+        "HEALTH_READ", "UPI_HELPER", "CHAT_EXPORT"
     )
 
     private fun stringProp(): JSONObject = JSONObject().put("type", "STRING")
     private fun intProp(): JSONObject = JSONObject().put("type", "INTEGER")
     private fun boolProp(): JSONObject = JSONObject().put("type", "BOOLEAN")
+    private fun numberProp(): JSONObject = JSONObject().put("type", "NUMBER")
 
     /**
      * Builds the Gemini response_schema for the decision object.
@@ -98,6 +104,21 @@ object DecisionSchema {
             // RESUME action's task reference — task goal text or
             // task id (resolved by WorkTaskPolicy.resolveTaskRef).
             put("taskRef", stringProp())
+            // 1.36.10 (audit 0031 §3 gaps 5, 8): HEALTH_READ metric
+            // (sleep|steps|workout|summary) × period
+            // (today|yesterday|week); UPI_HELPER action
+            // (spending|pay) × period (today|week|month) + payee +
+            // amount (rupees, NUMBER — the only NUMBER field);
+            // CHAT_EXPORT format (PDF|Text|JSON) × scope
+            // (all|current section).
+            put("healthMetric", stringProp())
+            put("healthPeriod", stringProp())
+            put("upiAction", stringProp())
+            put("upiPeriod", stringProp())
+            put("upiPayee", stringProp())
+            put("upiAmount", numberProp())
+            put("exportFormat", stringProp())
+            put("exportScope", stringProp())
         }
         return JSONObject().apply {
             put("type", "OBJECT")

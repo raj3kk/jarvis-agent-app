@@ -82,6 +82,38 @@ object JarvisBrowserFileHost {
     }
 
     /**
+     * 1.36.10 (G7, audit 0031 §3 gap 7): the chooser mode for a
+     * file input — the 1.31.0 flow only offered the camera when
+     * the input carried capture="camera", so the common case
+     * (an image-only file input WITHOUT capture) never got a
+     * camera offer at all. CAMERA = capture + image (unchanged
+     * 1.31.0 behaviour); CHOICE = image-only accept without
+     * capture (the user picks Camera or Files); PICKER =
+     * everything else (video/audio/mixed/any-file). Pure —
+     * unit-testable on the JVM. (NOTE: this comment must not
+     * contain a slash-star sequence — Kotlin block comments
+     * nest, so one would swallow the closer.)
+     */
+    enum class FileChooserMode { CAMERA, CHOICE, PICKER }
+
+    private val IMAGE_EXTENSIONS = setOf(
+        ".jpg", ".jpeg", ".png", ".gif", ".webp", ".heic", ".heif", ".bmp"
+    )
+
+    private fun isImageAcceptType(type: String): Boolean {
+        val t = type.trim()
+        return t.startsWith("image/", ignoreCase = true) ||
+            IMAGE_EXTENSIONS.contains(t.lowercase())
+    }
+
+    fun chooserMode(isCaptureEnabled: Boolean, acceptTypes: Array<String>?): FileChooserMode {
+        if (shouldOfferCameraCapture(isCaptureEnabled, acceptTypes)) return FileChooserMode.CAMERA
+        val types = acceptTypes?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
+        if (types.isNotEmpty() && types.all { isImageAcceptType(it) }) return FileChooserMode.CHOICE
+        return FileChooserMode.PICKER
+    }
+
+    /**
      * Enqueue a download via DownloadManager. Returns the download
      * id, or null when the request could not be enqueued (bad URL /
      * no DownloadManager). The file lands in

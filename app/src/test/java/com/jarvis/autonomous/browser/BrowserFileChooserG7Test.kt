@@ -1,6 +1,7 @@
 package com.jarvis.autonomous.browser
 
 import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -108,6 +109,52 @@ class BrowserFileChooserG7Test {
             JarvisBrowserFileHost.pickerMimeTypes(
                 arrayOf("image/*", "", "application/pdf")
             )
+        )
+    }
+
+    // ---- chooserMode (1.36.10 G7) ----
+
+    @Test
+    fun `capture plus image is direct camera`() {
+        assertEquals(
+            JarvisBrowserFileHost.FileChooserMode.CAMERA,
+            JarvisBrowserFileHost.chooserMode(true, arrayOf("image/*"))
+        )
+        assertEquals(
+            JarvisBrowserFileHost.FileChooserMode.CAMERA,
+            JarvisBrowserFileHost.chooserMode(true, null)
+        )
+    }
+
+    @Test
+    fun `image-only accept without capture offers a choice`() {
+        assertEquals(
+            JarvisBrowserFileHost.FileChooserMode.CHOICE,
+            JarvisBrowserFileHost.chooserMode(false, arrayOf("image/*"))
+        )
+        assertEquals(
+            JarvisBrowserFileHost.FileChooserMode.CHOICE,
+            JarvisBrowserFileHost.chooserMode(false, arrayOf("image/jpeg", ".png"))
+        )
+    }
+
+    @Test
+    fun `mixed or non-image accept without capture is the plain picker`() {
+        assertEquals(
+            JarvisBrowserFileHost.FileChooserMode.PICKER,
+            JarvisBrowserFileHost.chooserMode(false, arrayOf("image/*", "video/*"))
+        )
+        assertEquals(
+            JarvisBrowserFileHost.FileChooserMode.PICKER,
+            JarvisBrowserFileHost.chooserMode(false, null)
+        )
+        assertEquals(
+            JarvisBrowserFileHost.FileChooserMode.PICKER,
+            JarvisBrowserFileHost.chooserMode(false, arrayOf(".pdf"))
+        )
+        assertEquals(
+            JarvisBrowserFileHost.FileChooserMode.PICKER,
+            JarvisBrowserFileHost.chooserMode(true, arrayOf("video/*"))
         )
     }
 }
