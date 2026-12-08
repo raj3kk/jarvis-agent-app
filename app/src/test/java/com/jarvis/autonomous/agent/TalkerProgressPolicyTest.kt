@@ -8,6 +8,10 @@ import org.junit.Test
 /**
  * 1.9.0 (v2) — Talker progress throttling/dedupe/stale/stalled
  * (DESIGN §3.3). Pure JVM tests.
+ *
+ * 1.36.14 (F2): progress is VISUAL ONLY — it is never spoken, so
+ * shouldSpeak (and its 30 s / 60 s speak tests) is GONE. The chat
+ * throttle, stale, stalled, and ETA rules below are unchanged.
  */
 class TalkerProgressPolicyTest {
 
@@ -16,64 +20,6 @@ class TalkerProgressPolicyTest {
             commandId = "c", stepIndex = 1, stepTotal = 3, stepLabel = label,
             isMilestone = true, emittedAtMs = emittedAtMs
         )
-
-    private fun speak(
-        p: ExecutorProgress = progress(),
-        nowMs: Long = 60_000L,
-        lastSpokenAtMs: Long = 0L,
-        lastSpokenLabel: String? = null,
-        lastSpokenLabelAtMs: Long = Long.MIN_VALUE,
-        gateQuestionOutstanding: Boolean = false,
-        isExecutingStep: Boolean = true,
-        announceLevelFull: Boolean = true
-    ) = TalkerProgressPolicy.shouldSpeak(
-        p, nowMs, lastSpokenAtMs, lastSpokenLabel, lastSpokenLabelAtMs,
-        gateQuestionOutstanding, isExecutingStep, announceLevelFull
-    )
-
-    @Test
-    fun speakAllowedAfterThirtySecondsForNewLabel() {
-        assertTrue(speak(nowMs = 30_000L, lastSpokenAtMs = 0L))
-        assertTrue(speak(nowMs = 30_001L, lastSpokenAtMs = 0L))
-    }
-
-    @Test
-    fun speakBlockedInsideThirtySecondWindow() {
-        assertFalse(speak(nowMs = 29_999L, lastSpokenAtMs = 0L))
-        assertFalse(speak(nowMs = 40_000L, lastSpokenAtMs = 20_000L))
-    }
-
-    @Test
-    fun speakBlockedForSameLabelWithinSixtySeconds() {
-        assertFalse(speak(nowMs = 59_999L, lastSpokenLabel = "Kaam A", lastSpokenLabelAtMs = 0L))
-        // Exactly at the 60 s boundary the dedupe window has elapsed.
-        assertTrue(speak(nowMs = 60_000L, lastSpokenLabel = "Kaam A", lastSpokenLabelAtMs = 0L))
-        assertTrue(speak(nowMs = 60_001L, lastSpokenLabel = "Kaam A", lastSpokenLabelAtMs = 0L))
-        // A different label is not a dedupe repeat.
-        assertTrue(speak(progress("Kaam B"), nowMs = 60_000L, lastSpokenLabel = "Kaam A", lastSpokenLabelAtMs = 0L))
-    }
-
-    @Test
-    fun speakBlockedForStaleProgress() {
-        // Progress emitted >120 s ago is stale — never spoken, even
-        // if the 30 s window has passed.
-        assertFalse(speak(progress(emittedAtMs = 0L), nowMs = 200_000L, lastSpokenAtMs = 0L))
-        assertFalse(speak(progress(emittedAtMs = 79_999L), nowMs = 200_000L, lastSpokenAtMs = 0L))
-        assertTrue(speak(progress(emittedAtMs = 80_000L), nowMs = 200_000L, lastSpokenAtMs = 0L))
-    }
-
-    @Test
-    fun speakBlockedWhileQuestionOutstandingOrNotExecutingOrNotFull() {
-        assertFalse(speak(gateQuestionOutstanding = true))
-        assertFalse(speak(isExecutingStep = false))
-        assertFalse(speak(announceLevelFull = false))
-    }
-
-    @Test
-    fun nonMilestoneNeverSpoken() {
-        val p = progress().copy(isMilestone = false)
-        assertFalse(speak(p))
-    }
 
     @Test
     fun chatAllowedAfterFiveSecondsWhenLabelOrFractionChanged() {

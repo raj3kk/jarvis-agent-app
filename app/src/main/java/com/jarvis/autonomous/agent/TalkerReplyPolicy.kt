@@ -191,6 +191,11 @@ object TalkerReplyPolicy {
      */
     fun progressLine(progress: ExecutorProgress, nextLabel: String?): String {
         val label = progress.stepLabel.trim().take(80)
+        // 1.36.14 (F1): name the skill behind the step when it has
+        // one — the user SEES which skill is running, not just that
+        // "kaam chal raha hai".
+        val skill = progress.skillName.trim().take(80)
+        val skillPrefix = if (skill.isNotBlank()) "Skill: $skill — " else ""
         val verb = when (progress.phase) {
             "DONE" -> "ho gaya"
             "START" -> "shuru hua"
@@ -204,7 +209,7 @@ object TalkerReplyPolicy {
         } else {
             ""
         }
-        return "$label $verb$next"
+        return "$skillPrefix$label $verb$next"
     }
 
     /** Chat rendering of a progress line: same text, `⏳` marker only. */
@@ -711,6 +716,101 @@ object TalkerReplyPolicy {
 
     /** True when [text] is a user-facing line that may be spoken. */
     fun speakableLine(text: String): Boolean = !isInternalLine(text)
+
+    // ---- 1.36.14 (F2): "speak only the result" --------------------
+
+    /**
+     * Agent-action verbs in present-continuous — Jarvis DOING
+     * something ("soch raha hoon", "check kar raha hoon"). "ho" is
+     * deliberately NOT a process verb: "delivery ho rahi hai" is a
+     * state of the world (a result), not Jarvis acting. "badh" is
+     * not one either: "aage badh raha hoon" is a confirmation.
+     */
+    private const val PROCESS_VERB_ALT =
+        "(?:soch|dekh|check|dhoondh?|khol|bana|bhej|lagaa?|kar|le|padh|sun|likh|chala|nikaal|khoj)"
+
+    /** "main ... <verb> raha hoon/hun" — Jarvis as the subject. */
+    private val PROCESS_MAIN = Regex(
+        "\\b(?:main|mein)\\b[^.!?]{0,40}\\b$PROCESS_VERB_ALT\\s+rah[aei]\\s+(?:hoo?n|hun)\\b",
+        RegexOption.IGNORE_CASE
+    )
+
+    /** A bare "<verb> raha hoon/hun" at the line's start. */
+    private val PROCESS_BARE = Regex(
+        "^(?:haan bhai,?\\s+)?$PROCESS_VERB_ALT\\s+rah[aei]\\s+(?:hoo?n|hun)\\b",
+        RegexOption.IGNORE_CASE
+    )
+
+    /** Any "<verb> raha hoon/hun" — first person ("hoon/hun") is
+     *  Jarvis; a third-person "hai" ("Tumhara bhai kaam kar raha
+     *  hai") is a result about the world and must NOT be blocked. */
+    private val PROCESS_ANYWHERE_HOON = Regex(
+        "\\b$PROCESS_VERB_ALT\\s+rah[aei]\\s+(?:hoo?n|hun)\\b",
+        RegexOption.IGNORE_CASE
+    )
+
+    /** "main yahin hoon" — the "Ho raha hai, main yahin hoon" filler. */
+    private val MAIN_YAHIN = Regex(
+        "\\bmain\\s+yahin\\s+(?:hoo?n|hun)\\b", RegexOption.IGNORE_CASE
+    )
+
+    /** A promise ("check karke batata hun") is an acknowledgment,
+     *  not thinking filler — it stays spoken, and F2'' makes the
+     *  result follow. Never block a promise. */
+    private val PROMISE_MARKER = Regex(
+        "\\b(batata|bataunga|bata dunga|bata doon|batata hun|batata hoon)\\b",
+        RegexOption.IGNORE_CASE
+    )
+
+    /** Bare wait fillers (whole line, or a short line starting with one). */
+    private val WAIT_FILLERS = listOf(
+        "ek second", "ruko", "ruk jao", "thoda ruk", "bas ek second",
+        "ek minute", "ek minute ruko",
+        "hold on", "one second", "just a second", "just a moment",
+        "give me a second", "give me a moment",
+        "let me check", "let me see", "let me look",
+        "i'm thinking", "i am thinking", "checking", "working on it"
+    )
+
+    /**
+     * True when [text] is a thinking / process line that must be
+     * SHOWN (chat + card) but never spoken: Jarvis thinking out
+     * loud ("main soch raha hoon"), doing something ("YouTube par
+     * X dhoondh raha hoon"), or a wait filler ("ek second",
+     * "ruko"). The user's rule (2026-12-08, corrections 19:26 +
+     * 19:28 IST): Jarvis speaks ONLY the result, a genuine
+     * question, a blocker, or a confirmation — never the process,
+     * the thinking filler, raw JSON/data, or repeated filler.
+     *
+     * Conservative by design, so a genuine answer is never
+     * silenced: only short lines (< 200 chars); the verb must be
+     * an agent action in present-continuous with Jarvis as the
+     * subject (first-person "hoon/hun" — a third-person "hai" is
+     * a result about the world and passes through). A promise
+     * ("check karke batata hun", "ruko batata hun") is NOT a
+     * process line — it stays spoken, and the proactive
+     * completion report (F2'') speaks the result when it lands.
+     * Raw JSON/data is already blocked by [isInternalLine]; this
+     * is the thinking/process half of the same choke point.
+     */
+    fun isThinkingOrProcessLine(text: String): Boolean {
+        val t = text.trim()
+        if (t.isEmpty() || t.length >= 200) return false
+        val lower = t.lowercase()
+        // A promise is an acknowledgment, never filler — it stays
+        // spoken (the result follows proactively, F2'').
+        if (PROMISE_MARKER.containsMatchIn(lower)) return false
+        // Bare wait filler: the whole line (or a short line starting with it).
+        if (WAIT_FILLERS.any { f ->
+                lower == f || lower == "$f." || lower == "$f!" ||
+                    (t.length < 40 && (lower.startsWith("$f,") || lower.startsWith("$f ")))
+            }
+        ) return true
+        if (MAIN_YAHIN.containsMatchIn(lower)) return true
+        if (PROCESS_MAIN.containsMatchIn(lower)) return true
+        if (PROCESS_BARE.containsMatchIn(lower)) return true
+        return PROCESS_ANYWHERE_HOON.containsMatchIn(lower)
+    }
 
     // ---- SPK-3: tone-echo repair ----------------------------
 

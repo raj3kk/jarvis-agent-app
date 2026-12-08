@@ -1275,7 +1275,10 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
                     etaSeconds = etaSeconds,
                     isMilestone = true,
                     phase = phase,
-                    nextLabel = nextLabel
+                    nextLabel = nextLabel,
+                    // 1.36.14 (F1): name the skill behind this
+                    // step's tool, so the progress line SHOWS it.
+                    skillName = SkillAttribution.skillForTool(step.kind)?.name ?: ""
                 )
             )
         }
