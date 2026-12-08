@@ -332,10 +332,15 @@ class JarvisBackstopWorker(
             }
             is ShizukuGuard.GuardDecision.RecordFirstSeen -> {
                 prefs.guardFirstSeenOffMs = decision.nowMs
+                // 1.36.12 (D3): the old line promised "dobara ON
+                // karunga" — false. The guard makes ONE restart
+                // attempt, then gives up (ServiceAbsentUnrecoverable);
+                // only a phone restart or a manual Settings toggle
+                // can bring the service back. Say that.
                 JarvisStateRepository.addDiagnostic(
                     "shizuku", "GUARD_DRIFT",
-                    "Pehli baar OFF dekha (${check.state}) — agle tick par bhi OFF raha " +
-                        "to dobara ON karunga."
+                    "Pehli baar OFF dekha (${check.state}) — agle tick par ek baar restart try karunga; " +
+                        "uske baad bhi OFF raha to phone restart ya Settings se ON karna hoga."
                 )
             }
             ShizukuGuard.GuardDecision.ReapplyAccessibility,

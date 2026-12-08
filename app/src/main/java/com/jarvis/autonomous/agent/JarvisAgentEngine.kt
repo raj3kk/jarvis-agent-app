@@ -629,6 +629,50 @@ class JarvisAgentEngine(
     // Accessibility service says so in chat, then stays quiet.
     private var blindAgentLinePosted = false
 
+    // 1.36.12 (B3): a persisted loop task older than this is stale
+    // and is never auto-relaunched (loop watchdog is 15 min).
+    private companion object {
+        const val LOOP_RESUME_MAX_AGE_MS: Long = 30 * 60 * 1000L
+        // 1.36.12 (B2): a parked-question answer may relaunch the
+        // same goal at most this many times per process run — a task
+        // that parks again after relaunching is stuck, not waiting.
+        const val MAX_LOOP_RELAUNCHES_PER_GOAL: Int = 2
+    }
+
+    // 1.36.12 (B2): relaunch counts per goal (normalised goal text
+    // -> relaunches this process run). A goal that hits the cap is
+    // FAILED with a spoken line, never relaunched again.
+    private val loopRelaunchCounts = mutableMapOf<String, Int>()
+
+    // 1.36.12 (C1): set by cancelActiveTask (a USER stop). The
+    // job-completion hook must NOT replay a parked turn after a
+    // user stop — the old code replayed it unconditionally, so
+    // STOP looked like it did nothing. Cleared on the next user
+    // command (handleUserCommand entry).
+    private var stopRequested: Boolean = false
+
+    // 1.36.12 (B1): side-channel chat jobs — TALK answers that run
+    // ALONGSIDE a task, never as activeTaskJob (the streamer would
+    // cancel the task). Each is bounded by its own LLM deadline and
+    // speaks through the same TTS queue, which serialises speech.
+    // Tracked so a user stop cancels them too (C1).
+    private val sideChannelJobs = mutableSetOf<Job>()
+
+    // 1.36.12 (A2): a browser agent parked with a need_info question
+    // (credential / OTP / choice genuinely missing). The user's next
+    // TALK turn is the ANSWER — it resumes the agent on the SAME tab
+    // (same taskId, so acquireBackgroundTab returns the live tab and
+    // its form state survives) with the answer appended to the goal.
+    // Without this, a bare-value answer ("xyz@gmail.com") classifies
+    // TALK and goes to the streamer — the agent never continues.
+    // In-memory only: after a process kill the user re-asks and the
+    // agent restarts from a search (known limit, BUILD_NOTES).
+    private data class PendingBrowserAgentNeed(
+        val taskId: String, val goal: String, val tabId: String,
+        val currentUrl: String, val question: String
+    )
+    private var pendingBrowserAgentNeed: PendingBrowserAgentNeed? = null
+
     // 1.9.0 (v2) Talker/Executor — progress, verification, learning.
     // learnedPatternStore is the NEW on-device pattern/instruction
     // store (DESIGN §5.1): same I1 filesDir/device-memory/ root, new
@@ -1391,8 +1435,33 @@ class JarvisAgentEngine(
      * now been reported CANCELLED (the Talker speaks it via the bus
      * listener) — callers must NOT speak a second stop line then.
      * Returns false when nothing Executor-side was running.
+     * 1.36.12 (C1): a user stop stops EVERYTHING — the old code only
+     * cancelled activeTaskJob, so (a) the parked queue survived and the
+     * job-completion hook replayed a parked turn right after STOP
+     * ("stop didn't stop"), (b) browser tasks kept their registry
+     * records, (c) a browser-agent step swallowed the cancel
+     * (fixed in runAutonomousBrowserTaskInner). stopRequested is set
+     * FIRST so the CANCELLED report below cannot replay a parked turn
+     * before the queue is cleared; it is cleared on the next user
+     * command. The parked queue is cleared here (a stopped task owes
+     * no answers) and so are the persisted parked turns on running
+     * browser-task records.
      */
     fun cancelActiveTask(reason: String = "Task stopped by user."): Boolean {
+        stopRequested = true
+        // Parked turns die with the stop — before the CANCELLED
+        // report below (its funnel replays parked turns).
+        parkedTalkQueue.clear()
+        clearParkedTurnsOnBrowserTasks()
+        // 1.36.12 (A2): a parked browser-agent question dies with
+        // the stop too — the user will not answer it.
+        pendingBrowserAgentNeed = null
+        // Side-channel answers stop too (they are not activeTaskJob).
+        sideChannelJobs.toList().forEach { it.cancel() }
+        sideChannelJobs.clear()
+        // Browser tasks: cancel the jobs AND the registry records —
+        // a queued task must not start after the stop.
+        browserTaskJobs.keys.toList().forEach { cancelBrowserTask(it) }
         val hadExecutorCommand = activeExecutorCommand != null
         if (hadExecutorCommand) {
             // Report BEFORE cancelling the job: the job's
@@ -1421,6 +1490,32 @@ class JarvisAgentEngine(
         JarvisStateRepository.setCurrentGoal("")
         JarvisStateRepository.addLog(reason)
         return hadExecutorCommand
+    }
+
+    /** 1.36.12 (C1): true when anything is running or waiting that a
+     *  user stop should end — the HUD stop path reads this BEFORE
+     *  calling [cancelActiveTask] so it can speak "rok diya" when a
+     *  plain (non-Executor) task was stopped (the bus only speaks
+     *  CANCELLED for Executor commands). */
+    fun hasWorkToStop(): Boolean =
+        activeExecutorCommand != null || isTaskRunning() ||
+            parkedTalkQueue.depth() > 0 || browserTaskJobs.isNotEmpty() ||
+            sideChannelJobs.any { it.isActive } || delayedSpeakJob?.isActive == true
+
+    /** 1.36.12 (C1): drop the persisted parked turns on browser-task
+     *  records — a stopped task must not revive a parked turn from
+     *  its resume card. Best-effort; a Store failure never fails
+     *  the stop. */
+    private fun clearParkedTurnsOnBrowserTasks() {
+        runCatching {
+            loadBrowserTaskRecords()
+                .filter { it.parkedTurnText != null }
+                .forEach { rec ->
+                    saveBrowserTaskRecord(
+                        rec.copy(parkedTurnText = null, parkedTurnReceivedMs = 0L)
+                    )
+                }
+        }
     }
 
     // ---- 1.8.0 Talker/Executor (DESIGN.md: expansion/talker-executor) ----
@@ -2514,6 +2609,9 @@ class JarvisAgentEngine(
      * never names the new goal). No-op when nothing runs.
      */
     private fun supersedeRunningCommand() {
+        // 1.36.12 (A2): a new command supersedes a parked browser-
+        // agent question too — the user moved on.
+        pendingBrowserAgentNeed = null
         if (activeExecutorCommand == null) return
         // 1.9.0 (v2): the superseded job's verification state dies
         // with it — a late DONE for the old work must never speak.
@@ -2714,6 +2812,13 @@ class JarvisAgentEngine(
      * speak queue serialises it behind the replayed turn).
      */
     private fun maybeReplayParkedTurn() {
+        // 1.36.12 (C1): a user stop must never be followed by a
+        // replayed turn — cancelActiveTask clears the queue AND sets
+        // this flag, so a hook firing from the cancelled job (or a
+        // turn parked in the same instant) cannot restart work the
+        // user just stopped. The flag clears on the next user
+        // command (handleUserCommand entry).
+        if (stopRequested) return
         if (talkerBus.pendingCommands().isNotEmpty()) return
         if (activeExecutorCommand != null && !executorTimedOut) return
         if (isTaskRunning()) return
@@ -2835,77 +2940,7 @@ class JarvisAgentEngine(
             // turn from loopUserCommand — the loop sets it, the
             // streamer never did, so the gate read a stale turn.
             loopUserCommand = goal
-            val prompt = buildString {
-                appendLine("=== CURRENT USER GOAL / MESSAGE ===")
-                appendLine(goal)
-                if (memoryContext.isNotBlank()) {
-                    appendLine()
-                    appendLine("(Pehli baat-cheet se yaad: $memoryContext)")
-                }
-                val recent = JarvisStateRepository.chatHistory.value.takeLast(6)
-                if (recent.isNotEmpty()) {
-                    appendLine()
-                    appendLine("=== RECENT CONVERSATION CONTEXT ===")
-                    recent.forEach { appendLine("${it.sender}: ${it.message}") }
-                }
-            }
-            // Sentences arrive in order; the speaker job speaks
-            // them one by one (alreadyPostedToChat: the full text
-            // is posted to chat at the end, so a failed sentence
-            // must not re-post itself as a fragment).
-            // 1.33.2 (J1, layer 3): never speak JSON syntax. A
-            // disobedient model still returns decision JSON — its
-            // field fragments are skipped, and once one is seen
-            // the rest of the turn is JSON internals (the reply
-            // field comes first; the thought follows), so speaking
-            // stops for this turn. Chat still shows the resolved
-            // reply below.
-            val sentences = Channel<String>(Channel.UNLIMITED)
-            val speakerJob = launch {
-                var jsonSeen = false
-                for (sentence in sentences) {
-                    if (TalkerReplyPolicy.looksLikeJsonSyntax(sentence)) {
-                        jsonSeen = true
-                        continue
-                    }
-                    if (jsonSeen) continue
-                    speak(sentence, alreadyPostedToChat = true)
-                }
-            }
-            val streamedOk = try {
-                val fullText = llmClient.streamChatReply(prompt) { sentence ->
-                    sentences.trySend(sentence)
-                }
-                sentences.close()
-                speakerJob.join()
-                // 1.33.2 (J1, layer 2): the streamed text is
-                // RESOLVED, never posted raw. Prose posts as-is;
-                // a decision JSON posts ONLY its reply — and a
-                // non-NONE action is routed to the loop instead
-                // of being silently dropped (J3).
-                val resolved = resolveStreamedTurn(fullText)
-                JarvisStateRepository.addChatMessage("Jarvis", resolved.chatReply)
-                persistChat()
-                recordBrowserSearchOffer(resolved.chatReply)
-                val decision = resolved.routeDecision
-                if (decision != null) {
-                    clearBrowserSearchOffer()
-                    routeStreamedDecision(decision)
-                }
-                true
-            } catch (ce: CancellationException) {
-                sentences.close()
-                speakerJob.cancel()
-                throw ce
-            } catch (e: Exception) {
-                sentences.close()
-                speakerJob.cancel()
-                JarvisStateRepository.addDiagnostic(
-                    "llm", "STREAM_FALLBACK",
-                    "stream failed: ${(e.message ?: e.javaClass.simpleName).take(120)}"
-                )
-                false
-            }
+            val streamedOk = runStreamingChatBody(goal, memoryContext)
             if (streamedOk) {
                 JarvisStateRepository.setAgentState(AgentRunState.IDLE, "Ready for next command")
                 JarvisStateRepository.setCurrentGoal("")
@@ -2917,6 +2952,125 @@ class JarvisAgentEngine(
         // 1.32.0 (BUSY-2): same choke-point setter as
         // launchLoopTurn — the replay hook is unconditional.
         setActiveTaskJob(streamJob)
+    }
+
+    /**
+     * 1.36.12 (B1): the side channel — a TALK answer that runs
+     * ALONGSIDE a running task, never as activeTaskJob (the
+     * streamer would cancel the task, which is why the busy
+     * branch parked instead of answering). No TalkerCard clobber,
+     * no loop-record persist, no currentGoal — the task keeps its
+     * own state. The answer streams + speaks through the same
+     * TTS queue, which serialises speech with the task's lines.
+     * A stream failure gets ONE short spoken line — never a park,
+     * never the busy line, never the loop fallback. Tracked so a
+     * user stop cancels it too (C1).
+     */
+    private fun launchSideChannelChatTurn(goal: String, docContext: String, recallHitCount: Int) {
+        val memoryContext = buildMemoryContext(goal, docContext, recallHitCount)
+        val job = scope.launch {
+            // Posted directly, never via postYouLineOnce (F26):
+            // that helper consumes the running turn's
+            // already-posted flag, which would swallow this
+            // turn's line.
+            JarvisStateRepository.addChatMessage("You", goal)
+            persistChat()
+            val streamedOk = runStreamingChatBody(goal, memoryContext, routeDecisions = false)
+            if (!streamedOk) {
+                val line = "Jawab nahi mil paya — dobara bolo to phir se koshish karunga."
+                JarvisStateRepository.addChatMessage("Jarvis", line)
+                persistChat()
+                speak(line, alreadyPostedToChat = true)
+            }
+        }
+        sideChannelJobs.add(job)
+        job.invokeOnCompletion { sideChannelJobs.remove(job) }
+    }
+
+    /**
+     * 1.36.12 (B1): the stream body shared by the foreground
+     * streamer and the side channel — prompt, sentence speaker,
+     * stream, resolve, post. Returns true when the stream
+     * completed (even if the resolved reply is short). The
+     * foreground path routes a streamed decision to the loop;
+     * the side channel never does (its answer is prose-only —
+     * executing an action beside a running task would collide
+     * with it).
+     */
+    private suspend fun runStreamingChatBody(
+        goal: String, memoryContext: String, routeDecisions: Boolean = true
+    ): Boolean {
+        val prompt = buildString {
+            appendLine("=== CURRENT USER GOAL / MESSAGE ===")
+            appendLine(goal)
+            if (memoryContext.isNotBlank()) {
+                appendLine()
+                appendLine("(Pehli baat-cheet se yaad: $memoryContext)")
+            }
+            val recent = JarvisStateRepository.chatHistory.value.takeLast(6)
+            if (recent.isNotEmpty()) {
+                appendLine()
+                appendLine("=== RECENT CONVERSATION CONTEXT ===")
+                recent.forEach { appendLine("${it.sender}: ${it.message}") }
+            }
+        }
+        // Sentences arrive in order; the speaker job speaks
+        // them one by one (alreadyPostedToChat: the full text
+        // is posted to chat at the end, so a failed sentence
+        // must not re-post itself as a fragment).
+        // 1.33.2 (J1, layer 3): never speak JSON syntax. A
+        // disobedient model still returns decision JSON — its
+        // field fragments are skipped, and once one is seen
+        // the rest of the turn is JSON internals (the reply
+        // field comes first; the thought follows), so speaking
+        // stops for this turn. Chat still shows the resolved
+        // reply below.
+        val sentences = Channel<String>(Channel.UNLIMITED)
+        val speakerJob = launch {
+            var jsonSeen = false
+            for (sentence in sentences) {
+                if (TalkerReplyPolicy.looksLikeJsonSyntax(sentence)) {
+                    jsonSeen = true
+                    continue
+                }
+                if (jsonSeen) continue
+                speak(sentence, alreadyPostedToChat = true)
+            }
+        }
+        return try {
+            val fullText = llmClient.streamChatReply(prompt) { sentence ->
+                sentences.trySend(sentence)
+            }
+            sentences.close()
+            speakerJob.join()
+            // 1.33.2 (J1, layer 2): the streamed text is
+            // RESOLVED, never posted raw. Prose posts as-is;
+            // a decision JSON posts ONLY its reply — and a
+            // non-NONE action is routed to the loop instead
+            // of being silently dropped (J3).
+            val resolved = resolveStreamedTurn(fullText)
+            JarvisStateRepository.addChatMessage("Jarvis", resolved.chatReply)
+            persistChat()
+            recordBrowserSearchOffer(resolved.chatReply)
+            val decision = resolved.routeDecision
+            if (decision != null && routeDecisions) {
+                clearBrowserSearchOffer()
+                routeStreamedDecision(decision)
+            }
+            true
+        } catch (ce: CancellationException) {
+            sentences.close()
+            speakerJob.cancel()
+            throw ce
+        } catch (e: Exception) {
+            sentences.close()
+            speakerJob.cancel()
+            JarvisStateRepository.addDiagnostic(
+                "llm", "STREAM_FALLBACK",
+                "stream failed: ${(e.message ?: e.javaClass.simpleName).take(120)}"
+            )
+            false
+        }
     }
 
     /**
@@ -3417,6 +3571,7 @@ class JarvisAgentEngine(
         val record = JarvisStore.getSection(JarvisStore.SEC_LOOP_TASK) as? JSONObject ?: return
         val goal = record.optString("goal", "")
         val lastSummary = record.optString("lastStepSummary", "")
+        val startedAtMs = record.optLong("startedAtMs", 0L)
         val traj = mutableListOf<String>()
         val trajArr = record.optJSONArray("trajectory")
         if (trajArr != null) {
@@ -3427,6 +3582,27 @@ class JarvisAgentEngine(
         runCatching { JarvisStore.setSection(JarvisStore.SEC_LOOP_TASK, null) }
         if (goal.isBlank()) {
             postLoopDeathLine("")
+            return
+        }
+        // 1.36.12 (B3): a loop task that started over 30 min ago is
+        // STALE — the loop watchdog is 15 min, so no live loop can
+        // be that old. The old code relaunched ANY persisted record
+        // with no age check: the PDF's 18:29 "Pichla kaam dobara
+        // shuru kar raha hoon — 'हाउ मच'." restarted a task from
+        // 10:32, 8 hours earlier, on a service restart. A stale
+        // task is dropped with a plain line, never relaunched — the
+        // user re-asks if he still wants it.
+        val ageMs = System.currentTimeMillis() - startedAtMs
+        if (startedAtMs == 0L || ageMs > LOOP_RESUME_MAX_AGE_MS) {
+            JarvisStateRepository.addChatMessage(
+                "Jarvis",
+                "Pichla kaam '${goal.take(80)}' purana ho gaya — dobara shuru nahi kar raha. Dobara bolo to phir se karunga."
+            )
+            planPersistChat()
+            JarvisStateRepository.addDiagnostic(
+                "loop", "LOOP_TASK_STALE",
+                "loop goal='${goal.take(80)}' dropped — startedAtMs=$startedAtMs ageMs=$ageMs"
+            )
             return
         }
         if (isTaskRunning()) {
@@ -4280,6 +4456,9 @@ class JarvisAgentEngine(
     fun handleUserCommand(rawCommand: String) {
         val trimmed = rawCommand.trim()
         if (trimmed.isEmpty()) return
+        // 1.36.12 (C1): a fresh user command ends the stop window —
+        // parked-turn replay is allowed again from here on.
+        stopRequested = false
         // R2.2 (1.17.0-PRO): every turn gets an id for the on-device
         // event log. The COMMAND TEXT is never logged — only the turn
         // start, the action kinds, the results and the verdicts.
@@ -4573,7 +4752,7 @@ class JarvisAgentEngine(
         // question means (answer vs new command vs cancel), not
         // the other way round.
         val turnReceivedMs = System.currentTimeMillis()
-        val talkerDecision = TalkerDispatcher.classify(
+        val classifiedDecision = TalkerDispatcher.classify(
             // 1.28.0 (F7): the busy flag is not just the bus —
             // a TIMEOUT result drops the command from the bus
             // pending list while the Executor still runs
@@ -4586,6 +4765,63 @@ class JarvisAgentEngine(
             // still routes to EXECUTE_PLAN.
             TurnDetector.transliterateDevanagariKeywords(effectiveGoal.lowercase())
         )
+        // 1.36.12 (A1): a bare affirmation ("kro" = do it) answering
+        // a parked question is the ANSWER, not a new command — the
+        // "kro" verb classifies EXECUTE_LOOP, and the parked-question
+        // block below would drop the park as "a new command" instead
+        // of relaunching the parked task. Forced back to TALK here
+        // (the parked block then records it and relaunches).
+        val talkerDecision =
+            if ((parkedQuestion != null || pendingBrowserAgentNeed != null) && classifiedDecision == TalkerDispatcher.TalkerDecision.EXECUTE_LOOP &&
+                TalkerDispatcher.isBareAffirmation(
+                    TurnDetector.transliterateDevanagariKeywords(effectiveGoal.lowercase())
+                )
+            ) TalkerDispatcher.TalkerDecision.TALK else classifiedDecision
+
+        // 1.36.12 (A2): a parked browser-agent question (need_info)
+        // outranks everything below — the turn is its answer. A
+        // TALK turn resumes the agent on the SAME tab with the
+        // answer appended to the goal; any work / cancel / status
+        // turn drops the need and proceeds as a new command
+        // (mirrors the parked-question rule below). The trivial
+        // check is skipped here too — a "haan" IS the answer.
+        if (pendingBrowserAgentNeed != null && matchedRoutine == null) {
+            if (talkerDecision == TalkerDispatcher.TalkerDecision.TALK) {
+                val ack = "Theek hai, aage badh raha hoon."
+                JarvisStateRepository.addChatMessage("You", effectiveGoal)
+                JarvisStateRepository.addChatMessage("Jarvis", ack)
+                persistChat()
+                speak(ack, alreadyPostedToChat = true)
+                // NOTE: no supersedeRunningCommand() here — the
+                // agent's command already ended (BLOCKED) and
+                // supersede would clear the need this resume reads.
+                val cmd = newExecutorCommand(effectiveGoal, ExecutorWorkKind.LOOP)
+                launchExecutorCommand(cmd) {
+                    // resumeBrowserAgentTask clears the need up
+                    // front; if it parks again it sets a fresh one.
+                    val (done, outcome) = resumeBrowserAgentTask(trimmed)
+                    // The agent already announced its own exit
+                    // (result / question / blocker) — this report is
+                    // only the Executor's terminal state.
+                    reportExecutorOutcome(
+                        if (done) ExecutorResultStatus.DONE else ExecutorResultStatus.BLOCKED,
+                        outcome.take(300),
+                        if (done) "browser agent done" else "browser agent parked",
+                        speakResult = false, chatResult = false
+                    )
+                    JarvisStateRepository.setAgentState(
+                        AgentRunState.IDLE, "Ready for next command"
+                    )
+                    JarvisStateRepository.setCurrentGoal("")
+                    clearTaskScopedState()
+                }
+                return
+            } else {
+                // A new command / cancel / status turn drops the
+                // parked agent question — the user moved on.
+                pendingBrowserAgentNeed = null
+            }
+        }
 
         // 1.28.0 (F15/F10): trivial turns get an instant templated
         // reply — no LLM call, no loop. Exact-match only on the
@@ -4794,6 +5030,44 @@ class JarvisAgentEngine(
                         )
                     }
                 } else {
+                    // 1.36.12 (A2): a WEBSITE task (login / setup /
+                    // form / register) goes straight to the autonomous
+                    // browser agent — never the screen loop, never the
+                    // model's choice. The loop prompt already lists
+                    // BROWSER_AGENT, but in 1.36.10 the model chose
+                    // external Chrome or refused outright instead.
+                    // The agent works in Jarvis's own WebView tab (no
+                    // Accessibility), uses saved session cookies, and
+                    // parks with ONE question only when a credential /
+                    // OTP / choice is genuinely missing.
+                    if (WebsiteTaskRouter.isWebsiteTask(effectiveGoal)) {
+                        val startUrl = WebsiteTaskRouter.extractStartUrl(effectiveGoal)
+                        launchExecutorCommand(cmd) {
+                            val (done, outcome) = runAutonomousBrowserTask(effectiveGoal, startUrl)
+                            // The agent already announced its own exit
+                            // (result / question / blocker, spoken +
+                            // in chat) — this report is only the
+                            // Executor's terminal state, never a second
+                            // speak or chat line. !done is BLOCKED, not
+                            // FAILED: the agent parked with a question
+                            // (need_info / OTP / captcha) or a spoken
+                            // blocker the user was told about — the
+                            // browser-task record itself carries the
+                            // true PARKED/FAILED status for the Work tab.
+                            reportExecutorOutcome(
+                                if (done) ExecutorResultStatus.DONE else ExecutorResultStatus.BLOCKED,
+                                outcome.take(300),
+                                if (done) "browser agent done" else "browser agent parked",
+                                speakResult = false, chatResult = false
+                            )
+                            JarvisStateRepository.setAgentState(
+                                AgentRunState.IDLE, "Ready for next command"
+                            )
+                            JarvisStateRepository.setCurrentGoal("")
+                            clearTaskScopedState()
+                        }
+                        return
+                    }
                     val memoryContext = buildMemoryContext(
                         effectiveGoal, docContext, recallHits.size
                     )
@@ -4825,6 +5099,27 @@ class JarvisAgentEngine(
                 // status queries see it).
                 if (planRelaunchGoal != null || loopRelaunchGoal != null) {
                     val relaunchGoal = planRelaunchGoal ?: loopRelaunchGoal!!
+                    // 1.36.12 (B2): a LOOP goal may relaunch at most
+                    // MAX_LOOP_RELAUNCHES_PER_GOAL times per process
+                    // run — a task that parks again after relaunching
+                    // is stuck, not waiting. At the cap, say so
+                    // plainly and drop the parked question instead of
+                    // looping forever (the PDF's "dobara shuru" loop).
+                    // Plan relaunches are NOT capped here — the
+                    // planner's own terminal states bound them.
+                    if (loopRelaunchGoal != null) {
+                        val relaunchKey = relaunchGoal.trim().lowercase()
+                        val relaunches = (loopRelaunchCounts[relaunchKey] ?: 0) + 1
+                        if (relaunches > MAX_LOOP_RELAUNCHES_PER_GOAL) {
+                            val line = "Ye kaam baar-baar ruk raha hai — isliye ab dobara shuru nahi kar raha. Dobara bolo to naye tareeke se koshish karunga."
+                            JarvisStateRepository.addChatMessage("You", effectiveGoal)
+                            JarvisStateRepository.addChatMessage("Jarvis", line)
+                            persistChat()
+                            scope.launch { speak(line, alreadyPostedToChat = true) }
+                            return
+                        }
+                        loopRelaunchCounts[relaunchKey] = relaunches
+                    }
                     val relaunchKind = if (planRelaunchGoal != null) {
                         ExecutorWorkKind.PLAN
                     } else {
@@ -4863,6 +5158,27 @@ class JarvisAgentEngine(
                             planExecutor.startNewPlan(relaunchGoal, "", "", docContext)
                         }
                     } else {
+                        // 1.36.12 (A2): a relaunched website task
+                        // goes to the browser agent, same as a fresh
+                        // one — never back into the screen loop.
+                        if (WebsiteTaskRouter.isWebsiteTask(relaunchGoal)) {
+                            val startUrl = WebsiteTaskRouter.extractStartUrl(relaunchGoal)
+                            launchExecutorCommand(cmd) {
+                                val (done, outcome) = runAutonomousBrowserTask(relaunchGoal, startUrl)
+                                reportExecutorOutcome(
+                                    if (done) ExecutorResultStatus.DONE else ExecutorResultStatus.BLOCKED,
+                                    outcome.take(300),
+                                    if (done) "browser agent done" else "browser agent parked",
+                                    speakResult = false, chatResult = false
+                                )
+                                JarvisStateRepository.setAgentState(
+                                    AgentRunState.IDLE, "Ready for next command"
+                                )
+                                JarvisStateRepository.setCurrentGoal("")
+                                clearTaskScopedState()
+                            }
+                            return
+                        }
                         val memoryContext = buildMemoryContext(
                             relaunchGoal, docContext, recallHits.size
                         )
@@ -4897,7 +5213,18 @@ class JarvisAgentEngine(
                         ?: activeExecutorCommand
                     val busyGoal = running?.goal
                         ?: if (isTaskRunning()) JarvisStateRepository.currentGoal.value else null
-                    if (busyGoal != null) {
+                    if (busyGoal != null && isOnline() && !mentionsScreen(effectiveGoal) && !isBrowserOfferAffirmation(effectiveGoal)) {
+                        // 1.36.12 (B1): a plain chat turn while a
+                        // task runs gets a REAL answer on the side
+                        // channel — the task keeps running, the user
+                        // hears an answer now instead of the busy
+                        // line. Only turns that need the loop (a
+                        // screen mention, or an affirmation of the
+                        // model's browser-search offer) still park
+                        // below — the side channel cannot see the
+                        // screen or approve an offer.
+                        launchSideChannelChatTurn(effectiveGoal, docContext, recallHits.size)
+                    } else if (busyGoal != null) {
                         // 1.27.0 (R1): chat names the running goal,
                         // speech never does.
                         // 1.28.0 (F26): the new turn's "You" line is
@@ -5943,11 +6270,19 @@ class JarvisAgentEngine(
                 // pure chat turn that skips the snapshot by design
                 // (skipSnapshot) is not blind; only a turn that
                 // NEEDED a snapshot and got none counts.
+                // 1.36.12 (D1): the old line promised "Guard dobara
+                // ON karega" — FALSE. ShizukuGuard tries ONE restart
+                // re-apply for a missing service, then declares it
+                // ServiceAbsentUnrecoverable and stops retrying; only
+                // a phone restart or a manual Settings toggle brings
+                // the service back. The line now says the truth, and
+                // points website work at the in-app browser (which
+                // needs no Accessibility at all).
                 if (!skipSnapshot && accService == null && !blindAgentLinePosted) {
                     blindAgentLinePosted = true
                     JarvisStateRepository.addChatMessage(
                         "Jarvis",
-                        "Screen nahi dekh pa raha hoon — Accessibility band hai, Guard dobara ON karega."
+                        "Screen nahi dekh pa raha hoon — Accessibility service band hai. Phone restart karke ya Settings se ON karo. Website ka kaam main apne browser se kar dunga, uske liye Accessibility nahi chahiye."
                     )
                     persistChat()
                 }
@@ -5978,6 +6313,35 @@ class JarvisAgentEngine(
                 // "stuck" — a chat turn is never stuck on a screen
                 // it never captured.
                 val isStuck = !skipSnapshot && consecutiveSameScreenCount >= 2
+
+                // 1.36.12 (D2): a BLIND loop is stuck by definition —
+                // with no Accessibility service the snapshot is the
+                // same blank tree every step, so isStuck fires on
+                // step 3 and the loop would otherwise spin until the
+                // 15-min watchdog, answering every new message with
+                // the busy line. End it here, FAILED, with the
+                // guidance line: the user restarts it from Settings
+                // (or the website task is routed to the browser agent
+                // before it ever reaches this loop). Screen-invariant
+                // actions (OPEN_APP / hardware) are exempt — a blind
+                // loop CAN still launch an app, so only a blind loop
+                // that has already failed to change the screen twice
+                // ends here.
+                if (isStuck && accService == null) {
+                    // Spoken explicitly first (the report below is
+                    // speakResult=false, like the offline exit) — the
+                    // user is voice-first and must hear why it stopped.
+                    speak("Screen nahi dekh pa raha hoon — Accessibility service band hai, isliye aage badh nahi paya. Phone restart karke ya Settings se ON karo, phir dobara bolo.")
+                    reportExecutorOutcome(
+                        ExecutorResultStatus.FAILED,
+                        "Screen nahi dekh pa raha hoon — Accessibility service band hai, isliye aage badh nahi paya. Phone restart karke ya Settings se ON karo, phir dobara bolo. Website ka kaam main apne browser se kar dunga.",
+                        "blind loop stuck (no Accessibility service)", speakResult = false
+                    )
+                    clearTaskScopedState()
+                    JarvisStateRepository.setAgentState(AgentRunState.IDLE, "Ruk gaya — Accessibility band hai")
+                    JarvisStateRepository.setCurrentGoal("")
+                    return
+                }
 
                 // Capture live Multimodal Vision screenshot if enabled and needed
                 // 1.28.0 (F15/F7): never for a skipped-snapshot chat
@@ -6387,10 +6751,19 @@ class JarvisAgentEngine(
                     // (the model's own askUser question, or a browser
                     // approval the action just asked — "Ye link
                     // kholun?") goes to WAITING_USER_REPLY, never
-                    // DONE. Task state is deliberately NOT cleared
-                    // here: the pending browser approval stays set
+                    // DONE. The pending browser approval stays set
                     // for the next user command to answer, and the
                     // next loop start clears task state anyway.
+                    // 1.36.12 (B4): the LOOP-TASK RECORD is cleared
+                    // here — a task that ended waiting for approval
+                    // is owned by the parked question / the pending
+                    // approval, NOT by the auto-resume. Without this
+                    // the record survived the BLOCKED exit and the
+                    // next service restart relaunched the task
+                    // ("Pichla kaam dobara shuru kar raha hoon")
+                    // hours later. clearTaskScopedState never touches
+                    // pendingBrowserApprovalUrl, so the approval
+                    // itself survives for the next command.
                     if (decision.askUser || pendingBrowserApprovalUrl != null) {
                         // 1.8.0: BLOCKED, fully announced — nothing
                         // was spoken for this wait, so the Talker
@@ -6405,6 +6778,7 @@ class JarvisAgentEngine(
                             "Waiting for your approval..."
                         )
                         JarvisStateRepository.setCurrentGoal("")
+                        clearTaskScopedState()
                         return
                     }
                     // 1.4.25-PRO Step 1A (H1/H2): a NONE turn that
@@ -7121,6 +7495,35 @@ class JarvisAgentEngine(
     }
 
     /**
+     * 1.36.12 (A2): resume a parked browser agent with the user's
+     * answer to its need_info question. SAME taskId (so
+     * acquireBackgroundTab returns the live tab — form state
+     * intact) and SAME tabId, with resume=true (no reload). The
+     * answer rides in the goal text so the LLM step sees it and
+     * fills the form / proceeds. The need is cleared up front —
+     * if the resumed run parks again it sets a fresh need.
+     */
+    private suspend fun resumeBrowserAgentTask(answer: String): Pair<Boolean, String> {
+        val need = pendingBrowserAgentNeed ?: return false to "Koi ruka hua browser kaam nahi hai."
+        pendingBrowserAgentNeed = null
+        val resumedGoal = "${need.goal} (user ne bataya: $answer)"
+        val bgTab = JarvisBackgroundBrowser.acquireBackgroundTab(context, need.taskId)
+        if (bgTab == null) {
+            val line = "Browser tab band ho gaya — dobara bolo to phir se kholunga."
+            return false to line
+        }
+        var agentDone = false
+        val outcome = runBrowserTask(need.taskId, need.goal.take(80), BrowserTaskKind.BROWSER_AGENT, bgTab.id) {
+            val (done, line) = runAutonomousBrowserTaskInner(
+                need.taskId, resumedGoal, need.currentUrl, bgTab.id, resume = true
+            )
+            agentDone = done
+            line
+        }
+        return agentDone to outcome
+    }
+
+    /**
      * 1.36.8 (vc 90) — the agent's sense→plan→act loop, inside
      * runBrowserTask. One round = sense the page (inventory +
      * DOM text) → plan one step (one LLM call, BROWSER_PLAN work
@@ -7146,7 +7549,12 @@ class JarvisAgentEngine(
         taskId: String,
         goal: String,
         startUrl: String,
-        tabId: String
+        tabId: String,
+        // 1.36.12 (A2): a resume re-enters on the SAME tab (form state
+        // intact) — Step 0 must NOT reload the page (a browse would
+        // wipe the half-filled form); startUrl is the saved current
+        // URL and the sense round reads the live page from there.
+        resume: Boolean = false
     ): Pair<Boolean, String> {
         val deadline = System.currentTimeMillis() + BrowserAgentPolicy.AGENT_DEADLINE_MS
         val history = mutableListOf<String>()
@@ -7156,32 +7564,39 @@ class JarvisAgentEngine(
             return false to "Browser tab band ho gaya — dobara bolo to phir se kholunga."
         }
         // Step 0: load the start URL in the task's OWN tab.
-        val first = JarvisBackgroundBrowser.browse(context, startUrl, tabId = tabId)
-        when (first.status) {
-            BrowserBrowseStatus.CAPTCHA -> {
-                val line = "Captcha aaya hai — Browser tab me solve karo, phir main aage badhunga."
-                JarvisStateRepository.addChatMessage("Jarvis", line)
-                persistChat()
-                speak(line, alreadyPostedToChat = true)
-                return false to line
+        // Skipped on resume — the tab already holds the page.
+        val first = if (resume) null else JarvisBackgroundBrowser.browse(context, startUrl, tabId = tabId)
+        if (first != null) {
+            when (first.status) {
+                BrowserBrowseStatus.CAPTCHA -> {
+                    val line = "Captcha aaya hai — Browser tab me solve karo, phir main aage badhunga."
+                    JarvisStateRepository.addChatMessage("Jarvis", line)
+                    persistChat()
+                    speak(line, alreadyPostedToChat = true)
+                    return false to line
+                }
+                BrowserBrowseStatus.INTERRUPTED_PROCESS_KILLED -> {
+                    val line = "Browsing ruk gaya, dobara koshish karun?"
+                    JarvisStateRepository.addChatMessage("Jarvis", line)
+                    persistChat()
+                    speak(line, alreadyPostedToChat = true)
+                    return false to line
+                }
+                BrowserBrowseStatus.FAILED -> {
+                    val line = "Page nahi khul paya: ${first.errorMessage}. Dobara koshish karun?"
+                    JarvisStateRepository.addChatMessage("Jarvis", line)
+                    persistChat()
+                    speak(line, alreadyPostedToChat = true)
+                    return false to line
+                }
+                BrowserBrowseStatus.COMPLETED -> Unit
             }
-            BrowserBrowseStatus.INTERRUPTED_PROCESS_KILLED -> {
-                val line = "Browsing ruk gaya, dobara koshish karun?"
-                JarvisStateRepository.addChatMessage("Jarvis", line)
-                persistChat()
-                speak(line, alreadyPostedToChat = true)
-                return false to line
-            }
-            BrowserBrowseStatus.FAILED -> {
-                val line = "Page nahi khul paya: ${first.errorMessage}. Dobara koshish karun?"
-                JarvisStateRepository.addChatMessage("Jarvis", line)
-                persistChat()
-                speak(line, alreadyPostedToChat = true)
-                return false to line
-            }
-            BrowserBrowseStatus.COMPLETED -> Unit
         }
-        var currentUrl = first.url
+        // On resume startUrl IS the saved current URL (the tab
+        // already holds the page); the sense round below re-reads
+        // the live page from the tab, so this is only the initial
+        // value for the record + the OTP-gate checks.
+        var currentUrl = first?.url ?: startUrl
         var stepCount = 0
         while (stepCount < BrowserAgentPolicy.MAX_AGENT_STEPS) {
             if (System.currentTimeMillis() > deadline) {
@@ -7215,6 +7630,9 @@ class JarvisAgentEngine(
                 JarvisStateRepository.addChatMessage("Jarvis", line)
                 persistChat()
                 speak(line, alreadyPostedToChat = true)
+                // 1.36.12 (A2): the next TALK turn is the OTP answer —
+                // resume the agent on this same tab.
+                pendingBrowserAgentNeed = PendingBrowserAgentNeed(taskId, goal, tabId, currentUrl, line)
                 saveAgentRecord(taskId, goal, tabId, currentUrl, stepCount, "PARKED", "need_info: otp")
                 return false to line
             }
@@ -7245,6 +7663,9 @@ class JarvisAgentEngine(
                     JarvisStateRepository.addChatMessage("Jarvis", step.question)
                     persistChat()
                     speak(step.question, alreadyPostedToChat = true)
+                    // 1.36.12 (A2): the next TALK turn is the answer —
+                    // resume the agent on this same tab.
+                    pendingBrowserAgentNeed = PendingBrowserAgentNeed(taskId, goal, tabId, currentUrl, step.question)
                     saveAgentRecord(taskId, goal, tabId, currentUrl, stepCount, "PARKED", "need_info: ${step.question}")
                     return false to step.question
                 }
@@ -7254,6 +7675,9 @@ class JarvisAgentEngine(
                 JarvisStateRepository.addChatMessage("Jarvis", line)
                 persistChat()
                 speak(line, alreadyPostedToChat = true)
+                // 1.36.12 (A2): the next TALK turn is the answer —
+                // resume the agent on this same tab.
+                pendingBrowserAgentNeed = PendingBrowserAgentNeed(taskId, goal, tabId, currentUrl, line)
                 saveAgentRecord(taskId, goal, tabId, currentUrl, stepCount, "PARKED", "need_info: gated ${step.action}")
                 return false to line
             }
@@ -7280,6 +7704,13 @@ class JarvisAgentEngine(
                     requireGotoFirst = false, requireAssertion = false
                 )
             }.getOrElse { e ->
+                // 1.36.12 (C2): a STOP during a browser step is a
+                // CancellationException — it must PROPAGATE, never
+                // convert to a FAILED step. The old code swallowed it
+                // here (runCatching catches it), spoke "Browser step
+                // fail ho gaya", and the loop carried on to the next
+                // step — the HUD stop did not stop the task.
+                if (e is CancellationException) throw e
                 val line = "Browser step fail ho gaya: ${(e.message ?: "unknown").take(200)}"
                 JarvisStateRepository.addChatMessage("Jarvis", line)
                 persistChat()

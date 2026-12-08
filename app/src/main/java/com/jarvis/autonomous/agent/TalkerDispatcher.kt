@@ -68,6 +68,13 @@ object TalkerDispatcher {
     private val WORK_VERBS = listOf(
         "banao", "banado", "bana do", "bhej", "bhejo", "bhej do",
         "kholo", "khol do", "chalao", "chala do", "karo", "kar do",
+        // 1.36.12 (A1): "kro" is the user's spelling of "karo" —
+        // the PDF turns ("flow99 p setup kro login kr k", "tum kr
+        // sahi apne browser se kro", "flow99 setup kro pura") all
+        // carry "kro", none carries "karo", so they classified TALK
+        // and the streamer refused them. "kr do" / "krde" / "karde"
+        // are the same verb's other spellings.
+        "kro", "kr do", "krde", "karde",
         "dhoondho", "dhoondh", "search karo", "likho", "likh do",
         "save karo", "set karo", "lagao", "laga do", "band karo",
         "call karo", "message karo", "book karo", "order karo",
@@ -298,5 +305,27 @@ object TalkerDispatcher {
         val lower = text.lowercase().trim()
         if (lower.isEmpty()) return false
         return MY_WORK_PHRASES.any { lower.contains(it) }
+    }
+
+    // ---- 1.36.12 (A1): bare affirmations ----
+    // A turn that is ONLY an affirmation verb ("kro" = do it) names
+    // no new command — it is an answer ("go ahead") to whatever is
+    // pending (a parked question, a browser approval). The caller
+    // uses this to keep such a turn TALK when a question is parked:
+    // the "kro" verb would otherwise classify EXECUTE_LOOP and the
+    // parked-question block would drop the park as "a new command".
+    // (1.33.0 already treats "kro"/"karo"/"kar do" as approvals in
+    // isAffirmativeReply; this is the classifier-side twin.)
+    private val BARE_AFFIRMATIONS = setOf(
+        "kro", "karo", "kar do", "kr do", "krde", "karde",
+        "kar lo", "kr lo", "karo na", "kro na", "kar do na",
+        "haan", "ha", "yes", "ok", "okay", "theek hai", "thik hai",
+        "haan kro", "haan karo", "yes kro", "haan kar do"
+    )
+
+    /** True when the turn is just an affirmation verb/word, no object. */
+    fun isBareAffirmation(text: String): Boolean {
+        val lower = text.lowercase().trim().trimEnd('.', '!', '?', ',').trim()
+        return lower in BARE_AFFIRMATIONS
     }
 }

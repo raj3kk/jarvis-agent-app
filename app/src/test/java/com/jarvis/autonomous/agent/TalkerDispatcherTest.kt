@@ -240,4 +240,44 @@ class TalkerDispatcherTest {
         assertFalse(TalkerDispatcher.isMyWorkTurn("namaste"))
         assertFalse(TalkerDispatcher.isMyWorkTurn(""))
     }
+
+    // ---- 1.36.12 (A1) — "kro" is "karo" ----
+
+    @Test
+    fun kroSpellingRoutesToExecuteLoop() {
+        // PDF turns (2026-12-08): all carry "kro", none carries
+        // "karo" — before this fix they classified TALK and the
+        // streamer refused them ("main direct login toh nahi kar
+        // sakti"). They must reach the loop / browser agent.
+        assertEquals(TalkerDecision.EXECUTE_LOOP, TalkerDispatcher.classify("flow99 p setup kro login kr k", false))
+        assertEquals(TalkerDecision.EXECUTE_LOOP, TalkerDispatcher.classify("tum kr sahi apne browser se kro", false))
+        assertEquals(TalkerDecision.EXECUTE_LOOP, TalkerDispatcher.classify("flow99 setup kro pura", false))
+        assertEquals(TalkerDecision.EXECUTE_LOOP, TalkerDispatcher.classify("us website p ja k login kro to pura setup v kr dena", false))
+        assertEquals(TalkerDecision.EXECUTE_LOOP, TalkerDispatcher.classify("ye form bharo kro", false))
+        assertEquals(TalkerDecision.EXECUTE_LOOP, TalkerDispatcher.classify("krde", false))
+        assertEquals(TalkerDecision.EXECUTE_LOOP, TalkerDispatcher.classify("karde jaldi", false))
+        // "karo" still routes the same way (no behaviour change).
+        assertEquals(TalkerDecision.EXECUTE_LOOP, TalkerDispatcher.classify("flow99 p setup karo login kar k", false))
+        // Pure chat stays chat — "kro" is a verb, so a turn that is
+        // ONLY the verb is work, but a greeting is still chat.
+        assertEquals(TalkerDecision.TALK, TalkerDispatcher.classify("aur bhai kya haal hai?", false))
+        assertEquals(TalkerDecision.TALK, TalkerDispatcher.classify("hello jarvis", false))
+    }
+
+    @Test
+    fun bareAffirmationIsOnlyTheVerb() {
+        // A bare "kro" names no new command — it is an answer ("do
+        // it") to whatever is pending. A turn with an object is NOT
+        // bare, even when it is affirmative.
+        assertTrue(TalkerDispatcher.isBareAffirmation("kro"))
+        assertTrue(TalkerDispatcher.isBareAffirmation("karo"))
+        assertTrue(TalkerDispatcher.isBareAffirmation("kar do"))
+        assertTrue(TalkerDispatcher.isBareAffirmation("krde"))
+        assertTrue(TalkerDispatcher.isBareAffirmation("haan kro"))
+        assertTrue(TalkerDispatcher.isBareAffirmation("haan"))
+        assertFalse(TalkerDispatcher.isBareAffirmation("flow99 setup kro"))
+        assertFalse(TalkerDispatcher.isBareAffirmation("tum kr sahi apne browser se kro"))
+        assertFalse(TalkerDispatcher.isBareAffirmation("aur bhai kya haal hai?"))
+        assertFalse(TalkerDispatcher.isBareAffirmation(""))
+    }
 }

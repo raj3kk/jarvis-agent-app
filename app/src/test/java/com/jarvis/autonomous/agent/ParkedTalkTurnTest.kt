@@ -151,4 +151,18 @@ class ParkedTalkTurnTest {
         assertTrue(line.contains("Pehla wala sawaal reh gaya"))
         assertTrue(line.contains("naya wala yaad rakh liya"))
     }
+
+    @Test
+    fun clearDropsEveryParkedTurn() {
+        // 1.36.12 (C1): a user stop owes no answers — the queue is
+        // emptied, so the completion hook has nothing to replay.
+        val queue = ParkedTurnQueue()
+        queue.park(turn(goal = "pehla sawal", parkedAtMs = 1_000L))
+        queue.park(turn(goal = "doosra sawal", parkedAtMs = 2_000L))
+        assertEquals(2, queue.depth())
+        queue.clear()
+        assertEquals(0, queue.depth())
+        assertNull(queue.takeIfFresh(3_000L))
+        assertNull(queue.takeExpired(3_000L))
+    }
 }
