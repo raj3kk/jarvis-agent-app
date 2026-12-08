@@ -81,8 +81,6 @@ import com.jarvis.autonomous.browser.BrowserPageInventory
 import com.jarvis.autonomous.browser.BrowserSignInPolicy
 import com.jarvis.autonomous.browser.GoogleSignInGuard
 import com.jarvis.autonomous.browser.GoogleSignInOpener
-import com.jarvis.autonomous.browser.PageData
-import com.jarvis.autonomous.browser.PageDataJs
 import com.jarvis.autonomous.browser.JarvisBrowserFileHost
 import com.jarvis.autonomous.browser.JarvisCookieLogin
 import com.jarvis.autonomous.browser.JarvisUploadBridge
@@ -215,15 +213,16 @@ data class BrowserPageResult(
      */
     val searchResultsJson: String = "",
     /**
-     * 1.36.5 (Page Data): the full structured JSON of this page
-     * (url/title/meta/headings/links/images/forms/tables/text,
-     * plus searchResults when searchMode) — the SAME JSON the
-     * browser tab's Data dialog shows. One source of truth:
-     * collected once by [JarvisBackgroundBrowser.collectPageData]
-     * and attached here. Display-only: never spoken, never
-     * posted to chat (the F1–F6 guards stay). "" when the
-     * collection failed (the result is still COMPLETED — the
-     * page text is the fallback, never a fabricated JSON).
+     * 1.36.5 (Page Data) / 1.36.11 (unified): the full structured
+     * JSON of this page (url/title/meta/headings/links/images/
+     * forms/buttons/tables/text, plus searchResults when
+     * searchMode) — the SAME JSON the browser tab's Data dialog
+     * shows. One source of truth: collected once by
+     * [JarvisBackgroundBrowser.collectPageInventory] and attached
+     * here. Display-only: never spoken, never posted to chat
+     * (the F1–F6 guards stay). "" when the collection failed
+     * (the result is still COMPLETED — the page text is the
+     * fallback, never a fabricated JSON).
      */
     val pageDataJson: String = ""
 )
@@ -1164,41 +1163,61 @@ object JarvisBackgroundBrowser {
         return TabDomSnapshot(url = url, title = title, text = text)
     }
 
-    // -- 1.36.5 (Page Data / JSON inspector) -----------------------
-    // The full structured JSON of a page, collected once from the
-    // live DOM (PageDataJs.PAGE_DATA_JS) and kept IN MEMORY per
-    // tab only — never persisted to the Store, never synced, never
-    // in a training payload. One collection feeds BOTH consumers:
-    // the agent extraction result (BrowserPageResult.pageDataJson)
-    // and the UI Data dialog — that is the one source of truth.
-    // A killed app / restored tab re-collects on open. Display
+    // -- 1.36.5 (Page Data / JSON inspector) + 1.36.11 (unified) --
+    // The full structured data of a page, collected ONCE from the
+    // live DOM ([BrowserPageInventory.PAGE_INVENTORY_JS]) and kept
+    // IN MEMORY per tab only — never persisted to the Store, never
+    // synced, never in a training payload. One collection feeds
+    // BOTH consumers: the agent extraction result
+    // (BrowserPageResult.pageDataJson), the agent sense layer
+    // ([readPageInventory], same function — the driver loop's
+    // sense updates the stored snapshot the dialog shows), and
+    // the UI Data dialog — that is the one source of truth. A
+    // killed app / restored tab re-collects on open. Display
     // only: the JSON is never spoken or posted to chat (F1–F6
     // guards stay), and form field VALUES are never collected
-    // (PageData.kt — name/type/placeholder/required only).
-    private val pageDataByTab = mutableMapOf<String, PageData>()
+    // (BrowserPageInventory.kt — name/type/placeholder/required/
+    // label/id only; hidden inputs are marked, never filled).
+    private val pageInventoryByTab = mutableMapOf<String, PageInventory>()
 
     /**
      * Collect the current page's structured data from [webView]
-     * and store it for that tab. Returns the fresh PageData, or
-     * null when the eval failed / the page yielded nothing (the
-     * stored entry is left untouched, so the dialog can still
-     * show the last good collection with its collected time).
-     * Best-effort by design — callers never fail a browse on it.
+     * and store it for that tab. Returns the fresh PageInventory,
+     * or null when the eval failed / the page yielded nothing
+     * (the stored entry is left untouched, so the dialog can
+     * still show the last good collection with its collected
+     * time). Best-effort by design — callers never fail a browse
+     * on it. [searchResultsJson] attaches the search-cards JSON
+     * when the browse was a search (1.36.5's Data dialog showed
+     * no search results because the JS never emitted them — the
+     * extraction path passes them in here); null keeps the
+     * previously stored value (a Refresh must not wipe them).
      */
-    suspend fun collectPageData(webView: WebView, url: String): PageData? {
+    suspend fun collectPageInventory(
+        webView: WebView,
+        url: String,
+        searchResultsJson: String? = null
+    ): PageInventory? {
         val tabId = tabs.firstOrNull { it.webView == webView }?.id
         val raw = runCatching {
-            evaluateJs(webView, PageDataJs.PAGE_DATA_JS, url)
+            evaluateJs(webView, BrowserPageInventory.PAGE_INVENTORY_JS, url)
         }.getOrDefault("")
-        val data = PageData.fromJson(raw)
-        if (data != null && tabId != null) {
-            pageDataByTab[tabId] = data
+        val parsed = BrowserPageInventory.parse(raw, url, "")
+        if (parsed != null && tabId != null) {
+            val stored = pageInventoryByTab[tabId]
+            val merged = when {
+                searchResultsJson != null -> parsed.copy(searchResultsJson = searchResultsJson)
+                stored != null -> parsed.copy(searchResultsJson = stored.searchResultsJson)
+                else -> parsed
+            }
+            pageInventoryByTab[tabId] = merged
+            return merged
         }
-        return data
+        return parsed
     }
 
-    /** The last collected PageData for a tab (null = never collected). */
-    fun latestPageData(tabId: String): PageData? = pageDataByTab[tabId]
+    /** The last collected PageInventory for a tab (null = never collected). */
+    fun latestPageInventory(tabId: String): PageInventory? = pageInventoryByTab[tabId]
 
     /**
      * The one compact line the agent loop sees for a tab
@@ -1206,33 +1225,23 @@ object JarvisBackgroundBrowser {
      * — the same structured data the UI shows, summarised. ""
      * when nothing was collected yet.
      */
-    fun pageDataSummary(tabId: String): String =
-        pageDataByTab[tabId]?.summaryLine() ?: ""
+    fun pageInventorySummary(tabId: String): String =
+        pageInventoryByTab[tabId]?.summaryLine() ?: ""
 
     /**
-     * 1.36.8 (vc 90) — the browser agent's sense layer: a tab's
-     * actionable page structure (links + forms + buttons +
-     * headings) via one JS eval ([BrowserPageInventory.
-     * INVENTORY_JS]). This is the SAME data the 1.36.5 inspector
-     * shows — one source of truth: what the user sees is what
-     * the agent works with. Null when the tab has no live WebView
-     * or the inventory does not parse.
-     *
-     * NOTE (merge 1.36.8 onto 1.36.7): PageData (inspector, full
-     * page data incl. text/tables/images/meta) and
-     * BrowserPageInventory (agent sense, actionable structure)
-     * are kept as TWO shapes for now — the inventory lacks the
-     * inspector's text/tables/images, so folding the inspector
-     * onto it would lose data. Unifying them is a follow-up, not
-     * done in this merge.
+     * 1.36.8 (vc 90) / 1.36.11 (unified) — the browser agent's
+     * sense layer: a tab's full page data via one JS eval. This
+     * is the SAME function the inspector uses
+     * ([collectPageInventory]) — the agent's sense updates the
+     * stored snapshot, so what the user sees in the Data dialog
+     * is what the agent just worked with. Null when the tab has
+     * no live WebView or the inventory does not parse.
      */
     suspend fun readPageInventory(tabId: String): PageInventory? {
         val tab = tabs.firstOrNull { it.id == tabId } ?: return null
         val webView = tab.webView
         val url = withContext(Dispatchers.Main) { runCatching { webView.url }.getOrNull() } ?: return null
-        val title = runCatching { evaluateJs(webView, "document.title") }.getOrDefault("")
-        val raw = runCatching { evaluateJs(webView, BrowserPageInventory.INVENTORY_JS) }.getOrDefault("")
-        return BrowserPageInventory.parse(raw, url, title)
+        return collectPageInventory(webView, url)
     }
     // -- 3c (D3 human-assist-first): captcha wait state ---------------
     // A URL with a live challenge is never re-loaded by the engine
@@ -2102,13 +2111,17 @@ object JarvisBackgroundBrowser {
                     extractSearchCards(webView, pending, cleaned)
                 } else ""
                 if (pending.deferred.isCompleted) return@launch
-                // 1.36.5 (Page Data): collect the page's full
-                // structured JSON — the SAME JSON the Data dialog
-                // shows (one source of truth). Best-effort: a
-                // failed collection leaves pageDataJson "" and the
-                // browse still COMPLETES on its text.
-                val pageData = runCatching {
-                    collectPageData(webView, pending.effectiveUrl)
+                // 1.36.5 (Page Data) / 1.36.11 (unified): collect
+                // the page's full structured data — the SAME data
+                // the Data dialog shows (one source of truth).
+                // The search-cards JSON rides along so the dialog's
+                // Search results section actually shows them
+                // (1.36.5 collected without it — the section was
+                // always empty). Best-effort: a failed collection
+                // leaves pageDataJson "" and the browse still
+                // COMPLETES on its text.
+                val pageInventory = runCatching {
+                    collectPageInventory(webView, pending.effectiveUrl, searchJson)
                 }.getOrNull()
                 if (pending.deferred.isCompleted) return@launch
                 pending.deferred.complete(
@@ -2117,7 +2130,7 @@ object JarvisBackgroundBrowser {
                         title = title,
                         mainText = cleaned,
                         searchResultsJson = searchJson,
-                        pageDataJson = pageData?.toJson() ?: "",
+                        pageDataJson = pageInventory?.toJson() ?: "",
                         // B-L3: loopback preview pages are exempt from
                         // the non-HTTPS warning.
                         isNonHttps = isNonHttpsUrl(pending.effectiveUrl) && !isLoopbackUrl(pending.effectiveUrl),
@@ -3144,16 +3157,17 @@ private fun WebViewBrowserScreen(
     var showCookies by remember { mutableStateOf(false) }
     var cookiesConfirmClear by remember { mutableStateOf(false) }
     var cookieCount by remember { mutableStateOf(0) }
-    // 1.36.5 (Page Data): Data dialog state. pageData is the
-    // last collected PageData for the active tab (null = never
-    // collected); pageDataLoading while a collect is in flight;
-    // pageDataRaw toggles Tree / Raw JSON. Display-only — the
-    // JSON is never spoken or posted to chat.
-    var showPageData by remember { mutableStateOf(false) }
-    var pageDataLoading by remember { mutableStateOf(false) }
-    var pageData by remember { mutableStateOf<PageData?>(null) }
-    var pageDataQuery by remember { mutableStateOf("") }
-    var pageDataRaw by remember { mutableStateOf(false) }
+    // 1.36.5 (Page Data) / 1.36.11 (unified): Data dialog state.
+    // pageInventory is the last collected PageInventory for the
+    // active tab (null = never collected); pageInventoryLoading
+    // while a collect is in flight; pageInventoryRaw toggles
+    // Tree / Raw JSON. Display-only — the JSON is never spoken
+    // or posted to chat.
+    var showPageInventory by remember { mutableStateOf(false) }
+    var pageInventoryLoading by remember { mutableStateOf(false) }
+    var pageInventory by remember { mutableStateOf<PageInventory?>(null) }
+    var pageInventoryQuery by remember { mutableStateOf("") }
+    var pageInventoryRaw by remember { mutableStateOf(false) }
 
     // R3.4: tab strip (max 5 live). Chip = switch to that tab; × =
     // close it; + = new tab. The chip label is the tab's live
@@ -3303,17 +3317,17 @@ private fun WebViewBrowserScreen(
                         statusMessage = "Pehle ek tab kholo — Data tabhi dikhega jab page khula ho."
                         return@OutlinedButton
                     }
-                    pageDataQuery = ""
-                    pageDataRaw = false
-                    pageDataLoading = true
-                    showPageData = true
+                    pageInventoryQuery = ""
+                    pageInventoryRaw = false
+                    pageInventoryLoading = true
+                    showPageInventory = true
                     scope.launch {
                         val liveUrl = JarvisBackgroundBrowser.activeTabUrl() ?: currentUrl
-                        pageData = JarvisBackgroundBrowser.collectPageData(active, liveUrl)
-                            ?: JarvisBackgroundBrowser.latestPageData(
+                        pageInventory = JarvisBackgroundBrowser.collectPageInventory(active, liveUrl)
+                            ?: JarvisBackgroundBrowser.latestPageInventory(
                                 JarvisBackgroundBrowser.activeTabId() ?: ""
                             )
-                        pageDataLoading = false
+                        pageInventoryLoading = false
                     }
                 }
             ) {
@@ -3450,15 +3464,15 @@ private fun WebViewBrowserScreen(
     // structured JSON of the current page, Tree or Raw, with
     // search + copy + refresh. Display-only: no chat post, no
     // speak call, no hub sync, no Store write references
-    // pageData anywhere. Form VALUES are never shown (the model
-    // never collects them — PageData.kt).
+    // pageInventory anywhere. Form VALUES are never shown (the
+    // model never collects them — BrowserPageInventory.kt).
     @Composable
-    fun PageDataDialog() {
-        val data = pageData
+    fun PageInventoryDialog() {
+        val data = pageInventory
         val host = hostOfUrl(currentUrl) ?: currentUrl
         var expanded by remember { mutableStateOf(setOf("page", "headings", "links", "text")) }
         var copied by remember { mutableStateOf(false) }
-        val query = pageDataQuery.trim()
+        val query = pageInventoryQuery.trim()
         val q = query.lowercase()
         fun matches(s: String) = q.isBlank() || s.lowercase().contains(q)
         val collectedText = remember(data?.collectedAtMs) {
@@ -3474,8 +3488,13 @@ private fun WebViewBrowserScreen(
         val linkRows = data?.links?.filter { matches(it.text + " " + it.href) } ?: emptyList()
         val imageRows = data?.images?.filter { matches(it.alt + " " + it.src) } ?: emptyList()
         val formRows = data?.forms?.filter { f ->
-            matches(f.action + " " + f.method + " " + f.fields.joinToString(" ") { it.name + " " + it.type })
+            matches(
+                f.action + " " + f.method + " " + f.fields.joinToString(" ") {
+                    it.label + " " + it.name + " " + it.type + " " + it.id
+                }
+            )
         } ?: emptyList()
+        val buttonRows = data?.buttons?.filter { matches(it.text) } ?: emptyList()
         val tableRows = data?.tables?.filter { t ->
             matches(t.headers.joinToString(" ") + " " + t.rows.flatten().joinToString(" "))
         } ?: emptyList()
@@ -3502,36 +3521,36 @@ private fun WebViewBrowserScreen(
         }
 
         AlertDialog(
-            onDismissRequest = { showPageData = false },
+            onDismissRequest = { showPageInventory = false },
             title = { Text("Page Data — $host") },
             text = {
                 Column {
                     OutlinedTextField(
-                        value = pageDataQuery,
-                        onValueChange = { pageDataQuery = it },
+                        value = pageInventoryQuery,
+                        onValueChange = { pageInventoryQuery = it },
                         label = { Text("Search — heading, link, text…", fontSize = 11.sp) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextButton(onClick = { pageDataRaw = false }) {
+                        TextButton(onClick = { pageInventoryRaw = false }) {
                             Text(
                                 "Tree", fontSize = 12.sp,
-                                fontWeight = if (!pageDataRaw) FontWeight.Bold else FontWeight.Normal
+                                fontWeight = if (!pageInventoryRaw) FontWeight.Bold else FontWeight.Normal
                             )
                         }
-                        TextButton(onClick = { pageDataRaw = true }) {
+                        TextButton(onClick = { pageInventoryRaw = true }) {
                             Text(
                                 "Raw JSON", fontSize = 12.sp,
-                                fontWeight = if (pageDataRaw) FontWeight.Bold else FontWeight.Normal
+                                fontWeight = if (pageInventoryRaw) FontWeight.Bold else FontWeight.Normal
                             )
                         }
                     }
-                    if (pageDataLoading) {
+                    if (pageInventoryLoading) {
                         Text("Page data nikaal raha hoon…", fontSize = 12.sp)
                     } else if (data == null) {
                         Text("Page data nahi mila — Refresh dabao.", fontSize = 12.sp)
-                    } else if (pageDataRaw) {
+                    } else if (pageInventoryRaw) {
                         Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                             Text(data.toJson(pretty = true), fontSize = 11.sp)
                         }
@@ -3577,15 +3596,22 @@ private fun WebViewBrowserScreen(
                                         fontSize = 11.sp, fontWeight = FontWeight.Bold
                                     )
                                     for (fd in f.fields) {
+                                        val shown = fd.label.ifBlank { fd.name.ifBlank { "(no name)" } }
                                         Text(
-                                            "  • ${fd.name.ifBlank { "(no name)" }} " +
+                                            "  • $shown " +
                                                 "(${fd.type.ifBlank { "text" }}" +
                                                 (if (fd.required) ", required" else "") +
+                                                (if (fd.hidden) ", hidden" else "") +
                                                 (if (fd.placeholder.isNotBlank()) ", \"${fd.placeholder.take(40)}\"" else "") +
                                                 ")",
                                             fontSize = 11.sp
                                         )
                                     }
+                                }
+                            }
+                            if (buttonRows.isNotEmpty()) Section("buttons", "Buttons (${buttonRows.size})") {
+                                for (b in buttonRows) {
+                                    Text("[${b.index}] ${b.text}", fontSize = 11.sp)
                                 }
                             }
                             if (tableRows.isNotEmpty()) Section("tables", "Tables (${tableRows.size})") {
@@ -3615,7 +3641,7 @@ private fun WebViewBrowserScreen(
                             }
                             if (q.isNotBlank() && metaEntries.isEmpty() && headingRows.isEmpty() &&
                                 linkRows.isEmpty() && imageRows.isEmpty() && formRows.isEmpty() &&
-                                tableRows.isEmpty() && searchCards.isEmpty() && !textMatches
+                                buttonRows.isEmpty() && tableRows.isEmpty() && searchCards.isEmpty() && !textMatches
                             ) {
                                 Text("Kuch nahi mila — \"$query\" page data me nahi hai.", fontSize = 12.sp)
                             }
@@ -3632,14 +3658,14 @@ private fun WebViewBrowserScreen(
                         val active = JarvisBackgroundBrowser.activeTabDWebView(context)
                         if (active != null) {
                             copied = false
-                            pageDataLoading = true
+                            pageInventoryLoading = true
                             scope.launch {
                                 val liveUrl = JarvisBackgroundBrowser.activeTabUrl() ?: currentUrl
-                                pageData = JarvisBackgroundBrowser.collectPageData(active, liveUrl)
-                                    ?: JarvisBackgroundBrowser.latestPageData(
+                                pageInventory = JarvisBackgroundBrowser.collectPageInventory(active, liveUrl)
+                                    ?: JarvisBackgroundBrowser.latestPageInventory(
                                         JarvisBackgroundBrowser.activeTabId() ?: ""
                                     )
-                                pageDataLoading = false
+                                pageInventoryLoading = false
                             }
                         }
                     }) {
@@ -3658,7 +3684,7 @@ private fun WebViewBrowserScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showPageData = false }) {
+                TextButton(onClick = { showPageInventory = false }) {
                     Text("Band karo", fontSize = 12.sp)
                 }
             }
@@ -3979,8 +4005,8 @@ private fun WebViewBrowserScreen(
                     CookiesDialog()
                 }
                 // 1.36.5 (Page Data): JSON inspector dialog.
-                if (showPageData) {
-                    PageDataDialog()
+                if (showPageInventory) {
+                    PageInventoryDialog()
                 }
                 // 1.28.2: Share + "Bahari browser" moved here — they
                 // lived in the tall chrome-mode button row. Still

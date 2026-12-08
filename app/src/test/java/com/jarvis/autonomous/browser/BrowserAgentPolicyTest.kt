@@ -64,6 +64,29 @@ class BrowserAgentPolicyTest {
     }
 
     @Test
+    fun hasOtpField_ignoresHiddenFields() {
+        // 1.36.11: a hidden field NAMED for an OTP (a CSRF
+        // token / session field named e.g. "otp_token") is not
+        // an OTP a human would type — the agent must not park
+        // the page for it.
+        val inv = PageInventory(
+            url = "https://x", title = "",
+            forms = listOf(
+                InventoryForm(
+                    0, "",
+                    listOf(
+                        InventoryField("", "otp_token", "hidden", "", "otp_token", hidden = true),
+                        InventoryField("Email", "email", "email", "", "")
+                    ),
+                    ""
+                )
+            )
+        )
+        assertFalse(BrowserAgentPolicy.hasOtpField(inv))
+        assertFalse(BrowserAgentPolicy.requiresUserForPage(inv))
+    }
+
+    @Test
     fun requiresUserForStep_paymentSubmitNeedsUserPlainFillDoesNot() {
         val pay = BrowserAgentPolicy.BrowserAgentStep(
             action = "fill_form",

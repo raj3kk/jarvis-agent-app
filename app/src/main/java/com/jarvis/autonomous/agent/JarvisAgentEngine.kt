@@ -17,6 +17,7 @@ import com.jarvis.autonomous.data.AgentPlanStore
 import com.jarvis.autonomous.data.AgentRunState
 import com.jarvis.autonomous.data.AiProvider
 import com.jarvis.autonomous.data.CallPower
+import com.jarvis.autonomous.data.ChatExportFormat
 import com.jarvis.autonomous.data.ChatExportPdf
 import com.jarvis.autonomous.data.ChatExportText
 import com.jarvis.autonomous.data.ChatSummary
@@ -1297,8 +1298,12 @@ class JarvisAgentEngine(
                 d.upiPeriod.lowercase() !in setOf("today", "week", "month") ||
                 (d.upiAction.uppercase() == "PAY" && (d.upiPayee.isBlank() || d.upiAmount <= 0.0))
             ) return GateOutcome.BLOCK_STEP to "UPI_HELPER action/period/payee/amount invalid"
+            // 1.36.11: Markdown is a real format now — the gate
+            // is the single ChatExportFormat set (one source of
+            // truth with the LlmClient parser and the writer
+            // below), so the three can never drift apart again.
             "CHAT_EXPORT" -> if (
-                d.exportFormat.uppercase() !in setOf("PDF", "TEXT", "JSON") ||
+                !ChatExportFormat.isAgentFormat(d.exportFormat) ||
                 d.exportScope.lowercase() !in setOf("all", "current")
             ) return GateOutcome.BLOCK_STEP to "CHAT_EXPORT format/scope invalid"
         }
@@ -7619,18 +7624,18 @@ class JarvisAgentEngine(
      * task is running. The Accessibility snapshot above stays the
      * eyes for other apps; this is the loop seeing its OWN browser
      * without Accessibility.
-     * 1.36.5 (Page Data): the PageData summary line is appended
-     * (headings + section counts) — the SAME structured data the
-     * browser tab's Data dialog shows (one source of truth), so
-     * the loop decides from what the user sees. The full JSON
-     * never enters a prompt (token bound); the summary is the
-     * bound.
+     * 1.36.5 (Page Data) / 1.36.11 (unified): the PageInventory
+     * summary line is appended (headings + section counts) — the
+     * SAME structured data the browser tab's Data dialog shows
+     * (one source of truth), so the loop decides from what the
+     * user sees. The full JSON never enters a prompt (token
+     * bound); the summary is the bound.
      */
     private suspend fun backgroundTabDomContext(): String {
         val task = taskRegistry.runningTasks().firstOrNull { it.tabId != null } ?: return ""
         val tabId = task.tabId ?: return ""
         val dom = JarvisBackgroundBrowser.readTabDom(tabId) ?: return ""
-        val pageDataLine = JarvisBackgroundBrowser.pageDataSummary(tabId)
+        val pageDataLine = JarvisBackgroundBrowser.pageInventorySummary(tabId)
         val dataSection = if (pageDataLine.isNotBlank()) "\n$pageDataLine" else ""
         return "\n[Background browser tab — ${task.goal.take(60)}]\nURL: ${dom.url}\nTitle: ${dom.title}\nPage text:\n${dom.text.take(2000)}$dataSection"
     }
@@ -8284,17 +8289,22 @@ class JarvisAgentEngine(
                 val liveScoped = if (scope == "current") live.filter { it.sectionId == currentId } else live
                 val sectionsScoped = if (scope == "current") sections.filter { it.id == currentId } else sections
                 val archiveScoped = if (scope == "current") emptyList() else archive
-                val (bytes, ext) = when (fmt) {
+                // 1.36.11: the extension comes from
+                // ChatExportFormat — "Text" stays .txt (Markdown
+                // body in a text file, as the Command tab writes
+                // it), "Markdown"/"MD" get a real .md file.
+                val bytes = when (fmt) {
                     "PDF" -> ChatExportPdf.render(
                         sectionsScoped, liveScoped, archiveScoped, summaries, true, scopeId, now
-                    ) to "pdf"
+                    )
                     "JSON" -> ChatExportText.buildJson(
                         sectionsScoped, liveScoped, archiveScoped, now
-                    ).toByteArray(Charsets.UTF_8) to "json"
+                    ).toByteArray(Charsets.UTF_8)
                     else -> ChatExportText.buildMarkdown(
                         sectionsScoped, liveScoped, archiveScoped, summaries, true, scopeId, now
-                    ).toByteArray(Charsets.UTF_8) to "txt"
+                    ).toByteArray(Charsets.UTF_8)
                 }
+                val ext = ChatExportFormat.extension(fmt)
                 val base = ChatExportText.fileNameBase(now)
                 val file = runCatching {
                     val dir = File(context.getExternalFilesDir(null), "JarvisExports").apply { mkdirs() }
