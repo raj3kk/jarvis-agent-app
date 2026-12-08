@@ -38,8 +38,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.LinearProgressIndicator
@@ -78,6 +80,8 @@ import com.jarvis.autonomous.agent.BrowserSearchAnswer
 import com.jarvis.autonomous.browser.BrowserSignInPolicy
 import com.jarvis.autonomous.browser.GoogleSignInGuard
 import com.jarvis.autonomous.browser.GoogleSignInOpener
+import com.jarvis.autonomous.browser.PageData
+import com.jarvis.autonomous.browser.PageDataJs
 import com.jarvis.autonomous.browser.JarvisBrowserFileHost
 import com.jarvis.autonomous.browser.JarvisCookieLogin
 import com.jarvis.autonomous.browser.JarvisUploadBridge
@@ -207,7 +211,19 @@ data class BrowserPageResult(
      * none were found (the engine then falls back to [mainText]
      * or fails honestly). Empty for non-search browses.
      */
-    val searchResultsJson: String = ""
+    val searchResultsJson: String = "",
+    /**
+     * 1.36.5 (Page Data): the full structured JSON of this page
+     * (url/title/meta/headings/links/images/forms/tables/text,
+     * plus searchResults when searchMode) — the SAME JSON the
+     * browser tab's Data dialog shows. One source of truth:
+     * collected once by [JarvisBackgroundBrowser.collectPageData]
+     * and attached here. Display-only: never spoken, never
+     * posted to chat (the F1–F6 guards stay). "" when the
+     * collection failed (the result is still COMPLETED — the
+     * page text is the fallback, never a fabricated JSON).
+     */
+    val pageDataJson: String = ""
 )
 
 // ---------------------------------------------------------------------------
@@ -1137,6 +1153,51 @@ object JarvisBackgroundBrowser {
         return TabDomSnapshot(url = url, title = title, text = text)
     }
 
+    // -- 1.36.5 (Page Data / JSON inspector) -----------------------
+    // The full structured JSON of a page, collected once from the
+    // live DOM (PageDataJs.PAGE_DATA_JS) and kept IN MEMORY per
+    // tab only — never persisted to the Store, never synced, never
+    // in a training payload. One collection feeds BOTH consumers:
+    // the agent extraction result (BrowserPageResult.pageDataJson)
+    // and the UI Data dialog — that is the one source of truth.
+    // A killed app / restored tab re-collects on open. Display
+    // only: the JSON is never spoken or posted to chat (F1–F6
+    // guards stay), and form field VALUES are never collected
+    // (PageData.kt — name/type/placeholder/required only).
+    private val pageDataByTab = mutableMapOf<String, PageData>()
+
+    /**
+     * Collect the current page's structured data from [webView]
+     * and store it for that tab. Returns the fresh PageData, or
+     * null when the eval failed / the page yielded nothing (the
+     * stored entry is left untouched, so the dialog can still
+     * show the last good collection with its collected time).
+     * Best-effort by design — callers never fail a browse on it.
+     */
+    suspend fun collectPageData(webView: WebView, url: String): PageData? {
+        val tabId = tabs.firstOrNull { it.webView == webView }?.id
+        val raw = runCatching {
+            evaluateJs(webView, PageDataJs.PAGE_DATA_JS, url)
+        }.getOrDefault("")
+        val data = PageData.fromJson(raw)
+        if (data != null && tabId != null) {
+            pageDataByTab[tabId] = data
+        }
+        return data
+    }
+
+    /** The last collected PageData for a tab (null = never collected). */
+    fun latestPageData(tabId: String): PageData? = pageDataByTab[tabId]
+
+    /**
+     * The one compact line the agent loop sees for a tab
+     * ([com.jarvis.autonomous.agent.JarvisAgentEngine.backgroundTabDomContext])
+     * — the same structured data the UI shows, summarised. ""
+     * when nothing was collected yet.
+     */
+    fun pageDataSummary(tabId: String): String =
+        pageDataByTab[tabId]?.summaryLine() ?: ""
+
     // -- 3c (D3 human-assist-first): captcha wait state ---------------
     // A URL with a live challenge is never re-loaded by the engine
     // loop — every browse short-circuits to CAPTCHA until the user
@@ -2005,12 +2066,22 @@ object JarvisBackgroundBrowser {
                     extractSearchCards(webView, pending, cleaned)
                 } else ""
                 if (pending.deferred.isCompleted) return@launch
+                // 1.36.5 (Page Data): collect the page's full
+                // structured JSON — the SAME JSON the Data dialog
+                // shows (one source of truth). Best-effort: a
+                // failed collection leaves pageDataJson "" and the
+                // browse still COMPLETES on its text.
+                val pageData = runCatching {
+                    collectPageData(webView, pending.effectiveUrl)
+                }.getOrNull()
+                if (pending.deferred.isCompleted) return@launch
                 pending.deferred.complete(
                     BrowserPageResult(
                         url = pending.effectiveUrl,
                         title = title,
                         mainText = cleaned,
                         searchResultsJson = searchJson,
+                        pageDataJson = pageData?.toJson() ?: "",
                         // B-L3: loopback preview pages are exempt from
                         // the non-HTTPS warning.
                         isNonHttps = isNonHttpsUrl(pending.effectiveUrl) && !isLoopbackUrl(pending.effectiveUrl),
@@ -3037,6 +3108,16 @@ private fun WebViewBrowserScreen(
     var showCookies by remember { mutableStateOf(false) }
     var cookiesConfirmClear by remember { mutableStateOf(false) }
     var cookieCount by remember { mutableStateOf(0) }
+    // 1.36.5 (Page Data): Data dialog state. pageData is the
+    // last collected PageData for the active tab (null = never
+    // collected); pageDataLoading while a collect is in flight;
+    // pageDataRaw toggles Tree / Raw JSON. Display-only — the
+    // JSON is never spoken or posted to chat.
+    var showPageData by remember { mutableStateOf(false) }
+    var pageDataLoading by remember { mutableStateOf(false) }
+    var pageData by remember { mutableStateOf<PageData?>(null) }
+    var pageDataQuery by remember { mutableStateOf("") }
+    var pageDataRaw by remember { mutableStateOf(false) }
 
     // R3.4: tab strip (max 5 live). Chip = switch to that tab; × =
     // close it; + = new tab. The chip label is the tab's live
@@ -3175,6 +3256,33 @@ private fun WebViewBrowserScreen(
             ) {
                 Text("Cookies", fontSize = 11.sp)
             }
+            // 1.36.5 (Page Data): show the current page's full
+            // structured JSON — the SAME data the agent works
+            // with (one source of truth). Display-only: the JSON
+            // is never spoken or posted to chat.
+            OutlinedButton(
+                onClick = {
+                    val active = JarvisBackgroundBrowser.activeTabDWebView(context)
+                    if (active == null) {
+                        statusMessage = "Pehle ek tab kholo — Data tabhi dikhega jab page khula ho."
+                        return@OutlinedButton
+                    }
+                    pageDataQuery = ""
+                    pageDataRaw = false
+                    pageDataLoading = true
+                    showPageData = true
+                    scope.launch {
+                        val liveUrl = JarvisBackgroundBrowser.activeTabUrl() ?: currentUrl
+                        pageData = JarvisBackgroundBrowser.collectPageData(active, liveUrl)
+                            ?: JarvisBackgroundBrowser.latestPageData(
+                                JarvisBackgroundBrowser.activeTabId() ?: ""
+                            )
+                        pageDataLoading = false
+                    }
+                }
+            ) {
+                Text("Data", fontSize = 11.sp)
+            }
         }
     }
 
@@ -3296,6 +3404,225 @@ private fun WebViewBrowserScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showCookies = false }) {
+                    Text("Band karo", fontSize = 12.sp)
+                }
+            }
+        )
+    }
+
+    // 1.36.5 (Page Data): the JSON inspector dialog — the full
+    // structured JSON of the current page, Tree or Raw, with
+    // search + copy + refresh. Display-only: no chat post, no
+    // speak call, no hub sync, no Store write references
+    // pageData anywhere. Form VALUES are never shown (the model
+    // never collects them — PageData.kt).
+    @Composable
+    fun PageDataDialog() {
+        val data = pageData
+        val host = hostOfUrl(currentUrl) ?: currentUrl
+        var expanded by remember { mutableStateOf(setOf("page", "headings", "links", "text")) }
+        var copied by remember { mutableStateOf(false) }
+        val query = pageDataQuery.trim()
+        val q = query.lowercase()
+        fun matches(s: String) = q.isBlank() || s.lowercase().contains(q)
+        val collectedText = remember(data?.collectedAtMs) {
+            data?.let {
+                java.text.SimpleDateFormat("HH:mm:ss, d MMM yyyy", java.util.Locale.getDefault())
+                    .format(java.util.Date(it.collectedAtMs))
+            } ?: ""
+        }
+        // Filtered rows — a search query hides non-matching
+        // sections entirely and auto-expands the matching ones.
+        val metaEntries = data?.meta?.entries?.filter { matches(it.key + " " + it.value) } ?: emptyList()
+        val headingRows = data?.headings?.filter { matches(it.text) } ?: emptyList()
+        val linkRows = data?.links?.filter { matches(it.text + " " + it.href) } ?: emptyList()
+        val imageRows = data?.images?.filter { matches(it.alt + " " + it.src) } ?: emptyList()
+        val formRows = data?.forms?.filter { f ->
+            matches(f.action + " " + f.method + " " + f.fields.joinToString(" ") { it.name + " " + it.type })
+        } ?: emptyList()
+        val tableRows = data?.tables?.filter { t ->
+            matches(t.headers.joinToString(" ") + " " + t.rows.flatten().joinToString(" "))
+        } ?: emptyList()
+        val searchCards = data?.let {
+            BrowserSearchAnswer.parseSearchResultsJson(it.searchResultsJson)
+                .filter { c -> matches(c.title + " " + c.url + " " + c.snippet) }
+        } ?: emptyList()
+        val textMatches = data?.let { matches(it.text) } ?: false
+
+        @Composable
+        fun Section(key: String, label: String, content: @Composable () -> Unit) {
+            val isOpen = q.isNotBlank() || key in expanded
+            TextButton(
+                onClick = {
+                    expanded = if (key in expanded) expanded - key else expanded + key
+                }
+            ) {
+                Text(
+                    (if (isOpen) "▾ " else "▸ ") + label,
+                    fontSize = 12.sp, fontWeight = FontWeight.Bold
+                )
+            }
+            if (isOpen) content()
+        }
+
+        AlertDialog(
+            onDismissRequest = { showPageData = false },
+            title = { Text("Page Data — $host") },
+            text = {
+                Column {
+                    OutlinedTextField(
+                        value = pageDataQuery,
+                        onValueChange = { pageDataQuery = it },
+                        label = { Text("Search — heading, link, text…", fontSize = 11.sp) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(onClick = { pageDataRaw = false }) {
+                            Text(
+                                "Tree", fontSize = 12.sp,
+                                fontWeight = if (!pageDataRaw) FontWeight.Bold else FontWeight.Normal
+                            )
+                        }
+                        TextButton(onClick = { pageDataRaw = true }) {
+                            Text(
+                                "Raw JSON", fontSize = 12.sp,
+                                fontWeight = if (pageDataRaw) FontWeight.Bold else FontWeight.Normal
+                            )
+                        }
+                    }
+                    if (pageDataLoading) {
+                        Text("Page data nikaal raha hoon…", fontSize = 12.sp)
+                    } else if (data == null) {
+                        Text("Page data nahi mila — Refresh dabao.", fontSize = 12.sp)
+                    } else if (pageDataRaw) {
+                        Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                            Text(data.toJson(pretty = true), fontSize = 11.sp)
+                        }
+                    } else {
+                        Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                            Section("page", "Page") {
+                                Text("URL: ${data.url}", fontSize = 11.sp)
+                                if (data.title.isNotBlank()) {
+                                    Text("Title: ${data.title}", fontSize = 11.sp)
+                                }
+                                Text("Collected: $collectedText", fontSize = 11.sp)
+                            }
+                            if (metaEntries.isNotEmpty()) Section("meta", "Meta (${metaEntries.size})") {
+                                for ((k, v) in metaEntries) {
+                                    Text("$k: $v", fontSize = 11.sp)
+                                }
+                            }
+                            if (headingRows.isNotEmpty()) Section("headings", "Headings (${headingRows.size})") {
+                                for (h in headingRows) {
+                                    Text("H${h.level} — ${h.text}", fontSize = 11.sp)
+                                }
+                            }
+                            if (linkRows.isNotEmpty()) Section("links", "Links (${linkRows.size})") {
+                                for (l in linkRows) {
+                                    Text(
+                                        "${l.text.ifBlank { "(no text)" }} → ${l.href.take(100)}",
+                                        fontSize = 11.sp
+                                    )
+                                }
+                            }
+                            if (imageRows.isNotEmpty()) Section("images", "Images (${imageRows.size})") {
+                                for (im in imageRows) {
+                                    Text(
+                                        "${im.alt.ifBlank { "(no alt)" }} — ${im.src.take(100)}",
+                                        fontSize = 11.sp
+                                    )
+                                }
+                            }
+                            if (formRows.isNotEmpty()) Section("forms", "Forms (${formRows.size})") {
+                                for (f in formRows) {
+                                    Text(
+                                        "${f.method.uppercase()} ${f.action.take(100)} (${f.fields.size} fields)",
+                                        fontSize = 11.sp, fontWeight = FontWeight.Bold
+                                    )
+                                    for (fd in f.fields) {
+                                        Text(
+                                            "  • ${fd.name.ifBlank { "(no name)" }} " +
+                                                "(${fd.type.ifBlank { "text" }}" +
+                                                (if (fd.required) ", required" else "") +
+                                                (if (fd.placeholder.isNotBlank()) ", \"${fd.placeholder.take(40)}\"" else "") +
+                                                ")",
+                                            fontSize = 11.sp
+                                        )
+                                    }
+                                }
+                            }
+                            if (tableRows.isNotEmpty()) Section("tables", "Tables (${tableRows.size})") {
+                                for (t in tableRows) {
+                                    if (t.headers.isNotEmpty()) {
+                                        Text(
+                                            t.headers.joinToString(" | "),
+                                            fontSize = 11.sp, fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                    for (row in t.rows) {
+                                        Text(row.joinToString(" | "), fontSize = 11.sp)
+                                    }
+                                }
+                            }
+                            if (textMatches && data.text.isNotBlank()) Section("text", "Text (${data.text.length} chars)") {
+                                Text(
+                                    data.text.take(2000) +
+                                        if (data.text.length > 2000) "… (aur ${data.text.length - 2000} chars — Raw JSON me pura hai)" else "",
+                                    fontSize = 11.sp
+                                )
+                            }
+                            if (searchCards.isNotEmpty()) Section("search", "Search results (${searchCards.size})") {
+                                for (c in searchCards) {
+                                    Text("${c.title} — ${c.url.take(80)}", fontSize = 11.sp)
+                                }
+                            }
+                            if (q.isNotBlank() && metaEntries.isEmpty() && headingRows.isEmpty() &&
+                                linkRows.isEmpty() && imageRows.isEmpty() && formRows.isEmpty() &&
+                                tableRows.isEmpty() && searchCards.isEmpty() && !textMatches
+                            ) {
+                                Text("Kuch nahi mila — \"$query\" page data me nahi hai.", fontSize = 12.sp)
+                            }
+                        }
+                    }
+                    if (copied) {
+                        Text("Copy ho gaya.", fontSize = 11.sp)
+                    }
+                }
+            },
+            confirmButton = {
+                Row {
+                    TextButton(onClick = {
+                        val active = JarvisBackgroundBrowser.activeTabDWebView(context)
+                        if (active != null) {
+                            copied = false
+                            pageDataLoading = true
+                            scope.launch {
+                                val liveUrl = JarvisBackgroundBrowser.activeTabUrl() ?: currentUrl
+                                pageData = JarvisBackgroundBrowser.collectPageData(active, liveUrl)
+                                    ?: JarvisBackgroundBrowser.latestPageData(
+                                        JarvisBackgroundBrowser.activeTabId() ?: ""
+                                    )
+                                pageDataLoading = false
+                            }
+                        }
+                    }) {
+                        Text("Refresh", fontSize = 12.sp)
+                    }
+                    TextButton(onClick = {
+                        val json = data?.toJson(pretty = true) ?: ""
+                        if (json.isNotBlank()) {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cm.setPrimaryClip(ClipData.newPlainText("JarvisPageData", json))
+                            copied = true
+                        }
+                    }) {
+                        Text("Copy JSON", fontSize = 12.sp)
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPageData = false }) {
                     Text("Band karo", fontSize = 12.sp)
                 }
             }
@@ -3614,6 +3941,10 @@ private fun WebViewBrowserScreen(
                 // 1.36.2 (F5e): Cookies dialog.
                 if (showCookies) {
                     CookiesDialog()
+                }
+                // 1.36.5 (Page Data): JSON inspector dialog.
+                if (showPageData) {
+                    PageDataDialog()
                 }
                 // 1.28.2: Share + "Bahari browser" moved here — they
                 // lived in the tall chrome-mode button row. Still

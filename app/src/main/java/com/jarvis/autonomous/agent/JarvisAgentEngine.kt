@@ -7281,12 +7281,20 @@ class JarvisAgentEngine(
      * task is running. The Accessibility snapshot above stays the
      * eyes for other apps; this is the loop seeing its OWN browser
      * without Accessibility.
+     * 1.36.5 (Page Data): the PageData summary line is appended
+     * (headings + section counts) — the SAME structured data the
+     * browser tab's Data dialog shows (one source of truth), so
+     * the loop decides from what the user sees. The full JSON
+     * never enters a prompt (token bound); the summary is the
+     * bound.
      */
     private suspend fun backgroundTabDomContext(): String {
         val task = taskRegistry.runningTasks().firstOrNull { it.tabId != null } ?: return ""
         val tabId = task.tabId ?: return ""
         val dom = JarvisBackgroundBrowser.readTabDom(tabId) ?: return ""
-        return "\n[Background browser tab — ${task.goal.take(60)}]\nURL: ${dom.url}\nTitle: ${dom.title}\nPage text:\n${dom.text.take(2000)}"
+        val pageDataLine = JarvisBackgroundBrowser.pageDataSummary(tabId)
+        val dataSection = if (pageDataLine.isNotBlank()) "\n$pageDataLine" else ""
+        return "\n[Background browser tab — ${task.goal.take(60)}]\nURL: ${dom.url}\nTitle: ${dom.title}\nPage text:\n${dom.text.take(2000)}$dataSection"
     }
 
     /**
