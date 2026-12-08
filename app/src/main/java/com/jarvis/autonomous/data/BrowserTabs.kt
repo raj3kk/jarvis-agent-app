@@ -352,6 +352,36 @@ object BrowserTaskStore {
     fun markDiscarded(record: BrowserTaskRecord): BrowserTaskRecord =
         record.copy(status = "DONE", discarded = true, updatedAtMs = System.currentTimeMillis())
 
+    /**
+     * 1.36.7 (Work tab §1.2): keep the previous record's step info
+     * when the incoming record carries none. `runBrowserTask`'s
+     * terminal saves build a fresh record (stepIndex = -1, steps =
+     * []) — without this merge the per-step progress saved by
+     * AgentPlanExecutor (stepIndex + steps + currentUrl) was WIPED
+     * on DONE/FAILED, so a DONE report could never say how many
+     * steps ran. The per-step path is the source of truth and is
+     * untouched; only a step-less overwrite keeps the old progress.
+     * A parked turn is kept the same way (the PARKED card shows it).
+     */
+    fun mergeStepInfo(
+        prev: BrowserTaskRecord?,
+        incoming: BrowserTaskRecord
+    ): BrowserTaskRecord {
+        if (prev == null) return incoming
+        if (prev.taskId != incoming.taskId) return incoming
+        val keepSteps = incoming.steps.isEmpty() && incoming.stepIndex < 0
+        if (!keepSteps && incoming.currentUrl.isBlank() && incoming.parkedTurnText == null) {
+            return incoming
+        }
+        return incoming.copy(
+            stepIndex = if (keepSteps) prev.stepIndex else incoming.stepIndex,
+            steps = if (keepSteps) prev.steps else incoming.steps,
+            currentUrl = if (incoming.currentUrl.isBlank()) prev.currentUrl else incoming.currentUrl,
+            parkedTurnText = incoming.parkedTurnText ?: prev.parkedTurnText,
+            parkedTurnReceivedMs = if (incoming.parkedTurnText == null) prev.parkedTurnReceivedMs else incoming.parkedTurnReceivedMs
+        )
+    }
+
     /** A task whose durable-queue slot is full spills here as QUEUED (GEN-2, §3.1). */
     fun spillAsQueued(taskId: String, goal: String, kind: String, nowMs: Long = System.currentTimeMillis()): BrowserTaskRecord =
         BrowserTaskRecord(

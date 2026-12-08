@@ -93,6 +93,17 @@ class JarvisForegroundService : Service() {
         const val ACTION_STOP_TASK = "com.jarvis.autonomous.ACTION_STOP_TASK"
         const val ACTION_TEXT_COMMAND = "com.jarvis.autonomous.ACTION_TEXT_COMMAND"
         const val EXTRA_COMMAND_TEXT = "extra_command_text"
+        // 1.36.7 (Work tab §1.1): the tab's per-task buttons —
+        // Resume / Discard / Restart — arrive as direct service
+        // actions (same pattern as ACTION_STOP_TASK), NOT as chat
+        // text, so a tap never depends on substring matching.
+        // RESTART carries the goal (a fresh task with the same
+        // goal); RESUME / DISCARD carry the task id.
+        const val ACTION_WORK_RESUME = "com.jarvis.autonomous.ACTION_WORK_RESUME"
+        const val ACTION_WORK_DISCARD = "com.jarvis.autonomous.ACTION_WORK_DISCARD"
+        const val ACTION_WORK_RESTART = "com.jarvis.autonomous.ACTION_WORK_RESTART"
+        const val EXTRA_TASK_ID = "extra_task_id"
+        const val EXTRA_TASK_GOAL = "extra_task_goal"
         // R3.3: speak a plain line (overlay "Bolo" button) through
         // the NORMAL speak path — no command execution, no task.
         const val ACTION_SPEAK_TEXT = "com.jarvis.autonomous.ACTION_SPEAK_TEXT"
@@ -1354,6 +1365,28 @@ class JarvisForegroundService : Service() {
                 if (cmd.isNotBlank()) {
                     agentEngine.handleUserCommand(cmd)
                 }
+            }
+
+            // 1.36.7 (Work tab §1.1): direct per-task actions from
+            // the tab. RESUME continues from stepIndex+1 (the same
+            // resume the Force-Stop card runs); DISCARD marks
+            // DONE-discarded (record stays); RESTART starts a FRESH
+            // task with the same goal (new taskId — the old DONE
+            // record keeps its remarks). A blank id/goal is ignored
+            // (a tap with no task is a no-op, never a crash).
+            ACTION_WORK_RESUME -> {
+                val taskId = intent.getStringExtra(EXTRA_TASK_ID) ?: ""
+                if (taskId.isNotBlank()) agentEngine.resumeBrowserTask(taskId)
+            }
+
+            ACTION_WORK_DISCARD -> {
+                val taskId = intent.getStringExtra(EXTRA_TASK_ID) ?: ""
+                if (taskId.isNotBlank()) agentEngine.discardBrowserTask(taskId)
+            }
+
+            ACTION_WORK_RESTART -> {
+                val goal = intent.getStringExtra(EXTRA_TASK_GOAL) ?: ""
+                if (goal.isNotBlank()) agentEngine.handleUserCommand(goal)
             }
 
             ACTION_ANNOUNCE_NOTIFICATION -> {

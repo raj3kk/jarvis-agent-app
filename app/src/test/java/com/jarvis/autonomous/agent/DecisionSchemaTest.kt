@@ -38,7 +38,7 @@ class DecisionSchemaTest {
             "volumePercent", "waitMs", "contact", "alarmHour", "alarmMinute",
             "memoryNote", "projectName", "fileName", "fileContent",
             "browserUrl", "browserSpeakSummary", "browserShowPage",
-            "pasteTarget", "askUser", "isCompleted"
+            "pasteTarget", "askUser", "isCompleted", "taskRef"
         )
         assertEquals(expected.size, props.length())
         for (field in expected) {
@@ -61,12 +61,14 @@ class DecisionSchemaTest {
         assertEquals("BOOLEAN", props.getJSONObject("askUser").getString("type"))
         assertEquals("BOOLEAN", props.getJSONObject("isCompleted").getString("type"))
         assertEquals("BOOLEAN", props.getJSONObject("browserShowPage").getString("type"))
+        // 1.36.7: RESUME_TASK's task reference is a string.
+        assertEquals("STRING", props.getJSONObject("taskRef").getString("type"))
     }
 
     @Test
-    fun actionEnumHasAll26ParserActions() {
-        assertEquals(26, DecisionSchema.ACTIONS.size)
-        assertEquals(26, DecisionSchema.ACTIONS.toSet().size) // no duplicates
+    fun actionEnumHasAll27ParserActions() {
+        assertEquals(27, DecisionSchema.ACTIONS.size)
+        assertEquals(27, DecisionSchema.ACTIONS.toSet().size) // no duplicates
         val expected = listOf(
             "NONE", "OPEN_APP", "YOUTUBE_SEARCH", "YOUTUBE_PLAY",
             "WHATSAPP_SEND", "OPEN_URL", "OPEN_BROWSER", "BROWSER_CLICK",
@@ -74,12 +76,12 @@ class DecisionSchemaTest {
             "TYPE_TEXT", "SCROLL", "NAVIGATE", "MEDIA_CONTROL",
             "COPY_CLIPBOARD", "WAIT", "PASTE_CLIPBOARD", "FLASHLIGHT",
             "VOLUME", "CALL", "SET_ALARM", "SAVE_MEMORY",
-            "CREATE_PROJECT", "WRITE_PROJECT_FILE"
+            "CREATE_PROJECT", "WRITE_PROJECT_FILE", "RESUME_TASK"
         )
         assertEquals(expected, DecisionSchema.ACTIONS)
         val enumJson = schema().getJSONObject("properties")
             .getJSONObject("action").getJSONArray("enum")
-        assertEquals(26, enumJson.length())
+        assertEquals(27, enumJson.length())
         for (i in expected.indices) {
             assertEquals(expected[i], enumJson.getString(i))
         }

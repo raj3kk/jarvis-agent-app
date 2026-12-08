@@ -19,7 +19,7 @@ import org.json.JSONObject
  *
  * The schema MIRRORS the prompt's OUTPUT FORMAT field-for-field
  * (same names, same types, same action enum as
- * [LlmClient.parseDecisionJson]'s knownActions allowlist — 26
+ * [LlmClient.parseDecisionJson]'s knownActions allowlist — 27
  * values). If a field is ever added to the prompt or the
  * parser, it MUST be added here too, or the model will be
  * forbidden from emitting it and the parser's optString/optInt
@@ -41,7 +41,7 @@ import org.json.JSONObject
  */
 object DecisionSchema {
 
-    /** The 26 actions parseDecisionJson accepts (exact strings). */
+    /** The 27 actions parseDecisionJson accepts (exact strings). */
     val ACTIONS: List<String> = listOf(
         "NONE", "OPEN_APP", "YOUTUBE_SEARCH", "YOUTUBE_PLAY",
         "WHATSAPP_SEND", "OPEN_URL", "OPEN_BROWSER", "BROWSER_CLICK",
@@ -49,7 +49,7 @@ object DecisionSchema {
         "TYPE_TEXT", "SCROLL", "NAVIGATE", "MEDIA_CONTROL",
         "COPY_CLIPBOARD", "WAIT", "PASTE_CLIPBOARD", "FLASHLIGHT",
         "VOLUME", "CALL", "SET_ALARM", "SAVE_MEMORY",
-        "CREATE_PROJECT", "WRITE_PROJECT_FILE"
+        "CREATE_PROJECT", "WRITE_PROJECT_FILE", "RESUME_TASK"
     )
 
     private fun stringProp(): JSONObject = JSONObject().put("type", "STRING")
@@ -93,6 +93,10 @@ object DecisionSchema {
             put("pasteTarget", stringProp())
             put("askUser", boolProp())
             put("isCompleted", boolProp())
+            // 1.36.7 (Work tab, audit 0031 §3 gap #3): the planner
+            // RESUME action's task reference — task goal text or
+            // task id (resolved by WorkTaskPolicy.resolveTaskRef).
+            put("taskRef", stringProp())
         }
         return JSONObject().apply {
             put("type", "OBJECT")

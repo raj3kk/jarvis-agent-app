@@ -198,4 +198,59 @@ class BrowserTabsTest {
         assertNull(ResumeCardCommand.parse("aaj mausam kaisa hai", tasks))
         assertNull(ResumeCardCommand.parse("price check dobara shuru karo", emptyList()))
     }
+
+    @Test
+    fun `merge keeps previous step info when the terminal save carries none`() {
+        // 1.36.7 (§1.2): the DONE save builds a fresh record
+        // (stepIndex -1, steps []) — without the merge the
+        // per-step progress would be wiped on finish.
+        val prev = BrowserTaskRecord(
+            taskId = "t1", goal = "price check", kind = "browser_job", status = "RUNNING",
+            currentUrl = "https://shop.example.com", stepIndex = 1,
+            steps = listOf("goto", "search", "compare"),
+            parkedTurnText = "konsa budget?", parkedTurnReceivedMs = 500L
+        )
+        val incoming = BrowserTaskRecord(
+            taskId = "t1", goal = "price check", kind = "browser_job", status = "DONE",
+            lastResult = "Sabse sasti ₹4,200 ki hai."
+        )
+        val merged = BrowserTaskStore.mergeStepInfo(prev, incoming)
+        assertEquals("DONE", merged.status)
+        assertEquals("Sabse sasti ₹4,200 ki hai.", merged.lastResult)
+        assertEquals(1, merged.stepIndex)
+        assertEquals(listOf("goto", "search", "compare"), merged.steps)
+        assertEquals("https://shop.example.com", merged.currentUrl)
+        assertEquals("konsa budget?", merged.parkedTurnText)
+        assertEquals(500L, merged.parkedTurnReceivedMs)
+    }
+
+    @Test
+    fun `merge keeps the incoming step info when it carries its own`() {
+        val prev = BrowserTaskRecord(
+            taskId = "t1", goal = "price check", kind = "browser_job", status = "RUNNING",
+            stepIndex = 0, steps = listOf("goto", "search")
+        )
+        val incoming = BrowserTaskRecord(
+            taskId = "t1", goal = "price check", kind = "browser_job", status = "RUNNING",
+            currentUrl = "https://shop.example.com/item", stepIndex = 1,
+            steps = listOf("goto", "search", "compare")
+        )
+        val merged = BrowserTaskStore.mergeStepInfo(prev, incoming)
+        assertEquals(1, merged.stepIndex)
+        assertEquals(listOf("goto", "search", "compare"), merged.steps)
+        assertEquals("https://shop.example.com/item", merged.currentUrl)
+    }
+
+    @Test
+    fun `merge is a no-op without a previous record or for another task`() {
+        val incoming = BrowserTaskRecord(
+            taskId = "t1", goal = "price check", kind = "browser_job", status = "DONE"
+        )
+        assertEquals(incoming, BrowserTaskStore.mergeStepInfo(null, incoming))
+        val other = BrowserTaskRecord(
+            taskId = "t2", goal = "other", kind = "search", status = "RUNNING",
+            stepIndex = 2, steps = listOf("a", "b", "c")
+        )
+        assertEquals(incoming, BrowserTaskStore.mergeStepInfo(other, incoming))
+    }
 }

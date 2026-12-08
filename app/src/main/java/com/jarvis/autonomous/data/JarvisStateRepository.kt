@@ -186,6 +186,28 @@ object JarvisStateRepository {
         if (activeTaskSection?.first == taskId) activeTaskSection = null
     }
 
+    // 1.36.7 (Work tab §1.1): the browser-task list, live. The
+    // engine publishes it from saveBrowserTaskRecord — the single
+    // choke point every task write already passes through (start /
+    // every step / finish) — so the Work tab recomposes on every
+    // change with no polling and no manual refresh. The tab also
+    // calls refreshBrowserTasks() on first open, so tasks from a
+    // previous process run show immediately. The Store section
+    // (`browser_tasks`) stays the durable source; this flow is its
+    // in-memory mirror, never a second store.
+    private val _browserTasks = MutableStateFlow<List<BrowserTaskRecord>>(emptyList())
+    val browserTasks: StateFlow<List<BrowserTaskRecord>> = _browserTasks.asStateFlow()
+
+    fun setBrowserTasks(tasks: List<BrowserTaskRecord>) {
+        _browserTasks.value = tasks
+    }
+
+    fun refreshBrowserTasks() {
+        _browserTasks.value = runCatching {
+            BrowserTaskStore.decode(JarvisStore.getSection(JarvisStore.SEC_BROWSER_TASKS))
+        }.getOrDefault(emptyList())
+    }
+
     /** The running section's id ("" when no section exists yet). */
     fun currentSectionId(): String = _chatSections.value.lastOrNull()?.id ?: ""
 
