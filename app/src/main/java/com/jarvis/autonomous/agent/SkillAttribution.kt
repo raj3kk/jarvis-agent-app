@@ -1,0 +1,97 @@
+package com.jarvis.autonomous.agent
+
+/**
+ * 1.36.14 (F1/F4): which hub skill a planner action belongs to.
+ * Pure Kotlin — zero Android imports — so it unit-tests on a plain JVM.
+ *
+ * The catalog has 50 skills but the planner can emit only 31 actions
+ * (DecisionSchema.kt); most skills have no dedicated action and reach
+ * the agent only as prompt guidance. This map is the single source of
+ * truth for the actions that DO have a skill behind them:
+ *  - F1: the Talker shows "Skill: <name>" while such an action runs
+ *    (progress chat line + Talker card), so the user SEES the skill.
+ *  - F4: SkillsClient.promptLineForSkill tells the LLM the exact
+ *    action to emit for a matched skill, instead of leaving it to
+ *    improvise with a generic action.
+ * A null means "no skill behind this action" — the progress line and
+ * the card show no skill, never a guessed one.
+ */
+data class SkillRef(val id: String, val name: String)
+
+object SkillAttribution {
+
+    private val ACTION_TO_SKILL: Map<String, SkillRef> = mapOf(
+        "HEALTH_READ" to SkillRef("cat-health-connect", "Health Connect"),
+        "UPI_HELPER" to SkillRef("cat-upi-helper", "UPI Helper"),
+        "CHAT_EXPORT" to SkillRef("cat-chat-export", "Chat Export"),
+        "BROWSER_AGENT" to SkillRef("cat-browser-driving", "Browser Driving"),
+        "OPEN_BROWSER" to SkillRef("cat-browser-driving", "Browser Driving"),
+        "OPEN_URL" to SkillRef("cat-browser-driving", "Browser Driving"),
+        "BROWSER_CLICK" to SkillRef("cat-browser-driving", "Browser Driving"),
+        "TAP_NODE" to SkillRef("cat-browser-driving", "Browser Driving"),
+        "TAP_XY" to SkillRef("cat-browser-driving", "Browser Driving"),
+        "LONG_PRESS_XY" to SkillRef("cat-browser-driving", "Browser Driving"),
+        "TYPE_TEXT" to SkillRef("cat-browser-driving", "Browser Driving"),
+        "SCROLL" to SkillRef("cat-browser-driving", "Browser Driving"),
+        "NAVIGATE" to SkillRef("cat-browser-driving", "Browser Driving"),
+        "RESUME_TASK" to SkillRef("cat-task-control", "Task Control"),
+        "CALL" to SkillRef("cat-calls", "Calls"),
+        "WHATSAPP_SEND" to SkillRef("cat-whatsapp-messaging", "WhatsApp Messaging"),
+        "REPLY_NOTIFICATION" to SkillRef("cat-notification-triage", "Notification Triage"),
+        "CREATE_PROJECT" to SkillRef("cat-coding-builder", "Coding Builder"),
+        "WRITE_PROJECT_FILE" to SkillRef("cat-coding-builder", "Coding Builder"),
+        "SAVE_MEMORY" to SkillRef("cat-trained-memory", "Trained Memory"),
+        "SET_ALARM" to SkillRef("cat-reminders", "Reminders"),
+        "COPY_CLIPBOARD" to SkillRef("cat-browser-clipboard", "Browser Clipboard"),
+        "PASTE_CLIPBOARD" to SkillRef("cat-browser-clipboard", "Browser Clipboard"),
+        "OPEN_APP" to SkillRef("cat-device-control", "Device Control"),
+        "FLASHLIGHT" to SkillRef("cat-device-control", "Device Control"),
+        "VOLUME" to SkillRef("cat-device-control", "Device Control"),
+        "MEDIA_CONTROL" to SkillRef("cat-device-control", "Device Control")
+    )
+
+    /** The skill behind a planner action, or null when it has none. */
+    fun skillForAction(action: String): SkillRef? = ACTION_TO_SKILL[action]
+
+    /**
+     * Reverse map for F4: the planner action a matched skill wants.
+     * A skill with several actions returns its primary one (the first
+     * in map order — BROWSER_AGENT for Browser Driving, OPEN_APP for
+     * Device Control, CREATE_PROJECT for Coding Builder). Null when
+     * the skill has no dedicated action at all.
+     */
+    fun actionForSkill(skillId: String): String? =
+        ACTION_TO_SKILL.entries.firstOrNull { it.value.id == skillId }?.key
+
+    /**
+     * 1.36.14 (F1): the skill behind a PLAN step's tool (ToolRegistry
+     * name, uppercased by the plan parser — LlmClient.kt:600), so a
+     * plan step's progress line can name its skill too. Only the
+     * mappings that match the hub catalog (skills-audit-0031) by
+     * tool purpose + skill name are listed; a tool with no clear
+     * skill (VERCEL_DEPLOY, HTTP_CHECK, NOTIFY) returns null —
+     * the line shows no skill, never a guessed one.
+     */
+    private val TOOL_TO_SKILL: Map<String, SkillRef> = mapOf(
+        "GMAIL_SEND" to SkillRef("cat-email-management", "Email Management"),
+        "GMAIL_READ" to SkillRef("cat-email-management", "Email Management"),
+        "SUPABASE_TABLES" to SkillRef("cat-supabase-tables", "Supabase Tables"),
+        "DRIVE_READ" to SkillRef("cat-documents", "Documents"),
+        "DRIVE_UPLOAD" to SkillRef("cat-documents", "Documents"),
+        "CALENDAR_LIST" to SkillRef("cat-scheduling", "Scheduling"),
+        "CALENDAR_CREATE" to SkillRef("cat-scheduling", "Scheduling"),
+        "SCHEDULE_CREATE" to SkillRef("cat-cron-jobs", "Cron Jobs"),
+        "SCHEDULE_LIST" to SkillRef("cat-cron-jobs", "Cron Jobs"),
+        "BROWSER_JOB" to SkillRef("cat-browser-driving", "Browser Driving"),
+        "SHELL_TAP" to SkillRef("cat-device-control", "Device Control"),
+        "SHELL_TYPE" to SkillRef("cat-device-control", "Device Control"),
+        "SHELL_SCREENSHOT" to SkillRef("cat-device-control", "Device Control"),
+        "SHELL_APP" to SkillRef("cat-device-control", "Device Control"),
+        "SHELL_SETTING" to SkillRef("cat-device-control", "Device Control"),
+        "BUILD" to SkillRef("cat-coding-builder", "Coding Builder"),
+        "GITHUB_PUSH" to SkillRef("cat-coding-builder", "Coding Builder")
+    )
+
+    /** The skill behind a plan step's tool, or null when it has none. */
+    fun skillForTool(tool: String): SkillRef? = TOOL_TO_SKILL[tool.uppercase()]
+}

@@ -686,11 +686,11 @@ class JarvisAgentEngine(
     private val learnedPatternStore = LearnedPatternStore(
         if (JarvisStore.isMigrated()) JarvisStorePatternStorage() else FilePatternStorage(context)
     )
-    // Progress speak/chat throttle state (single job at a time, so
-    // one set of counters suffices — DESIGN §3.3).
-    private var lastSpokenProgressAtMs: Long = 0L
-    private var lastSpokenProgressLabel: String? = null
-    private var lastSpokenProgressLabelAtMs: Long = 0L
+    // Progress chat throttle state (single job at a time, so
+    // one set of counters suffices — DESIGN §3.3). 1.36.14 (F2):
+    // progress is visual-only, so there is no spoken-progress
+    // state any more (lastSpokenProgress* removed with
+    // TalkerProgressPolicy.shouldSpeak).
     private var lastPostedProgressAtMs: Long = 0L
     private var lastPostedProgressLabel: String? = null
     private var lastPostedProgressFraction: Double = -1.0
@@ -1007,7 +1007,15 @@ class JarvisAgentEngine(
         if (TalkerReplyPolicy.isInternalLine(text)) return false
         val sanitized = TalkerReplyPolicy.sanitizeReply(text, prefs.addressName)
         if (sanitized.isBlank()) return false
-        val spoken = onSpeakAndAwait(sanitized, origin)
+        // 1.36.14 (F2): "speak only the result" — a thinking /
+        // process line is SHOWN (chat + card) but never spoken.
+        // `spoken` stays false so the fallback below posts it to
+        // chat when the caller has not already posted it.
+        val spoken = if (TalkerReplyPolicy.isThinkingOrProcessLine(sanitized)) {
+            false
+        } else {
+            onSpeakAndAwait(sanitized, origin)
+        }
         if (spoken) {
             lastSpokenLine = sanitized
             // 1.34.1 (E6): track the last 3 spoken lines for the
@@ -1557,25 +1565,21 @@ class JarvisAgentEngine(
     // ---- 1.9.0 (v2) Talker/Executor: progress feed (Gap 1) ----
 
     /**
-     * Progress milestone listener: one throttled spoken line and/or
-     * one throttled chat line per milestone (DESIGN §3.3–§3.4).
-     * Progress never touches the watchdog or the safety net, and a
-     * spoken progress line is never also posted as a second chat
-     * line with different wording — the chat line is the same text
-     * plus the `⏳` marker. After speaking, the state returns to
-     * EXECUTING_STEP only while the command is still running, so a
-     * terminal result that landed mid-speak is never revived.
+     * Progress milestone listener: one throttled CHAT line per
+     * milestone (DESIGN §3.3–§3.4). 1.36.14 (F2): progress is
+     * VISUAL ONLY — it is never spoken. The thinking/working
+     * status ("main soch raha hun", "Ho raha hai") is shown on
+     * the Talker card + a chat line; Jarvis speaks only the
+     * result, a genuine question, a blocker, or a confirmation.
+     * Progress never touches the watchdog or the safety net, and
+     * a terminal result that landed mid-delivery is never revived.
      */
     private suspend fun deliverProgress(progress: ExecutorProgress) {
         val cmd = talkerBus.pendingCommand(progress.commandId)
             ?: lastDeliveredCommand?.takeIf { it.id == progress.commandId }
             ?: return
         val now = System.currentTimeMillis()
-        val state = JarvisStateRepository.agentState.value
-        val gateQuestionOutstanding = state == AgentRunState.WAITING_USER_REPLY
-        val isExecutingStep = state == AgentRunState.EXECUTING_STEP
         val nextLabel = progress.nextLabel.takeIf { it.isNotBlank() }
-        val line = TalkerReplyPolicy.progressLine(progress, nextLabel)
         val chatAllowed = TalkerProgressPolicy.shouldPostToChat(
             progress, now, lastPostedProgressAtMs, lastPostedProgressLabel, lastPostedProgressFraction
         )
@@ -1588,22 +1592,10 @@ class JarvisAgentEngine(
             )
             persistChat()
         }
-        val speakAllowed = TalkerProgressPolicy.shouldSpeak(
-            progress, now, lastSpokenProgressAtMs, lastSpokenProgressLabel,
-            lastSpokenProgressLabelAtMs, gateQuestionOutstanding, isExecutingStep, true
-        )
-        if (speakAllowed) {
-            lastSpokenProgressAtMs = now
-            lastSpokenProgressLabel = progress.stepLabel
-            lastSpokenProgressLabelAtMs = now
-            JarvisStateRepository.setAgentState(AgentRunState.SPEAKING, "Speaking: $line")
-            speak(line, alreadyPostedToChat = chatAllowed)
-            if (talkerBus.isPending(cmd.id) || activeExecutorCommand?.id == cmd.id) {
-                JarvisStateRepository.setAgentState(
-                    AgentRunState.EXECUTING_STEP, "Executor still running — Talker waiting for result"
-                )
-            }
-        }
+        // 1.36.14 (F2): no speak here — the progress line is
+        // visual-only. (TalkerProgressPolicy.shouldSpeak was
+        // removed with it; results are spoken by the outcome
+        // funnel, never by a progress milestone.)
     }
 
     // ---- 1.9.0 (v2) Talker/Executor: verification loop (Gap 2) ----
@@ -1980,12 +1972,13 @@ class JarvisAgentEngine(
         when (report.verdict) {
             TalkerVerificationPolicy.VerificationVerdict.VERIFIED -> {
                 speechSuppressedResultIds.remove(commandId)
-                // 1.32.0 (SPK-2): chat carries the summary;
-                // speech is the fixed template only — the summary
-                // (preview URL, file list, model wording) never
-                // reaches TTS.
+                // 1.32.0 (SPK-2): chat carries the summary.
+                // 1.36.14 (F2''): speech carries the RESULT too —
+                // the summary's first speakable sentence (URLs /
+                // JSON / paths stripped), not just the template, so
+                // a promised check's finding is actually HEARD.
                 val chatLine = TalkerVerificationPolicy.verifiedLine(state.result.summary, state.result.isLate)
-                val spokenLine = TalkerVerificationPolicy.verifiedSpokenLine(state.result.isLate)
+                val spokenLine = TalkerVerificationPolicy.verifiedResultSpokenLine(state.result.summary, state.result.isLate)
                 JarvisStateRepository.addChatMessage("Jarvis", chatLine)
                 persistChat()
                 JarvisStateRepository.setAgentState(AgentRunState.SPEAKING, "Speaking: $spokenLine")
@@ -2497,7 +2490,10 @@ class JarvisAgentEngine(
                     progressFraction = -1.0,
                     etaSeconds = -1L,
                     isMilestone = true,
-                    phase = "DONE"
+                    phase = "DONE",
+                    // 1.36.14 (F1): name the skill behind this
+                    // action, so the progress line SHOWS it.
+                    skillName = SkillAttribution.skillForAction(decision.action)?.name ?: ""
                 )
             )
         }
@@ -2667,7 +2663,9 @@ class JarvisAgentEngine(
             TalkerCard(
                 kind = TalkerCardKind.PROGRESS,
                 title = "Kaam kar raha hoon",
-                body = cmd.goal.take(200)
+                body = cmd.goal.take(200),
+                // 1.36.14 (F1): show which skill this turn is using.
+                sourceLabel = skillSourceLabelForGoal(cmd.goal)
             )
         )
         val job = scope.launch { block() }
@@ -2779,8 +2777,14 @@ class JarvisAgentEngine(
         // never the goal. Fire-and-forget: the stream / loop speaks
         // behind it through the same queue. Not spoken offline — the
         // loop's offline warning follows instead.
+        // 1.36.14 (F2): the ack is a THINKING line ("Haan bhai,
+        // soch raha hoon.") — it is SHOWN (chat + Talker card),
+        // never spoken. The user hears the result when it lands,
+        // not the thinking filler every turn.
         if (isOnline()) {
-            scope.launch { speak(TalkerReplyPolicy.talkAckLine()) }
+            val ack = TalkerReplyPolicy.talkAckLine()
+            JarvisStateRepository.addChatMessage("Jarvis", ack)
+            persistChat()
         }
         // 1.28.0 (F15/F2): plain chat streams (sentences spoken as
         // they arrive); a turn that mentions the screen, or an
@@ -2867,6 +2871,18 @@ class JarvisAgentEngine(
         answerTalkTurn(parked.goal, parked.docContext, parked.recallHitCount)
     }
 
+    /**
+     * 1.36.14 (F1): "Skill: <name>" for the best-matching installed
+     * skill for a goal, or "" when nothing matches — the PROGRESS
+     * Talker card's sourceLabel, so the user SEES which skill the
+     * turn is using. Never throws: a card must never break a turn.
+     */
+    private fun skillSourceLabelForGoal(goal: String): String {
+        val skill = runCatching { SkillsClient.topMatchedSkillForGoal(context, goal) }.getOrNull()
+            ?: return ""
+        return "Skill: ${skill.name}"
+    }
+
     /** Launch the autonomous loop as a plain (non-Executor) turn —
      *  the pre-1.8.0 path for chat turns that miss the local reply. */
     private fun launchLoopTurn(goal: String, docContext: String, recallHitCount: Int) {
@@ -2878,7 +2894,9 @@ class JarvisAgentEngine(
             TalkerCard(
                 kind = TalkerCardKind.PROGRESS,
                 title = "Kaam kar raha hoon",
-                body = goal.take(200)
+                body = goal.take(200),
+                // 1.36.14 (F1): show which skill this turn is using.
+                sourceLabel = skillSourceLabelForGoal(goal)
             )
         )
         activeTaskJob?.cancel()
@@ -2927,7 +2945,9 @@ class JarvisAgentEngine(
             TalkerCard(
                 kind = TalkerCardKind.PROGRESS,
                 title = "Kaam kar raha hoon",
-                body = goal.take(200)
+                body = goal.take(200),
+                // 1.36.14 (F1): show which skill this turn is using.
+                sourceLabel = skillSourceLabelForGoal(goal)
             )
         )
         activeTaskJob?.cancel()
@@ -3166,7 +3186,16 @@ class JarvisAgentEngine(
             // 1.34.0 (multitask §3.2): Force-Stop resume card —
             // unfinished browser tasks are listed as "adhure kaam"
             // with Resume/Discard per task. Silent when none.
-            runCatching { postBrowserTasksResumeCard() }.onFailure { e ->
+            // 1.36.14 (F3): auto-resume runs FIRST — tasks it
+            // resumed are excluded from the card (they are running
+            // again, not waiting for the user).
+            val autoResumed = runCatching { autoResumeBrowserTasksIfAny() }.onFailure { e ->
+                JarvisStateRepository.addDiagnostic(
+                    "browser_tasks", "AUTO_RESUME_FAIL",
+                    "autoResumeBrowserTasksIfAny fail: ${e.javaClass.simpleName}"
+                )
+            }.getOrDefault(emptySet())
+            runCatching { postBrowserTasksResumeCard(autoResumed) }.onFailure { e ->
                 JarvisStateRepository.addDiagnostic(
                     "browser_tasks", "RESUME_CARD_FAIL",
                     "postBrowserTasksResumeCard fail: ${e.javaClass.simpleName}"
@@ -3176,14 +3205,55 @@ class JarvisAgentEngine(
     }
 
     /**
+     * 1.36.14 (F3): auto-resume unfinished browser tasks on FGS
+     * start — the "kaam ko chalu rakhe" fix. A RUNNING/QUEUED task
+     * that died with the process (Force Stop / kill) is resumed
+     * here by itself, without waiting for the user to tap Resume
+     * or say "resume karo". The policy (BrowserTaskAutoResumePolicy)
+     * bounds it: PARKED tasks (they need the user's answer) and
+     * stale tasks (older than 24 h) are NOT auto-resumed — they
+     * stay on the resume card. Returns the resumed task ids, so
+     * the card can exclude them. Each resume posts its own chat
+     * line ("Resume kar raha hoon: …"), so the user SEES the work
+     * continuing.
+     */
+    private fun autoResumeBrowserTasksIfAny(): Set<String> {
+        val now = System.currentTimeMillis()
+        val toResume = BrowserTaskStore.unfinishedForResumeCard(loadBrowserTaskRecords())
+            .filter { record ->
+                BrowserTaskAutoResumePolicy.shouldAutoResume(
+                    status = record.status,
+                    discarded = record.discarded,
+                    goal = record.goal,
+                    updatedAtMs = record.updatedAtMs,
+                    nowMs = now
+                )
+            }
+        if (toResume.isEmpty()) return emptySet()
+        val resumed = mutableSetOf<String>()
+        for (record in toResume) {
+            runCatching { resumeBrowserTask(record.taskId) }.onFailure { e ->
+                JarvisStateRepository.addDiagnostic(
+                    "browser_tasks", "AUTO_RESUME_ONE_FAIL",
+                    "auto-resume fail for ${record.taskId}: ${e.javaClass.simpleName}"
+                )
+            }.onSuccess { resumed.add(record.taskId) }
+        }
+        return resumed
+    }
+
+    /**
      * 1.34.0 (multitask §3.2, M9): the Force-Stop resume card.
-     * Lists every unfinished browser task ("adhure kaam") with a
+     * Lists every unfinished browser task (\"adhure kaam\") with a
      * Resume/Discard line per task. The card is chat-only (no
      * auto-resume — the user picks); a discarded task stays as
-     * DONE-discarded, never silently deleted.
+     * DONE-discarded, never silently deleted. 1.36.14 (F3): tasks
+     * already auto-resumed (resumedIds) are excluded — they are
+     * running again, not waiting for the user.
      */
-    private fun postBrowserTasksResumeCard() {
+    private fun postBrowserTasksResumeCard(resumedIds: Set<String> = emptySet()) {
         val unfinished = BrowserTaskStore.unfinishedForResumeCard(loadBrowserTaskRecords())
+            .filter { it.taskId !in resumedIds }
         if (unfinished.isEmpty()) return
         val lines = unfinished.mapIndexed { i, t ->
             "${i + 1}. ${t.goal.take(60)} — ${t.displayStatus()} (step ${t.stepIndex + 1})"
@@ -3264,19 +3334,23 @@ class JarvisAgentEngine(
                 }
                 NextStepDecision.SKIP_ALREADY_DONE -> {
                     saveBrowserTaskRecord(record.copy(status = "DONE"))
-                    JarvisStateRepository.addChatMessage(
-                        "Jarvis",
-                        "Resume: '${record.goal.take(60)}' — live page par kaam pehle se pura hai (SKIPPED, DONE)."
-                    )
+                    // 1.36.14 (F2''): a finished task must REPORT
+                    // itself — this DONE is spoken, not chat-only,
+                    // so a resumed check's result is heard.
+                    val doneLine = "Resume: '${record.goal.take(60)}' — live page par kaam pehle se pura hai."
+                    JarvisStateRepository.addChatMessage("Jarvis", doneLine)
                     persistChat()
+                    speak(doneLine, alreadyPostedToChat = true)
                 }
                 NextStepDecision.PARK_NEED_INFO -> {
                     saveBrowserTaskRecord(record.copy(status = "PARKED"))
-                    JarvisStateRepository.addChatMessage(
-                        "Jarvis",
-                        "Resume: '${record.goal.take(60)}' — aage ka step guess nahi kar raha (parked, NeedInfo). Batao kya karna hai."
-                    )
+                    // 1.36.14 (F2''): a parked task is a BLOCKER —
+                    // it is spoken (the user must answer), not
+                    // left as a chat-only line.
+                    val parkLine = "Resume: '${record.goal.take(60)}' — aage ka step guess nahi kar raha (parked). Batao kya karna hai."
+                    JarvisStateRepository.addChatMessage("Jarvis", parkLine)
                     persistChat()
+                    speak(parkLine, alreadyPostedToChat = true)
                 }
             }
         }
@@ -3960,7 +4034,14 @@ class JarvisAgentEngine(
                 // 1.32.0 (BUSY-2): the replay hook lives in the setter.
                 setActiveTaskJob(scope.launch {
                     try {
-                        speak("YouTube par $query dhoondh raha hoon.")
+                        // 1.36.14 (F2): a process line ("dhoondh
+                        // raha hoon") is SHOWN, never spoken — the
+                        // result ("Chala diya." / a blocker) is
+                        // what gets spoken when it lands.
+                        JarvisStateRepository.addChatMessage(
+                            "Jarvis", "YouTube par $query dhoondh raha hoon."
+                        )
+                        persistChat()
                         if (!acc.searchYouTube(query)) {
                             // 1.5.1-PRO (L2): search fail -> LLM
                             // re-plan (re-observe + retry), not a stop.

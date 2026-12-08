@@ -2,6 +2,7 @@ package com.jarvis.autonomous.data
 
 import android.content.Context
 import android.util.Base64
+import com.jarvis.autonomous.agent.SkillAttribution
 import java.security.SecureRandom
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
@@ -713,10 +714,17 @@ object SkillsClient {
         val whenToUse = skill.trigger.ifBlank { skill.description }.take(120)
         val playbook = skill.instructions.take(200)
         val tools = if (skill.allowedTools.isEmpty()) "any" else skill.allowedTools.joinToString(", ")
+        // 1.36.14 (F4): when the skill has a dedicated planner
+        // action (SkillAttribution), name it — the LLM gets an
+        // unambiguous action to emit for this skill instead of
+        // improvising with a generic one. Skills with no action
+        // keep the old line (prompt guidance only).
+        val action = SkillAttribution.actionForSkill(skill.id)
         val line = buildString {
             append("- ${skill.name}: $whenToUse.")
             if (playbook.isNotBlank()) append(" Instructions: $playbook")
             append(" Tools: $tools. Gate: ${skill.gate.ifBlank { "none" }}.")
+            if (action != null) append(" Action: $action (use this planner action for this skill).")
         }
         return line
     }
@@ -736,6 +744,20 @@ object SkillsClient {
         if (installed.isEmpty()) return ""
         if (goal.isBlank()) return promptContextAllInstalled(context)
         return buildPromptContext(rankSkillsForGoal(goal, installed))
+    }
+
+    /**
+     * 1.36.14 (F1): the best-matching installed skill for a goal
+     * (same keyword-overlap ranking as the prompt context), or null
+     * when nothing matches. The engine puts its name on the PROGRESS
+     * Talker card, so the user SEES which skill the turn is using.
+     */
+    fun topMatchedSkillForGoal(context: Context, goal: String): InstalledSkill? {
+        InstalledSkills.init(context)
+        val installed = InstalledSkills.snapshot()
+            .filter { InstalledSkills.isEnabled(it.id) }
+        if (installed.isEmpty() || goal.isBlank()) return null
+        return rankSkillsForGoal(goal, installed).firstOrNull()
     }
 
     /** Pure matcher (JVM unit-test seam — no Android, no

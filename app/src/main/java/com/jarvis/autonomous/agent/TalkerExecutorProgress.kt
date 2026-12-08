@@ -183,6 +183,14 @@ data class ExecutorProgress(
      * Preview check") — loops never invent one.
      */
     val nextLabel: String = "",
+    /**
+     * 1.36.14 (F1): the hub skill behind this step's action
+     * (SkillAttribution.skillForAction) — "" when the action has no
+     * skill. The Talker shows it in the progress line and the card,
+     * so the user SEES which skill is running. Additive wire field:
+     * fromJson defaults to "" when a peer omits it.
+     */
+    val skillName: String = "",
     val emittedAtMs: Long = System.currentTimeMillis()
 ) {
     fun validate(): List<String> {
@@ -224,6 +232,7 @@ data class ExecutorProgress(
             append("\"isMilestone\":$isMilestone,")
             append("\"phase\":\"${escapeJson(phase)}\",")
             append("\"nextLabel\":\"${escapeJson(nextLabel.take(80))}\",")
+            append("\"skillName\":\"${escapeJson(skillName.take(80))}\",")
             append("\"emittedAtMs\":$emittedAtMs")
             append("}")
         }
@@ -254,13 +263,14 @@ data class ExecutorProgress(
             val isMilestone = TalkerExecutorProtocol.asBoolean(map, "isMilestone") ?: true
             val phase = TalkerExecutorProtocol.asString(map, "phase") ?: ""
             val nextLabel = TalkerExecutorProtocol.asString(map, "nextLabel") ?: ""
+            val skillName = TalkerExecutorProtocol.asString(map, "skillName") ?: ""
             val emittedAtMs = TalkerExecutorProtocol.asLong(map, "emittedAtMs") ?: return null
             return ExecutorProgress(
                 version = version, commandId = commandId, stepIndex = stepIndex,
                 stepTotal = stepTotal, stepLabel = stepLabel, detail = detail,
                 progressFraction = progressFraction, etaSeconds = etaSeconds,
                 isMilestone = isMilestone, phase = phase, nextLabel = nextLabel,
-                emittedAtMs = emittedAtMs
+                skillName = skillName, emittedAtMs = emittedAtMs
             )
         }
     }

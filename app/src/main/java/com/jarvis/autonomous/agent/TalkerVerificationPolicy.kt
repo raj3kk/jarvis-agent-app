@@ -112,6 +112,85 @@ object TalkerVerificationPolicy {
     fun verifiedSpokenLine(isLate: Boolean): String = verifiedLine("", isLate)
 
     /**
+     * 1.36.14 (F2''): the SPOKEN line for a verified result — the
+     * RESULT itself, not just the template. The user's rule
+     * (2026-12-08, 19:30 IST): when Jarvis promises a check /
+     * answer, it MUST proactively speak the result when the check
+     * finishes — no silent completion. Before 1.36.14 the spoken
+     * line was only "Ho gaya bhai!" and the finding lived in chat,
+     * so a user who asked by voice never heard WHAT was found.
+     *
+     * SPK-2's safety concern is kept: the raw summary never
+     * reaches TTS — only its [firstSpeakableSentence] (URLs, JSON
+     * spans, and file paths stripped, first sentence, 160 chars).
+     * When nothing speakable remains, this is the bare template
+     * ([verifiedSpokenLine]). The "Ho gaya bhai!" literal stays
+     * inside [verifiedLine] (one function), as the guard requires.
+     */
+    fun verifiedResultSpokenLine(summary: String, isLate: Boolean): String =
+        verifiedLine(firstSpeakableSentence(summary), isLate)
+
+    /** A file-path token (two or more /-segments, or a drive path)
+     *  — never spoken; the extractor drops the sentence that
+     *  carries one. A bare filename ("report.pdf") is speakable
+     *  and is NOT matched here. */
+    private val FILE_PATH_TOKEN = Regex(
+        """(?:/[\w.\-]+){2,}|[A-Za-z]:\\""", RegexOption.IGNORE_CASE
+    )
+
+    /**
+     * First speakable sentence of a DONE summary. URLs, JSON-ish
+     * bracketed spans, and file paths are stripped (they never
+     * reach TTS — SPK-2); then the first sentence is taken,
+     * whitespace collapsed, capped at 160 chars. A sentence ends
+     * at a . ! ? that is followed by whitespace or end-of-string
+     * — a dot inside a word ("report.pdf", "com.jarvis") is not
+     * a sentence end. Returns "" when nothing speakable remains —
+     * the caller then speaks the bare "Ho gaya bhai!" template,
+     * never a line TTS would block into silence. Pure, JVM-testable.
+     */
+    fun firstSpeakableSentence(summary: String): String {
+        var s = summary.trim()
+        if (s.isBlank()) return ""
+        // Strip URLs (they never reach TTS). The URL match stops
+        // at whitespace, a quote, or a closing brace/bracket — a
+        // greedy \S+ would eat the JSON span's closing "}" and
+        // the sentence's "." with it.
+        s = s.replace(Regex("https?://[^\\s\"'}\\]]+"), "")
+        s = s.replace(Regex("www\\.[^\\s\"'}\\]]+"), "")
+        s = s.replace(Regex("\\{[^}]*\\}"), "")
+        s = s.replace(Regex("\\[[^\\]]*\\]"), "")
+        var end = -1
+        for (i in s.indices) {
+            val c = s[i]
+            if ((c == '.' || c == '!' || c == '?') &&
+                (i + 1 >= s.length || s[i + 1].isWhitespace())
+            ) {
+                end = i
+                break
+            }
+            if (c == '\n') {
+                end = i
+                break
+            }
+        }
+        val first = if (end >= 0) s.substring(0, end) else s
+        val clean = first.replace(Regex("\\s+"), " ").trim().take(160)
+        if (clean.isBlank()) return ""
+        // Fail-closed: anything that still looks internal, JSON,
+        // URL, or path-like yields "" (bare template instead).
+        if (clean.contains('{') || clean.contains('}') ||
+            clean.contains('[') || clean.contains(']')
+        ) return ""
+        val lower = clean.lowercase()
+        if (lower.contains("http") || lower.contains("www.") ||
+            lower.contains("localhost")
+        ) return ""
+        if (FILE_PATH_TOKEN.containsMatchIn(clean)) return ""
+        return clean
+    }
+
+    /**
      * UNVERIFIED DONE (DESIGN §4.7, Q3 wording): honest, not a
      * failure. `artifact` is one short noun phrase naming what the
      * user should check (e.g. "preview", "project ki files").
