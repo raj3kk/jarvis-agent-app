@@ -1172,7 +1172,7 @@ class JarvisJobEngine(private val ctx: Context) {
                             // stores only the links (the agent's
                             // sense round reads the rest directly).
                             val decoded = decodeJsResult(
-                                evalJs(wv, BrowserPageInventory.INVENTORY_JS)
+                                evalJs(wv, BrowserPageInventory.PAGE_INVENTORY_JS)
                             )
                             val pageUrl = readCurrentUrl(wv) ?: lastFinalUrl
                             val inv = BrowserPageInventory.parse(decoded, pageUrl, "")

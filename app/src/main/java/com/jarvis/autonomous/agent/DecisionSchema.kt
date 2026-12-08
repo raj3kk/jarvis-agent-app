@@ -109,8 +109,10 @@ object DecisionSchema {
             // (today|yesterday|week); UPI_HELPER action
             // (spending|pay) × period (today|week|month) + payee +
             // amount (rupees, NUMBER — the only NUMBER field);
-            // CHAT_EXPORT format (PDF|Text|JSON) × scope
-            // (all|current section).
+            // CHAT_EXPORT format (PDF|Text|JSON|Markdown) ×
+            // scope (all|current section). The allowed set lives
+            // in ChatExportFormat (data/ChatExport.kt) — the
+            // engine gate and the lenient parser both read it.
             put("healthMetric", stringProp())
             put("healthPeriod", stringProp())
             put("upiAction", stringProp())

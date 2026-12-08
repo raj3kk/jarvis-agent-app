@@ -100,9 +100,14 @@ object BrowserAgentPolicy {
         return OTP_WORDS.any { hay.contains(it) }
     }
 
-    /** True when any form on the page asks for a one-time code. */
+    /**
+     * True when any form on the page asks for a one-time code.
+     * Hidden fields are skipped: they are CSRF tokens / session
+     * fields, never an OTP a human would type (and the fill_form
+     * step never fills hidden fields). 1.36.11.
+     */
     fun hasOtpField(inventory: PageInventory): Boolean =
-        inventory.forms.any { form -> form.fields.any { isOtpField(it) } }
+        inventory.forms.any { form -> form.fields.any { !it.hidden && isOtpField(it) } }
 
     /**
      * True when this agent step must NOT execute without the user:

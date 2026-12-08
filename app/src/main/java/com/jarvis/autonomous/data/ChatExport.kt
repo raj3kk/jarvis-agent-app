@@ -26,6 +26,40 @@ data class ExportTurn(
     val sectionId: String
 )
 
+/**
+ * 1.36.11 — the ONE place that decides which chat-export formats
+ * the agent path accepts and which file extension each gets.
+ *
+ * Root cause of the Markdown block (1.36.10 delivery): the format
+ * set was written out by hand in THREE places — the engine gate
+ * (JarvisAgentEngine), the lenient parser (LlmClient) — and the
+ * writer's `when` had no Markdown branch, so "Markdown" fell to
+ * the `else` (buildMarkdown, .txt) only if it survived the gate,
+ * which it never did. One source of truth now: the gate, the
+ * parser, and the writer all read this object, so they can never
+ * drift apart again.
+ *
+ * "Text" stays a .txt file (Markdown body in a text file — the
+ * Command tab writes it exactly this way, unchanged).
+ * "Markdown" (and its "MD" abbreviation) gets a real .md file.
+ * Pure — harness-testable.
+ */
+object ChatExportFormat {
+    /** Formats the agent path accepts (case-insensitive). */
+    val AGENT_FORMATS = setOf("PDF", "TEXT", "JSON", "MARKDOWN", "MD")
+
+    fun isAgentFormat(format: String): Boolean =
+        format.uppercase() in AGENT_FORMATS
+
+    /** File extension (no dot) for an agent-path format. */
+    fun extension(format: String): String = when (format.uppercase()) {
+        "PDF" -> "pdf"
+        "JSON" -> "json"
+        "MARKDOWN", "MD" -> "md"
+        else -> "txt"
+    }
+}
+
 object ChatExportText {
     const val UNKNOWN_TIME = "samay pata nahi"
     const val ARCHIVE_HEADING = "Purani baat-cheet (archive)"

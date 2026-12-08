@@ -1148,7 +1148,7 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
             - "RESUME_TASK": Resume a stopped/unfinished browser task (from the Work tab list) — continue from where it stopped, never from the start. Fill `taskRef` (the task's goal text or task id, as shown on its Work tab card). A task that is already DONE is never resumed by this action — restarting it is a separate, explicit step.
             - "HEALTH_READ": Read the user's on-device Health Connect data — sleep, steps, or workouts. Use this when the user asks about his sleep, steps, or exercise ("meri neend kaisi rahi?", "aaj kitne steps?", "is hafte workout kaisa raha?"). Fill `healthMetric` ("sleep", "steps", "workout" or "summary") and `healthPeriod` ("today", "yesterday" or "week"). Read-only; if the data is not there, say so — never guess numbers, never give medical advice.
             - "UPI_HELPER": UPI/money helper — spending from the user's bank SMS, or opening a UPI payment in his own UPI app. Fill `upiAction` ("spending" or "pay") and `upiPeriod` ("today", "week" or "month") for spending. For a payment fill `upiPayee` (the payee's UPI ID, e.g. "ramesh@okhdfc" — a display NAME is not enough, ask for the UPI ID instead of guessing) and `upiAmount` (rupees, must be > 0). Jarvis NEVER completes a payment and NEVER enters a PIN — the UPI app opens and the user confirms there.
-            - "CHAT_EXPORT": Export the chat (PDF, Text, or JSON) to a file. Fill `exportFormat` ("PDF", "Text" or "JSON") and `exportScope` ("all" for the whole chat, "current" for the current section only). The file lands in the app's JarvisExports folder and the Export card offers Share/Save — never email or upload it anywhere.
+            - "CHAT_EXPORT": Export the chat (PDF, Text, JSON, or Markdown) to a file. Fill `exportFormat` ("PDF", "Text", "JSON" or "Markdown") and `exportScope` ("all" for the whole chat, "current" for the current section only). The file lands in the app's JarvisExports folder and the Export card offers Share/Save — never email or upload it anywhere.
 
             OUTPUT FORMAT:
             Respond ONLY with a valid JSON object matching this exact schema (no markdown fences):
@@ -1995,7 +1995,10 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
                 "UPI_HELPER action/period/payee/amount invalid"
             )
             "CHAT_EXPORT" -> need(
-                exportFormat in setOf("PDF", "TEXT", "JSON") &&
+                // 1.36.11: Markdown allowed — the single
+                // ChatExportFormat set is the source of truth
+                // (same set the engine gate uses).
+                com.jarvis.autonomous.data.ChatExportFormat.isAgentFormat(exportFormat) &&
                     exportScope in setOf("all", "current"),
                 "CHAT_EXPORT format/scope invalid"
             )
