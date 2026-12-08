@@ -1227,6 +1227,20 @@ class JarvisForegroundService : Service() {
                     if (micManager.isEnabled() && !micManager.isLoopHealthy()) {
                         micManager.stop()
                     }
+                    // 1.36.3-PRO (tap-to-interrupt): voice barge-in
+                    // is gone (the recognizer is suspended during
+                    // TTS) — the mic tap is the interrupt. When
+                    // the loop is on and Jarvis is speaking, the
+                    // tap stops the speak; the tail gate then
+                    // resumes listening. When nothing is speaking
+                    // the tap keeps its current behaviour.
+                    if (micManager.isEnabled() &&
+                        com.jarvis.autonomous.data.JarvisStateRepository.playbackState.value ==
+                            com.jarvis.autonomous.data.PlaybackState.SPEAKING
+                    ) {
+                        voiceManager.stopSpeaking("mic tap interrupt")
+                        micManager.markUserDirectedTurn()
+                    }
                     if (micManager.start()) {
                         // 1.4.18: loop-enable tap is fresh user
                         // direction — the next turn is never

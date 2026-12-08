@@ -411,6 +411,23 @@ class AlwaysOnMicManager(
     private var oneShotTimeoutRunnable: Runnable? = null
     private var oneShotDelivered: Boolean = false
     private var oneShotActive: Boolean = false
+    // ---- 1.36.3-PRO: TTS suspension (hard restriction) ----
+    // While Jarvis speaks, the recognizer is SUSPENDED — no
+    // listening during TTS, period — plus a tail gate after the
+    // speak ends before listening resumes. The gate decision
+    // lives in the pure TtsListenGate (JVM-testable); this flag
+    // is the cross-thread visible suspension state (set from
+    // the speak coroutine via setSpeaking, read on main in
+    // handleTranscript and in the resume runnable). The gate
+    // and the flag agree: the flag clears only in the resume,
+    // which runs at/after the gate end.
+    @Volatile
+    private var ttsSuspended: Boolean = false
+    private val ttsGate = TtsListenGate()
+    /** Pending TTS-resume runnable (tail gate), if any. */
+    private var ttsResumeRunnable: Runnable? = null
+    /** Actions deferred until the tail-gate resume (one-shot starts). */
+    private val pendingAfterTtsGate = ArrayDeque<() -> Unit>()
     @Volatile
     private var lastSpeechMs: Long = 0L
 
@@ -1129,6 +1146,13 @@ class AlwaysOnMicManager(
      */
     private fun startSession() {
         if (!enabled || livePaused) return
+        // 1.36.3-PRO: never start a session while Jarvis speaks
+        // or inside the tail gate — the TTS resume restarts the
+        // session once the gate passes. Every restart path
+        // (start(), backoff, BUSY retry, network revive,
+        // resumeFromLive) funnels through here or
+        // startSessionReuse, so this guard closes all of them.
+        if (ttsSuspended) return
         stopRecognizerSession()
         sessionStarting = true
         sessionHadTranscript = false
@@ -1191,6 +1215,8 @@ class AlwaysOnMicManager(
      */
     private fun startSessionReuse() {
         if (!enabled || livePaused) return
+        // 1.36.3-PRO: same TTS guard as startSession (see there).
+        if (ttsSuspended) return
         val recognizer = loopRecognizer
         if (recognizer == null) {
             startSession()
@@ -1412,6 +1438,12 @@ class AlwaysOnMicManager(
         busyRetryRunnable?.let { mainHandler.removeCallbacks(it) }
         busyRetryRunnable = null
         busyRetryCount = 0
+        // 1.36.3-PRO: same TTS-suspension cleanup as stop().
+        ttsResumeRunnable?.let { mainHandler.removeCallbacks(it) }
+        ttsResumeRunnable = null
+        pendingAfterTtsGate.clear()
+        ttsSuspended = false
+        JarvisStateRepository.setMicSuspended(false, "stopped")
         mainHandler.removeCallbacks(turnCheckRunnable)
         stopRecognizerSession()
         listeningActive = false
@@ -1551,6 +1583,150 @@ class AlwaysOnMicManager(
             "live", "LIVE_RESUMED",
             "Loop restored after Live (wasReconnecting=${snapshot.wasReconnecting})."
         )
+    }
+
+    /**
+     * 1.36.3-PRO: stops every live recognizer session while
+     * Jarvis speaks. Runs on main (posted from setSpeaking,
+     * which runs on the speak coroutine). Mirrors
+     * pauseForLive's teardown, but keeps the enable state:
+     * the loop is NOT stopped, only its session — the
+     * tail-gate resume restarts it. The wake session stops
+     * via stopWakeRecognizer (NOT stopWakeListening) so
+     * wakeActive + the callback survive for the resume. A
+     * stale post (a resume already ran) is a no-op via the
+     * ttsSuspended guard. One-shot sessions are NOT cancelled
+     * here: they only start when the loop is off and (via
+     * runAfterTtsGate) after the tail gate, so a speak
+     * starting mid-one-shot is a parked-turn replay edge —
+     * its own E5 echo check is the backstop. Cancelling
+     * would leave the caller hanging (cancelListenOnce
+     * delivers no callback).
+     */
+    private fun suspendListeningForTts() {
+        if (!ttsSuspended) return
+        reconnectRunnable?.let { mainHandler.removeCallbacks(it) }
+        reconnectRunnable = null
+        busyRetryRunnable?.let { mainHandler.removeCallbacks(it) }
+        busyRetryRunnable = null
+        wakeRestartRunnable?.let { mainHandler.removeCallbacks(it) }
+        wakeRestartRunnable = null
+        mainHandler.removeCallbacks(turnCheckRunnable)
+        stopWakeRecognizer()
+        stopRecognizerSession()
+    }
+
+    /**
+     * 1.36.3-PRO: schedules the post-TTS listen resume after
+     * the tail gate. Idempotent — cancels any pending resume
+     * first (a new speak restarts the gate when it ends).
+     */
+    private fun scheduleTtsResume() {
+        ttsResumeRunnable?.let { mainHandler.removeCallbacks(it) }
+        val delayMs = ttsGate.delayUntilResumeMs(System.currentTimeMillis())
+        val runnable = Runnable {
+            ttsResumeRunnable = null
+            resumeListeningAfterTts()
+        }
+        ttsResumeRunnable = runnable
+        mainHandler.postDelayed(runnable, delayMs)
+        JarvisStateRepository.addDiagnostic(
+            "mic", "MIC_TAIL_GATE",
+            "Speak ended — listening resumes after the ${TtsListenGate.TTS_TAIL_GATE_MS}ms tail gate."
+        )
+    }
+
+    /**
+     * 1.36.3-PRO: post-tail-gate listen resume. Runs on main
+     * (the tail-gate runnable). Re-checks the gate — a speak
+     * that started after scheduling cancels this runnable, so
+     * reaching here with the gate still closed means a stale
+     * post; it reschedules for the remaining gate instead of
+     * stranding the mic suspended. Restores exactly
+     * what the suspend froze: reconnecting -> re-enter the
+     * backoff (never a fresh session — the network may still
+     * be down); loop enabled -> a fresh startSession()
+     * (never start() — same rule as resumeFromLive); loop off
+     * but wake active -> restart the wake session. Live owns
+     * the mic while livePaused (its resumeFromLive restores
+     * the loop); the TTS resume then only clears the flag.
+     * Deferred one-shot starts drain last, after the loop /
+     * wake session is live again (a one-shot no-ops when the
+     * loop owns the mic, so the order is safe either way).
+     */
+    private fun resumeListeningAfterTts() {
+        val nowMs = System.currentTimeMillis()
+        if (ttsGate.isSuspended(nowMs)) {
+            // Stale/early post (the clock moved, or a speak
+            // began after scheduling without cancelling this
+            // post) — reschedule for the remaining gate instead
+            // of stranding the mic suspended. While a speak is
+            // in progress (delay -1) there is nothing to
+            // reschedule: the in-progress speak's
+            // setSpeaking(false) schedules its own resume.
+            val remainingMs = ttsGate.delayUntilResumeMs(nowMs)
+            if (remainingMs > 0) {
+                val runnable = Runnable {
+                    ttsResumeRunnable = null
+                    resumeListeningAfterTts()
+                }
+                ttsResumeRunnable = runnable
+                mainHandler.postDelayed(runnable, remainingMs)
+            }
+            return
+        }
+        ttsSuspended = false
+        JarvisStateRepository.setMicSuspended(false, "listening")
+        val somethingListening = enabled || wakeActive || reconnecting
+        if (!livePaused) {
+            if (reconnecting) {
+                // The suspend froze a reconnecting flag (backoff
+                // cancelled, never cleared) — clear it before
+                // the fresh enterReconnecting, else it no-ops
+                // on the stale true and schedules no backoff
+                // (same trap as resumeFromLive).
+                reconnecting = false
+                enterReconnecting("TTS resume: reconnecting.")
+            } else if (enabled) {
+                startSession()
+            } else if (wakeActive) {
+                startWakeSession()
+            }
+        }
+        if (somethingListening) {
+            JarvisStateRepository.addDiagnostic(
+                "mic", "MIC_RESUMED",
+                "Listening resumed after the ${TtsListenGate.TTS_TAIL_GATE_MS}ms tail gate (path=${JarvisStateRepository.sttPath.value})."
+            )
+        }
+        val pending = pendingAfterTtsGate.toList()
+        pendingAfterTtsGate.clear()
+        pending.forEach { runCatching { it() } }
+    }
+
+    /**
+     * 1.36.3-PRO: runs [action] now when listening is live,
+     * or defers it until the tail-gate resume when Jarvis is
+     * speaking / inside the tail gate. Deferred actions drain
+     * in resumeListeningAfterTts; stop() drops them. The
+     * deque is main-thread state (drained in the main resume
+     * runnable); callers may run on any thread, so the
+     * decision + enqueue always happen on main.
+     */
+    private fun runAfterTtsGate(action: () -> Unit) {
+        if (Looper.getMainLooper().isCurrentThread) {
+            runAfterTtsGateNow(action)
+        } else {
+            mainHandler.post { runAfterTtsGateNow(action) }
+        }
+    }
+
+    private fun runAfterTtsGateNow(action: () -> Unit) {
+        if (!ttsSuspended) {
+            action()
+            return
+        }
+        pendingAfterTtsGate.addLast(action)
     }
 
 
@@ -1698,6 +1874,15 @@ class AlwaysOnMicManager(
         // 1.4.18: loop stop also clears pending user direction.
         userDirectedTurnPending = false
         speakStopping = false
+        // 1.36.3-PRO: a stopped loop holds no TTS suspension —
+        // cancel the pending tail-gate resume and drop deferred
+        // one-shot starts (their callers already treat a
+        // missing session as no answer).
+        ttsResumeRunnable?.let { mainHandler.removeCallbacks(it) }
+        ttsResumeRunnable = null
+        pendingAfterTtsGate.clear()
+        ttsSuspended = false
+        JarvisStateRepository.setMicSuspended(false, "stopped")
         mainHandler.removeCallbacks(turnCheckRunnable)
         stopRecognizerSession()
         sttPathReason = "stopped"
@@ -1770,6 +1955,30 @@ class AlwaysOnMicManager(
             // final — it belonged to the previous speak's tail,
             // and a lone held final is the TTS tail by definition.
             tailFinalHold.clear()
+            // 1.36.3-PRO (hard restriction): suspend listening
+            // while Jarvis speaks. Only when something is
+            // actually listening (loop on, wake active, or a
+            // one-shot in flight) — a speak with the mic off
+            // suspends nothing. The recognizer session stops
+            // on main (posted — setSpeaking runs on the speak
+            // coroutine); any transcript already queued is
+            // dropped by the ttsSuspended guard in
+            // handleTranscript, and the quarantine flush below
+            // stays as the safety net. A pending tail-gate
+            // resume from the previous speak is cancelled — a
+            // new speak restarts the gate when it ends.
+            if (enabled || wakeActive || oneShotActive) {
+                ttsGate.onSpeakStart()
+                ttsSuspended = true
+                ttsResumeRunnable?.let { mainHandler.removeCallbacks(it) }
+                ttsResumeRunnable = null
+                mainHandler.post { suspendListeningForTts() }
+                JarvisStateRepository.setMicSuspended(true, "TTS")
+                JarvisStateRepository.addDiagnostic(
+                    "mic", "MIC_SUSPENDED_TTS",
+                    "Listening suspended while Jarvis speaks — own voice never heard."
+                )
+            }
         } else {
             if (speakingDepth > 0) speakingDepth--
             if (speakingDepth > 0) return
@@ -1778,6 +1987,9 @@ class AlwaysOnMicManager(
             // 1.27.0 (R3): the speak-end stamp for the two-strike
             // retire rule in handleTranscript.
             lastSpeakEndMs = System.currentTimeMillis()
+            // 1.36.3-PRO: the tail gate restarts from this stamp
+            // (see TtsListenGate).
+            ttsGate.onSpeakEnd(lastSpeakEndMs)
             // 1.4.13 (F-E5): this is the REAL open event (the
             // speak coroutine's finally) — the stopping window
             // ends here, and only here, does the gate open.
@@ -1868,6 +2080,17 @@ class AlwaysOnMicManager(
                     )
                 }
             }
+            // 1.36.3-PRO (hard restriction): the speak ended —
+            // listening resumes only after the tail gate, never
+            // immediately. Only when a suspension was armed (a
+            // speak with the mic off schedules nothing). The
+            // resume runs on main and re-checks the gate, so a
+            // new speak that started in the meantime (its
+            // setSpeaking(true) cancelled this runnable) can
+            // never be undercut. The flush above stays: it is
+            // the safety net for the race window between
+            // setSpeaking(true) and the posted session stop.
+            if (ttsSuspended) scheduleTtsResume()
         }
     }
 
@@ -1908,6 +2131,21 @@ class AlwaysOnMicManager(
         // the recognizer session is already destroyed, so
         // anything here is stale pre-Live audio.
         if (livePaused) return
+        // 1.36.3-PRO (hard restriction): while Jarvis speaks
+        // (or inside the tail gate) the recognizer session is
+        // stopped — any transcript here arrived in the race
+        // window between setSpeaking(true) and the posted
+        // session stop, i.e. it IS Jarvis's own voice. Drop
+        // it, never quarantine it (the flush stays only as the
+        // safety net for transcripts that arrived before the
+        // speak began).
+        if (ttsSuspended) {
+            JarvisStateRepository.addDiagnostic(
+                "stt", "TTS_SUSPENDED_DROP",
+                "Transcript dropped: arrived while listening suspended for TTS (content-free)."
+            )
+            return
+        }
         if (text.isBlank()) {
             // A-M6: an empty session flips NOTHING — heard-nothing
             // is not a locale failure. The fallback fires only
@@ -2428,6 +2666,12 @@ class AlwaysOnMicManager(
      */
     private fun startWakeSession() {
         if (!wakeActive) return
+        // 1.36.3-PRO: never start a wake session while Jarvis
+        // speaks or inside the tail gate — the TTS resume
+        // restarts wake (live wakeActive flag) once the gate
+        // passes. Without this, Jarvis's own reply (which
+        // often contains the wake word) would re-trigger wake.
+        if (ttsSuspended) return
         stopWakeRecognizer()
         wakeSessionHadTranscript = false
         val sessionId = wakeSessionId
@@ -2573,6 +2817,14 @@ class AlwaysOnMicManager(
             callback(null)
             return
         }
+        // 1.36.3-PRO: a one-shot starting right after a question
+        // was spoken would listen inside the TTS tail — defer
+        // it until the tail-gate resume. The guards above stay
+        // outside the deferral (instant answers, not sessions).
+        runAfterTtsGate { listenOnceAsyncNow(timeoutMs, callback) }
+    }
+
+    private fun listenOnceAsyncNow(timeoutMs: Long, callback: (String?) -> Unit) {
         cancelListenOnce()
         oneShotActive = true
         oneShotDelivered = false

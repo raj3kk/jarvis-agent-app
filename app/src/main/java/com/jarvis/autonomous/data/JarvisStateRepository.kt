@@ -244,6 +244,17 @@ object JarvisStateRepository {
     private val _sttPathReason = MutableStateFlow("not started")
     val sttPathReason: StateFlow<String> = _sttPathReason.asStateFlow()
 
+    // 1.36.3-PRO: TTS suspension state — true while Jarvis speaks
+    // or inside the 500ms tail gate (mic suspended, own voice
+    // never heard). Written by the mic manager, read by the
+    // Diagnostics report's STT line, so the next user report
+    // shows version + path + mic state in one line.
+    private val _micSuspended = MutableStateFlow(false)
+    val micSuspended: StateFlow<Boolean> = _micSuspended.asStateFlow()
+
+    private val _micSuspendedReason = MutableStateFlow("listening")
+    val micSuspendedReason: StateFlow<String> = _micSuspendedReason.asStateFlow()
+
     // 1.4.5 part 3: mic auto-reconnect state (1.4.23-PRO policy:
     // transient recognizer failures NEVER silently kill the loop).
     // Non-null reason = the loop is user-enabled but currently
@@ -351,6 +362,11 @@ object JarvisStateRepository {
     fun setSttPath(path: String, reason: String) {
         _sttPath.value = path
         _sttPathReason.value = reason
+    }
+
+    fun setMicSuspended(value: Boolean, reason: String) {
+        _micSuspended.value = value
+        _micSuspendedReason.value = reason
     }
 
     fun setLastTranscriptScript(script: String) {
