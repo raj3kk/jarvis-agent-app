@@ -35,7 +35,9 @@ package com.jarvis.autonomous.agent
  * bookkeeping, never the Job objects.
  */
 enum class BrowserTaskKind {
-    SEARCH, BROWSER_JOB, LOOP
+    SEARCH, BROWSER_JOB, LOOP,
+    /** 1.36.8 (vc 90): the autonomous browser agent's sense→plan→act tasks. */
+    BROWSER_AGENT
 }
 
 enum class BrowserTaskStatus {

@@ -1,0 +1,260 @@
+package com.jarvis.autonomous.browser
+
+import com.jarvis.autonomous.agent.TalkerReplyPolicy
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * 1.36.8-PRO (vc 90) — the browser agent's rules.
+ *
+ * Three rules, all pure (zero Android imports) so they
+ * unit-test on a plain JVM:
+ *
+ * 1. SPEAK ONLY WHAT MATTERS. The user ordered it plainly:
+ *    "bina user ko bole link na padhe, sirf jo BAAT karne ki
+ *    cheez ho Jarvis wahi bole" — do not read links aloud, speak
+ *    only what needs speaking. During an autonomous browser task
+ *    the driver speaks NOTHING for progress ([SpeakPhase.PROGRESS]
+ *    never speaks); it speaks only the final RESULT, a genuine
+ *    NEED_INFO question, a BLOCKER, or a CONFIRM. Progress is
+ *    written to chat (and the Work tab reads the same task
+ *    record) — visible, never spoken. A line that names a link
+ *    or URL is mechanic ([isMechanicLine]) and is never spoken
+ *    even as a result: the result is shown in chat, the voice
+ *    stays silent on links (the speak() choke point enforces the
+ *    same rule for every other reply — this policy is the
+ *    agent's own half of it).
+ *
+ * 2. SAFETY GATES STAY. Money/payment, delete/irreversible,
+ *    2FA/OTP, and captcha still need the user — the agent never
+ *    pays, never deletes, never submits a payment form, never
+ *    fills an OTP field, never solves a captcha. [requiresUser]
+ *    is the single check the driver calls before executing a
+ *    step; a gated step parks with a NEED_INFO question instead
+ *    of executing.
+ *
+ * 3. THE STEP LANGUAGE. [BrowserAgentStep] is the small JSON the
+ *    model returns for one agent step ([parseStep] validates it
+ *    strictly — unknown action or missing field = null, never a
+ *    guessed step). [stepToJobJson] converts an agent step into
+ *    a JarvisJobEngine step, so the agent reuses the proven
+ *    engine instead of a second executor.
+ *
+ * The catalog follow-up: the cookies steps below make
+ * `cat-browser-cookies` executable (skills audit 0031 §3.1) —
+ * the catalog row itself is a server-side step that follows
+ * once this executor lands; it is NOT added here.
+ */
+object BrowserAgentPolicy {
+
+    /** Hard cap on sense→plan→act rounds per autonomous task. */
+    const val MAX_AGENT_STEPS = 12
+
+    /** Driver deadline — the outer 15-min watchdog owns the task, this leaves margin. */
+    const val AGENT_DEADLINE_MS = 12 * 60 * 1000L
+
+    /** The actions the agent's model may emit (parseStep allowlist). */
+    val AGENT_ACTIONS = setOf(
+        "goto", "click_link", "fill_form", "type", "extract",
+        "cookies_count", "cookies_clear", "done", "need_info"
+    )
+
+    // ---- 1. Speak rule -----------------------------------------
+
+    enum class SpeakPhase { PROGRESS, RESULT, NEED_INFO, BLOCKER, CONFIRM }
+
+    /** Progress is never spoken. Everything else is. */
+    fun shouldSpeak(phase: SpeakPhase): Boolean = phase != SpeakPhase.PROGRESS
+
+    /**
+     * True when a line names a link/URL or an internal mechanism —
+     * never spoken, even as a result. Delegates to the speak()
+     * choke point's filter so the two can never drift apart.
+     */
+    fun isMechanicLine(text: String): Boolean = TalkerReplyPolicy.isInternalLine(text)
+
+    // ---- 2. Safety gates ---------------------------------------
+
+    private val PAYMENT_WORDS = listOf(
+        "pay", "payment", "card", "cvv", "upi", "buy", "purchase",
+        "checkout", "order", "paisa", "paise", "price", "amount", "bill"
+    )
+    private val DESTRUCTIVE_WORDS = listOf(
+        "delete", "remove", "hatana", "hatao", "cancel order", "close account"
+    )
+    private val OTP_WORDS = listOf("otp", "one-time", "verification code", "verify code")
+
+    fun isPaymentText(text: String): Boolean {
+        val lower = text.lowercase()
+        return PAYMENT_WORDS.any { lower.contains(it) }
+    }
+
+    fun isDestructiveText(text: String): Boolean {
+        val lower = text.lowercase()
+        return DESTRUCTIVE_WORDS.any { lower.contains(it) }
+    }
+
+    /** True when a form field asks for a one-time code. */
+    fun isOtpField(field: InventoryField): Boolean {
+        val hay = (field.label + " " + field.name + " " + field.placeholder + " " + field.id + " " + field.type).lowercase()
+        return OTP_WORDS.any { hay.contains(it) }
+    }
+
+    /** True when any form on the page asks for a one-time code. */
+    fun hasOtpField(inventory: PageInventory): Boolean =
+        inventory.forms.any { form -> form.fields.any { isOtpField(it) } }
+
+    /**
+     * True when this agent step must NOT execute without the user:
+     * a need_info step (by definition), a submit that pays or
+     * destroys, or a form fill that touches an OTP field. The
+     * driver parks with a NEED_INFO question instead of executing.
+     * Captcha is checked separately (browse status CAPTCHA) — the
+     * agent never solves one.
+     */
+    fun requiresUserForStep(step: BrowserAgentStep, goal: String = ""): Boolean {
+        if (step.action == "need_info") return true
+        if (step.action == "fill_form" && step.submit) {
+            val hay = goal + " " + step.fields.joinToString(" ") { it.match }
+            if (isPaymentText(hay) || isDestructiveText(hay)) return true
+        }
+        return false
+    }
+
+    /** True when the page itself needs the user (OTP field present). */
+    fun requiresUserForPage(inventory: PageInventory): Boolean = hasOtpField(inventory)
+
+    // ---- 3. Step language --------------------------------------
+
+    data class FieldValue(val match: String, val value: String)
+
+    data class BrowserAgentStep(
+        val action: String,
+        val linkIndex: Int = -1,
+        val linkText: String = "",
+        val url: String = "",
+        val selector: String = "",
+        val text: String = "",
+        val fields: List<FieldValue> = emptyList(),
+        val submit: Boolean = false,
+        val key: String = "",
+        val code: String = "",
+        val result: String = "",
+        val question: String = ""
+    )
+
+    /**
+     * Strict parse of one agent-step JSON. Returns null on
+     * malformed JSON, an unknown action, or a missing required
+     * field — the driver parks honestly instead of guessing.
+     * Required per action: goto → url; click_link → index or
+     * text; fill_form → fields (≥1 with match+value); type →
+     * selector + text; extract → key + code; cookies_count /
+     * cookies_clear → url; done → result; need_info → question.
+     */
+    fun parseStep(rawJson: String): BrowserAgentStep? {
+        return try {
+            val obj = JSONObject(rawJson)
+            val action = obj.optString("action", "").trim()
+            if (action !in AGENT_ACTIONS) return null
+            when (action) {
+                "goto" -> {
+                    val url = obj.optString("url", "").trim()
+                    if (url.isEmpty()) return null
+                    BrowserAgentStep(action = action, url = url)
+                }
+                "click_link" -> {
+                    val index = obj.optInt("index", -1)
+                    val text = obj.optString("text", "").trim()
+                    if (index < 0 && text.isEmpty()) return null
+                    BrowserAgentStep(action = action, linkIndex = index, linkText = text)
+                }
+                "fill_form" -> {
+                    val arr = obj.optJSONArray("fields") ?: return null
+                    val fields = ArrayList<FieldValue>()
+                    for (i in 0 until arr.length()) {
+                        val f = arr.optJSONObject(i) ?: return null
+                        val match = f.optString("match", "").trim()
+                        val value = f.optString("value", "")
+                        if (match.isEmpty() || value.isEmpty()) return null
+                        fields.add(FieldValue(match, value))
+                    }
+                    if (fields.isEmpty()) return null
+                    BrowserAgentStep(action = action, fields = fields, submit = obj.optBoolean("submit", false))
+                }
+                "type" -> {
+                    val selector = obj.optString("selector", "").trim()
+                    val text = obj.optString("text", "")
+                    if (selector.isEmpty() || !obj.has("text")) return null
+                    BrowserAgentStep(action = action, selector = selector, text = text)
+                }
+                "extract" -> {
+                    val key = obj.optString("key", "").trim()
+                    val code = obj.optString("code", "").trim()
+                    if (key.isEmpty() || code.isEmpty()) return null
+                    BrowserAgentStep(action = action, key = key, code = code)
+                }
+                "cookies_count", "cookies_clear" -> {
+                    val url = obj.optString("url", "").trim()
+                    if (url.isEmpty()) return null
+                    BrowserAgentStep(action = action, url = url)
+                }
+                "done" -> {
+                    val result = obj.optString("result", "").trim()
+                    if (result.isEmpty()) return null
+                    BrowserAgentStep(action = action, result = result)
+                }
+                "need_info" -> {
+                    val question = obj.optString("question", "").trim()
+                    if (question.isEmpty()) return null
+                    BrowserAgentStep(action = action, question = question)
+                }
+                else -> null
+            }
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Convert an agent step into a JarvisJobEngine step JSON.
+     * Null for `done` / `need_info` (terminal — no engine step).
+     * The engine's `validateSteps` still owns the final check.
+     */
+    fun stepToJobJson(step: BrowserAgentStep): JSONObject? {
+        return when (step.action) {
+            "goto" -> JSONObject().apply {
+                put("action", "goto"); put("url", step.url)
+            }
+            "click_link" -> JSONObject().apply {
+                put("action", "click_link")
+                if (step.linkIndex >= 0) put("index", step.linkIndex)
+                if (step.linkText.isNotBlank()) put("text", step.linkText)
+            }
+            "fill_form" -> JSONObject().apply {
+                put("action", "fill_form")
+                put(
+                    "fields", JSONArray().apply {
+                        for (f in step.fields) {
+                            put(JSONObject().apply { put("match", f.match); put("value", f.value) })
+                        }
+                    }
+                )
+                put("submit", step.submit)
+            }
+            "type" -> JSONObject().apply {
+                put("action", "type"); put("selector", step.selector); put("text", step.text)
+            }
+            "extract" -> JSONObject().apply {
+                put("action", "extract"); put("key", step.key); put("code", step.code)
+            }
+            "cookies_count" -> JSONObject().apply {
+                put("action", "cookies_count"); put("url", step.url)
+            }
+            "cookies_clear" -> JSONObject().apply {
+                put("action", "cookies_clear"); put("url", step.url)
+            }
+            else -> null
+        }
+    }
+}

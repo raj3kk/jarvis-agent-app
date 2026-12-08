@@ -138,7 +138,15 @@ class JarvisJobEngine(private val ctx: Context) {
         val ACTIONS = setOf(
             "goto", "wait", "wait_text", "assert_text", "click_text",
             "type", "js", "extract", "screenshot", "upload",
-            "download", "scroll", "select", "click_selector", "check"
+            "download", "scroll", "select", "click_selector", "check",
+            // 1.36.8 (vc 90): autonomous browser agent — link/form/
+            // cookie steps. `list_links` reads the page inventory's
+            // links; `click_link` clicks by inventory index or text;
+            // `fill_form` fills a whole form in one step; the cookie
+            // steps wire JarvisCookieLogin to the agent (audit 0031
+            // §3.1 — previously only the manual Cookies dialog).
+            "list_links", "click_link", "fill_form",
+            "cookies_count", "cookies_clear"
         )
 
         /**
@@ -230,6 +238,37 @@ class JarvisJobEngine(private val ctx: Context) {
                     "check" ->
                         if (s.optString("selector").isBlank())
                             throw JobFailed("step $i (check): selector missing")
+                    // 1.36.8 (vc 90): autonomous browser agent steps.
+                    "list_links" -> Unit // no params — reads the page inventory
+                    // click by inventory index OR by exact visible
+                    // text (one of the two must be present).
+                    "click_link" -> {
+                        if (!s.has("index") && s.optString("text").isBlank())
+                            throw JobFailed("step $i (click_link): index or text missing")
+                    }
+                    // fill a whole form in one step: `fields` is a
+                    // non-empty array of {match, value}; each field
+                    // needs both, or the step fails fast instead of
+                    // half-filling a form.
+                    "fill_form" -> {
+                        val fields = s.optJSONArray("fields")
+                            ?: throw JobFailed("step $i (fill_form): fields missing")
+                        if (fields.length() == 0)
+                            throw JobFailed("step $i (fill_form): fields empty")
+                        for (j in 0 until fields.length()) {
+                            val f = fields.optJSONObject(j)
+                                ?: throw JobFailed("step $i (fill_form): field $j not an object")
+                            if (f.optString("match").isBlank() || !f.has("value"))
+                                throw JobFailed("step $i (fill_form): field $j needs match + value")
+                        }
+                    }
+                    // Cookie steps (audit 0031 §3.1): count / clear
+                    // for one URL. COUNT only — names and values
+                    // never leave the cookie store (same privacy
+                    // boundary as JarvisCookieLogin).
+                    "cookies_count", "cookies_clear" ->
+                        if (s.optString("url").isBlank())
+                            throw JobFailed("step $i ($action): url missing")
                     else -> throw JobFailed("step $i: unknown action: $action")
                 }
             }
@@ -600,18 +639,35 @@ class JarvisJobEngine(private val ctx: Context) {
      * @param onStep optional live callback (step index, action) — the R3 live loop hooks here.
      * @param onFrame optional live callback (screenshot path) — the R3 live loop hooks here.
      */
+    /**
+     * @param requireGotoFirst 1.36.8 (vc 90): when false, the job
+     *   runs its steps on an ALREADY-LOADED tab (the autonomous
+     *   agent driver: its first browse loaded the page, and a
+     *   goto per step would RELOAD the page and wipe form state).
+     *   Default true — every existing caller (executor BROWSER_JOB)
+     *   keeps goto-first. A goto-less job resumes from its first
+     *   uncompleted step (replaysOnResume is goto-only).
+     * @param requireAssertion 1.36.8 (vc 90): when false, the job
+     *   needs no assert_text/wait_text step. Default true — every
+     *   existing caller keeps the P4.1 proof rule. The agent driver
+     *   passes false because it verifies by SENSING (it reads the
+     *   page after every step and only proceeds when the state
+     *   changed) instead of a static assert.
+     */
     suspend fun run(
         job: JSONObject,
         externalWebView: DWebView? = null,
         onStep: ((Int, String) -> Unit)? = null,
-        onFrame: ((String) -> Unit)? = null
+        onFrame: ((String) -> Unit)? = null,
+        requireGotoFirst: Boolean = true,
+        requireAssertion: Boolean = true
     ): JSONObject = runMutex.withLock {
         withContext(Dispatchers.IO) {
             val extracted = JSONObject()
             val steps: JSONArray = job.optJSONArray("steps") ?: JSONArray()
             // Validate BEFORE creating any WebView — a bad job fails fast.
             // 1.31.0 (P4.1): every executed job must assert something.
-            validateSteps(steps, requireAssertion = true)
+            validateSteps(steps, requireGotoFirst = requireGotoFirst, requireAssertion = requireAssertion)
             val ownsWebView = externalWebView == null
             val jobId = job.optString("id", "").trim()
             val jobDesc = "job ${jobId.take(8)}"
@@ -1107,6 +1163,162 @@ class JarvisJobEngine(private val ctx: Context) {
                                 )
                             }
                             delay(500)
+                        }
+                        // ---- 1.36.8 (vc 90): autonomous browser agent ----
+                        "list_links" -> {
+                            // One source of truth with the 1.36.5
+                            // inspector: the inventory JS returns
+                            // links + forms + buttons; this step
+                            // stores only the links (the agent's
+                            // sense round reads the rest directly).
+                            val decoded = decodeJsResult(
+                                evalJs(wv, BrowserPageInventory.INVENTORY_JS)
+                            )
+                            val pageUrl = readCurrentUrl(wv) ?: lastFinalUrl
+                            val inv = BrowserPageInventory.parse(decoded, pageUrl, "")
+                                ?: throw JobFailed("list_links failed: page inventory parse nahi hua")
+                            extracted.put(
+                                "links",
+                                JSONArray().apply {
+                                    for (l in inv.links) {
+                                        put(
+                                            JSONObject().apply {
+                                                put("i", l.index); put("t", l.text); put("h", l.href)
+                                            }
+                                        )
+                                    }
+                                }
+                            )
+                            extracted.put("links_count", inv.links.size)
+                        }
+                        "click_link" -> {
+                            // click_text's link-only twin: by
+                            // inventory index (the agent's pick) or
+                            // by exact visible text. Polls like
+                            // click_text (the link may render late).
+                            val index = s.optInt("index", -1)
+                            val text = s.optString("text", "").replace("'", "\\'")
+                            val timeout = s.optLong("timeout_ms", 15000)
+                            val clicked = withTimeoutOrNull(timeout) {
+                                while (true) {
+                                    val code = if (index >= 0) {
+                                        "(function(){var as=document.querySelectorAll('a[href]');if($index>=as.length)return false;as[$index].click();return true;})()"
+                                    } else {
+                                        """
+                                        (function(){
+                                          var as=document.querySelectorAll('a[href]');
+                                          for(var e of as){ if((e.innerText||'').trim().toLowerCase()==='${text.lowercase()}'){e.click();return true;} }
+                                          return false;
+                                        })()
+                                        """.trimIndent()
+                                    }
+                                    val r = evalJs(wv, code, 8000)
+                                    if (r == "true") return@withTimeoutOrNull true
+                                    delay(800)
+                                }
+                                @Suppress("UNREACHABLE_CODE") false
+                            } ?: throw JobFailed(
+                                "click_link not found: ${if (index >= 0) "index $index" else text}"
+                            )
+                            if (!clicked) throw JobFailed(
+                                "click_link failed: ${if (index >= 0) "index $index" else text}"
+                            )
+                            delay(1500)
+                        }
+                        "fill_form" -> {
+                            // Fill a whole form in ONE step: the
+                            // fields array [{match, value}] is
+                            // embedded as a JSON literal; the JS
+                            // finds each input by its <label> text,
+                            // then aria-label / placeholder / name /
+                            // id (the same matching the agent's
+                            // matchFormFields does in Kotlin). A
+                            // field that matches nothing FAILS the
+                            // step (missing:...) — a half-filled
+                            // form is never reported as done. A
+                            // <select> is set by value (verified it
+                            // stuck); text inputs use execCommand
+                            // insertText like the `type` step.
+                            val fieldsJson = s.getJSONArray("fields").toString()
+                            val submit = s.optBoolean("submit", false)
+                            val r = decodeJsResult(
+                                evalJs(
+                                    wv, """
+                                    (function(){
+                                      var fields=$fieldsJson;
+                                      var filled=0; var missing=[];
+                                      function findEl(match){
+                                        var m=match.toLowerCase();
+                                        var labels=document.querySelectorAll('label');
+                                        for(var i=0;i<labels.length;i++){
+                                          var lt=(labels[i].innerText||'').toLowerCase();
+                                          if(lt.indexOf(m)>=0){
+                                            var el=labels[i].control||document.getElementById(labels[i].getAttribute('for'));
+                                            if(el)return el;
+                                          }
+                                        }
+                                        var els=document.querySelectorAll('input,select,textarea');
+                                        for(var j=0;j<els.length;j++){
+                                          var el=els[j];
+                                          var hay=((el.getAttribute('aria-label')||'')+' '+(el.placeholder||'')+' '+el.name+' '+el.id).toLowerCase();
+                                          if(hay.indexOf(m)>=0)return el;
+                                        }
+                                        return null;
+                                      }
+                                      for(var k=0;k<fields.length;k++){
+                                        var f=fields[k]; var el=findEl(f.match);
+                                        if(!el){missing.push(f.match);continue;}
+                                        el.focus();
+                                        if(el.tagName==='SELECT'){
+                                          el.value=f.value;
+                                          if(el.value!==f.value){missing.push(f.match);continue;}
+                                        } else {
+                                          document.execCommand('selectAll',false,null);
+                                          document.execCommand('insertText',false,f.value);
+                                        }
+                                        el.dispatchEvent(new Event('input',{bubbles:true}));
+                                        el.dispatchEvent(new Event('change',{bubbles:true}));
+                                        filled++;
+                                      }
+                                      if(missing.length)return 'missing:'+missing.join(',');
+                                      return 'ok:'+filled;
+                                    })()
+                                    """.trimIndent()
+                                )
+                            )
+                            if (r.startsWith("missing:")) {
+                                throw JobFailed(
+                                    "fill_form failed: field nahi mila (${r.removePrefix("missing:")})"
+                                )
+                            }
+                            if (!r.startsWith("ok:")) {
+                                throw JobFailed("fill_form failed: $r")
+                            }
+                            extracted.put("fields_filled", r.removePrefix("ok:").toIntOrNull() ?: 0)
+                            if (submit) {
+                                val sub = decodeJsResult(
+                                    evalJs(
+                                        wv,
+                                        "(function(){var b=document.querySelector('form button[type=submit],form input[type=submit],form button:not([type])');if(!b)return 'no-el';b.click();return 'ok';})()"
+                                    )
+                                )
+                                if (sub != "ok") throw JobFailed("fill_form submit failed: submit button nahi mila")
+                                delay(1500)
+                            }
+                            delay(500)
+                        }
+                        // Cookie steps (audit 0031 §3.1): the same
+                        // JarvisCookieLogin functions the Cookies
+                        // dialog uses, now callable from a job.
+                        // COUNT only — names and values never leave
+                        // the cookie store.
+                        "cookies_count" -> {
+                            val url = resolveGotoUrl(s.getString("url"), extracted)
+                            extracted.put("cookies_count", JarvisCookieLogin.cookieCount(url))
+                        }
+                        "cookies_clear" -> {
+                            val url = resolveGotoUrl(s.getString("url"), extracted)
+                            extracted.put("cookies_cleared", JarvisCookieLogin.clearSiteCookies(url))
                         }
                         else -> throw JobFailed("unknown action: $action")
                     }

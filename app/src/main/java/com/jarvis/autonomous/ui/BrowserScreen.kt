@@ -77,6 +77,7 @@ import java.net.URLEncoder
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import com.jarvis.autonomous.agent.BrowserSearchAnswer
+import com.jarvis.autonomous.browser.BrowserPageInventory
 import com.jarvis.autonomous.browser.BrowserSignInPolicy
 import com.jarvis.autonomous.browser.GoogleSignInGuard
 import com.jarvis.autonomous.browser.GoogleSignInOpener
@@ -85,6 +86,7 @@ import com.jarvis.autonomous.browser.PageDataJs
 import com.jarvis.autonomous.browser.JarvisBrowserFileHost
 import com.jarvis.autonomous.browser.JarvisCookieLogin
 import com.jarvis.autonomous.browser.JarvisUploadBridge
+import com.jarvis.autonomous.browser.PageInventory
 import com.jarvis.autonomous.browser.JarvisBrowserSetup
 import com.jarvis.autonomous.data.AgentPlanStore
 import com.jarvis.autonomous.data.AutoSolveStatus
@@ -820,6 +822,15 @@ object JarvisBackgroundBrowser {
         return activeTab(context).webView
     }
 
+    /**
+     * 1.36.8 (vc 90) — one tab's DWebView by id (null when the tab
+     * is gone). The autonomous agent driver runs JobEngine steps
+     * on the task's OWN background tab through this — the visible
+     * tab is never touched by agent work.
+     */
+    fun tabDWebView(tabId: String): DWebView? =
+        tabs.firstOrNull { it.id == tabId }?.webView
+
     private fun activeTab(context: Context): BrowserTab {
         val current = tabs.firstOrNull { it.id == activeTabId }
         if (current != null) return current
@@ -1198,6 +1209,31 @@ object JarvisBackgroundBrowser {
     fun pageDataSummary(tabId: String): String =
         pageDataByTab[tabId]?.summaryLine() ?: ""
 
+    /**
+     * 1.36.8 (vc 90) — the browser agent's sense layer: a tab's
+     * actionable page structure (links + forms + buttons +
+     * headings) via one JS eval ([BrowserPageInventory.
+     * INVENTORY_JS]). This is the SAME data the 1.36.5 inspector
+     * shows — one source of truth: what the user sees is what
+     * the agent works with. Null when the tab has no live WebView
+     * or the inventory does not parse.
+     *
+     * NOTE (merge 1.36.8 onto 1.36.7): PageData (inspector, full
+     * page data incl. text/tables/images/meta) and
+     * BrowserPageInventory (agent sense, actionable structure)
+     * are kept as TWO shapes for now — the inventory lacks the
+     * inspector's text/tables/images, so folding the inspector
+     * onto it would lose data. Unifying them is a follow-up, not
+     * done in this merge.
+     */
+    suspend fun readPageInventory(tabId: String): PageInventory? {
+        val tab = tabs.firstOrNull { it.id == tabId } ?: return null
+        val webView = tab.webView
+        val url = withContext(Dispatchers.Main) { runCatching { webView.url }.getOrNull() } ?: return null
+        val title = runCatching { evaluateJs(webView, "document.title") }.getOrDefault("")
+        val raw = runCatching { evaluateJs(webView, BrowserPageInventory.INVENTORY_JS) }.getOrDefault("")
+        return BrowserPageInventory.parse(raw, url, title)
+    }
     // -- 3c (D3 human-assist-first): captcha wait state ---------------
     // A URL with a live challenge is never re-loaded by the engine
     // loop — every browse short-circuits to CAPTCHA until the user

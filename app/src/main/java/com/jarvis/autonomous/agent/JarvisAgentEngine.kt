@@ -54,9 +54,12 @@ import com.jarvis.autonomous.data.ProjectStore
 import com.jarvis.autonomous.data.RoutineNormalization
 import com.jarvis.autonomous.data.SaveResult
 import com.jarvis.autonomous.data.SelfExtensionStore
+import com.jarvis.autonomous.browser.BrowserAgentPolicy
+import com.jarvis.autonomous.browser.BrowserPageInventory
 import com.jarvis.autonomous.browser.BrowserUrlOpener
 import com.jarvis.autonomous.browser.GoogleSignInGuard
 import com.jarvis.autonomous.browser.GoogleSignInOpener
+import com.jarvis.autonomous.browser.JarvisJobEngine
 import com.jarvis.autonomous.service.JarvisAccessibilityService
 import com.jarvis.autonomous.service.JarvisNotificationService
 import com.jarvis.autonomous.service.LiveScreenFrame
@@ -64,6 +67,7 @@ import com.jarvis.autonomous.service.LiveScreenWatcher
 import com.jarvis.autonomous.service.ScreenSnapshot
 import com.jarvis.autonomous.ui.BrowserBrowseStatus
 import com.jarvis.autonomous.ui.GOOGLE_HOME_URL
+import com.jarvis.autonomous.ui.GOOGLE_SEARCH_URL
 import com.jarvis.autonomous.ui.JarvisBackgroundBrowser
 import com.jarvis.autonomous.voice.BargeInDetector
 import com.jarvis.autonomous.voice.TurnDetector
@@ -1267,6 +1271,7 @@ class JarvisAgentEngine(
             "CALL" -> if (d.contact.isBlank()) return GateOutcome.BLOCK_STEP to "CALL contact blank"
             "TYPE_TEXT" -> if (d.text.isBlank()) return GateOutcome.BLOCK_STEP to "TYPE_TEXT blank"
             "BROWSER_CLICK" -> if (d.text.isBlank()) return GateOutcome.BLOCK_STEP to "BROWSER_CLICK text blank"
+            "BROWSER_AGENT" -> if (d.text.isBlank()) return GateOutcome.BLOCK_STEP to "BROWSER_AGENT text blank"
             "OPEN_URL" -> Unit // scheme + approval handled in its branch (A-C4)
         }
         // Sensitive-action confirmation (OPEN_URL excluded here: its
@@ -2300,6 +2305,7 @@ class JarvisAgentEngine(
         "WAIT" -> "Intezaar karna"
         "OPEN_BROWSER" -> "Browser kholna"
         "BROWSER_CLICK" -> "Browser me click karna"
+        "BROWSER_AGENT" -> "Browser me kaam karna"
         "SAVE_MEMORY" -> "Yaad rakhna"
         else -> d.action.lowercase().replace("_", " ")
     }.take(80)
@@ -7029,6 +7035,260 @@ class JarvisAgentEngine(
      * warning before any summary. Never fabricates content:
      * interrupted / failed loads speak exactly that.
      */
+    /**
+     * 1.36.8 (vc 90) — the autonomous browser agent, entry point.
+     * Runs a multi-step browser task (login, form fill, find a
+     * link and do something, explore) in the task's OWN background
+     * tab (TaskRegistry kind BROWSER_AGENT) — the visible tab is
+     * never navigated by agent work. Returns (done, outcome line):
+     * done=true only when the goal completed; every other exit
+     * (need_info, blocker, captcha, failure, deadline) is
+     * done=false with an honest line. The driver speaks ONLY the
+     * result / question / blocker — progress goes to chat, never
+     * to voice (see the inner loop).
+     */
+    private suspend fun runAutonomousBrowserTask(goal: String, startUrl: String): Pair<Boolean, String> {
+        val taskId = "agent-" + System.currentTimeMillis()
+        val start = startUrl.ifBlank {
+            GOOGLE_SEARCH_URL + URLEncoder.encode(goal, "UTF-8")
+        }
+        val bgTab = JarvisBackgroundBrowser.acquireBackgroundTab(context, taskId)
+        if (bgTab == null) {
+            val line = "Browser agent shuru nahi hua — saare 5 tab band ho gaye hain. Ek tab band karke dobara bolo."
+            return false to line
+        }
+        var agentDone = false
+        val outcome = runBrowserTask(taskId, goal.take(80), BrowserTaskKind.BROWSER_AGENT, bgTab.id) {
+            val (done, line) = runAutonomousBrowserTaskInner(taskId, goal, start, bgTab.id)
+            agentDone = done
+            line
+        }
+        return agentDone to outcome
+    }
+
+    /**
+     * 1.36.8 (vc 90) — the agent's sense→plan→act loop, inside
+     * runBrowserTask. One round = sense the page (inventory +
+     * DOM text) → plan one step (one LLM call, BROWSER_PLAN work
+     * kind) → gate (payment / destructive / OTP need the user) →
+     * act (one JobEngine step on the tab) → save + report.
+     * Bounded by MAX_AGENT_STEPS (12) and AGENT_DEADLINE_MS
+     * (12 min — inside the 15-min watchdog, with margin).
+     *
+     * SILENT RULE (the user's exact order): progress is written
+     * to chat ONLY — never spoken. The loop speaks exactly once
+     * per exit: the final result, a genuine question, or a
+     * blocker. A result containing a URL is shown in chat but
+     * never spoken (the speak() choke point blocks URL lines).
+     *
+     * RESUME NOTE: the per-step records give live progress in
+     * the Work tab DURING the run; the wrapper's final record is
+     * the outcome summary. Resume is conversational — the user
+     * answers the need_info question in chat and the loop
+     * re-decides BROWSER_AGENT with the full context — not
+     * stepIndex-based (unlike BROWSER_JOB).
+     */
+    private suspend fun runAutonomousBrowserTaskInner(
+        taskId: String,
+        goal: String,
+        startUrl: String,
+        tabId: String
+    ): Pair<Boolean, String> {
+        val deadline = System.currentTimeMillis() + BrowserAgentPolicy.AGENT_DEADLINE_MS
+        val history = mutableListOf<String>()
+        val jobEngine = JarvisJobEngine(context)
+        val webView = JarvisBackgroundBrowser.tabDWebView(tabId)
+        if (webView == null) {
+            return false to "Browser tab band ho gaya — dobara bolo to phir se kholunga."
+        }
+        // Step 0: load the start URL in the task's OWN tab.
+        val first = JarvisBackgroundBrowser.browse(context, startUrl, tabId = tabId)
+        when (first.status) {
+            BrowserBrowseStatus.CAPTCHA -> {
+                val line = "Captcha aaya hai — Browser tab me solve karo, phir main aage badhunga."
+                JarvisStateRepository.addChatMessage("Jarvis", line)
+                persistChat()
+                speak(line, alreadyPostedToChat = true)
+                return false to line
+            }
+            BrowserBrowseStatus.INTERRUPTED_PROCESS_KILLED -> {
+                val line = "Browsing ruk gaya, dobara koshish karun?"
+                JarvisStateRepository.addChatMessage("Jarvis", line)
+                persistChat()
+                speak(line, alreadyPostedToChat = true)
+                return false to line
+            }
+            BrowserBrowseStatus.FAILED -> {
+                val line = "Page nahi khul paya: ${first.errorMessage}. Dobara koshish karun?"
+                JarvisStateRepository.addChatMessage("Jarvis", line)
+                persistChat()
+                speak(line, alreadyPostedToChat = true)
+                return false to line
+            }
+            BrowserBrowseStatus.COMPLETED -> Unit
+        }
+        var currentUrl = first.url
+        var stepCount = 0
+        while (stepCount < BrowserAgentPolicy.MAX_AGENT_STEPS) {
+            if (System.currentTimeMillis() > deadline) {
+                val line = "Time zyada lag gaya — kaam adhura reh gaya. Dobara bolo to wahi se aage badhunga."
+                JarvisStateRepository.addChatMessage("Jarvis", line)
+                persistChat()
+                speak(line, alreadyPostedToChat = true)
+                saveAgentRecord(taskId, goal, tabId, currentUrl, stepCount, "FAILED", "failed: deadline")
+                return false to line
+            }
+            val inventory = JarvisBackgroundBrowser.readPageInventory(tabId)
+            val dom = JarvisBackgroundBrowser.readTabDom(tabId)
+            val pageText = buildString {
+                if (inventory != null) append(BrowserPageInventory.toContextText(inventory))
+                if (dom != null) {
+                    appendLine("--- Page text ---")
+                    appendLine(dom.text.take(1500))
+                }
+            }
+            if (pageText.isBlank()) {
+                val line = "Page ka content padh nahi paya — dobara koshish karun?"
+                JarvisStateRepository.addChatMessage("Jarvis", line)
+                persistChat()
+                speak(line, alreadyPostedToChat = true)
+                saveAgentRecord(taskId, goal, tabId, currentUrl, stepCount, "FAILED", "failed: page unreadable")
+                return false to line
+            }
+            // OTP gate: the page asks for a one-time code — never fill it.
+            if (inventory != null && BrowserAgentPolicy.requiresUserForPage(inventory)) {
+                val line = "Is page pe OTP maang raha hai — OTP batao, tabhi aage badhunga."
+                JarvisStateRepository.addChatMessage("Jarvis", line)
+                persistChat()
+                speak(line, alreadyPostedToChat = true)
+                saveAgentRecord(taskId, goal, tabId, currentUrl, stepCount, "PARKED", "need_info: otp")
+                return false to line
+            }
+            val step = llmClient.decideBrowserAgentStep(goal, pageText, history)
+            if (step == null) {
+                val line = "Browser agent ka jawab samajh nahi aaya — kaam ruk gaya. Dobara bolo to phir se koshish karunga."
+                JarvisStateRepository.addChatMessage("Jarvis", line)
+                persistChat()
+                speak(line, alreadyPostedToChat = true)
+                saveAgentRecord(taskId, goal, tabId, currentUrl, stepCount, "FAILED", "failed: llm step null")
+                return false to line
+            }
+            when (step.action) {
+                "done" -> {
+                    val result = step.result
+                    JarvisStateRepository.addChatMessage("Jarvis", result)
+                    persistChat()
+                    // A result naming a link/URL is shown in chat
+                    // but never spoken (the choke point enforces
+                    // the same rule — this is the agent's half).
+                    if (!BrowserAgentPolicy.isMechanicLine(result)) {
+                        speak(result, alreadyPostedToChat = true)
+                    }
+                    saveAgentRecord(taskId, goal, tabId, currentUrl, stepCount, "DONE", "done: $result")
+                    return true to result
+                }
+                "need_info" -> {
+                    JarvisStateRepository.addChatMessage("Jarvis", step.question)
+                    persistChat()
+                    speak(step.question, alreadyPostedToChat = true)
+                    saveAgentRecord(taskId, goal, tabId, currentUrl, stepCount, "PARKED", "need_info: ${step.question}")
+                    return false to step.question
+                }
+            }
+            if (BrowserAgentPolicy.requiresUserForStep(step, goal)) {
+                val line = "Ye kaam aage badhane ke liye tumhari permission chahiye — aage badhun?"
+                JarvisStateRepository.addChatMessage("Jarvis", line)
+                persistChat()
+                speak(line, alreadyPostedToChat = true)
+                saveAgentRecord(taskId, goal, tabId, currentUrl, stepCount, "PARKED", "need_info: gated ${step.action}")
+                return false to line
+            }
+            // Execute the step on the task's tab — already loaded,
+            // so no goto (a reload would wipe form state) and no
+            // assertion step (the next sense round verifies the
+            // state changed instead).
+            val jobStep = BrowserAgentPolicy.stepToJobJson(step)
+            if (jobStep == null) {
+                val line = "Browser agent ka step samajh nahi aaya — kaam ruk gaya."
+                JarvisStateRepository.addChatMessage("Jarvis", line)
+                persistChat()
+                speak(line, alreadyPostedToChat = true)
+                saveAgentRecord(taskId, goal, tabId, currentUrl, stepCount, "FAILED", "failed: bad step ${step.action}")
+                return false to line
+            }
+            val job = JSONObject().apply {
+                put("id", "$taskId-s$stepCount")
+                put("steps", JSONArray().apply { put(jobStep) })
+            }
+            val jobResult = runCatching {
+                jobEngine.run(
+                    job, externalWebView = webView,
+                    requireGotoFirst = false, requireAssertion = false
+                )
+            }.getOrElse { e ->
+                val line = "Browser step fail ho gaya: ${(e.message ?: "unknown").take(200)}"
+                JarvisStateRepository.addChatMessage("Jarvis", line)
+                persistChat()
+                speak(line, alreadyPostedToChat = true)
+                saveAgentRecord(taskId, goal, tabId, currentUrl, stepCount, "FAILED", "failed: ${e.message}")
+                return false to line
+            }
+            val extract = jobResult.optJSONObject("extract")
+            currentUrl = jobResult.optString("finalUrl", currentUrl).ifBlank { currentUrl }
+            // Progress to chat only — NEVER spoken.
+            val progress = "Step ${stepCount + 1}: ${describeAgentStep(step, extract)}"
+            JarvisStateRepository.addChatMessage("Jarvis", progress)
+            persistChat()
+            history.add("${step.action}: ${describeAgentStep(step, extract)}")
+            saveAgentRecord(taskId, goal, tabId, currentUrl, stepCount + 1, "RUNNING", progress)
+            stepCount++
+            delay(500)
+        }
+        val line = "Kaam ${BrowserAgentPolicy.MAX_AGENT_STEPS} steps me poora nahi hua — dobara bolo to wahi se aage badhunga."
+        JarvisStateRepository.addChatMessage("Jarvis", line)
+        persistChat()
+        speak(line, alreadyPostedToChat = true)
+        saveAgentRecord(taskId, goal, tabId, currentUrl, stepCount, "FAILED", "failed: max steps")
+        return false to line
+    }
+
+    /** One per-step durable record for the Work tab's live progress (§3.1). */
+    private fun saveAgentRecord(
+        taskId: String,
+        goal: String,
+        tabId: String,
+        currentUrl: String,
+        stepIndex: Int,
+        status: String,
+        lastResult: String
+    ) {
+        saveBrowserTaskRecord(
+            BrowserTaskRecord(
+                taskId = taskId, goal = goal.take(80), kind = "browser_agent",
+                status = status, tabId = tabId, currentUrl = currentUrl,
+                stepIndex = stepIndex, lastResult = lastResult
+            )
+        )
+    }
+
+    /**
+     * Short chat label for one executed agent step — the action +
+     * its outcome, never a URL (progress is mechanics; the user
+     * reads the result, never a link, from the agent's voice).
+     */
+    private fun describeAgentStep(step: BrowserAgentPolicy.BrowserAgentStep, extract: JSONObject?): String {
+        return when (step.action) {
+            "goto" -> "page khola"
+            "click_link" -> "link click kiya"
+            "fill_form" -> "form bhara (${extract?.optInt("fields_filled", 0) ?: 0} fields)"
+            "type" -> "type kiya"
+            "extract" -> "data nikala (${step.key})"
+            "cookies_count" -> "cookies: ${extract?.optInt("cookies_count", 0) ?: 0}"
+            "cookies_clear" -> "cookies clear: ${extract?.optInt("cookies_cleared", 0) ?: 0}"
+            else -> step.action
+        }
+    }
+
     private suspend fun executeBrowserLoad(url: String, speakSummary: Boolean, question: String = ""): String {
         // 1.4.23-PRO Item 2 (C1): every return path sets
         // lastBrowserLoadOk, so the OPEN_BROWSER branch can carry
@@ -7563,6 +7823,16 @@ class JarvisAgentEngine(
                     val ok = evalBrowserTabJs(js) == "true"
                     ActionResult(ok, "BROWSER_CLICK('${d.text}') -> success=$ok")
                 }
+            }
+
+            "BROWSER_AGENT" -> {
+                // 1.36.8 (vc 90): the autonomous browser agent —
+                // multi-step browser work (login, form fill, find a
+                // link and do something) in its own background tab.
+                // The driver speaks ONLY the result / question /
+                // blocker; progress goes to chat, never to voice.
+                val (done, outcome) = runAutonomousBrowserTask(d.text, d.browserUrl)
+                ActionResult(done, "BROWSER_AGENT('${d.text}') -> $outcome")
             }
 
             "REPLY_NOTIFICATION" -> {
