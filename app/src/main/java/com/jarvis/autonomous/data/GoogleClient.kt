@@ -202,6 +202,37 @@ object GoogleClient {
         return json.optString("auth_url", "").takeIf { it.isNotBlank() }
     }
 
+    sealed interface NativeCodeResult {
+        data class Ok(val email: String?) : NativeCodeResult
+        data class Err(val message: String) : NativeCodeResult
+    }
+
+    /**
+     * POST /api/google/native-code (1.36.4) — exchanges an
+     * Android-issued server auth code (Credential Manager +
+     * Authorization API) for the hub-stored tokens. The hub variant
+     * exchanges WITHOUT `redirect_uri` (Android codes are exchanged
+     * with it omitted — sending the web callback URI returns
+     * `redirect_uri_mismatch`); see BUILD_NOTES §4 for the hub
+     * contract. A `not_found` error means the hub endpoint is not
+     * deployed yet — reported honestly, never faked as connected.
+     * The app never holds Google tokens (same as the web flow).
+     */
+    suspend fun postNativeCode(context: Context, code: String): NativeCodeResult {
+        val deviceId = deviceIdOrNull(context)
+            ?: return NativeCodeResult.Err("Device paired nahi hai — pehle pairing karo.")
+        val body = JSONObject().put("device_id", deviceId).put("code", code)
+        val json = postSigned(context, "/api/google/native-code", body)
+            ?: return NativeCodeResult.Err("Hub se jawab nahi mila — pairing ya network check karo.")
+        if (!json.optBoolean("ok", false)) {
+            if (json.optString("error", "") == "not_found") {
+                return NativeCodeResult.Err("Hub update baaki hai — server par native sign-in endpoint abhi live nahi hua (hub v38). Browser se connect karo.")
+            }
+            return NativeCodeResult.Err(hubError(json))
+        }
+        return NativeCodeResult.Ok(json.optString("email", "").takeIf { it.isNotBlank() })
+    }
+
     /** POST /api/google/revoke — disconnects (hub revokes at Google + deletes the stored row). */
     suspend fun revoke(context: Context): Boolean {
         val deviceId = deviceIdOrNull(context) ?: return false

@@ -1,6 +1,10 @@
 package com.jarvis.autonomous.ui
 
+import android.app.Activity
 import android.content.Context
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -18,6 +22,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -29,10 +34,13 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.jarvis.autonomous.browser.BrowserUrlOpener
+import com.jarvis.autonomous.browser.GoogleNativeSignInPolicy
 import com.jarvis.autonomous.browser.GoogleSignInGuard
 import com.jarvis.autonomous.browser.GoogleSignInOpener
 import com.jarvis.autonomous.data.GoogleClient
+import com.jarvis.autonomous.data.GoogleNativeSignInSession
 import com.jarvis.autonomous.data.JarvisPreferences
+import com.jarvis.autonomous.data.NativeSignInResult
 import com.jarvis.autonomous.data.PairingManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -43,8 +51,19 @@ import kotlinx.coroutines.launch
  * Lives in AiBrainSettingsScreen, directly under the "Agent Mode —
  * Connected accounts" card (one call-site line, like PairingCard).
  * Shows connected / not-connected state from GET /api/google/status,
- * opens the Google consent URL in the browser on Connect, and
- * disconnects via POST /api/google/revoke.
+ * connects the Google account, and disconnects via POST
+ * /api/google/revoke.
+ *
+ * Two connect paths (1.36.4):
+ *  - "Google se sign in karo (app me hi)" — native Credential
+ *    Manager + Authorization API sign-in, entirely inside Jarvis:
+ *    Chrome never opens. Google blocks OAuth in a WebView, and the
+ *    UA-strip trick WhopClip uses to get around that is NOT
+ *    replicated here. Needs the hub's POST /api/google/native-code
+ *    (until it lands, the card says "Hub update baaki hai" and the
+ *    browser path below still works).
+ *  - "Browser se connect karo" — the original web consent URL in
+ *    the system browser (Custom Tabs), kept as fallback.
  *
  * No tokens on the phone (the hub holds them encrypted in D1), no
  * client secret anywhere in the app, no WebView, no new Android
@@ -64,6 +83,16 @@ fun GoogleConnectCard(prefs: JarvisPreferences) {
     var paired by remember { mutableStateOf(prefs.pairingPaired) }
     var email by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
+
+    // 1.36.4 (native sign-in): one session per native attempt. The
+    // resolution launcher completes it; rememberUpdatedState so the
+    // launcher callback always sees the current session, not the one
+    // captured at first composition.
+    var nativeSession by remember { mutableStateOf<GoogleNativeSignInSession?>(null) }
+    val nativeSessionRef = rememberUpdatedState(nativeSession)
+    val resolutionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { result -> nativeSessionRef.value?.completeResolution(result) }
 
     fun refresh() {
         // 1.32.0 (PAIR-9): the pairing state is re-read fresh
@@ -112,7 +141,8 @@ fun GoogleConnectCard(prefs: JarvisPreferences) {
             Text("Google — Gmail & Drive", fontWeight = FontWeight.Bold, fontSize = 13.sp)
             Text(
                 text = "Agent Mode ke liye Google connect karo — Gmail bhej/padh sakte ho, Drive files padh sakte ho. " +
-                    "Tokens phone par nahi, hub par encrypted save hote hain. Nango nahi — seedha Google OAuth.",
+                    "Tokens phone par nahi, hub par encrypted save hote hain. 'Google se sign in karo' dabao to sign-in app me hi hota hai, Chrome nahi khulta. " +
+                    "(Gmail website browser me ab bhi browser mangti hai — Google ki policy.)",
                 fontSize = 12.sp
             )
             Text(statusText, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
@@ -124,6 +154,68 @@ fun GoogleConnectCard(prefs: JarvisPreferences) {
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold
                 )
+            }
+            // 1.36.4: native sign-in — Credential Manager + Authorization
+            // API, entirely inside Jarvis (no Chrome, no WebView). The
+            // Web client ID is parsed from the hub consent URL; the
+            // pairing + key checks are the same as the web button.
+            // A missing hub endpoint is reported honestly ("Hub update
+            // baaki hai") — never faked as connected.
+            Button(
+                enabled = !busy && configured && !connected && paired,
+                onClick = {
+                    busy = true
+                    statusText = "Google sign-in app me hi khol raha hai…"
+                    scope.launch(Dispatchers.IO) {
+                        val pairingLine = "Pehle Pair karo — Google connect ke liye pairing chahiye. AI Brain → Pairing card me Pair karo, phir Connect dabao."
+                        if (!prefs.pairingPaired) {
+                            busy = false
+                            statusText = pairingLine
+                            return@launch
+                        }
+                        if (!PairingManager.selfTestSign(context)) {
+                            busy = false
+                            statusText = "Device key kharab hai — Pairing card me repair karo, phir Connect dabao."
+                            return@launch
+                        }
+                        val url = GoogleClient.getStartUrl(context)
+                        val clientId = url?.let {
+                            GoogleNativeSignInPolicy.webClientIdFromConsentUrl(it)
+                        }
+                        if (clientId.isNullOrBlank()) {
+                            busy = false
+                            statusText = "Consent URL se client ID nahi mila — hub status check karo."
+                            return@launch
+                        }
+                        val activity = context as? Activity
+                        if (activity == null) {
+                            busy = false
+                            statusText = "App activity nahi mili — dobara koshish karo."
+                            return@launch
+                        }
+                        val session = GoogleNativeSignInSession()
+                        nativeSession = session
+                        val result = session.run(activity, context, clientId) { sender ->
+                            resolutionLauncher.launch(
+                                IntentSenderRequest.Builder(sender).build()
+                            )
+                        }
+                        busy = false
+                        when (result) {
+                            is NativeSignInResult.Connected -> {
+                                refresh()
+                                statusText = "Google connect ho gaya: ${result.email} — app me hi sign-in hua, Chrome nahi khula."
+                            }
+                            is NativeSignInResult.Failed -> {
+                                statusText = result.line
+                            }
+                        }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D5B))
+            ) {
+                Text("Google se sign in karo (app me hi)", color = Color.White, fontWeight = FontWeight.Bold)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
@@ -168,7 +260,7 @@ fun GoogleConnectCard(prefs: JarvisPreferences) {
                     modifier = Modifier.weight(1f),
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D5B))
                 ) {
-                    Text("Connect Google", color = Color.White, fontWeight = FontWeight.Bold)
+                    Text("Browser se connect karo", color = Color.White, fontWeight = FontWeight.Bold)
                 }
                 Button(
                     enabled = !busy && connected,
