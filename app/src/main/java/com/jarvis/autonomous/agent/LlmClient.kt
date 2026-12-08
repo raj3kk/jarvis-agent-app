@@ -774,6 +774,12 @@ class LlmClient(private val prefs: JarvisPreferences) {
             // and stop the chain early (the loop's RATE_LIMITED
             // path owns the retry budget from there).
             var rate429Count = 0
+            // 1.36.12 (E1): the 503-slow-silent bug — the user sees
+            // nothing for ~22 s while the chain walks fallbacks.
+            // ONE chat line on the first retryable fallback per
+            // chain (chat only, never spoken); the engine persists
+            // it on its next chat write.
+            var retryLinePosted = false
             // 1.28.0 (F12): the whole chain gets deadlineMs total —
             // never the sum of each candidate's socket timeout.
             // withTimeoutOrNull returns null on timeout (a
@@ -838,6 +844,16 @@ class LlmClient(private val prefs: JarvisPreferences) {
                     // the next candidate model, as before. Model
                     // choice and timeout values are untouched.
                     if (isNonRetryableLlmError(e)) throw e
+                    // 1.36.12 (E1): first retryable fallback — make
+                    // the retry visible instead of silent.
+                    if (!retryLinePosted) {
+                        retryLinePosted = true
+                        runCatching {
+                            JarvisStateRepository.addChatMessage(
+                                "Jarvis", "Pehla model busy hai — doosra try kar raha hoon."
+                            )
+                        }
+                    }
                     // 1.5.0-PRO (L1): 429 backoff. Wait 2 s
                     // before the next candidate (same quota, so
                     // hammering it immediately just burns RPD);
@@ -996,6 +1012,8 @@ class LlmClient(private val prefs: JarvisPreferences) {
         }
         val candidates = ModelRouter.candidateChain(WorkKind.BROWSER_PLAN, prefs.provider, prefs.modelName)
         var rate429Count = 0
+        // 1.36.12 (E1): same visible-retry line as decideNextStep.
+        var retryLinePosted = false
         try {
             withTimeoutOrNull(deadlineMs) {
                 for ((attemptIndex, candidate) in candidates.withIndex()) {
@@ -1024,6 +1042,14 @@ class LlmClient(private val prefs: JarvisPreferences) {
                     } catch (e: Exception) {
                         if (candidate == candidates.last()) throw e
                         if (isNonRetryableLlmError(e)) throw e
+                        if (!retryLinePosted) {
+                            retryLinePosted = true
+                            runCatching {
+                                JarvisStateRepository.addChatMessage(
+                                    "Jarvis", "Pehla model busy hai — doosra try kar raha hoon."
+                                )
+                            }
+                        }
                         if (isRateLimitError(e)) {
                             rate429Count++
                             if (rate429Count >= 2) throw e
@@ -1116,6 +1142,7 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
                d. ADDRESS NAME: address the user ONLY by the address name given above ("User's address name"). When it is "(not given)", call the user "bhai" and use NO name at all — never invent a surname, never guess a family name. When the user says "mujhe X bulao" / "mujhe X bolo", X becomes the address name from then on.
                e. SPOKEN REPLY IS USER-FACING ONLY: your `reply` must be a natural user-facing line — never a diagnostic, never an error code, never a URL, never JSON, never a file path, never internal state ("guard", "watchdog", "FCM", "keystore", "WebView", "executor"). If something failed, say so in plain words ("Bhai, jawab me error aa gaya — dobara bolo to phir se koshish karunga.") and NEVER speak the raw error.
                f. BROWSER IS YOURS BY DEFAULT: every web open, lookup, or page tap uses YOUR OWN in-app browser (OPEN_BROWSER / BROWSER_JOB / BROWSER_CLICK / BROWSER_AGENT) — never the user's external browser, never Accessibility, unless the user explicitly said "mera browser" / "Chrome" / a named browser. Page interaction (click a link, type in a field, scroll a page) is BROWSER_CLICK or BROWSER_JOB — never TAP_NODE / TAP_XY / TYPE_TEXT / SCROLL on a browser page. Multi-step browser work (login, form fill, find a link and do something) is BROWSER_AGENT — never a chain of single clicks.
+            10. (1.36.12 — DO THE WEBSITE WORK YOURSELF): when the user asks you to do something on a website or in an app — login, setup, register, fill a form, complete a setup — DO IT with BROWSER_AGENT. NEVER refuse ("main login nahi kar sakti"), NEVER answer with a step-by-step guide instead of doing it. Use the saved session / cookies the browser already has; fill forms with what you know. Ask the user ONLY for what is genuinely missing (a password, an OTP, a choice) — ask ONCE, then continue from where you stopped. If Accessibility is off, that changes nothing for website work: your own browser needs no Accessibility.
 
             AVAILABLE ACTIONS (Pick strictly ONE per turn):
             - "NONE": No screen action needed (casual chat only, or asking the user a question). NEVER use NONE for a task turn, and NEVER claim in reply that an action happened when action is NONE.
@@ -1216,6 +1243,7 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
             Reply with PLAIN TEXT ONLY. Never return a JSON object, never use "reply"/"thought"/"action" fields, never include braces, keys, or internal state. Your whole answer is spoken aloud as it streams, so it must read as natural speech.
             If the user asks for something after a delay ("10 sec baad bolna"), that is a WAIT then speak — never a stop. If the user gives a tone word ("warm bolo"), speak warmly YOURSELF — never tell the user how to speak. Your reply must be user-facing only: never a diagnostic, error code, URL, JSON, file path, or internal state ("guard", "watchdog", "FCM", "keystore", "WebView", "executor").
             If the user asks about something you cannot answer from your own knowledge, say so plainly in one line and offer to search the browser ("Browser pe search karke batata hoon?") — never invent details.
+            If the user asks you to do something on a website or in an app (login, setup, a form), never say "main nahi kar sakti" — say you will do it in your own browser, and ask ONLY for what is genuinely missing (a password, an OTP, a choice).
         """.trimIndent()
     }
 
@@ -1514,6 +1542,8 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
             .filter { it.isNotBlank() }.distinct()
         var lastError: Exception? = null
         var rate429Count = 0
+        // 1.36.12 (E1): same visible-retry line as decideNextStep.
+        var retryLinePosted = false
         val streamed = withTimeoutOrNull(deadlineMs) {
             for ((attemptIndex, candidate) in candidates.withIndex()) {
                 try {
@@ -1530,6 +1560,14 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
                     lastError = e
                     if (candidate == candidates.last()) throw e
                     if (isNonRetryableLlmError(e)) throw e
+                    if (!retryLinePosted) {
+                        retryLinePosted = true
+                        runCatching {
+                            JarvisStateRepository.addChatMessage(
+                                "Jarvis", "Pehla model busy hai — doosra try kar raha hoon."
+                            )
+                        }
+                    }
                     if (isRateLimitError(e)) {
                         rate429Count++
                         if (rate429Count >= 2) throw e

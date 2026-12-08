@@ -68,6 +68,14 @@ class ParkedTurnQueue(private val ttlMs: Long = DEFAULT_TTL_MS) {
     /** Turns currently parked (test + diagnostics only). */
     fun depth(): Int = queued.size
 
+    /** 1.36.12 (C1): drop every parked turn, unanswered — a user stop
+     *  owes no answers. Called by cancelActiveTask before the
+     *  CANCELLED report, so the outcome funnel cannot replay a
+     *  parked turn after STOP. */
+    fun clear() {
+        queued.clear()
+    }
+
     /**
      * Take the OLDEST parked turn if it is still fresh. Expired
      * heads are dropped first — but silently here: the caller

@@ -786,6 +786,25 @@ class JarvisForegroundService : Service() {
             }
 
             override fun onMicError(reason: String, recognizerErrorCode: Int) {
+                // 1.36.12 (E2): code 9 = RECORD_AUDIO revoked — and
+                // the user may have turned the mic off HIMSELF (his
+                // word, 2026-12-08 19:13 IST). A user-disabled mic
+                // is NOT an error to fix and must never be nagged:
+                // go QUIET — log + diagnostic only, mic loop off,
+                // NO spoken line, NO MicFatalState banner. The
+                // in-app Permissions screen stays the ONLY re-grant
+                // surface, user-initiated, never pushed. A SYSTEM
+                // revoke without user action is indistinguishable
+                // in the permission state, so no guidance is added
+                // for either. Other codes keep the existing path.
+                JarvisStateRepository.addLog("Mic error: $reason")
+                JarvisStateRepository.addDiagnostic("mic", "MIC_ERROR", "$reason (code=$recognizerErrorCode)")
+                if (recognizerErrorCode == 9) {
+                    JarvisStateRepository.setMicLoopEnabled(false)
+                    JarvisStateRepository.setMicListening(false)
+                    refreshForegroundTypes()
+                    return
+                }
                 // 1.4.23-PRO: onMicError means PERMANENT only
                 // (permission revoked / recognition unavailable /
                 // language unsupported) — transient recognizer
@@ -797,8 +816,6 @@ class JarvisForegroundService : Service() {
                 // error code (-1 when none applies); the banner
                 // hides the code line when < 0.
                 val spoken = micErrorSpeech(reason, recognizerErrorCode)
-                JarvisStateRepository.addLog("Mic error: $reason")
-                JarvisStateRepository.addDiagnostic("mic", "MIC_ERROR", "$reason (code=$recognizerErrorCode)")
                 JarvisStateRepository.setMicFatal(
                     com.jarvis.autonomous.data.MicFatalState(spoken, recognizerErrorCode)
                 )
@@ -873,7 +890,18 @@ class JarvisForegroundService : Service() {
             // playing after the user hit stop.
             onStopTap = {
                 voiceManager.stopSpeaking("HUD stop")
-                agentEngine.cancelActiveTask("Stopped from Floating HUD.")
+                // 1.36.12 (C1): a plain (non-Executor) task stops in
+                // silence — the user hears no confirmation. Capture
+                // hasWorkToStop BEFORE the cancel: when work was
+                // stopped but no Executor command ran (so the bus
+                // speaks no CANCELLED line), speak "rok diya".
+                val hadWork = agentEngine.hasWorkToStop()
+                val hadExecutor = agentEngine.cancelActiveTask("Stopped from Floating HUD.")
+                if (hadWork && !hadExecutor) {
+                    serviceScope.launch {
+                        runCatching { speakWrapped("Theek hai bhai, rok diya.", "stop-confirm") }
+                    }
+                }
             },
             // R3.3: overlay panel callbacks. Text → the SAME
             // text-command path as the Command-tab input (Live
@@ -1344,7 +1372,16 @@ class JarvisForegroundService : Service() {
 
             ACTION_STOP_TASK -> {
                 voiceManager.stopSpeaking("user STOP_TASK")
-                agentEngine.cancelActiveTask("Stopped by user.")
+                // 1.36.12 (C1): same confirmation as the HUD pill —
+                // speak "rok diya" when work stopped without an
+                // Executor command (no bus CANCELLED line then).
+                val hadWork = agentEngine.hasWorkToStop()
+                val hadExecutor = agentEngine.cancelActiveTask("Stopped by user.")
+                if (hadWork && !hadExecutor) {
+                    serviceScope.launch {
+                        runCatching { speakWrapped("Theek hai bhai, rok diya.", "stop-confirm") }
+                    }
+                }
             }
 
             ACTION_TEXT_COMMAND -> {
