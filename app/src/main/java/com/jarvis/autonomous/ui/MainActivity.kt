@@ -308,6 +308,22 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** 1.36.10 (G7): camera grant flow shared by the CAMERA mode
+     *  and the CHOICE dialog's Camera item — permission request
+     *  when needed, TakePicture on grant, picker fallback on deny. */
+    private fun launchBrowserCameraOrRequest() {
+        if (ContextCompat.checkSelfPermission(
+                this, Manifest.permission.CAMERA
+            ) == PackageManager.PERMISSION_GRANTED
+        ) {
+            launchBrowserCamera()
+        } else {
+            runCatching {
+                requestBrowserCameraPermission.launch(Manifest.permission.CAMERA)
+            }.onFailure { launchBrowserPicker() }
+        }
+    }
+
     /** 1.31.0 (G7): system picker, honouring params.acceptTypes. */
     private fun launchBrowserPicker() {
         val params = pendingFileChooserParams
@@ -512,29 +528,34 @@ class MainActivity : ComponentActivity() {
         // 1.31.0 (G7): capture="camera" + image accept → the
         // in-app camera grant flow (permission request when
         // needed, TakePicture on grant, picker fallback on deny);
-        // anything else → the picker, honouring acceptTypes.
+        // 1.36.10 (G7): image-only accept WITHOUT capture → a
+        // Camera/Files choice dialog (the common
+        // <input type=file accept="image/*"> case never got a
+        // camera offer before); anything else → the picker,
+        // honouring acceptTypes. A dismiss ALWAYS falls back to
+        // the picker — the ValueCallback is never stranded.
         JarvisBrowserFileHost.fileChooserHost = JarvisBrowserFileHost.FileChooserHost { cb, params ->
             pendingFileChooserCallback = cb
             pendingFileChooserParams = params
-            if (JarvisBrowserFileHost.shouldOfferCameraCapture(
-                    params?.isCaptureEnabled == true, params?.acceptTypes
-                )
-            ) {
-                if (ContextCompat.checkSelfPermission(
-                        this, Manifest.permission.CAMERA
-                    ) == PackageManager.PERMISSION_GRANTED
-                ) {
-                    launchBrowserCamera()
-                } else {
+            when (JarvisBrowserFileHost.chooserMode(
+                params?.isCaptureEnabled == true, params?.acceptTypes
+            )) {
+                JarvisBrowserFileHost.FileChooserMode.CAMERA -> launchBrowserCameraOrRequest()
+                JarvisBrowserFileHost.FileChooserMode.CHOICE -> {
                     runCatching {
-                        requestBrowserCameraPermission.launch(Manifest.permission.CAMERA)
+                        android.app.AlertDialog.Builder(this)
+                            .setTitle("Photo kaise do?")
+                            .setItems(arrayOf("Camera", "Files")) { _, which ->
+                                if (which == 0) launchBrowserCameraOrRequest()
+                                else launchBrowserPicker()
+                            }
+                            .setOnCancelListener { launchBrowserPicker() }
+                            .show()
                     }.onFailure { launchBrowserPicker() }
                 }
-                true
-            } else {
-                launchBrowserPicker()
-                true
+                JarvisBrowserFileHost.FileChooserMode.PICKER -> launchBrowserPicker()
             }
+            true
         }
         startJarvisBackgroundService()
         // 1.4.18: startup greeting REMOVED — no greeting speak
@@ -763,6 +784,54 @@ fun JarvisMainApp(
         val tab = openTabRequest ?: return@LaunchedEffect
         selectedTab = tab
         JarvisStateRepository.clearOpenTabRequest()
+    }
+
+    // 1.36.10: one-shot permission requests from the agent
+    // (HEALTH_READ / UPI_HELPER spending). Same shape as the
+    // tab-switch request above — MainActivity consumes + clears.
+    // Health Connect permissions are requested as ordinary
+    // runtime permissions (the system routes them to the Health
+    // Connect UI); SMS is a single runtime permission. A deny is
+    // reported in chat honestly — the engine never retries, and
+    // the user re-asks by voice when ready.
+    val healthPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { result ->
+        if (!result.values.all { it }) {
+            JarvisStateRepository.addChatMessage(
+                "Jarvis",
+                "Health permission nahi mili — Settings se Health Connect allow karo, phir dobara poochho."
+            )
+        }
+    }
+    val smsPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (!granted) {
+            JarvisStateRepository.addChatMessage(
+                "Jarvis",
+                "SMS permission nahi mili — Settings se SMS allow karo, phir dobara poochho."
+            )
+        }
+    }
+    val pendingPermissionRequest by JarvisStateRepository.pendingPermissionRequest.collectAsState()
+    LaunchedEffect(pendingPermissionRequest) {
+        val kind = pendingPermissionRequest ?: return@LaunchedEffect
+        JarvisStateRepository.clearPermissionRequest()
+        when (kind) {
+            JarvisStateRepository.PermissionKind.HEALTH -> {
+                healthPermissionLauncher.launch(
+                    arrayOf(
+                        "android.permission.health.READ_SLEEP",
+                        "android.permission.health.READ_STEPS",
+                        "android.permission.health.READ_EXERCISE"
+                    )
+                )
+            }
+            JarvisStateRepository.PermissionKind.SMS -> {
+                smsPermissionLauncher.launch(Manifest.permission.READ_SMS)
+            }
+        }
     }
 
     // 1.4.0 wiring: ONE shared browser host for Browser + Projects tabs.
@@ -2043,6 +2112,29 @@ fun CommandCenterScreen(
         var exportFile by remember { mutableStateOf<File?>(null) }
         var exportBytes by remember { mutableStateOf<ByteArray?>(null) }
         var exportName by remember { mutableStateOf("") }
+        // 1.36.10: the agent's CHAT_EXPORT stages its file in the
+        // repository — seed the same card the UI-only export uses
+        // (bytes + name + file) and open the sheet, so Share/Save
+        // are one tap away. One-shot: consumed + cleared here.
+        val pendingAgentExport by JarvisStateRepository.pendingAgentExport.collectAsState()
+        LaunchedEffect(pendingAgentExport) {
+            val staged = pendingAgentExport ?: return@LaunchedEffect
+            JarvisStateRepository.clearPendingAgentExport()
+            exportScope.launch(Dispatchers.IO) {
+                val bytes = runCatching { File(staged.path).readBytes() }.getOrNull()
+                withContext(Dispatchers.Main) {
+                    if (bytes != null) {
+                        exportFile = File(staged.path)
+                        exportBytes = bytes
+                        exportName = staged.name
+                        exportStatus = "Taiyaar: ${staged.name} (${bytes.size / 1024} KB)"
+                        showExportSheet = true
+                    } else {
+                        exportStatus = "Export file nahi mila: ${staged.name}"
+                    }
+                }
+            }
+        }
         if (showExportSheet) {
             AlertDialog(
                 onDismissRequest = { if (!exportBusy) showExportSheet = false },

@@ -38,7 +38,10 @@ class DecisionSchemaTest {
             "volumePercent", "waitMs", "contact", "alarmHour", "alarmMinute",
             "memoryNote", "projectName", "fileName", "fileContent",
             "browserUrl", "browserSpeakSummary", "browserShowPage",
-            "pasteTarget", "askUser", "isCompleted", "taskRef"
+            "pasteTarget", "askUser", "isCompleted", "taskRef",
+            // 1.36.10: HEALTH_READ / UPI_HELPER / CHAT_EXPORT fields.
+            "healthMetric", "healthPeriod", "upiAction", "upiPeriod",
+            "upiPayee", "upiAmount", "exportFormat", "exportScope"
         )
         assertEquals(expected.size, props.length())
         for (field in expected) {
@@ -63,12 +66,21 @@ class DecisionSchemaTest {
         assertEquals("BOOLEAN", props.getJSONObject("browserShowPage").getString("type"))
         // 1.36.7: RESUME_TASK's task reference is a string.
         assertEquals("STRING", props.getJSONObject("taskRef").getString("type"))
+        // 1.36.10: the new skill-executor fields — strings, except
+        // upiAmount (rupees), which is the schema's only NUMBER.
+        assertEquals("STRING", props.getJSONObject("healthMetric").getString("type"))
+        assertEquals("STRING", props.getJSONObject("healthPeriod").getString("type"))
+        assertEquals("STRING", props.getJSONObject("upiAction").getString("type"))
+        assertEquals("STRING", props.getJSONObject("upiPayee").getString("type"))
+        assertEquals("NUMBER", props.getJSONObject("upiAmount").getString("type"))
+        assertEquals("STRING", props.getJSONObject("exportFormat").getString("type"))
+        assertEquals("STRING", props.getJSONObject("exportScope").getString("type"))
     }
 
     @Test
-    fun actionEnumHasAll28ParserActions() {
-        assertEquals(28, DecisionSchema.ACTIONS.size)
-        assertEquals(28, DecisionSchema.ACTIONS.toSet().size) // no duplicates
+    fun actionEnumHasAll31ParserActions() {
+        assertEquals(31, DecisionSchema.ACTIONS.size)
+        assertEquals(31, DecisionSchema.ACTIONS.toSet().size) // no duplicates
         val expected = listOf(
             "NONE", "OPEN_APP", "YOUTUBE_SEARCH", "YOUTUBE_PLAY",
             "WHATSAPP_SEND", "OPEN_URL", "OPEN_BROWSER", "BROWSER_CLICK",
@@ -77,12 +89,14 @@ class DecisionSchemaTest {
             "TYPE_TEXT", "SCROLL", "NAVIGATE", "MEDIA_CONTROL",
             "COPY_CLIPBOARD", "WAIT", "PASTE_CLIPBOARD", "FLASHLIGHT",
             "VOLUME", "CALL", "SET_ALARM", "SAVE_MEMORY",
-            "CREATE_PROJECT", "WRITE_PROJECT_FILE", "RESUME_TASK"
+            "CREATE_PROJECT", "WRITE_PROJECT_FILE", "RESUME_TASK",
+            // 1.36.10: the missing skill executors.
+            "HEALTH_READ", "UPI_HELPER", "CHAT_EXPORT"
         )
         assertEquals(expected, DecisionSchema.ACTIONS)
         val enumJson = schema().getJSONObject("properties")
             .getJSONObject("action").getJSONArray("enum")
-        assertEquals(28, enumJson.length())
+        assertEquals(31, enumJson.length())
         for (i in expected.indices) {
             assertEquals(expected[i], enumJson.getString(i))
         }

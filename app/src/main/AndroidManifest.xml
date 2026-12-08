@@ -14,6 +14,17 @@
          permission: the app never assumes the grant. -->
     <uses-permission android:name="android.permission.CAMERA" />
 
+    <!-- 1.36.10 (audit 0031 §3 gaps 5, 8): Health Connect reads
+         (sleep / steps / exercise) + bank-SMS spending read.
+         All four are RUNTIME permissions — granted once, only
+         when the skill is invoked (HEALTH_READ asks for Health
+         Connect, UPI spending asks for SMS); never at install
+         and never at startup. Source permissions 17 → 21. -->
+    <uses-permission android:name="android.permission.READ_SMS" />
+    <uses-permission android:name="android.permission.health.READ_SLEEP" />
+    <uses-permission android:name="android.permission.health.READ_STEPS" />
+    <uses-permission android:name="android.permission.health.READ_EXERCISE" />
+
     <!-- Background Execution & WakeLocks -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />

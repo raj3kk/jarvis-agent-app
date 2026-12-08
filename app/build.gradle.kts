@@ -49,8 +49,8 @@ android {
         applicationId = "com.jarvis.autonomous"
         minSdk = 26
         targetSdk = 34
-        versionCode = 91
-        versionName = "1.36.9-PRO"
+        versionCode = 92
+        versionName = "1.36.10-PRO"
 
         // 1.19.0 (R4.4 AppAuth plumbing): AppAuth's
         // RedirectUriReceiverActivity needs a redirect scheme at
@@ -267,6 +267,13 @@ dependencies {
     // the battery exemption once (already prompted, A-M8) or the OS
     // may still defer the worker — see BUILD_NOTES phone preconditions.
     implementation("androidx.work:work-runtime-ktx:2.9.0")
+
+    // 1.36.10 (audit 0031 §3 gap #5): Health Connect client for
+    // the cat-health-connect executor — 1.1.0 is the first
+    // stable release (Oct 2025); the 1.2.0 alpha was deliberately
+    // not taken. Read-only: SleepSessionRecord, StepsRecord,
+    // ExerciseSessionRecord (no insert/update/delete anywhere).
+    implementation("androidx.health.connect:connect-client:1.1.0")
 
     // 1.25.0 (Shizuku): lets Jarvis bind to the Shizuku app (already
     // installed on the user's phone) and run shell commands as the

@@ -111,6 +111,27 @@ fun PhoneHealthCard(prefs: JarvisPreferences) {
             ) {
                 Text("Probe chalao", color = Color.White, fontSize = 12.sp)
             }
+            // 1.36.10 (audit 0031 §3 gap #5): Health Connect jodo
+            // — the HEALTH_READ skill needs the Health Connect
+            // read permissions. The button raises the same
+            // one-shot request the engine raises; MainActivity
+            // launches the system permission UI. Grant once, then
+            // "meri neend kaisi rahi?" works by voice.
+            Button(
+                onClick = {
+                    JarvisStateRepository.requestPermission(
+                        JarvisStateRepository.PermissionKind.HEALTH
+                    )
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D5B))
+            ) {
+                Text("Health Connect jodo", color = Color.White, fontSize = 12.sp)
+            }
+            Text(
+                text = "Neend, steps aur workout poochhne ke liye Health Connect jodo — ek baar allow karo, phir voice se poochho.",
+                fontSize = 12.sp,
+                color = Color(0xFF8A7A70)
+            )
             if (shizukuState !is ShizukuManager.ShizukuState.Ready) {
                 Text(
                     text = "Shizuku ready nahi hai — pehle Shizuku server start karo (Permissions tab, Shizuku card).",

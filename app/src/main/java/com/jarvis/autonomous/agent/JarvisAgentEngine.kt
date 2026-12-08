@@ -4,6 +4,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.net.Uri
 import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.os.BatteryManager
@@ -16,7 +17,13 @@ import com.jarvis.autonomous.data.AgentPlanStore
 import com.jarvis.autonomous.data.AgentRunState
 import com.jarvis.autonomous.data.AiProvider
 import com.jarvis.autonomous.data.CallPower
+import com.jarvis.autonomous.data.ChatExportPdf
+import com.jarvis.autonomous.data.ChatExportText
 import com.jarvis.autonomous.data.ChatSummary
+import com.jarvis.autonomous.data.ExportTurn
+import com.jarvis.autonomous.data.UpiPaymentPolicy
+import com.jarvis.autonomous.data.UpiSmsPolicy
+import com.jarvis.autonomous.data.UpiSmsReader
 import com.jarvis.autonomous.data.CronJobClient
 import com.jarvis.autonomous.data.FilePatternStorage
 import com.jarvis.autonomous.data.GoogleClient
@@ -54,6 +61,8 @@ import com.jarvis.autonomous.data.ProjectStore
 import com.jarvis.autonomous.data.RoutineNormalization
 import com.jarvis.autonomous.data.SaveResult
 import com.jarvis.autonomous.data.SelfExtensionStore
+import com.jarvis.autonomous.health.HealthConnectReader
+import com.jarvis.autonomous.health.HealthReadPolicy
 import com.jarvis.autonomous.browser.BrowserAgentPolicy
 import com.jarvis.autonomous.browser.BrowserPageInventory
 import com.jarvis.autonomous.browser.BrowserUrlOpener
@@ -1273,15 +1282,46 @@ class JarvisAgentEngine(
             "BROWSER_CLICK" -> if (d.text.isBlank()) return GateOutcome.BLOCK_STEP to "BROWSER_CLICK text blank"
             "BROWSER_AGENT" -> if (d.text.isBlank()) return GateOutcome.BLOCK_STEP to "BROWSER_AGENT text blank"
             "OPEN_URL" -> Unit // scheme + approval handled in its branch (A-C4)
+            // 1.36.10: the new skill executors — same shape as the
+            // LlmClient validation (a bad field blocks the step,
+            // never the whole turn). Values are already normalised
+            // by the parser; the uppercase()/lowercase() calls
+            // here are belt-and-braces for decisions built
+            // elsewhere.
+            "HEALTH_READ" -> if (
+                d.healthMetric.uppercase() !in setOf("SLEEP", "STEPS", "WORKOUT", "SUMMARY") ||
+                d.healthPeriod.lowercase() !in setOf("today", "yesterday", "week")
+            ) return GateOutcome.BLOCK_STEP to "HEALTH_READ metric/period invalid"
+            "UPI_HELPER" -> if (
+                d.upiAction.uppercase() !in setOf("SPENDING", "PAY") ||
+                d.upiPeriod.lowercase() !in setOf("today", "week", "month") ||
+                (d.upiAction.uppercase() == "PAY" && (d.upiPayee.isBlank() || d.upiAmount <= 0.0))
+            ) return GateOutcome.BLOCK_STEP to "UPI_HELPER action/period/payee/amount invalid"
+            "CHAT_EXPORT" -> if (
+                d.exportFormat.uppercase() !in setOf("PDF", "TEXT", "JSON") ||
+                d.exportScope.lowercase() !in setOf("all", "current")
+            ) return GateOutcome.BLOCK_STEP to "CHAT_EXPORT format/scope invalid"
         }
         // Sensitive-action confirmation (OPEN_URL excluded here: its
         // branch runs the same browser-approval gate, A-C4).
         val payLike = snapshotHasPayment ||
             PAY_SEND_KEYWORDS.any { (d.text + " " + d.contact).lowercase().contains(it) }
         val isSensitive = d.action in setOf("WHATSAPP_SEND", "REPLY_NOTIFICATION", "CALL") ||
-            (payLike && d.action in setOf("TAP_NODE", "TAP_XY", "TYPE_TEXT"))
+            (payLike && d.action in setOf("TAP_NODE", "TAP_XY", "TYPE_TEXT")) ||
+            // 1.36.10: a UPI pay is money leaving the user's
+            // account — it always asks first, even though the
+            // planner already validated payee + amount. Spending
+            // (read-only SMS) never asks.
+            (d.action == "UPI_HELPER" && d.upiAction.uppercase() == "PAY")
         if (!isSensitive) return GateOutcome.ALLOW to ""
-        val key = "${d.action}:${d.contact.ifBlank { d.text.take(40) }}"
+        // 1.36.10: the confirmation key is payee + amount for a
+        // UPI pay — a confirmed ₹250 to ramesh@okhdfc must never
+        // also confirm ₹5,000 to someone else.
+        val key = if (d.action == "UPI_HELPER") {
+            "UPI_HELPER:${d.upiPayee}:${d.upiAmount}"
+        } else {
+            "${d.action}:${d.contact.ifBlank { d.text.take(40) }}"
+        }
         if (confirmedSensitiveKeys.contains(key)) return GateOutcome.ALLOW to ""
         if (!prefs.confirmSensitiveActions) {
             confirmedSensitiveKeys.add(key)
@@ -1291,6 +1331,15 @@ class JarvisAgentEngine(
             "WHATSAPP_SEND" -> "${d.contact} ko ye message bhejna hai: ${d.text}. Bhej dun?"
             "REPLY_NOTIFICATION" -> "${d.contact} ko ye jawab bhejna hai: ${d.text}. Bhej dun?"
             "CALL" -> "${d.contact} ko call lagau?"
+            // 1.36.10: the pay question names the payee AND the
+            // amount, and says plainly that the UPI app opens and
+            // the user confirms there — Jarvis never pays, never
+            // enters a PIN.
+            "UPI_HELPER" -> {
+                val amountText = if (d.upiAmount % 1.0 == 0.0) d.upiAmount.toInt().toString()
+                    else "%.2f".format(d.upiAmount)
+                "${d.upiPayee} ko ₹$amountText bhejna hai — UPI app khol dun? Payment wahan confirm karna, Jarvis PIN nahi daalega."
+            }
             else -> "Ye payment/send wala kaam hai, kar dun?"
         }
         val reply = askUserVoice(question) ?: return GateOutcome.PAUSE_TASK to "question not spoken"
@@ -8083,6 +8132,187 @@ class JarvisAgentEngine(
                     JarvisStateRepository.addChatMessage("Jarvis", line)
                     persistChat()
                     ActionResult(false, "RESUME_TASK('${record.goal.take(60)}') -> already ${record.displayStatus()}")
+                }
+            }
+
+            // 1.36.10 (audit 0031 §3 gap #5): HEALTH_READ — the
+            // cat-health-connect executor. Read-only Health
+            // Connect data, formatted by HealthReadPolicy. If the
+            // provider is missing or the permission is not
+            // granted, the user is asked once and the turn stops
+            // — never a guessed number, never medical advice.
+            "HEALTH_READ" -> {
+                val now = System.currentTimeMillis()
+                val metric = d.healthMetric.lowercase()
+                val period = d.healthPeriod.lowercase()
+                val status = HealthConnectReader.sdkStatus(context)
+                if (status != HealthConnectReader.Status.Available) {
+                    val line = if (status == HealthConnectReader.Status.UpdateRequired) {
+                        "Health Connect update chahiye — Play Store se update karke dobara poochho."
+                    } else {
+                        "Is phone me Health Connect nahi mila — Play Store se Health Connect app install karke dobara poochho."
+                    }
+                    JarvisStateRepository.addChatMessage("Jarvis", line)
+                    persistChat()
+                    ActionResult(false, "HEALTH_READ($metric/$period) -> $status")
+                } else {
+                    val granted = runCatching {
+                        HealthConnectReader.grantedPermissions(context)
+                    }.getOrDefault(emptySet())
+                    if (!HealthConnectReader.hasAllPermissions(granted)) {
+                        JarvisStateRepository.requestPermission(
+                            JarvisStateRepository.PermissionKind.HEALTH
+                        )
+                        val line = "Health Connect jodna hoga — upar permission maangi hai, allow karo to dobara poochho."
+                        JarvisStateRepository.addChatMessage("Jarvis", line)
+                        persistChat()
+                        ActionResult(false, "HEALTH_READ($metric/$period) -> permission not granted, asked once")
+                    } else {
+                        val data = withContext(Dispatchers.IO) {
+                            runCatching {
+                                HealthConnectReader.read(context, metric, period, now)
+                            }.getOrNull()
+                        }
+                        if (data == null) {
+                            val line = "Health data padh nahi paya — Health Connect kholo aur check karo ki data sync ho raha hai."
+                            JarvisStateRepository.addChatMessage("Jarvis", line)
+                            persistChat()
+                            ActionResult(false, "HEALTH_READ($metric/$period) -> read failed")
+                        } else {
+                            val line = HealthReadPolicy.formatRead(metric, period, data, now)
+                            JarvisStateRepository.addChatMessage("Jarvis", line)
+                            persistChat()
+                            ActionResult(true, "HEALTH_READ($metric/$period) -> $line")
+                        }
+                    }
+                }
+            }
+
+            // 1.36.10 (audit 0031 §3 gap #8): UPI_HELPER — the
+            // cat-upi-helper executor. Spending reads the user's
+            // bank SMS on-device (bodies never logged); pay opens
+            // a UPI link in the user's own UPI app and stops —
+            // Jarvis never completes a payment, never enters a
+            // PIN, never claims success. The pay branch runs only
+            // after the gate's voice confirmation (payee + amount).
+            "UPI_HELPER" -> {
+                val now = System.currentTimeMillis()
+                val upiAction = d.upiAction.uppercase()
+                if (upiAction == "PAY") {
+                    val amountText = if (d.upiAmount % 1.0 == 0.0) d.upiAmount.toInt().toString()
+                        else "%.2f".format(d.upiAmount)
+                    val link = UpiPaymentPolicy.buildUpiLink(d.upiPayee, d.upiAmount)
+                    if (link == null) {
+                        val line = "UPI ID ya amount theek nahi laga — '${d.upiPayee.take(40)}' ko ₹$amountText bhejne ke liye sahi UPI ID do."
+                        JarvisStateRepository.addChatMessage("Jarvis", line)
+                        persistChat()
+                        ActionResult(false, "UPI_HELPER(pay) -> invalid payee/amount")
+                    } else {
+                        runCatching {
+                            context.startActivity(
+                                Intent(Intent.ACTION_VIEW, Uri.parse(link)).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                            )
+                        }
+                        val line = "UPI app khol diya — ${d.upiPayee} ko ₹$amountText bhejne ke liye wahan confirm karo. Jarvis payment poora nahi karta, PIN nahi daalta."
+                        JarvisStateRepository.addChatMessage("Jarvis", line)
+                        persistChat()
+                        ActionResult(true, "UPI_HELPER(pay ${d.upiPayee} ₹$amountText) -> intent launched")
+                    }
+                } else {
+                    if (!UpiSmsReader.hasSmsPermission(context)) {
+                        JarvisStateRepository.requestPermission(
+                            JarvisStateRepository.PermissionKind.SMS
+                        )
+                        val line = "Bank SMS padhne ke liye SMS permission chahiye — upar permission maangi hai, allow karo to dobara poochho."
+                        JarvisStateRepository.addChatMessage("Jarvis", line)
+                        persistChat()
+                        ActionResult(false, "UPI_HELPER(spending) -> permission not granted, asked once")
+                    } else {
+                        val period = d.upiPeriod.lowercase()
+                        // "month" is 30 days back; today/week reuse
+                        // the health policy's day-start ranges.
+                        val range = if (period == "month") {
+                            HealthReadPolicy.DayRange(now - 30L * 24 * 60 * 60 * 1000, now)
+                        } else {
+                            HealthReadPolicy.periodRange(period, now)
+                        }
+                        val entries = withContext(Dispatchers.IO) {
+                            UpiSmsReader.readSmsRows(context, range.startMs, range.endMs)
+                                .mapNotNull { (body, date, sender) ->
+                                    UpiSmsPolicy.parseSms(body, date, sender)
+                                }
+                        }
+                        val line = UpiSmsPolicy.formatSummary(
+                            UpiSmsPolicy.summarize(entries), period
+                        )
+                        JarvisStateRepository.addChatMessage("Jarvis", line)
+                        persistChat()
+                        ActionResult(true, "UPI_HELPER(spending/$period) -> $line")
+                    }
+                }
+            }
+
+            // 1.36.10 (audit 0031 §3 gap #7): CHAT_EXPORT — the
+            // chat export as an agent skill. The 1.35.0 export is
+            // UI-only; this gathers the exact same turns the
+            // Command tab export gathers (sections + live turns
+            // with blank-sectionId → first-section rule +
+            // archive + MemoryIndex summaries), writes the file
+            // to JarvisExports, and stages it in the repository
+            // so the Command tab export card offers Share/Save.
+            // Scope "current" exports only the latest section —
+            // archive turns belong to dropped sections, so they
+            // are excluded (a current-section export never leaks
+            // another section's content).
+            "CHAT_EXPORT" -> {
+                val now = System.currentTimeMillis()
+                val fmt = d.exportFormat.uppercase()
+                val scope = d.exportScope.lowercase()
+                val sections = JarvisStateRepository.chatSections.value
+                val firstId = sections.firstOrNull()?.id ?: ""
+                val live = JarvisStateRepository.chatHistory.value.map {
+                    ExportTurn(it.sender, it.message, it.tsMs, it.sectionId.ifBlank { firstId })
+                }
+                val archive = prefs.getChatArchive()
+                val summaries = runCatching {
+                    MemoryIndex(context).summaries().values.filter { it.isNotBlank() }
+                }.getOrDefault(emptyList())
+                val currentId = live.lastOrNull()?.sectionId ?: firstId
+                val scopeId = if (scope == "current") currentId else null
+                val liveScoped = if (scope == "current") live.filter { it.sectionId == currentId } else live
+                val sectionsScoped = if (scope == "current") sections.filter { it.id == currentId } else sections
+                val archiveScoped = if (scope == "current") emptyList() else archive
+                val (bytes, ext) = when (fmt) {
+                    "PDF" -> ChatExportPdf.render(
+                        sectionsScoped, liveScoped, archiveScoped, summaries, true, scopeId, now
+                    ) to "pdf"
+                    "JSON" -> ChatExportText.buildJson(
+                        sectionsScoped, liveScoped, archiveScoped, now
+                    ).toByteArray(Charsets.UTF_8) to "json"
+                    else -> ChatExportText.buildMarkdown(
+                        sectionsScoped, liveScoped, archiveScoped, summaries, true, scopeId, now
+                    ).toByteArray(Charsets.UTF_8) to "txt"
+                }
+                val base = ChatExportText.fileNameBase(now)
+                val file = runCatching {
+                    val dir = File(context.getExternalFilesDir(null), "JarvisExports").apply { mkdirs() }
+                    File(dir, "$base.$ext").apply { writeBytes(bytes) }
+                }.getOrNull()
+                if (file == null) {
+                    val line = "Export nahi bana — storage me likh nahi paya."
+                    JarvisStateRepository.addChatMessage("Jarvis", line)
+                    persistChat()
+                    ActionResult(false, "CHAT_EXPORT($fmt/$scope) -> write failed")
+                } else {
+                    JarvisStateRepository.setPendingAgentExport(
+                        JarvisStateRepository.AgentExport(file.absolutePath, file.name)
+                    )
+                    val line = "Export taiyaar hai: ${file.name} (${bytes.size / 1024} KB). Command tab se Share ya Save karo."
+                    JarvisStateRepository.addChatMessage("Jarvis", line)
+                    persistChat()
+                    ActionResult(true, "CHAT_EXPORT($fmt/$scope) -> ${file.name}")
                 }
             }
 

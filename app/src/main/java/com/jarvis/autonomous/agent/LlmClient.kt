@@ -54,6 +54,20 @@ data class AgentDecision(
     // WorkTaskPolicy.resolveTaskRef (exact id first, then
     // goal substring, newest unfinished run wins).
     val taskRef: String = "",
+    // 1.36.10 (audit 0031 §3 gaps 5, 8): HEALTH_READ metric
+    // (sleep|steps|workout|summary) × period
+    // (today|yesterday|week); UPI_HELPER action
+    // (spending|pay) × period (today|week|month) + payee +
+    // amount in rupees; CHAT_EXPORT format (PDF|Text|JSON) ×
+    // scope (all|current section).
+    val healthMetric: String = "",
+    val healthPeriod: String = "",
+    val upiAction: String = "",
+    val upiPeriod: String = "",
+    val upiPayee: String = "",
+    val upiAmount: Double = 0.0,
+    val exportFormat: String = "",
+    val exportScope: String = "",
     // 1.28.4 (G1): PASTE_CLIPBOARD target — "BROWSER" (open a copied
     // link), "TYPE" (type the copied text into the focused field),
     // "AUTO" (default: a link opens, other text is typed). Blank
@@ -254,6 +268,16 @@ internal fun parseStreamDecisionLenient(raw: String): AgentDecision? {
         browserSpeakSummary = obj.optBoolean("browserSpeakSummary", true),
         browserShowPage = obj.optBoolean("browserShowPage", false),
         taskRef = obj.optString("taskRef", ""),
+        // 1.36.10: new skill-executor fields (normalised here so
+        // the engine can compare without case guessing).
+        healthMetric = obj.optString("healthMetric", "").uppercase(),
+        healthPeriod = obj.optString("healthPeriod", "").lowercase(),
+        upiAction = obj.optString("upiAction", "").uppercase(),
+        upiPeriod = obj.optString("upiPeriod", "").lowercase(),
+        upiPayee = obj.optString("upiPayee", ""),
+        upiAmount = obj.optDouble("upiAmount", 0.0),
+        exportFormat = obj.optString("exportFormat", "").uppercase(),
+        exportScope = obj.optString("exportScope", "").lowercase(),
         pasteTarget = pasteTarget,
         askUser = obj.optBoolean("askUser", false),
         isCompleted = obj.optBoolean("isCompleted", false)
@@ -1122,13 +1146,16 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
             - "CREATE_PROJECT": Create a new website/app project in its own folder. Fill `projectName` and `fileContent` (complete index.html).
             - "WRITE_PROJECT_FILE": Write/overwrite one file inside a project. Fill `projectName`, `fileName`, `fileContent`.
             - "RESUME_TASK": Resume a stopped/unfinished browser task (from the Work tab list) — continue from where it stopped, never from the start. Fill `taskRef` (the task's goal text or task id, as shown on its Work tab card). A task that is already DONE is never resumed by this action — restarting it is a separate, explicit step.
+            - "HEALTH_READ": Read the user's on-device Health Connect data — sleep, steps, or workouts. Use this when the user asks about his sleep, steps, or exercise ("meri neend kaisi rahi?", "aaj kitne steps?", "is hafte workout kaisa raha?"). Fill `healthMetric` ("sleep", "steps", "workout" or "summary") and `healthPeriod` ("today", "yesterday" or "week"). Read-only; if the data is not there, say so — never guess numbers, never give medical advice.
+            - "UPI_HELPER": UPI/money helper — spending from the user's bank SMS, or opening a UPI payment in his own UPI app. Fill `upiAction` ("spending" or "pay") and `upiPeriod` ("today", "week" or "month") for spending. For a payment fill `upiPayee` (the payee's UPI ID, e.g. "ramesh@okhdfc" — a display NAME is not enough, ask for the UPI ID instead of guessing) and `upiAmount` (rupees, must be > 0). Jarvis NEVER completes a payment and NEVER enters a PIN — the UPI app opens and the user confirms there.
+            - "CHAT_EXPORT": Export the chat (PDF, Text, or JSON) to a file. Fill `exportFormat` ("PDF", "Text" or "JSON") and `exportScope` ("all" for the whole chat, "current" for the current section only). The file lands in the app's JarvisExports folder and the Export card offers Share/Save — never email or upload it anywhere.
 
             OUTPUT FORMAT:
             Respond ONLY with a valid JSON object matching this exact schema (no markdown fences):
             {
               "reply": "Short natural spoken response in ${prefs.languageMode} — talk exactly like a close playful friend, concisely: 1-2 short sentences for EVERY reply (not just progress updates), never a lecture, never 'As an AI'; concise but complete — never drop file names, preview lines, or details the user asked for",
               "thought": "Your internal reasoning for this turn",
-              "action": "NONE | OPEN_APP | YOUTUBE_SEARCH | YOUTUBE_PLAY | WHATSAPP_SEND | OPEN_URL | OPEN_BROWSER | BROWSER_CLICK | BROWSER_AGENT | REPLY_NOTIFICATION | TAP_NODE | TAP_XY | LONG_PRESS_XY | TYPE_TEXT | SCROLL | NAVIGATE | MEDIA_CONTROL | COPY_CLIPBOARD | PASTE_CLIPBOARD | WAIT | FLASHLIGHT | VOLUME | CALL | SET_ALARM | SAVE_MEMORY | CREATE_PROJECT | WRITE_PROJECT_FILE | RESUME_TASK",
+              "action": "NONE | OPEN_APP | YOUTUBE_SEARCH | YOUTUBE_PLAY | WHATSAPP_SEND | OPEN_URL | OPEN_BROWSER | BROWSER_CLICK | BROWSER_AGENT | REPLY_NOTIFICATION | TAP_NODE | TAP_XY | LONG_PRESS_XY | TYPE_TEXT | SCROLL | NAVIGATE | MEDIA_CONTROL | COPY_CLIPBOARD | PASTE_CLIPBOARD | WAIT | FLASHLIGHT | VOLUME | CALL | SET_ALARM | SAVE_MEMORY | CREATE_PROJECT | WRITE_PROJECT_FILE | RESUME_TASK | HEALTH_READ | UPI_HELPER | CHAT_EXPORT",
               "appName": "",
               "nodeId": -1,
               "x": -1,
@@ -1151,6 +1178,14 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
               "browserSpeakSummary": true,
               "browserShowPage": false,
               "taskRef": "",
+              "healthMetric": "",
+              "healthPeriod": "",
+              "upiAction": "",
+              "upiPeriod": "",
+              "upiPayee": "",
+              "upiAmount": 0,
+              "exportFormat": "",
+              "exportScope": "",
               "pasteTarget": "AUTO",
               "askUser": false,
               "isCompleted": false
@@ -1870,6 +1905,16 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
         val fileContent = obj.optString("fileContent", "")
         val browserUrl = obj.optString("browserUrl", "")
         val taskRef = obj.optString("taskRef", "")
+        // 1.36.10: new skill-executor fields (normalised here so
+        // the engine can compare without case guessing).
+        val healthMetric = obj.optString("healthMetric", "").uppercase()
+        val healthPeriod = obj.optString("healthPeriod", "").lowercase()
+        val upiAction = obj.optString("upiAction", "").uppercase()
+        val upiPeriod = obj.optString("upiPeriod", "").lowercase()
+        val upiPayee = obj.optString("upiPayee", "")
+        val upiAmount = obj.optDouble("upiAmount", 0.0)
+        val exportFormat = obj.optString("exportFormat", "").uppercase()
+        val exportScope = obj.optString("exportScope", "").lowercase()
         // 1.28.4 (G1): blank from the model means AUTO — the
         // engine resolves it from the clipboard text (a link
         // opens, other text is typed). A stray value fails
@@ -1931,6 +1976,29 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
             // without a reference is not executable — the engine
             // cannot guess which task to resume.
             "RESUME_TASK" -> need(taskRef.isNotBlank(), "RESUME_TASK taskRef blank")
+            // 1.36.10 (audit 0031 §3 gaps 5, 8): a health read
+            // without a metric/period, a UPI call without an
+            // action, or an export without a format is not
+            // executable — the engine cannot guess any of them.
+            // A pay without a payee or a positive amount is
+            // rejected here too (the engine gate asks the user
+            // before ANY pay intent is launched).
+            "HEALTH_READ" -> need(
+                healthMetric in setOf("SLEEP", "STEPS", "WORKOUT", "SUMMARY") &&
+                    healthPeriod in setOf("today", "yesterday", "week"),
+                "HEALTH_READ metric/period invalid"
+            )
+            "UPI_HELPER" -> need(
+                upiAction in setOf("SPENDING", "PAY") &&
+                    upiPeriod in setOf("today", "week", "month") &&
+                    (upiAction != "PAY" || (upiPayee.isNotBlank() && upiAmount > 0.0)),
+                "UPI_HELPER action/period/payee/amount invalid"
+            )
+            "CHAT_EXPORT" -> need(
+                exportFormat in setOf("PDF", "TEXT", "JSON") &&
+                    exportScope in setOf("all", "current"),
+                "CHAT_EXPORT format/scope invalid"
+            )
         }
         return AgentDecision(
             reply = obj.optString("reply", ""),
@@ -1958,6 +2026,14 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
             browserSpeakSummary = obj.optBoolean("browserSpeakSummary", true),
             browserShowPage = obj.optBoolean("browserShowPage", false),
             taskRef = taskRef,
+            healthMetric = healthMetric,
+            healthPeriod = healthPeriod,
+            upiAction = upiAction,
+            upiPeriod = upiPeriod,
+            upiPayee = upiPayee,
+            upiAmount = upiAmount,
+            exportFormat = exportFormat,
+            exportScope = exportScope,
             pasteTarget = pasteTarget,
             askUser = obj.optBoolean("askUser", false),
             // A-H1 (1.4.25-PRO Step 1A): isCompleted defaults FALSE
