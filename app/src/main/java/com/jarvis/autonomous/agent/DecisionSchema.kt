@@ -19,7 +19,7 @@ import org.json.JSONObject
  *
  * The schema MIRRORS the prompt's OUTPUT FORMAT field-for-field
  * (same names, same types, same action enum as
- * [LlmClient.parseDecisionJson]'s knownActions allowlist — 27
+ * [LlmClient.parseDecisionJson]'s knownActions allowlist — 28
  * values). If a field is ever added to the prompt or the
  * parser, it MUST be added here too, or the model will be
  * forbidden from emitting it and the parser's optString/optInt
@@ -41,10 +41,11 @@ import org.json.JSONObject
  */
 object DecisionSchema {
 
-    /** The 27 actions parseDecisionJson accepts (exact strings). */
+    /** The 28 actions parseDecisionJson accepts (exact strings). */
     val ACTIONS: List<String> = listOf(
         "NONE", "OPEN_APP", "YOUTUBE_SEARCH", "YOUTUBE_PLAY",
         "WHATSAPP_SEND", "OPEN_URL", "OPEN_BROWSER", "BROWSER_CLICK",
+        "BROWSER_AGENT",
         "REPLY_NOTIFICATION", "TAP_NODE", "TAP_XY", "LONG_PRESS_XY",
         "TYPE_TEXT", "SCROLL", "NAVIGATE", "MEDIA_CONTROL",
         "COPY_CLIPBOARD", "WAIT", "PASTE_CLIPBOARD", "FLASHLIGHT",

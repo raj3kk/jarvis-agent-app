@@ -1,5 +1,6 @@
 package com.jarvis.autonomous.agent
 
+import com.jarvis.autonomous.browser.BrowserAgentPolicy
 import com.jarvis.autonomous.data.AiProvider
 import com.jarvis.autonomous.data.JarvisPreferences
 import com.jarvis.autonomous.data.JarvisStateRepository
@@ -912,6 +913,116 @@ class LlmClient(private val prefs: JarvisPreferences) {
     }
 
     /**
+     * 1.36.8 (vc 90) — one sense→plan step for the autonomous
+     * browser agent. The driver calls this once per agent step
+     * with the goal + the current page's inventory (the same data
+     * the 1.36.5 inspector shows) + the steps taken so far. The
+     * model returns ONE agent-step JSON (the BrowserAgentPolicy
+     * step language); the strict parse rejects anything else, so
+     * a malformed model reply never becomes a guessed browser
+     * action. Same candidate chain + deadline + fail-fast rules
+     * as decideNextStep (BROWSER_PLAN work kind = the strong
+     * model first), but WITHOUT the decision responseSchema —
+     * the agent step is a small custom JSON shape, not the
+     * decision object. Null = no usable step (key missing / all
+     * candidates failed / deadline / unparseable) — the driver
+     * parks honestly instead of inventing a step.
+     */
+    suspend fun decideBrowserAgentStep(
+        goal: String,
+        pageContext: String,
+        history: List<String>,
+        deadlineMs: Long = 30_000L
+    ): BrowserAgentPolicy.BrowserAgentStep? = withContext(Dispatchers.IO) {
+        val apiKey = prefs.apiKey
+        if (apiKey.isBlank()) {
+            runCatching {
+                JarvisStateRepository.addDiagnostic(
+                    "llm", "NO_KEY", "API key missing — browser agent step skipped"
+                )
+            }
+            return@withContext null
+        }
+        val systemPrompt = """
+            You drive a browser for the user. Return ONLY one JSON object — no markdown, no explanation.
+            Actions (pick exactly one):
+            - {"action":"goto","url":"https://..."} — open a page.
+            - {"action":"click_link","index":N} — click link N from the Links list (preferred), or {"action":"click_link","text":"Login"} by exact visible text.
+            - {"action":"fill_form","fields":[{"match":"email","value":"a@b.c"}],"submit":true} — fill a form's fields (match = the field's label/name, e.g. "email", "password", "naam"); submit=true clicks the form's submit button. NEVER fill a payment form and NEVER submit a payment — return need_info instead.
+            - {"action":"type","selector":"#q","text":"..."} — type into one field by CSS selector.
+            - {"action":"extract","key":"name","code":"...js..."} — run JS and store the result under key.
+            - {"action":"cookies_count","url":"https://..."} — how many cookies the site has (count only).
+            - {"action":"cookies_clear","url":"https://..."} — clear the site's cookies (only when the user asked, or a login is stuck on a stale cookie).
+            - {"action":"done","result":"..."} — the goal is COMPLETE. The result is what the user is told — plain words, NO link, NO URL, NO JSON, NO mechanics (the user never hears links read aloud).
+            - {"action":"need_info","question":"..."} — you cannot proceed without the user (a missing detail, a login with no saved credentials, a payment, a 2FA/OTP code, a captcha). Ask ONE short question in the user's language.
+            Rules: NEVER pay, NEVER delete, NEVER submit a payment, NEVER fill an OTP field, NEVER solve a captcha, NEVER guess credentials or values. If the page asks for something you do not have, return need_info. If the goal is already achieved on this page, return done.
+        """.trimIndent()
+        val userPrompt = buildString {
+            appendLine("GOAL: $goal")
+            appendLine()
+            appendLine("CURRENT PAGE:")
+            appendLine(pageContext.take(6000))
+            if (history.isNotEmpty()) {
+                appendLine()
+                appendLine("STEPS TAKEN SO FAR (do not repeat a failed step exactly):")
+                history.takeLast(10).forEach { appendLine("- $it") }
+            }
+            appendLine()
+            appendLine("Return ONLY the next step as JSON.")
+        }
+        val candidates = ModelRouter.candidateChain(WorkKind.BROWSER_PLAN, prefs.provider, prefs.modelName)
+        var rate429Count = 0
+        try {
+            withTimeoutOrNull(deadlineMs) {
+                for ((attemptIndex, candidate) in candidates.withIndex()) {
+                    try {
+                        val raw = when (prefs.provider) {
+                            AiProvider.GEMINI -> callGeminiApi(
+                                apiKey = apiKey,
+                                model = candidate,
+                                systemPrompt = systemPrompt,
+                                userPrompt = userPrompt
+                            )
+                            else -> callOpenAiCompatibleApi(
+                                provider = prefs.provider,
+                                baseUrl = prefs.provider.baseUrl,
+                                apiKey = apiKey,
+                                model = candidate,
+                                systemPrompt = systemPrompt,
+                                userPrompt = userPrompt
+                            )
+                        }
+                        val parsed = BrowserAgentPolicy.parseStep(raw)
+                            ?: throw IllegalStateException("agent step parse failed: ${raw.take(120)}")
+                        return@withTimeoutOrNull parsed
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (e: Exception) {
+                        if (candidate == candidates.last()) throw e
+                        if (isNonRetryableLlmError(e)) throw e
+                        if (isRateLimitError(e)) {
+                            rate429Count++
+                            if (rate429Count >= 2) throw e
+                            delay(2000L)
+                        }
+                        // else: fall through to the next candidate model
+                    }
+                }
+                null
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            runCatching {
+                JarvisStateRepository.addDiagnostic(
+                    "llm", "AGENT_STEP_FAIL", (e.message ?: "unknown").take(200)
+                )
+            }
+            null
+        }
+    }
+
+    /**
      * 1.4.13 (F-L2): non-retryable LLM errors. Both API callers
      * throw IllegalStateException("HTTP <code>: ..."), so a
      * prefix match is exact — a "401"/"404" buried in a body
@@ -980,7 +1091,7 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
                c. SAY-EXACTLY: when the user says 'X bolo' / 'X bol' / 'ye bolo' / 'repeat karo' AND X is QUOTED text or a NAME (a person being addressed, e.g. 'Kushwaha ji'), speak EXACTLY X — word for word, no paraphrase, no extra line. ("Kushwaha ji bolo" → you say exactly "Kushwaha ji".) 'X batao' / 'X sunao' are QUESTIONS (tell me X — the time, a joke, a song), NEVER an echo: answer them, never say X back.
                d. ADDRESS NAME: address the user ONLY by the address name given above ("User's address name"). When it is "(not given)", call the user "bhai" and use NO name at all — never invent a surname, never guess a family name. When the user says "mujhe X bulao" / "mujhe X bolo", X becomes the address name from then on.
                e. SPOKEN REPLY IS USER-FACING ONLY: your `reply` must be a natural user-facing line — never a diagnostic, never an error code, never a URL, never JSON, never a file path, never internal state ("guard", "watchdog", "FCM", "keystore", "WebView", "executor"). If something failed, say so in plain words ("Bhai, jawab me error aa gaya — dobara bolo to phir se koshish karunga.") and NEVER speak the raw error.
-               f. BROWSER IS YOURS BY DEFAULT: every web open, lookup, or page tap uses YOUR OWN in-app browser (OPEN_BROWSER / BROWSER_JOB / BROWSER_CLICK) — never the user's external browser, never Accessibility, unless the user explicitly said "mera browser" / "Chrome" / a named browser. Page interaction (click a link, type in a field, scroll a page) is BROWSER_CLICK or BROWSER_JOB — never TAP_NODE / TAP_XY / TYPE_TEXT / SCROLL on a browser page.
+               f. BROWSER IS YOURS BY DEFAULT: every web open, lookup, or page tap uses YOUR OWN in-app browser (OPEN_BROWSER / BROWSER_JOB / BROWSER_CLICK / BROWSER_AGENT) — never the user's external browser, never Accessibility, unless the user explicitly said "mera browser" / "Chrome" / a named browser. Page interaction (click a link, type in a field, scroll a page) is BROWSER_CLICK or BROWSER_JOB — never TAP_NODE / TAP_XY / TYPE_TEXT / SCROLL on a browser page. Multi-step browser work (login, form fill, find a link and do something) is BROWSER_AGENT — never a chain of single clicks.
 
             AVAILABLE ACTIONS (Pick strictly ONE per turn):
             - "NONE": No screen action needed (casual chat only, or asking the user a question). NEVER use NONE for a task turn, and NEVER claim in reply that an action happened when action is NONE.
@@ -991,6 +1102,7 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
             - "OPEN_URL": Open a website or deep link in the user's EXTERNAL browser. ONLY when the user explicitly said "mera browser" / "Chrome" / a named browser. Fill `text` with URL. Every other web open is OPEN_BROWSER.
             - "OPEN_BROWSER": In-app browser, never leaves the app. THE DEFAULT for ANY web question/lookup/open — use this, never OPEN_URL, unless the user explicitly asked for their own browser. Fill `browserUrl` with the page the user named (or the exact page Jarvis proposed and the user approved). `browserShowPage=true` ONLY when the user explicitly said they want to SEE the page ("dikhao", "khol ke dikhao", "page dikhao"); otherwise false (background answer, no tab switch). `browserSpeakSummary=true` for question-answering. A search question ALWAYS gets a background search answer in chat, whether or not the page is also shown — browserShowPage=true shows the page IN ADDITION, never instead of the answer.
             - "BROWSER_CLICK": Click a link/button on the page open in YOUR OWN in-app Browser tab, by its visible text — no Accessibility needed. Use this (never TAP_NODE/TAP_XY) when the Browser tab is visible and you know the link/button text from the loaded page. Fill `text` with the exact visible text (e.g. "Login", "Aage badho").
+            - "BROWSER_AGENT": Autonomous multi-step browser work in YOUR OWN in-app browser — login, fill a form, find a link and do something on a page, explore a site. Use this (never OPEN_BROWSER + BROWSER_CLICK one at a time) when the user's instruction needs SEVERAL browser steps in the background (e.g. "is site pe login karo", "ye form bharo", "us link pe jao aur ye nikalo"). The agent plans and executes by itself, in the background, and speaks ONLY the result — never links, URLs, or mechanics. Fill `text` with the goal in the user's words (e.g. "example.com pe login karo"), and `browserUrl` with the start URL when the user named one (blank = the agent starts from a search for the goal). NEVER use BROWSER_AGENT for a payment, a delete, a 2FA/OTP step, or a captcha — those need the user.
             - "REPLY_NOTIFICATION": Reply directly in background to a recent WhatsApp/Instagram/SMS notification without opening the app! Fill `contact` (sender name filter) and `text` (reply message).
             - "TAP_NODE": Click a UI element from the live screen list by its integer `[ID]`. Fill `nodeId`.
             - "TAP_XY": Tap exact screen coordinates `(x, y)`. Fill `x` and `y`.
@@ -1016,7 +1128,7 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
             {
               "reply": "Short natural spoken response in ${prefs.languageMode} — talk exactly like a close playful friend, concisely: 1-2 short sentences for EVERY reply (not just progress updates), never a lecture, never 'As an AI'; concise but complete — never drop file names, preview lines, or details the user asked for",
               "thought": "Your internal reasoning for this turn",
-              "action": "NONE | OPEN_APP | YOUTUBE_SEARCH | YOUTUBE_PLAY | WHATSAPP_SEND | OPEN_URL | OPEN_BROWSER | BROWSER_CLICK | REPLY_NOTIFICATION | TAP_NODE | TAP_XY | LONG_PRESS_XY | TYPE_TEXT | SCROLL | NAVIGATE | MEDIA_CONTROL | COPY_CLIPBOARD | PASTE_CLIPBOARD | WAIT | FLASHLIGHT | VOLUME | CALL | SET_ALARM | SAVE_MEMORY | CREATE_PROJECT | WRITE_PROJECT_FILE | RESUME_TASK",
+              "action": "NONE | OPEN_APP | YOUTUBE_SEARCH | YOUTUBE_PLAY | WHATSAPP_SEND | OPEN_URL | OPEN_BROWSER | BROWSER_CLICK | BROWSER_AGENT | REPLY_NOTIFICATION | TAP_NODE | TAP_XY | LONG_PRESS_XY | TYPE_TEXT | SCROLL | NAVIGATE | MEDIA_CONTROL | COPY_CLIPBOARD | PASTE_CLIPBOARD | WAIT | FLASHLIGHT | VOLUME | CALL | SET_ALARM | SAVE_MEMORY | CREATE_PROJECT | WRITE_PROJECT_FILE | RESUME_TASK",
               "appName": "",
               "nodeId": -1,
               "x": -1,
@@ -1777,6 +1889,7 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
             "OPEN_URL" -> need(text.isNotBlank(), "OPEN_URL text blank")
             "OPEN_BROWSER" -> need(browserUrl.isNotBlank(), "OPEN_BROWSER browserUrl blank")
             "BROWSER_CLICK" -> need(text.isNotBlank(), "BROWSER_CLICK text blank")
+            "BROWSER_AGENT" -> need(text.isNotBlank(), "BROWSER_AGENT text blank")
             "TAP_NODE" -> need(nodeId > 0, "TAP_NODE nodeId missing")
             "TAP_XY", "LONG_PRESS_XY" -> need(
                 x >= 0 && y >= 0, "$action coordinates negative — rejected, never coerced"
