@@ -4166,7 +4166,11 @@ private fun buildDiagnosticsReport(
     val sttPathNow = com.jarvis.autonomous.data.JarvisStateRepository.sttPath.value
     val sttReasonNow = com.jarvis.autonomous.data.JarvisStateRepository.sttPathReason.value
     val scriptNow = com.jarvis.autonomous.data.JarvisStateRepository.lastTranscriptScript.value
-    sb.appendLine("STT: path=$sttPathNow · reason=$sttReasonNow · last transcript script=$scriptNow")
+    // 1.36.3-PRO: mic suspension state on the same line — the
+    // next user report shows version + path + mic state together.
+    val micSuspendedNow = com.jarvis.autonomous.data.JarvisStateRepository.micSuspended.value
+    val micSuspendedReasonNow = com.jarvis.autonomous.data.JarvisStateRepository.micSuspendedReason.value
+    sb.appendLine("STT: path=$sttPathNow · reason=$sttReasonNow · last transcript script=$scriptNow · mic=${if (micSuspendedNow) "suspended ($micSuspendedReasonNow)" else "listening"}")
     val lastLife = diagnostics.lastOrNull { it.code.startsWith("LIFE_") }
     val lastSpk = diagnostics.lastOrNull { it.code.startsWith("SPK_") }
     val lastNav = diagnostics.lastOrNull { it.code.startsWith("NAV_") }
