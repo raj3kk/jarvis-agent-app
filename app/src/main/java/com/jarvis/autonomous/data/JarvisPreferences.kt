@@ -129,6 +129,19 @@ class JarvisPreferences(context: Context) {
         get() = prefs.getBoolean("captcha_auto_solve_allowed", false)
         set(value) = prefs.edit().putBoolean("captcha_auto_solve_allowed", value).apply()
 
+    // 1.41.0 (vc 106) — Shizuku agent hands: one-time "always
+    // allow", default FALSE. The hands NEVER run unless this is
+    // true at the moment of use AND Shizuku is Ready — the flag is
+    // re-read on every use, never cached across tasks, so revoking
+    // in Settings → AI Brain takes effect immediately, including
+    // mid-task. Grant happens only deliberately in Settings (no
+    // in-context mid-task grant prompt). SL-4 is untouched: the
+    // hands never auto-solve a captcha (the D3 lock still owns
+    // that).
+    var shizukuAgentHandsAllowed: Boolean
+        get() = prefs.getBoolean("shizuku_agent_hands_allowed", false)
+        set(value) = prefs.edit().putBoolean("shizuku_agent_hands_allowed", value).apply()
+
     // 1.6.0 (Phase 2, 2b-1): control-plane pairing status — flag +
     // metadata ONLY. No secrets in plain prefs, ever: the Ed25519
     // private key lives in the Android Keystore (or encrypted prefs

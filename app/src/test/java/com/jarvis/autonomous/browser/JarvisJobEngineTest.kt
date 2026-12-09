@@ -169,6 +169,53 @@ class JarvisJobEngineTest {
         JarvisJobEngine.validateSteps(JSONArray())
     }
 
+    // ---- 1.41.0 (vc 106) — SoM actions validate ----
+
+    @Test
+    fun `tap_element and list_elements pass validation`() {
+        val steps = JSONArray(
+            """[
+            {"action":"goto","url":"https://example.com"},
+            {"action":"list_elements"},
+            {"action":"tap_element","element":3},
+            {"action":"tap_element","element":0}
+            ]"""
+        )
+        // Must not throw.
+        JarvisJobEngine.validateSteps(steps)
+        assertTrue(
+            JarvisJobEngine.ACTIONS.containsAll(
+                listOf("tap_element", "list_elements")
+            )
+        )
+    }
+
+    @Test
+    fun `tap_element without element fails validation`() {
+        val steps = JSONArray(
+            """[
+            {"action":"goto","url":"https://example.com"},
+            {"action":"tap_element"}
+            ]"""
+        )
+        assertThrows(JarvisJobEngine.JobFailed::class.java) {
+            JarvisJobEngine.validateSteps(steps)
+        }
+    }
+
+    @Test
+    fun `tap_element with negative element fails validation`() {
+        val steps = JSONArray(
+            """[
+            {"action":"goto","url":"https://example.com"},
+            {"action":"tap_element","element":-1}
+            ]"""
+        )
+        assertThrows(JarvisJobEngine.JobFailed::class.java) {
+            JarvisJobEngine.validateSteps(steps)
+        }
+    }
+
     @Test
     fun `unknown action fails validation`() {
         val steps = JSONArray("""[{"action":"teleport","url":"https://example.com"}]""")

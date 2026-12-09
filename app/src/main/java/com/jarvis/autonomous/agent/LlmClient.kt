@@ -1279,7 +1279,12 @@ class LlmClient(private val prefs: JarvisPreferences) {
         // driver re-asks ONCE with the parse error appended, so
         // the model can correct the step JSON instead of the
         // driver parking on a malformed reply. Blank = first try.
-        parseRepair: String? = null
+        parseRepair: String? = null,
+        // 1.41.0 (vc 106): true when the screenshot carries the SoM
+        // numbered boxes and the page context lists the numbered
+        // elements — the model should tap BY NUMBER (tap_element),
+        // not by guessed coordinates.
+        elementsNumbered: Boolean = false
     ): BrowserAgentPolicy.BrowserAgentStep? = withContext(Dispatchers.IO) {
         val apiKey = prefs.apiKey
         if (apiKey.isBlank()) {
@@ -1292,13 +1297,14 @@ class LlmClient(private val prefs: JarvisPreferences) {
         }
         val systemPrompt = """
             You drive a browser for the user. Return ONLY one JSON object — no markdown, no explanation.
-            ${if (imageBase64.isNullOrBlank()) "No screenshot this round — decide from the page text below." else "A screenshot of the CURRENT page is attached. Look at it: it shows exactly what is on screen right now (buttons, icons, forms, sliders, carousels). Coordinates are 0-1000: x is left (0) to right (1000), y is top (0) to bottom (1000) of the screenshot. A point you pick in the screenshot is the point that gets tapped."}
+            ${if (imageBase64.isNullOrBlank()) "No screenshot this round — decide from the page text below." else "A screenshot of the CURRENT page is attached. Look at it: it shows exactly what is on screen right now (buttons, icons, forms, sliders, carousels). Coordinates are 0-1000: x is left (0) to right (1000), y is top (0) to bottom (1000) of the screenshot. A point you pick in the screenshot is the point that gets tapped."}${if (elementsNumbered) " The screenshot has NUMBERED red boxes on the interactive elements, and the page text below lists them by number. Tap an element BY ITS NUMBER with tap_element — never guess coordinates when a numbered element is what you want." else ""}
             Actions (pick exactly one):
             - {"action":"goto","url":"https://..."} — open a page.
             - {"action":"click_link","index":N} — click link N from the Links list (preferred), or {"action":"click_link","text":"Login"} by exact visible text.
             - {"action":"fill_form","fields":[{"match":"email","value":"a@b.c"}],"submit":true} — fill a form's fields (match = the field's label/name, e.g. "email", "password", "naam"); submit=true clicks the form's submit button. NEVER fill a payment form and NEVER submit a payment — return need_info instead.
             - {"action":"type","selector":"#q","text":"..."} — type into one field by CSS selector.
             - {"action":"tap_xy","x":500,"y":300} — tap the point (x,y) in the screenshot (0-1000). Use this for icons, images, canvas, sliders, map pins, and anything the text lists cannot name — a REAL tap, not a text click. Prefer click_link / fill_form for text links and forms (more reliable than coordinates).
+            - {"action":"tap_element","element":3} — tap the NUMBERED element 3 from the Elements list below (preferred over tap_xy — the element is re-found at tap time, so a moved page cannot be mis-tapped). Use this whenever a numbered element is what you want.
             - {"action":"swipe","x1":500,"y1":700,"x2":500,"y2":300} — drag from one screenshot point to another (carousels, sliders, maps, pull to refresh). Or {"action":"swipe","direction":"up"} (up/down/left/right).
             - {"action":"pinch","x":500,"y":500,"scale":1.5} — pinch-zoom at the point (x,y): scale > 1 zooms in (1.5 = 50% bigger), scale < 1 zooms out (0.5 = half). Use for maps, images, and pages that need zooming.
             - {"action":"long_press","x":500,"y":300} — press and hold the point for half a second (context menus, text selection, long-press options on icons).

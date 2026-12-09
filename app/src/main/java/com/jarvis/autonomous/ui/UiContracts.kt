@@ -1,0 +1,285 @@
+package com.jarvis.autonomous.ui
+
+/**
+ * 1.41.0-PRO (vc 106) — UI contracts: the machine-readable interface
+ * of every tab/section, so the agent can operate it.
+ *
+ * The user order is: Jarvis must SEE the whole app — every tab,
+ * section and option — and understand the FULL PATTERN of a UI, not
+ * just tap coordinates. A contract is the pattern, written down:
+ * what the tab is, what the agent can do on it, where that action's
+ * state lives, and whether the action needs the user (confirm) or
+ * the user/system to finish it (grant, payment, call).
+ *
+ * The agent reads the contract for a tab before acting on it. The
+ * contract does NOT execute anything — the action itself runs
+ * through the existing state/API named in [UiAction.stateSource]
+ * (the planner, the engines, the state repository). A contract is a
+ * promise: the named action exists and the named state source is
+ * where it runs.
+ *
+ * RELEASE GATE — "no contract, no merge" from 1.41.0 on: every tab
+ * 0..14 has a contract here. A PR that adds a tab must add its
+ * contract (and extend the expected range in [UiContractsTest]) or
+ * the harness fails. [validate] is the check.
+ *
+ * Tab 14 (Live) is in 1.37.0 (PR #44, not merged yet — version
+ * order). Its contract lands with this release, written from the
+ * 1.37.0 spec, so the tab is operable the day it merges.
+ *
+ * Pure Kotlin — no Android, no Compose — so it compiles and runs in
+ * the local harness as well as in CI.
+ */
+data class UiAction(
+    /** Machine name, e.g. "resumeTask". */
+    val name: String,
+    /** Plain words: what it does. */
+    val description: String,
+    /** Where the action runs / whose state it reads, e.g. "TaskRegistry". */
+    val stateSource: String,
+    /** True when the user must confirm first (money, delete, send, call, live). */
+    val gated: Boolean = false,
+    /** True when the user/system must finish it (a grant, a PIN, a key). */
+    val needsUser: Boolean = false
+)
+
+data class UiContract(
+    /** Tab index in MainActivity's bottom bar (0..14). */
+    val tabId: Int,
+    /** Tab label as the user sees it. */
+    val tabName: String,
+    /** The screen file that renders it. */
+    val screenFile: String,
+    /** The actions the agent can perform on this tab. */
+    val actions: List<UiAction>,
+    /** The state this tab reads. */
+    val stateSources: List<String>,
+    /** Notes for the agent (limits, gotchas). */
+    val notes: String = ""
+)
+
+object UiContracts {
+
+    /** Tabs 0..13 live in this tree; 14 (Live) is the 1.37.0 tab. */
+    val EXPECTED_TAB_IDS: List<Int> = (0..14).toList()
+
+    val ALL: List<UiContract> = listOf(
+        UiContract(
+            tabId = 0, tabName = "Command", screenFile = "ui/MainActivity.kt (CommandCenterScreen)",
+            actions = listOf(
+                UiAction("sendTextCommand", "Send a text command to Jarvis (chat).", "JarvisStateRepository"),
+                UiAction("startVoice", "Start the microphone / voice input.", "MainActivity mic state"),
+                UiAction("stopVoice", "Stop the microphone.", "MainActivity mic state"),
+                UiAction("stopTask", "Stop the current task.", "JarvisAgentEngine"),
+                UiAction("openPermissions", "Go to the Permissions tab.", "MainActivity selectedTab"),
+                UiAction("openBrowser", "Go to the Browser tab.", "MainActivity selectedTab"),
+                UiAction("renameSection", "Rename a chat section.", "ChatSectionStore"),
+                UiAction("moveSection", "Move a message to another chat section.", "ChatSectionStore"),
+                UiAction("exportChat", "Export the chat as PDF / Text / Markdown / JSON (on-device only).", "Chat export")
+            ),
+            stateSources = listOf("JarvisStateRepository", "ChatSectionStore"),
+            notes = "The chat is the home tab. Export is on-device only — never spoken, never synced."
+        ),
+        UiContract(
+            tabId = 1, tabName = "Permissions", screenFile = "ui/MainActivity.kt (PermissionsChecklistScreen)",
+            actions = listOf(
+                UiAction("checkPermissions", "Read which permissions are granted and which are missing.", "Permission checks"),
+                UiAction("openAccessibilitySettings", "Open the Accessibility settings so the user can enable Jarvis.", "Android Settings", needsUser = true),
+                UiAction("openOverlaySettings", "Open the draw-over-apps settings for the HUD.", "Android Settings", needsUser = true),
+                UiAction("openBatterySettings", "Open the unrestricted-battery settings.", "Android Settings", needsUser = true),
+                UiAction("openNotificationSettings", "Open the notification-reader settings.", "Android Settings", needsUser = true),
+                UiAction("requestMic", "Request the microphone permission.", "Android runtime permission", needsUser = true)
+            ),
+            stateSources = listOf("Permission checks", "ShizukuGuard"),
+            notes = "The agent reads this tab to say honestly what is missing. Grants are always the user's tap — the agent never grants for the user."
+        ),
+        UiContract(
+            tabId = 2, tabName = "AI Brain", screenFile = "ui/MainActivity.kt (AiBrainSettingsScreen)",
+            actions = listOf(
+                UiAction("readSettings", "Read the current provider, model, voice and safety settings.", "JarvisPreferences"),
+                UiAction("setProvider", "Change the active LLM provider (Gemini / Groq).", "JarvisPreferences"),
+                UiAction("setVoice", "Change the voice (Swara only by default).", "JarvisPreferences"),
+                UiAction("toggleSafeMode", "Turn Safe Mode (payment & delete guard) on or off.", "JarvisPreferences"),
+                UiAction("toggleSpeakEveryUpdate", "Speak every update (slower) or only final results (fast).", "JarvisPreferences"),
+                UiAction("toggleLiveMode", "Turn Gemini Live real-time conversation on or off.", "JarvisPreferences"),
+                UiAction("toggleWakeWord", "Turn the 'Hey Jarvis' wake word on or off.", "JarvisPreferences")
+            ),
+            stateSources = listOf("JarvisPreferences"),
+            notes = "Settings are the user's preferences — the agent reads them, and changes only what the user asked for."
+        ),
+        UiContract(
+            tabId = 3, tabName = "Memory & Logs", screenFile = "ui/MainActivity.kt (MemoryRoutinesLogsScreen)",
+            actions = listOf(
+                UiAction("readMemory", "Read the stored memories (keyword search).", "Jarvis Store"),
+                UiAction("runRoutineNow", "Run a routine now (sends its prompt to the Command tab).", "Routine store"),
+                UiAction("readLogs", "Read the agent logs and diagnostics.", "JarvisStateRepository diagnostics"),
+                UiAction("openSkillsTab", "Go to the Skills tab.", "MainActivity selectedTab"),
+                UiAction("runPhoneHealthProbe", "Run the Phone Health probe (M0).", "PhoneHealthCard")
+            ),
+            stateSources = listOf("Jarvis Store", "JarvisStateRepository", "Routine store"),
+            notes = "Semantic memory (M1, 1.40.0) adds vector recall on top of this tab's keyword search."
+        ),
+        UiContract(
+            tabId = 4, tabName = "Projects", screenFile = "ui/ProjectsScreen.kt",
+            actions = listOf(
+                UiAction("listProjects", "List the user's projects.", "ProjectsScreen state"),
+                UiAction("openProject", "Open a project in the browser host.", "Browser host")
+            ),
+            stateSources = listOf("ProjectsScreen state"),
+            notes = "Projects open in the in-app browser — the browser agent can then work inside them."
+        ),
+        UiContract(
+            tabId = 5, tabName = "Browser", screenFile = "ui/BrowserScreen.kt",
+            actions = listOf(
+                UiAction("navigate", "Go to a URL in a background tab.", "JarvisBackgroundBrowser"),
+                UiAction("readPage", "Read the current page (inventory + text).", "BrowserPageInventory"),
+                UiAction("seePage", "See the current page (vision still).", "BrowserVision"),
+                UiAction("tapElement", "Tap a numbered element on the page (SoM).", "BrowserVision + JarvisJobEngine"),
+                UiAction("listElements", "List the page's numbered elements.", "BrowserVision"),
+                UiAction("fillForm", "Fill a form field.", "JarvisJobEngine"),
+                UiAction("readCookies", "Read cookie counts/status (never values).", "Cookie store"),
+                UiAction("openTab", "Open a browser tab.", "TabManager"),
+                UiAction("closeTab", "Close a browser tab.", "TabManager")
+            ),
+            stateSources = listOf("TabManager", "BrowserPageInventory", "BrowserVision", "Cookie store"),
+            notes = "The browser agent's home. Cookies are permanent; cookie VALUES are never read, shown or synced. Sign-in inside the WebView is the 1.36.18 blank-page investigation."
+        ),
+        UiContract(
+            tabId = 6, tabName = "Licence", screenFile = "ui/LicenceScreen.kt",
+            actions = listOf(
+                UiAction("readLicence", "Read the licence status and plan (Free / Pro / Business).", "Licence state"),
+                UiAction("readPairing", "Read the device pairing status.", "Licence state"),
+                UiAction("openAdminConsole", "Open the owner admin console (owner only).", "Hub /admin", needsUser = true)
+            ),
+            stateSources = listOf("Licence state"),
+            notes = "The admin console is owner-only (flipify.com@gmail.com). Nobody else sees it."
+        ),
+        UiContract(
+            tabId = 7, tabName = "Whiteboard", screenFile = "ui/WhiteboardScreen.kt",
+            actions = listOf(
+                UiAction("draw", "Draw on the whiteboard.", "WhiteboardView state"),
+                UiAction("clearBoard", "Clear the whiteboard.", "WhiteboardView state", gated = true),
+                UiAction("saveBoard", "Save the whiteboard.", "WhiteboardView state")
+            ),
+            stateSources = listOf("WhiteboardView state"),
+            notes = "Clear is gated — it destroys the user's drawing."
+        ),
+        UiContract(
+            tabId = 8, tabName = "Terminal", screenFile = "ui/TerminalScreen.kt",
+            actions = listOf(
+                UiAction("runCommand", "Run a shell command in the in-app terminal (denylist applies).", "ProcessBuilder sh"),
+                UiAction("readTerminal", "Read the terminal output.", "TerminalScreen state")
+            ),
+            stateSources = listOf("TerminalScreen state"),
+            notes = "SL-11: the terminal denylist / sandbox applies. Destructive system actions need confirmation."
+        ),
+        UiContract(
+            tabId = 9, tabName = "Trained", screenFile = "ui/TrainedJarvisScreen.kt",
+            actions = listOf(
+                UiAction("ingestDocument", "Ingest a document / PDF / photo / link / voice into memory.", "TrainedIngestion"),
+                UiAction("searchTrained", "Search the trained documents.", "Jarvis Store"),
+                UiAction("listTrained", "List the trained documents.", "Jarvis Store")
+            ),
+            stateSources = listOf("Jarvis Store", "TrainedIngestion"),
+            notes = "F4: trained-document content is redacted before any hub sync. Ingested text becomes memory the agent can fill in later without looking again."
+        ),
+        UiContract(
+            tabId = 10, tabName = "Skills", screenFile = "ui/SkillsScreen.kt",
+            actions = listOf(
+                UiAction("listSkills", "List the installed skills and the hub catalogue.", "SkillsClient"),
+                UiAction("installSkill", "Install a skill from the hub catalogue.", "SkillsClient"),
+                UiAction("updateSkill", "Update an installed skill (Update button, no reinstall).", "SkillsClient"),
+                UiAction("removeSkill", "Remove an installed skill.", "InstalledSkills", gated = true),
+                UiAction("readSkill", "Read a skill's instructions.", "InstalledSkills")
+            ),
+            stateSources = listOf("SkillsClient", "InstalledSkills"),
+            notes = "Skills are pre-installed (seed on first sync) from 1.36.18. An update only fires when the hub bumps the skill version (hub v44 auto-bump)."
+        ),
+        UiContract(
+            tabId = 11, tabName = "Files", screenFile = "ui/FilesScreen.kt",
+            actions = listOf(
+                UiAction("listFiles", "List files under /sdcard, Android/data, obb (via the Shizuku shell).", "Shizuku shell"),
+                UiAction("readFile", "Read a file's contents.", "Shizuku shell"),
+                UiAction("deleteFile", "Delete a file (moves to trash where supported).", "Shizuku shell", gated = true)
+            ),
+            stateSources = listOf("Shizuku shell"),
+            notes = "Files are read through the Shizuku shell (UID 2000). Delete is gated and prefers a recoverable delete."
+        ),
+        UiContract(
+            tabId = 12, tabName = "Calls", screenFile = "ui/CallsScreen.kt",
+            actions = listOf(
+                UiAction("dial", "Dial a number / contact.", "Telecom companion service", gated = true),
+                UiAction("readCallHistory", "Read the call history.", "Telecom companion service"),
+                UiAction("endCall", "End the current call.", "Telecom companion service")
+            ),
+            stateSources = listOf("Telecom companion service"),
+            notes = "SL-5: calling a real person needs confirmation first. The call announcement is generic only — no caller-ID or call-log reading."
+        ),
+        UiContract(
+            tabId = 13, tabName = "Work", screenFile = "ui/WorkScreen.kt",
+            actions = listOf(
+                UiAction("listTasks", "List ACTIVE and DONE tasks.", "TaskRegistry"),
+                UiAction("resumeTask", "Resume a parked / stopped task.", "TaskRegistry"),
+                UiAction("restartTask", "Restart a task from the beginning.", "TaskRegistry"),
+                UiAction("discardTask", "Discard a task.", "TaskRegistry", gated = true),
+                UiAction("setTaskInstruction", "Set a per-task instruction.", "TaskRegistry")
+            ),
+            stateSources = listOf("TaskRegistry"),
+            notes = "The Work tab is the task list. Resume is the durable-continuation path (1.36.19)."
+        ),
+        UiContract(
+            tabId = 14, tabName = "Live", screenFile = "ui/LiveScreen.kt (1.37.0, PR #44)",
+            actions = listOf(
+                UiAction("goLive", "Go live on YouTube (confirm-gate first).", "LiveStreamService", gated = true),
+                UiAction("stopLive", "Stop the live stream.", "LiveStreamService"),
+                UiAction("readLiveStatus", "Read the live status, elapsed time, bitrate, reconnect state.", "LiveStreamService"),
+                UiAction("setStreamKey", "Set the YouTube stream key (write-only, encrypted vault).", "Encrypted stream-key vault", needsUser = true),
+                UiAction("toggle1080p", "Toggle 1080p streaming.", "LiveStreamService")
+            ),
+            stateSources = listOf("LiveStreamService", "Encrypted stream-key vault"),
+            notes = "SL-13: a live broadcast is a public act — per-action approval. SL-14: the stream key is a secret (never logged, printed or spoken). SL-17: live pauses/blurs on private content. The tab itself merges with 1.37.0 (PR #44)."
+        )
+    )
+
+    /** The contract for a tab, or null when the tab has none (a gate failure). */
+    fun contractFor(tabId: Int): UiContract? = ALL.firstOrNull { it.tabId == tabId }
+
+    /** The actions the agent can perform on a tab (empty when no contract). */
+    fun agentActions(tabId: Int): List<UiAction> = contractFor(tabId)?.actions.orEmpty()
+
+    /** Tab ids that have a contract. */
+    fun tabIds(): List<Int> = ALL.map { it.tabId }.sorted()
+
+    /**
+     * The release gate. Returns the list of violations — empty means
+     * every tab has a well-formed contract. A violation is a plain
+     * string so the harness can print it.
+     */
+    fun validate(): List<String> {
+        val violations = ArrayList<String>()
+        val ids = ALL.map { it.tabId }
+        if (ids.size != ids.distinct().size) violations.add("duplicate tab ids")
+        for (expected in EXPECTED_TAB_IDS) {
+            if (expected !in ids) violations.add("tab $expected has no contract")
+        }
+        for (extra in ids) {
+            if (extra !in EXPECTED_TAB_IDS) violations.add("tab $extra has a contract but is not in the expected range")
+        }
+        for (contract in ALL) {
+            if (contract.tabName.isBlank()) violations.add("tab ${contract.tabId}: blank tab name")
+            if (contract.screenFile.isBlank()) violations.add("tab ${contract.tabId}: blank screen file")
+            if (contract.actions.isEmpty()) violations.add("tab ${contract.tabId} (${contract.tabName}): no actions")
+            if (contract.stateSources.isEmpty()) violations.add("tab ${contract.tabId} (${contract.tabName}): no state sources")
+            val names = contract.actions.map { it.name }
+            if (names.size != names.distinct().size) {
+                violations.add("tab ${contract.tabId} (${contract.tabName}): duplicate action names")
+            }
+            for (action in contract.actions) {
+                if (action.name.isBlank()) violations.add("tab ${contract.tabId}: blank action name")
+                if (action.description.isBlank()) violations.add("tab ${contract.tabId}: action '${action.name}' has no description")
+                if (action.stateSource.isBlank()) violations.add("tab ${contract.tabId}: action '${action.name}' has no state source")
+            }
+        }
+        return violations
+    }
+}

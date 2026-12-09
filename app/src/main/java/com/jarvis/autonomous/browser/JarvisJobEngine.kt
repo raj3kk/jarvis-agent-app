@@ -160,7 +160,11 @@ class JarvisJobEngine(private val ctx: Context) {
             // through the clipboard (no new permission).
             // 1.36.16 (Audit 1 L4): pinch (two-finger zoom) and
             // long_press (hold for context menus / selection).
-            "tap_xy", "swipe", "copy", "paste", "pinch", "long_press"
+            "tap_xy", "swipe", "copy", "paste", "pinch", "long_press",
+            // 1.41.0 (vc 106): SoM — tap a NUMBERED element (the
+            // engine re-collects the inventory at act time) and
+            // list the page's numbered elements into `extract`.
+            "tap_element", "list_elements"
         )
 
         /**
@@ -339,6 +343,15 @@ class JarvisJobEngine(private val ctx: Context) {
                         if (!BrowserVision.isValidCoord(x) || !BrowserVision.isValidCoord(y))
                             throw JobFailed("step $i (long_press): x and y must be 0-1000")
                     }
+                    // 1.41.0 (vc 106): tap_element needs the SoM
+                    // element number (≥ 0); list_elements takes no
+                    // params — it reads the page inventory.
+                    "tap_element" -> {
+                        val element = s.optInt("element", -1)
+                        if (element < 0)
+                            throw JobFailed("step $i (tap_element): element missing (must be >= 0)")
+                    }
+                    "list_elements" -> Unit
                     else -> throw JobFailed("step $i: unknown action: $action")
                 }
             }
@@ -777,6 +790,45 @@ class JarvisJobEngine(private val ctx: Context) {
                 }
             }
         }
+
+    /**
+     * 1.41.0 (vc 106) — RE-READ-BEFORE-ACT: before a blind
+     * coordinate tap/swipe/pinch/long-press, check the target is
+     * still there. `document.elementFromPoint` at the viewport
+     * point returns the topmost element — null (or body/html for a
+     * tap) means the page moved or never loaded, and the step fails
+     * honestly ("target moved — page dobara sense karo") instead of
+     * tapping empty space. The agent re-senses and retries with
+     * fresh coordinates. `strict` = tap/pinch/long_press (body/html
+     * is not a target); swipe only fails on null (a drag starts on
+     * the page itself). Returns the tag name of the element found.
+     */
+    private suspend fun verifyPointTarget(wv: WebView, nx: Int, ny: Int, strict: Boolean): String {
+        val code = "(function(){var x=${nx}/1000*window.innerWidth,y=${ny}/1000*window.innerHeight;" +
+            "var el=document.elementFromPoint(x,y);if(!el)return '';return el.tagName;})()"
+        val tag = decodeJsResult(evalJs(wv, code)).trim().uppercase()
+        if (tag.isEmpty()) {
+            throw JobFailed("target moved: point ($nx,$ny) par kuch nahi hai — page dobara sense karo")
+        }
+        if (strict && (tag == "BODY" || tag == "HTML")) {
+            throw JobFailed("target moved: point ($nx,$ny) par sirf $tag hai — element hat gaya, dobara sense karo")
+        }
+        return tag
+    }
+
+    /**
+     * 1.41.0 (vc 106) — collect the SoM inventory AT ACT TIME
+     * (never a stale sense-round list). The `tap_element` step's
+     * re-read: the element is re-found on the live page, so a page
+     * that moved between sense and act cannot be mis-tapped.
+     * Returns an empty list (never throws) when the inventory
+     * cannot be read — the caller fails honestly.
+     */
+    private suspend fun collectSomElements(wv: WebView): List<BrowserVision.SomElement> {
+        val decoded = runCatching { decodeJsResult(evalJs(wv, BrowserVision.SOM_JS)) }.getOrNull()
+            ?: return emptyList()
+        return BrowserVision.parseSomElements(decoded)
+    }
 
     /**
      * A real two-finger pinch: finger 0 goes down, finger 1 joins,
@@ -1734,6 +1786,9 @@ class JarvisJobEngine(private val ctx: Context) {
                             // sense round verifies the state changed.
                             val nx = s.optInt("x")
                             val ny = s.optInt("y")
+                            // 1.41.0 (vc 106): re-read-before-act —
+                            // the target must still be there.
+                            verifyPointTarget(wv, nx, ny, strict = true)
                             val (vw, vh) = viewSizeOnMain(wv)
                             val (px, py) = BrowserVision.toViewPoint(nx, ny, vw, vh)
                             // 1.36.19 (S-E/E1): the fixed 800 ms
@@ -1766,6 +1821,10 @@ class JarvisJobEngine(private val ctx: Context) {
                                 sx = s.optInt("x1"); sy = s.optInt("y1")
                                 ex = s.optInt("x2"); ey = s.optInt("y2")
                             }
+                            // 1.41.0 (vc 106): re-read-before-act —
+                            // the drag must start on something (a
+                            // lenient check: body/html is a page).
+                            verifyPointTarget(wv, sx, sy, strict = false)
                             val (vw, vh) = viewSizeOnMain(wv)
                             val (px1, py1) = BrowserVision.toViewPoint(sx, sy, vw, vh)
                             val (px2, py2) = BrowserVision.toViewPoint(ex, ey, vw, vh)
@@ -1784,6 +1843,8 @@ class JarvisJobEngine(private val ctx: Context) {
                             val nx = s.optInt("x")
                             val ny = s.optInt("y")
                             val scale = s.optDouble("scale", 1.0)
+                            // 1.41.0 (vc 106): re-read-before-act.
+                            verifyPointTarget(wv, nx, ny, strict = true)
                             val (vw, vh) = viewSizeOnMain(wv)
                             val (px, py) = BrowserVision.toViewPoint(nx, ny, vw, vh)
                             // 1.36.19 (S-E/E1): fixed 800 ms settle
@@ -1796,6 +1857,8 @@ class JarvisJobEngine(private val ctx: Context) {
                         "long_press" -> {
                             val nx = s.optInt("x")
                             val ny = s.optInt("y")
+                            // 1.41.0 (vc 106): re-read-before-act.
+                            verifyPointTarget(wv, nx, ny, strict = true)
                             val (vw, vh) = viewSizeOnMain(wv)
                             val (px, py) = BrowserVision.toViewPoint(nx, ny, vw, vh)
                             // 1.36.19 (S-E/E1): fixed 800 ms settle
@@ -1804,6 +1867,47 @@ class JarvisJobEngine(private val ctx: Context) {
                             dispatchLongPress(wv, px, py)
                             extracted.put("long_press", "$nx,$ny")
                             waitForPageChange(wv, pressBefore, 800)
+                        }
+                        // ---- 1.41.0 (vc 106): SoM actions ----
+                        "tap_element" -> {
+                            // Tap a NUMBERED element — re-collected
+                            // AT ACT TIME (the re-read): the sense
+                            // round's list is a hint, never the
+                            // authority. A number that is gone fails
+                            // honestly instead of tapping the wrong
+                            // thing.
+                            val id = s.optInt("element")
+                            val elements = collectSomElements(wv)
+                            val el = elements.firstOrNull { it.id == id }
+                                ?: throw JobFailed("tap_element failed: element $id nahi mila — page badal gaya, dobara sense karo")
+                            val (vw, vh) = viewSizeOnMain(wv)
+                            val (px, py) = BrowserVision.toViewPoint(el.centerX, el.centerY, vw, vh)
+                            dispatchTap(wv, px, py)
+                            extracted.put("tap_element", "$id:${el.label}")
+                            delay(800)
+                        }
+                        "list_elements" -> {
+                            // The page's numbered elements into
+                            // `extract` (for BROWSER_JOB flows that
+                            // read the inventory without a sense
+                            // round). Same shape as list_links.
+                            val elements = collectSomElements(wv)
+                            extracted.put(
+                                "elements",
+                                JSONArray().apply {
+                                    for (el in elements) {
+                                        put(
+                                            JSONObject().apply {
+                                                put("id", el.id); put("tag", el.tag)
+                                                put("role", el.role); put("label", el.label)
+                                                put("x", el.x); put("y", el.y)
+                                                put("w", el.w); put("h", el.h)
+                                            }
+                                        )
+                                    }
+                                }
+                            )
+                            extracted.put("elements_count", elements.size)
                         }
                         "copy" -> {
                             // Page text → clipboard. `text` (when

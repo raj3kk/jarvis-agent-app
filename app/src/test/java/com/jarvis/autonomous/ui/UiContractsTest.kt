@@ -1,0 +1,78 @@
+package com.jarvis.autonomous.ui
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class UiContractsTest {
+
+    /** The release gate: every tab 0..14 has a well-formed contract. */
+    @Test fun `validate passes — no contract, no merge`() {
+        val violations = UiContracts.validate()
+        assertTrue("UI contract violations: $violations", violations.isEmpty())
+    }
+
+    @Test fun `every tab 0 to 14 has a contract`() {
+        assertEquals((0..14).toList(), UiContracts.tabIds())
+        for (tabId in 0..14) {
+            assertNotNull("tab $tabId has no contract", UiContracts.contractFor(tabId))
+        }
+    }
+
+    @Test fun `tab names match the bottom bar`() {
+        assertEquals("Command", UiContracts.contractFor(0)?.tabName)
+        assertEquals("Permissions", UiContracts.contractFor(1)?.tabName)
+        assertEquals("AI Brain", UiContracts.contractFor(2)?.tabName)
+        assertEquals("Memory & Logs", UiContracts.contractFor(3)?.tabName)
+        assertEquals("Projects", UiContracts.contractFor(4)?.tabName)
+        assertEquals("Browser", UiContracts.contractFor(5)?.tabName)
+        assertEquals("Licence", UiContracts.contractFor(6)?.tabName)
+        assertEquals("Whiteboard", UiContracts.contractFor(7)?.tabName)
+        assertEquals("Terminal", UiContracts.contractFor(8)?.tabName)
+        assertEquals("Trained", UiContracts.contractFor(9)?.tabName)
+        assertEquals("Skills", UiContracts.contractFor(10)?.tabName)
+        assertEquals("Files", UiContracts.contractFor(11)?.tabName)
+        assertEquals("Calls", UiContracts.contractFor(12)?.tabName)
+        assertEquals("Work", UiContracts.contractFor(13)?.tabName)
+        assertEquals("Live", UiContracts.contractFor(14)?.tabName)
+    }
+
+    @Test fun `browser contract carries the agent actions`() {
+        val names = UiContracts.agentActions(5).map { it.name }
+        assertTrue(names.contains("navigate"))
+        assertTrue(names.contains("tapElement"))
+        assertTrue(names.contains("listElements"))
+        assertTrue(names.contains("readPage"))
+    }
+
+    @Test fun `work contract carries resume restart discard`() {
+        val names = UiContracts.agentActions(13).map { it.name }
+        assertTrue(names.contains("resumeTask"))
+        assertTrue(names.contains("restartTask"))
+        assertTrue(names.contains("discardTask"))
+    }
+
+    @Test fun `dangerous actions are gated`() {
+        val callDial = UiContracts.agentActions(12).first { it.name == "dial" }
+        assertTrue(callDial.gated)
+        val goLive = UiContracts.agentActions(14).first { it.name == "goLive" }
+        assertTrue(goLive.gated)
+        val discard = UiContracts.agentActions(13).first { it.name == "discardTask" }
+        assertTrue(discard.gated)
+    }
+
+    @Test fun `live contract is present even though the tab merges later`() {
+        val live = UiContracts.contractFor(14)
+        assertNotNull(live)
+        assertTrue(live!!.actions.any { it.name == "goLive" })
+        assertTrue(live.actions.any { it.name == "setStreamKey" })
+    }
+
+    @Test fun `every contract has at least one action and one state source`() {
+        for (contract in UiContracts.ALL) {
+            assertTrue("tab ${contract.tabId} has no actions", contract.actions.isNotEmpty())
+            assertTrue("tab ${contract.tabId} has no state sources", contract.stateSources.isNotEmpty())
+        }
+    }
+}

@@ -77,7 +77,12 @@ object BrowserAgentPolicy {
         // 1.36.16 (Audit 1 L4): two-finger pinch (zoom) and long
         // press (context menus / text selection) — the two gestures
         // the single-finger set could not express.
-        "pinch", "long_press"
+        "pinch", "long_press",
+        // 1.41.0 (vc 106): tap_element — tap a NUMBERED element from
+        // the SoM list (BrowserVision) instead of guessing
+        // coordinates. The engine re-collects the inventory at act
+        // time, so a stale number can never be tapped.
+        "tap_element"
     )
 
     // ---- 1. Speak rule -----------------------------------------
@@ -189,7 +194,10 @@ object BrowserAgentPolicy {
         val direction: String = "",
         // 1.36.16 (Audit 1 L4): pinch target scale (> 1 zoom in,
         // < 1 zoom out; 1.0 = no-op, rejected by parseStep).
-        val scale: Double = 1.0
+        val scale: Double = 1.0,
+        // 1.41.0 (vc 106): SoM element number (tap_element) — the
+        // id from the numbered element list. -1 = absent.
+        val element: Int = -1
     )
 
     /**
@@ -300,6 +308,14 @@ object BrowserAgentPolicy {
                     if (!BrowserVision.isValidCoord(x) || !BrowserVision.isValidCoord(y)) return null
                     BrowserAgentStep(action = action, x = x, y = y)
                 }
+                // 1.41.0 (vc 106): tap_element — the SoM number from
+                // the "Elements (numbered)" list. A negative number
+                // is a malformed step (null), never a guessed tap.
+                "tap_element" -> {
+                    val element = obj.optInt("element", -1)
+                    if (element < 0) return null
+                    BrowserAgentStep(action = action, element = element)
+                }
                 "paste" -> {
                     // Selector optional — blank pastes into the
                     // focused field (the agent tapped it first).
@@ -371,6 +387,11 @@ object BrowserAgentPolicy {
             }
             "long_press" -> JSONObject().apply {
                 put("action", "long_press"); put("x", step.x); put("y", step.y)
+            }
+            // 1.41.0 (vc 106): tap_element — the engine re-collects
+            // the SoM inventory at act time (the re-read).
+            "tap_element" -> JSONObject().apply {
+                put("action", "tap_element"); put("element", step.element)
             }
             "swipe" -> JSONObject().apply {
                 put("action", "swipe")

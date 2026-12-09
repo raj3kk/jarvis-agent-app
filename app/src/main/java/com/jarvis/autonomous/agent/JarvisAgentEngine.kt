@@ -34,6 +34,7 @@ import com.jarvis.autonomous.data.InstalledSkills
 import com.jarvis.autonomous.data.JarvisEventLog
 import com.jarvis.autonomous.data.JarvisPreferences
 import com.jarvis.autonomous.data.JarvisStateRepository
+import com.jarvis.autonomous.data.LaunchSession
 import com.jarvis.autonomous.data.JarvisStore
 import com.jarvis.autonomous.data.LoopRelaunchStore
 import com.jarvis.autonomous.data.TaskJournalStore
@@ -84,6 +85,8 @@ import com.jarvis.autonomous.service.LiveScreenFrame
 import com.jarvis.autonomous.service.LiveScreenWatcher
 import com.jarvis.autonomous.service.ScreenOcr
 import com.jarvis.autonomous.service.ScreenSnapshot
+import com.jarvis.autonomous.shizuku.ShizukuAgentHands
+import com.jarvis.autonomous.shizuku.ShizukuAgentHandsPolicy
 import com.jarvis.autonomous.ui.BrowserBrowseStatus
 import com.jarvis.autonomous.ui.GOOGLE_HOME_URL
 import com.jarvis.autonomous.ui.GOOGLE_SEARCH_URL
@@ -290,6 +293,33 @@ class JarvisAgentEngine(
             delay(300L)
         }
         return ActionResult(false, "$label -> success=false")
+    }
+
+    /**
+     * 1.41.0 (vc 106) — Shizuku hands fallback for a tap-type action
+     * when Accessibility is off. Same shape as [tapActionWithVerify]:
+     * refuse honestly when the hands are not allowed/ready, run the
+     * shell action (1 retry inside the driver), then verify the
+     * screen changed via a re-dump. A dispatched shell event alone
+     * is never success. The live watcher is told about the tap, like
+     * the Accessibility path.
+     */
+    private suspend fun shizukuActionWithVerify(
+        label: String,
+        expectedText: String?,
+        run: suspend () -> Boolean
+    ): ActionResult {
+        if (!ShizukuAgentHands.isEnabled(prefs.shizukuAgentHandsAllowed)) {
+            return ActionResult(
+                false,
+                "$label -> Accessibility service band hai aur Shizuku hands allow nahi hain — Settings me Jarvis Accessibility ON karo, ya Shizuku hands allow karo (Settings → AI Brain)"
+            )
+        }
+        val watcher = liveWatcher()
+        watcher?.noteTapActivity()
+        watcher?.startWatch { frame -> sendLiveFrameToHub(frame) }
+        val result = ShizukuAgentHands.actWithVerify(label, expectedText, run)
+        return ActionResult(result.ok, result.detail)
     }
 
     /**
@@ -7207,6 +7237,10 @@ class JarvisAgentEngine(
         var step = 1
         var lastScreenHash = 0
         var consecutiveSameScreenCount = 0
+        // 1.41.0 (vc 106): consecutive blind sense rounds (the
+        // cascade produced no perception at all) — the D2 exit is
+        // driven by this, not by the blank snapshot's constant hash.
+        var blindSteps = 0
         var parseErrorRetries = 0
         var rateLimitRetries = 0
         // 1.36.18 (Unrestricted U6/U1): one-shot repair context
@@ -7316,6 +7350,40 @@ class JarvisAgentEngine(
                     )
                 }
 
+                // 1.41.0 (vc 106) — PERCEPTION CASCADE: when
+                // Accessibility is off, the Shizuku dump is the
+                // fallback eyes (not the blank snapshot). The dump
+                // is a shell call (~1-2 s), so it runs only when
+                // the loop actually needs a screen (not a skipped
+                // chat turn) and only when the user allowed Shizuku
+                // hands. The a11y-ON path is untouched: the same
+                // snapshot, the same hash, the same counting.
+                val shizukuRoot = if (accService == null && !skipSnapshot &&
+                    ShizukuAgentHands.isEnabled(prefs.shizukuAgentHandsAllowed)
+                ) {
+                    ShizukuAgentHands.dumpUi()
+                } else null
+                val shizukuTree = shizukuRoot?.let { ShizukuAgentHandsPolicy.formatTree(it) }
+                val shizukuNodeCount = shizukuRoot?.let { ShizukuAgentHandsPolicy.flattenNodes(it).size } ?: 0
+                val perceptionSource = when {
+                    skipSnapshot -> PerceptionCascade.PerceptionSource.BLANK
+                    accService != null -> PerceptionCascade.PerceptionSource.A11Y_TREE
+                    shizukuTree != null -> PerceptionCascade.PerceptionSource.SHIZUKU_DUMP
+                    else -> PerceptionCascade.PerceptionSource.BLANK
+                }
+                // The tree the loop hashes, counts and hands to the
+                // planner: the a11y tree when on, the Shizuku dump
+                // tree when that is the source, else the blank
+                // snapshot (which the cascade never trusts).
+                val effectiveTree = when (perceptionSource) {
+                    PerceptionCascade.PerceptionSource.SHIZUKU_DUMP -> shizukuTree!!
+                    else -> snapshot.formattedTree
+                }
+                val perceptionElementCount = when (perceptionSource) {
+                    PerceptionCascade.PerceptionSource.SHIZUKU_DUMP -> shizukuNodeCount
+                    else -> snapshot.elements.size
+                }
+
                 // 1.28.3 (A-F4): the loop runs blind when the
                 // Accessibility service is absent — say so once per
                 // process run instead of silently running blind. A
@@ -7330,12 +7398,20 @@ class JarvisAgentEngine(
                 // the service back. The line now says the truth, and
                 // points website work at the in-app browser (which
                 // needs no Accessibility at all).
-                if (!skipSnapshot && accService == null && !blindAgentLinePosted) {
+                // 1.41.0 (vc 106): the blind line posts only when
+                // the cascade produced NO perception at all — a
+                // Shizuku dump means the loop can see. When hands
+                // are enabled but the dump failed, the line says
+                // that (the dump, not Accessibility, is the missing
+                // leg).
+                if (!skipSnapshot && PerceptionCascade.isBlind(perceptionSource) && !blindAgentLinePosted) {
                     blindAgentLinePosted = true
-                    JarvisStateRepository.addChatMessage(
-                        "Jarvis",
+                    val blindLine = if (ShizukuAgentHands.isEnabled(prefs.shizukuAgentHandsAllowed)) {
+                        "Screen nahi dekh pa raha hoon — Accessibility band hai aur Shizuku se screen dump nahi mila (Shizuku server check karo). Website ka kaam main apne browser se kar dunga, uske liye Accessibility nahi chahiye."
+                    } else {
                         "Screen nahi dekh pa raha hoon — Accessibility service band hai. Phone restart karke ya Settings se ON karo. Website ka kaam main apne browser se kar dunga, uske liye Accessibility nahi chahiye."
-                    )
+                    }
+                    JarvisStateRepository.addChatMessage("Jarvis", blindLine)
                     persistChat()
                 }
 
@@ -7351,12 +7427,18 @@ class JarvisAgentEngine(
                 // CONSECUTIVE unchanged screens, and screen-invariant
                 // actions (volume / flashlight / media / WAIT) never
                 // count — an unchanged screen is EXPECTED after them.
-                val currentHash = snapshot.formattedTree.hashCode()
+                // 1.41.0 (vc 106): the hash is the EFFECTIVE tree
+                // (a11y tree or Shizuku dump), and a BLANK reading
+                // never counts — its constant hash is not evidence
+                // that the screen stopped moving.
+                val currentHash = effectiveTree.hashCode()
                 val lastWasInvariant = lastExecutedAction in
                     setOf("FLASHLIGHT", "VOLUME", "MEDIA_CONTROL", "WAIT")
-                if (step > 1 && currentHash == lastScreenHash && !lastWasInvariant) {
+                if (step > 1 && currentHash == lastScreenHash && !lastWasInvariant &&
+                    PerceptionCascade.countsTowardStuck(perceptionSource)
+                ) {
                     consecutiveSameScreenCount++
-                } else {
+                } else if (currentHash != lastScreenHash || lastWasInvariant) {
                     consecutiveSameScreenCount = 0
                 }
                 lastScreenHash = currentHash
@@ -7379,15 +7461,31 @@ class JarvisAgentEngine(
                 // loop CAN still launch an app, so only a blind loop
                 // that has already failed to change the screen twice
                 // ends here.
-                if (isStuck && accService == null) {
+                // 1.41.0 (vc 106): the exit is now driven by the
+                // blind-steps counter — the loop is blind when the
+                // cascade produced no perception at all. The old
+                // rule fired on the blank snapshot's constant hash,
+                // which is not "stuck" — it is "blind". Same
+                // fail-fast, honest reason.
+                if (perceptionSource == PerceptionCascade.PerceptionSource.BLANK && !skipSnapshot && !lastWasInvariant) {
+                    blindSteps++
+                } else {
+                    blindSteps = 0
+                }
+                if (blindSteps >= 2 && accService == null) {
                     // Spoken explicitly first (the report below is
                     // speakResult=false, like the offline exit) — the
                     // user is voice-first and must hear why it stopped.
-                    speak("Screen nahi dekh pa raha hoon — Accessibility service band hai, isliye aage badh nahi paya. Phone restart karke ya Settings se ON karo, phir dobara bolo.")
+                    val blindReason = if (ShizukuAgentHands.isEnabled(prefs.shizukuAgentHandsAllowed)) {
+                        "Screen nahi dekh pa raha hoon — Accessibility band hai aur Shizuku se screen dump nahi mila, isliye aage badh nahi paya. Shizuku server check karo ya Settings se Accessibility ON karo, phir dobara bolo."
+                    } else {
+                        "Screen nahi dekh pa raha hoon — Accessibility service band hai, isliye aage badh nahi paya. Phone restart karke ya Settings se ON karo, phir dobara bolo."
+                    }
+                    speak(blindReason)
                     reportExecutorOutcome(
                         ExecutorResultStatus.FAILED,
-                        "Screen nahi dekh pa raha hoon — Accessibility service band hai, isliye aage badh nahi paya. Phone restart karke ya Settings se ON karo, phir dobara bolo. Website ka kaam main apne browser se kar dunga.",
-                        "blind loop stuck (no Accessibility service)", speakResult = false
+                        "$blindReason Website ka kaam main apne browser se kar dunga.",
+                        "blind loop (no perception — no Accessibility, no Shizuku dump)", speakResult = false
                     )
                     clearTaskScopedState()
                     JarvisStateRepository.setAgentState(AgentRunState.IDLE, "Ruk gaya — Accessibility band hai")
@@ -7398,13 +7496,20 @@ class JarvisAgentEngine(
                 // Capture live Multimodal Vision screenshot if enabled and needed
                 // 1.28.0 (F15/F7): never for a skipped-snapshot chat
                 // turn — the screenshot is the other slow local step.
-                val needsVisualSight = !skipSnapshot && prefs.visionModeEnabled && accService != null && (
-                    isStuck ||
-                        snapshot.elements.size < 4 ||
-                        mentionsScreen(currentGoal)
-                    )
+                // 1.41.0 (vc 106): when the cascade source is the
+                // Shizuku dump, the frame comes from a shell
+                // screencap (MediaProjection is NOT used here — it
+                // needs per-session consent). The element count is
+                // the cascade's count (dump nodes when the dump is
+                // the source).
+                val needsVisualSight = !skipSnapshot && prefs.visionModeEnabled &&
+                    (accService != null || perceptionSource == PerceptionCascade.PerceptionSource.SHIZUKU_DUMP) && (
+                        isStuck ||
+                            perceptionElementCount < 4 ||
+                            mentionsScreen(currentGoal)
+                        )
                 val visionBase64 = if (needsVisualSight) {
-                    accService?.captureScreenshotBase64()
+                    accService?.captureScreenshotBase64() ?: ShizukuAgentHands.screencapBase64()
                 } else {
                     null
                 }
@@ -7423,13 +7528,18 @@ class JarvisAgentEngine(
                 // 1.28.0 (F15/F7): a skipped-snapshot chat turn
                 // sends NO screen tree (and no live OCR text — it
                 // is screen content too).
+                // 1.41.0 (vc 106): the tree is the EFFECTIVE tree —
+                // the a11y tree when on, the Shizuku dump tree when
+                // that is the cascade source. (The payment-prompt
+                // flag below still comes from the a11y snapshot —
+                // the dump has no such flag, an honest limit.)
                 val screenTreeForPlanner = if (skipSnapshot) {
                     ""
                 } else if (liveOcrText != null) {
-                    snapshot.formattedTree +
+                    effectiveTree +
                         "\n[Live screen OCR — screen par dikh raha text]\n$liveOcrText"
                 } else {
-                    snapshot.formattedTree
+                    effectiveTree
                 }
                 val recentNotifs = JarvisStateRepository.recentNotifications.value.takeLast(5).map {
                     "[${it.packageName}] ${it.title}: ${it.text}"
@@ -8910,8 +9020,16 @@ class JarvisAgentEngine(
             }
             val inventory = JarvisBackgroundBrowser.readPageInventory(tabId)
             val dom = JarvisBackgroundBrowser.readTabDom(tabId)
+            // 1.41.0 (vc 106) — SoM: the page's interactable
+            // elements, numbered. The list rides with the page text
+            // so the model picks an element BY NUMBER (tap_element)
+            // instead of guessing coordinates. The list is a hint,
+            // never the authority — the engine re-collects it at act
+            // time (see JarvisJobEngine.tap_element).
+            val somElements = JarvisBackgroundBrowser.readSomElements(tabId)
             val pageText = buildString {
                 if (inventory != null) append(BrowserPageInventory.toContextText(inventory))
+                if (somElements.isNotEmpty()) appendLine(BrowserVision.somContextText(somElements))
                 if (dom != null) {
                     appendLine("--- Page text ---")
                     appendLine(dom.text.take(1500))
@@ -8942,7 +9060,10 @@ class JarvisAgentEngine(
             // rendered, or the provider has no image input); the
             // loop never fails on vision. The frame is in-memory
             // only — never saved, never in chat, never spoken.
-            val visionFrame = JarvisBackgroundBrowser.captureTabVision(tabId)
+            // 1.41.0 (vc 106): the frame carries the SoM numbered
+            // boxes (captureTabVisionMarked) so the numbers the
+            // model reads match the element list above.
+            val visionFrame = JarvisBackgroundBrowser.captureTabVisionMarked(tabId, somElements)
             if (visionFrame == null && !visionFailedLogged) {
                 visionFailedLogged = true
                 JarvisStateRepository.addDiagnostic(
@@ -8958,12 +9079,13 @@ class JarvisAgentEngine(
             // retry is still a fresh decide call.) Bounded: one
             // retry per task (stepNullRetries, declared above the
             // loop), then the honest failure below.
-            var step = llmClient.decideBrowserAgentStep(goal, pageText, history, imageBase64 = visionFrame)
+            var step = llmClient.decideBrowserAgentStep(goal, pageText, history, imageBase64 = visionFrame, elementsNumbered = somElements.isNotEmpty())
             if (step == null && stepNullRetries < 1) {
                 stepNullRetries++
                 JarvisStateRepository.addLog("Browser agent step null — one repair retry with parse nudge.")
                 step = llmClient.decideBrowserAgentStep(
                     goal, pageText, history, imageBase64 = visionFrame,
+                    elementsNumbered = somElements.isNotEmpty(),
                     parseRepair = "Previous step reply could not be parsed as step JSON."
                 )
             }
@@ -9967,6 +10089,14 @@ class JarvisAgentEngine(
                     """.trimIndent()
                     val ok = evalBrowserTabJs(js) == "true"
                     ActionResult(ok, "TAP_XY(${d.x}, ${d.y}) -> browser tab click success=$ok")
+                } else if (acc == null) {
+                    // 1.41.0 (P0) — Shizuku hands fallback: a real
+                    // shell tap at the point, verified by a re-dump.
+                    // (x, y) are raw screen pixels here, the same
+                    // space the Accessibility tap uses.
+                    shizukuActionWithVerify("TAP_XY(${d.x}, ${d.y})", null) {
+                        ShizukuAgentHands.tap(d.x, d.y)
+                    }
                 } else {
                     tapActionWithVerify(acc, "TAP_XY(${d.x}, ${d.y})", null) {
                         acc?.tapCoordinates(d.x, d.y) ?: false
@@ -9989,6 +10119,15 @@ class JarvisAgentEngine(
                     """.trimIndent()
                     val ok = evalBrowserTabJs(js) == "true"
                     ActionResult(ok, "LONG_PRESS_XY(${d.x}, ${d.y}) -> browser tab contextmenu success=$ok")
+                } else if (acc == null) {
+                    // 1.41.0 (P0) — Shizuku hands fallback: a long
+                    // press is not a single `input` command, so the
+                    // shell path sends a long swipe (same start/end
+                    // point, 600 ms hold) — the gesture the shell
+                    // can express. Verified by a re-dump.
+                    shizukuActionWithVerify("LONG_PRESS_XY(${d.x}, ${d.y})", null) {
+                        ShizukuAgentHands.swipe(d.x, d.y, d.x, d.y, durationMs = 600)
+                    }
                 } else {
                     tapActionWithVerify(acc, "LONG_PRESS_XY(${d.x}, ${d.y})", null) {
                         acc?.longPressCoordinates(d.x, d.y) ?: false
@@ -10027,6 +10166,19 @@ class JarvisAgentEngine(
                         )
                     }
                     ActionResult(ok, "TYPE_TEXT(focused field, browser tab) -> success=$ok")
+                } else if (acc == null && nodeId == null) {
+                    // 1.41.0 (P0) — Shizuku hands fallback: `input
+                    // text` types into the currently focused field
+                    // (the same semantics as the Accessibility path
+                    // with no nodeId). Verified by a re-dump — the
+                    // typed text must appear on screen. A nodeId
+                    // from a snapshot cannot be resolved without
+                    // Accessibility, so that case keeps the honest
+                    // Accessibility failure below (never type blind
+                    // into whatever happens to be focused).
+                    shizukuActionWithVerify("TYPE_TEXT(text='${d.text}', enter=${d.pressEnter})", d.text) {
+                        ShizukuAgentHands.typeText(d.text, d.pressEnter)
+                    }
                 } else {
                     // R3.2 CFD: verify = typed text now on screen
                     // (node tree or live OCR).
@@ -10048,6 +10200,13 @@ class JarvisAgentEngine(
                     }
                     val ok = decodeBrowserJsString(evalBrowserTabJs(js)) == "ok"
                     ActionResult(ok, "SCROLL(${d.direction}) -> browser tab success=$ok")
+                } else if (acc == null) {
+                    // 1.41.0 (P0) — Shizuku hands fallback: a shell
+                    // swipe across the screen centre, verified by a
+                    // re-dump.
+                    shizukuActionWithVerify("SCROLL(${d.direction})", null) {
+                        ShizukuAgentHands.scroll(d.direction)
+                    }
                 } else {
                     tapActionWithVerify(acc, "SCROLL(${d.direction})", null) {
                         acc?.scrollScreen(d.direction) ?: false
@@ -10056,7 +10215,40 @@ class JarvisAgentEngine(
             }
 
             "NAVIGATE" -> {
-                val ok = acc?.performSystemNavigation(d.navTarget) ?: false
+                val ok = acc?.performSystemNavigation(d.navTarget) ?: run {
+                    // 1.41.0 (P0) — Shizuku hands fallback: BACK /
+                    // HOME / RECENTS as shell key events. The 1.4.4
+                    // startup guard applies here too — the shell
+                    // must not bypass a guard the Accessibility
+                    // path respects (HOME/BACK blocked until a user
+                    // command arrived after launch + UI stable).
+                    // NOTIFICATIONS / QUICK_SETTINGS / LOCK_SCREEN /
+                    // SCREENSHOT have no shell key and fail honestly.
+                    if (d.navTarget.uppercase() in setOf("BACK", "HOME") &&
+                        (!LaunchSession.userCommandIssued || !LaunchSession.uiStable)
+                    ) {
+                        JarvisStateRepository.addDiagnostic(
+                            "nav", "NAV_BLOCKED_STARTUP",
+                            "Blocked ${d.navTarget} at startup (Shizuku path): userCommandIssued=" +
+                                "${LaunchSession.userCommandIssued} uiStable=${LaunchSession.uiStable} " +
+                                "— no user command yet this session, nothing pressed."
+                        )
+                        false
+                    } else {
+                        val keyCode = ShizukuAgentHandsPolicy.navKeyEvent(d.navTarget)
+                        if (keyCode == null) {
+                            false
+                        } else if (!ShizukuAgentHands.isEnabled(prefs.shizukuAgentHandsAllowed)) {
+                            JarvisStateRepository.addDiagnostic(
+                                "nav", "NAV_SHIZUKU_GATED",
+                                "NAVIGATE ${d.navTarget} needs Accessibility or Shizuku hands — both unavailable."
+                            )
+                            false
+                        } else {
+                            ShizukuAgentHands.keyEvent(keyCode)
+                        }
+                    }
+                }
                 ActionResult(ok, "NAVIGATE(${d.navTarget}) -> success=$ok")
             }
 
@@ -10122,7 +10314,16 @@ class JarvisAgentEngine(
                         if (viaSession) {
                             ActionResult(true, "MEDIA_CONTROL($cmd) -> via MediaSession")
                         } else {
-                            val ok = acc?.controlMediaPlayback(cmd) ?: false
+                            // 1.41.0 (P0) — Shizuku hands fallback:
+                            // the media key event (same mapping as
+                            // the Accessibility path).
+                            val ok = acc?.controlMediaPlayback(cmd) ?: run {
+                                if (!ShizukuAgentHands.isEnabled(prefs.shizukuAgentHandsAllowed)) {
+                                    false
+                                } else {
+                                    ShizukuAgentHands.keyEvent(ShizukuAgentHandsPolicy.mediaKeyEvent(cmd))
+                                }
+                            }
                             ActionResult(ok, "MEDIA_CONTROL($cmd) -> via Accessibility keys success=$ok")
                         }
                     }
