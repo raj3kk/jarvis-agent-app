@@ -319,6 +319,43 @@ class JarvisPreferences(context: Context) {
         get() = prefs.getBoolean("floating_overlay_enabled", true)
         set(value) = prefs.edit().putBoolean("floating_overlay_enabled", value).apply()
 
+    // 1.38.0 (HUD redesign): transparency — root-view alpha
+    // multiplier, 0.4–1.0 (never below 0.4, so the HUD stays visible
+    // and tappable), default 1.0 (the exact current look). The
+    // SeekBar in the square panel writes this; the overlay reads it
+    // as its initial alpha. Range mirrors HudShapePolicy.
+    var hudAlpha: Float
+        get() = prefs.getFloat("hud_alpha", 1.0f)
+        set(value) = prefs.edit().putFloat("hud_alpha", value.coerceIn(0.4f, 1.0f)).apply()
+
+    // 1.38.0 (HUD redesign): "Allow all time" grants. A grant is a
+    // plain key (see HudPermissionPolicy: `browser.open:<host>` /
+    // `android:<PERMISSION>`) — it names a permission/action, it
+    // carries no credential, so plain prefs are the right store.
+    // A grant means Jarvis must NOT ask again for that key. A Deny
+    // is never persisted (session-only suppression).
+    fun isHudPermissionGranted(key: String): Boolean =
+        prefs.getStringSet("hud_permission_grants", emptySet()).orEmpty().contains(key)
+
+    fun grantHudPermission(key: String) {
+        val grants = prefs.getStringSet("hud_permission_grants", emptySet())
+            .orEmpty().toMutableSet()
+        if (grants.add(key)) {
+            prefs.edit().putStringSet("hud_permission_grants", grants).apply()
+        }
+    }
+
+    fun revokeHudPermission(key: String) {
+        val grants = prefs.getStringSet("hud_permission_grants", emptySet())
+            .orEmpty().toMutableSet()
+        if (grants.remove(key)) {
+            prefs.edit().putStringSet("hud_permission_grants", grants).apply()
+        }
+    }
+
+    val hudGrantedPermissionKeys: Set<String>
+        get() = prefs.getStringSet("hud_permission_grants", emptySet()).orEmpty().toSet()
+
     var confirmSensitiveActions: Boolean
         get() = prefs.getBoolean("confirm_sensitive_actions", true)
         set(value) = prefs.edit().putBoolean("confirm_sensitive_actions", value).apply()

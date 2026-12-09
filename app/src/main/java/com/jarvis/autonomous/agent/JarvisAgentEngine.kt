@@ -86,6 +86,7 @@ import com.jarvis.autonomous.ui.BrowserBrowseStatus
 import com.jarvis.autonomous.ui.GOOGLE_HOME_URL
 import com.jarvis.autonomous.ui.GOOGLE_SEARCH_URL
 import com.jarvis.autonomous.ui.JarvisBackgroundBrowser
+import com.jarvis.autonomous.ui.overlay.HudPermissionPolicy
 import com.jarvis.autonomous.voice.BargeInDetector
 import com.jarvis.autonomous.voice.TurnDetector
 import com.jarvis.autonomous.ui.LICENCE_SERVER_URL
@@ -1004,6 +1005,8 @@ class JarvisAgentEngine(
         parkedQuestion = null
         parkedQuestionGoal = null
         parkedQuestionKind = null
+        // 1.38.0: the HUD's detail-fill question dies with it.
+        JarvisStateRepository.setPendingDetailQuestion(null)
         runCatching { AgentPlanStore.clearParkedQuestion(context) }
         // 1.28.0 (F10): every task boundary (loop entry, terminal
         // exit, cancel, supersede) clears the in-flight record —
@@ -1441,6 +1444,14 @@ class JarvisAgentEngine(
      * proposal). Everything else must ask first, never load.
      */
     private fun browserApprovalKind(url: String): String? {
+        // 1.38.0 (HUD redesign): "Allow all time" — a persisted
+        // grant for this host skips the approval gate entirely.
+        // The user must NOT be asked again for a host they already
+        // granted ("koi approval nhi jb user ek baar m Allow all
+        // time kr de").
+        if (prefs.isHudPermissionGranted(HudPermissionPolicy.browserOpenKey(url))) {
+            return "user-approved (allow all time)"
+        }
         if (approvedBrowserUrls.contains(url)) return "user-approved proposal"
         // 1.33.2 (J3): cross-turn approval — the user said "kro"
         // (or another yes) to the model's own browser-search
@@ -3977,6 +3988,10 @@ class JarvisAgentEngine(
         parkedQuestion = question
         parkedQuestionGoal = goal
         parkedQuestionKind = "plan"
+        // 1.38.0: the HUD's detail-fill section shows the question
+        // Jarvis is waiting for, with an input to answer it.
+        JarvisStateRepository.setPendingDetailQuestion(question)
+        JarvisStateRepository.requestShowHud()
         runCatching {
             AgentPlanStore.saveParkedQuestion(context, question, goal, "plan")
         }
@@ -3988,6 +4003,7 @@ class JarvisAgentEngine(
         parkedQuestion = null
         parkedQuestionGoal = null
         parkedQuestionKind = null
+        JarvisStateRepository.setPendingDetailQuestion(null)
         runCatching { AgentPlanStore.clearParkedQuestion(context) }
     }
 
@@ -3998,6 +4014,10 @@ class JarvisAgentEngine(
         parkedQuestion = question
         parkedQuestionGoal = goal
         parkedQuestionKind = "loop"
+        // 1.38.0: the HUD's detail-fill section shows the question
+        // Jarvis is waiting for, with an input to answer it.
+        JarvisStateRepository.setPendingDetailQuestion(question)
+        JarvisStateRepository.requestShowHud()
         runCatching {
             AgentPlanStore.saveParkedQuestion(context, question, goal, "loop")
         }
@@ -4291,6 +4311,9 @@ class JarvisAgentEngine(
         parkedQuestion = parked.question
         parkedQuestionGoal = parked.goal.ifBlank { null }
         parkedQuestionKind = parked.kind.ifBlank { null }
+        // 1.38.0: a question that survived a kill is still waiting
+        // — the HUD's detail-fill shows it too.
+        JarvisStateRepository.setPendingDetailQuestion(parked.question)
         JarvisStateRepository.addChatMessage(
             "Jarvis",
             "Pehle sawal ka jawab abhi bhi chahiye: ${parked.question.take(200)}"
@@ -5106,13 +5129,28 @@ class JarvisAgentEngine(
      * no server route exists).
      */
     fun answerBrowserApproval(approved: Boolean) {
+        answerBrowserApproval(approved, allowAllTime = false)
+    }
+
+    /**
+     * 1.38.0: HUD answer for the browser-approval card. [allowAllTime]
+     * persists the grant for this host, so the approval gate never
+     * asks again for it. A showPage approval also publishes the
+     * mini-screen URL + asks the HUD to show itself (the user asked
+     * to see the page).
+     */
+    fun answerBrowserApproval(approved: Boolean, allowAllTime: Boolean) {
         val url = pendingBrowserApprovalUrl ?: return
         pendingBrowserApprovalUrl = null
         JarvisStateRepository.clearTalkerCard()
+        JarvisStateRepository.clearHudPermission()
         if (!approved) {
             pendingBrowserShowPage = false
             scope.launch { speak("Theek hai, page nahi khola.") }
             return
+        }
+        if (allowAllTime) {
+            prefs.grantHudPermission(HudPermissionPolicy.browserOpenKey(url))
         }
         val openExternal = pendingBrowserOpenExternal
         pendingBrowserOpenExternal = false
@@ -5133,6 +5171,8 @@ class JarvisAgentEngine(
                 val ok = BrowserUrlOpener.openUrl(context, url)
                 JarvisStateRepository.addChatMessage("Jarvis", "Link khola: $url (success=$ok)")
             } else if (showPage && onShowBrowserPage != null) {
+                JarvisStateRepository.setMiniScreenUrl(url)
+                JarvisStateRepository.requestShowHud()
                 onShowBrowserPage?.invoke(url)
                 JarvisStateRepository.addChatMessage("Jarvis", "Page dikha raha hoon: $url")
             } else {
@@ -5292,6 +5332,9 @@ class JarvisAgentEngine(
         val pendingUrl = pendingBrowserApprovalUrl
         if (pendingUrl != null && !justSetInterrupted) {
             pendingBrowserApprovalUrl = null
+            // 1.38.0: a voice answer consumes the approval the HUD
+            // card shows too — clear it so the card never goes stale.
+            JarvisStateRepository.clearHudPermission()
             val openExternal = pendingBrowserOpenExternal
             pendingBrowserOpenExternal = false
             val negationOnly = replyTokens(lower).size <= 2 && containsNegation(lower)
@@ -5319,6 +5362,11 @@ class JarvisAgentEngine(
                         val ok = BrowserUrlOpener.openUrl(context, pendingUrl)
                         JarvisStateRepository.addChatMessage("Jarvis", "Link khola: $pendingUrl (success=$ok)")
                     } else if (showPage && onShowBrowserPage != null) {
+                        // 1.38.0: a voice "yes" to showing the page
+                        // publishes the mini-screen URL + shows the
+                        // HUD, same as the tap answer.
+                        JarvisStateRepository.setMiniScreenUrl(pendingUrl)
+                        JarvisStateRepository.requestShowHud()
                         onShowBrowserPage?.invoke(pendingUrl)
                         JarvisStateRepository.addChatMessage("Jarvis", "Page dikha raha hoon: $pendingUrl")
                     } else {
@@ -8975,6 +9023,13 @@ class JarvisAgentEngine(
                 speakSummary
             )
         }
+        // 1.38.0: a page Jarvis loads is the mini-screen's content
+        // — publish the URL so the HUD can show it when the user
+        // expands. No auto-show here: a background load must not
+        // pop the HUD open; the user taps the circle to see it.
+        // (A showPage approval auto-shows via requestShowHud in
+        // answerBrowserApproval / the voice-answer branch.)
+        JarvisStateRepository.setMiniScreenUrl(url)
         // 1.34.0 (multitask §1.1): the B-M3 defer is GONE — a
         // background browse gets its OWN background tab now, so the
         // visible page is never navigated away. No defer, no
@@ -9722,6 +9777,13 @@ class JarvisAgentEngine(
                                 approvalUrl = url
                             )
                         )
+                        // 1.38.0: the HUD shows the same question
+                        // with Allow / Allow all time / Deny, and
+                        // auto-shows itself with the options.
+                        JarvisStateRepository.requestHudPermission(
+                            HudPermissionPolicy.browserOpenRequest(url)
+                        )
+                        JarvisStateRepository.requestShowHud()
                         speak("Ye link kholun? $url")
                         ActionResult(false, "OPEN_URL awaiting approval for '$url'")
                     } else {
@@ -10556,6 +10618,13 @@ class JarvisAgentEngine(
                                 approvalUrl = url
                             )
                         )
+                        // 1.38.0: the HUD shows the same question
+                        // with Allow / Allow all time / Deny, and
+                        // auto-shows itself with the options.
+                        JarvisStateRepository.requestHudPermission(
+                            HudPermissionPolicy.browserOpenRequest(url)
+                        )
+                        JarvisStateRepository.requestShowHud()
                         speak("Ye page kholun? $url")
                         ActionResult(false, "OPEN_BROWSER awaiting approval for '$url'")
                     } else if (d.browserShowPage) {

@@ -50,6 +50,7 @@ import com.jarvis.autonomous.data.LearnedPatternStore
 import com.jarvis.autonomous.data.MemoryClient
 import com.jarvis.autonomous.data.TrainedIngestion
 import com.jarvis.autonomous.service.JarvisForegroundService
+import com.jarvis.autonomous.ui.overlay.HudMemoryPolicy
 import java.io.File
 import kotlinx.coroutines.launch
 
@@ -153,6 +154,26 @@ fun TrainedJarvisScreen() {
                     pasteText = ""
                     linkUrl = ""
                     refresh()
+                    // 1.38.0: the HUD's stored-text view — read the
+                    // stored text back and publish it (title + chars
+                    // + snippet + hub note), so the user can see
+                    // what Jarvis remembered, from the HUD itself.
+                    // (The ingest does NOT auto-show the HUD: the
+                    // user is looking at this tab, which already
+                    // shows the status line above.)
+                    val storedText = runCatching {
+                        documentMemory.getDocument(result.docId)?.text.orEmpty()
+                    }.getOrDefault("")
+                    JarvisStateRepository.setLastIngestedDoc(
+                        JarvisStateRepository.IngestedDocView(
+                            docId = result.docId,
+                            title = result.title,
+                            chars = result.chars,
+                            snippet = HudMemoryPolicy.snippet(storedText),
+                            d1Note = result.d1Note,
+                            atMs = System.currentTimeMillis()
+                        )
+                    )
                     // R3.3: the overlay asked for this ingest — the
                     // Talker confirms aloud (O-T9).
                     if (overlayIngestPending) {
