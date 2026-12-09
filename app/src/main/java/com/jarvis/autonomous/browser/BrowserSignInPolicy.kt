@@ -68,6 +68,18 @@ object BrowserSignInPolicy {
     fun cookieCount(cookieHeader: String?): Int = cookieNames(cookieHeader).size
 
     /**
+     * 1.36.17 — WhopClip sign-in UA (user order 2026-12-09):
+     * WhopClip's browser strips the "; wv" token from the stock
+     * WebView UA (LoginActivity.kt:79 / MainActivity.kt:188:
+     * `userAgentString.replace("; wv", "")`) so the WebView looks
+     * like stock mobile Chrome. Pure — the WebView call site in
+     * [JarvisBrowserSetup.applyWhopClipMode] fetches the stock UA
+     * via WebSettings.getDefaultUserAgent and applies this.
+     * A UA with no "; wv" token is returned unchanged.
+     */
+    fun whopClipUserAgent(stockUa: String): String = stockUa.replace("; wv", "")
+
+    /**
      * Cookie names from a getCookie() header ("a=1; b=2" -> ["a",
      * "b"]). Names only — values are never returned. A bare token
      * with no '=' is kept as-is (it still names a cookie to expire).
