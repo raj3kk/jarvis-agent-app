@@ -88,6 +88,91 @@ object JarvisBrowserSetup {
     }
 
     /**
+     * 1.36.17 — WhopClip sign-in mode (user order 2026-12-09:
+     * "jaise WhopClip ka browser me hota hai, same mechanism").
+     *
+     * WhopClip's browser (LoginActivity.kt:79, MainActivity.kt:188)
+     * takes the STOCK WebView UA — a mobile Chrome UA — and strips
+     * the "; wv" token (`userAgentString.replace("; wv", "")`), so
+     * the WebView presents as stock mobile Chrome. Third-party
+     * cookies are on (same as applyDesktopMode, 1.36.2 F1).
+     *
+     * The stock UA comes from WebSettings.getDefaultUserAgent, NOT
+     * from the WebView's current UA — applyDesktopMode may already
+     * have replaced it with the desktop UA, which has no "; wv"
+     * token to strip. Client Hints go mobile (mobile=true,
+     * platform="Android") to match the UA — a desktop hint with a
+     * mobile UA would be the same contradiction the desktop mode
+     * avoids in the other direction.
+     *
+     * Honest limit (report BROWSER_SIGNIN_ROOTCAUSE §8, carried
+     * into 1.36.17 APP_NOTES): Google detects an embedded WebView
+     * by signals beyond the UA string (X-Requested-With is the
+     * usual suspect — unverified), and WhopClip's login never
+     * touches Google's endpoint, so whether the "; wv" strip
+     * defeats Google's disallowed_useragent block is UNVERIFIED.
+     * This change puts the exact WhopClip mechanism in Jarvis and
+     * keeps the sign-in inside the WebView (no Chrome redirect);
+     * phone check G1 proves whether Google accepts it.
+     */
+    fun applyWhopClipMode(webView: WebView) {
+        val cm = CookieManager.getInstance()
+        cm.setAcceptCookie(true)
+        cm.setAcceptThirdPartyCookies(webView, true)
+        val stock = runCatching {
+            android.webkit.WebSettings.getDefaultUserAgent(webView.context)
+        }.getOrNull().orEmpty()
+        webView.settings.userAgentString =
+            BrowserSignInPolicy.whopClipUserAgent(stock)
+        try {
+            WebSettingsCompat.setUserAgentMetadata(
+                webView.settings,
+                UserAgentMetadata.Builder()
+                    .setMobile(true)
+                    .setPlatform("Android")
+                    .setModel("")
+                    .build()
+            )
+        } catch (_: Exception) {
+            // Old WebView without Client Hints support: the UA
+            // string still applies; mobile metadata is best-effort.
+        }
+    }
+
+    /**
+     * True when [webView] is currently in WhopClip mode — its UA
+     * equals the stock UA with "; wv" stripped. Recomputed from
+     * the current stock UA, so a WebView update cannot desync it.
+     * False when the stock UA cannot be read (then the caller
+     * treats the mode as unknown and re-applies explicitly).
+     */
+    fun isWhopClipMode(webView: WebView): Boolean {
+        val stock = runCatching {
+            android.webkit.WebSettings.getDefaultUserAgent(webView.context)
+        }.getOrNull() ?: return false
+        return webView.settings.userAgentString ==
+            BrowserSignInPolicy.whopClipUserAgent(stock)
+    }
+
+    /**
+     * 1.36.17 — per-navigation UA switch (idempotent, safe to call
+     * on every main-frame navigation): a Google sign-in URL gets
+     * the WhopClip UA so the sign-in stays inside the WebView; any
+     * other main-frame URL restores the desktop UA so normal
+     * browsing keeps serving desktop pages. A no-op when the mode
+     * already matches the URL. Must run on the UI thread (WebView
+     * settings) — all call sites are WebViewClient callbacks,
+     * navigateTo, loadAndExtract, or a mainHandler.post.
+     */
+    fun ensureSignInMode(webView: WebView, url: String) {
+        if (GoogleSignInGuard.isGoogleSignInUrl(url)) {
+            if (!isWhopClipMode(webView)) applyWhopClipMode(webView)
+        } else {
+            if (isWhopClipMode(webView)) applyDesktopMode(webView)
+        }
+    }
+
+    /**
      * Silent-deny chrome client for engine WebViews: camera/mic/
      * geolocation prompts are denied without showing any system UI.
      * A mid-automation permission prompt is a failure mode — browsing

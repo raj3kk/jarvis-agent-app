@@ -81,7 +81,6 @@ import com.jarvis.autonomous.browser.BrowserPageInventory
 import com.jarvis.autonomous.browser.BrowserVision
 import com.jarvis.autonomous.browser.BrowserSignInPolicy
 import com.jarvis.autonomous.browser.GoogleSignInGuard
-import com.jarvis.autonomous.browser.GoogleSignInOpener
 import com.jarvis.autonomous.browser.JarvisBrowserFileHost
 import com.jarvis.autonomous.browser.JarvisCookieLogin
 import com.jarvis.autonomous.browser.JarvisUploadBridge
@@ -1758,8 +1757,9 @@ object JarvisBackgroundBrowser {
             // 1.36.2 (F2): popups ON — desktop OAuth flows need
             // window.open, and the old `false` made "Sign in" a dead
             // tap. The popup opens in a new tab (onCreateWindow in
-            // SharedWebChromeClient); a Google popup URL is routed
-            // to Custom Tabs instead (guard in SharedWebViewClient).
+            // SharedWebChromeClient); a Google popup URL loads in
+            // that tab with the WhopClip UA (1.36.17 — the old
+            // Custom Tabs routing is gone).
             settings.javaScriptCanOpenWindowsAutomatically = true
             settings.setSupportMultipleWindows(true)
             settings.allowFileAccess = false
@@ -2032,6 +2032,10 @@ object JarvisBackgroundBrowser {
             // without reloading.
             startExtraction(webView, pending)
         } else {
+            // 1.36.17: WhopClip sign-in UA for a Google sign-in
+            // URL (belt-and-braces — shouldOverrideUrlLoading
+            // applies it too); a non-sign-in URL restores desktop.
+            JarvisBrowserSetup.ensureSignInMode(webView, url)
             webView.loadUrl(url)
         }
         return deferred.await()
@@ -2281,26 +2285,18 @@ object JarvisBackgroundBrowser {
             // and OAuth callbacks instead of blanket-blocking them;
             // tel:/mailto: stay blocked (deliberate).
             if (scheme == "http" || scheme == "https") {
-                // 1.33.1: Google sign-in never loads in the
-                // WebView — Google blocks it (disallowed_useragent).
-                // Main frame only: a sub-frame sign-in URL is not
-                // a user sign-in. The sign-in opens in the system
-                // browser instead; the WebView stays where it was.
-                if (request?.isForMainFrame == true && GoogleSignInGuard.isGoogleSignInUrl(target)) {
-                    val context = view?.context
-                    val opened = context != null && GoogleSignInOpener.openGoogleSignIn(context, target)
-                    foregroundCallbacks?.onError(
-                        // 1.36.4: point at the native in-app sign-in —
-                        // the account can be connected without Chrome
-                        // (AI Brain > Google > "Google se sign in karo").
-                        if (opened) "Google sign-in apne browser me nahi hota — system browser me khol diya hai. App me hi sign in karna ho to AI Brain > Google me 'Google se sign in karo' dabao."
-                        else "Google sign-in apne browser me nahi hota — system browser nahi khul paya. AI Brain > Google me 'Google se sign in karo' dabao — usme Chrome nahi chahiye."
-                    )
-                    return true
+                // 1.36.17 — WhopClip sign-in mode (replaces the
+                // 1.33.1 Custom Tabs routing): a Google sign-in
+                // URL loads INSIDE this WebView with the WhopClip
+                // UA (stock mobile UA, "; wv" stripped) instead of
+                // opening Chrome. Main frame only: a sub-frame
+                // sign-in URL is not a user sign-in, and the UA
+                // switch is per-WebView. Any other main-frame URL
+                // restores the desktop UA.
+                if (request?.isForMainFrame == true) {
+                    view?.let { JarvisBrowserSetup.ensureSignInMode(it, target) }
+                    mainFrameUrl = target
                 }
-                // 1.27.0 (B4): a main-frame navigation sets the
-                // expected finish URL before the load starts.
-                if (request?.isForMainFrame == true) mainFrameUrl = target
                 return false
             }
             // 1.36.2 (F4): non-http(s) schemes. The old code blocked
@@ -2375,33 +2371,27 @@ object JarvisBackgroundBrowser {
         override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
             if (url != null) {
                 mainFrameUrl = url
-                // 1.36.2 (F6a): a redirect can land on
-                // accounts.google.com WITHOUT shouldOverrideUrlLoading
-                // firing (meta-refresh / JS redirect / popup initial
-                // load). Google would show its error page — stop the
-                // load and offer Custom Tabs instead of leaving it.
-                if (GoogleSignInGuard.isGoogleSignInUrl(url)) {
-                    if (url != lastGoogleOfferUrl) {
+                // 1.36.17 — WhopClip sign-in mode (replaces the
+                // 1.36.2 F6a Custom Tabs catch): a redirect can land
+                // on accounts.google.com WITHOUT
+                // shouldOverrideUrlLoading firing (meta-refresh / JS
+                // redirect / popup initial load). The sign-in now
+                // stays in the WebView: switch the UA to WhopClip
+                // mode. The load already started with the old UA, so
+                // reload once (guarded by lastGoogleOfferUrl — one
+                // reload per URL, never a loop) so Google sees the
+                // WhopClip UA. A non-sign-in URL restores the
+                // desktop UA. No Chrome, no Custom Tabs.
+                if (view != null && GoogleSignInGuard.isGoogleSignInUrl(url)) {
+                    val wasWhopClip = JarvisBrowserSetup.isWhopClipMode(view)
+                    JarvisBrowserSetup.ensureSignInMode(view, url)
+                    if (!wasWhopClip && url != lastGoogleOfferUrl) {
                         lastGoogleOfferUrl = url
-                        view?.stopLoading()
-                        val opened = view?.context?.let {
-                            GoogleSignInOpener.openGoogleSignIn(it, url)
-                        } == true
-                        foregroundCallbacks?.onError(
-                            if (opened) "Google sign-in apne browser me nahi hota — system browser me khol diya hai. App me hi sign in karna ho to AI Brain > Google me 'Google se sign in karo' dabao."
-                            else "Google sign-in apne browser me nahi hota — system browser nahi khul paya. AI Brain > Google me 'Google se sign in karo' dabao — usme Chrome nahi chahiye."
-                        )
-                        // 1.36.2 (F2): a popup tab whose load IS a
-                        // Google sign-in has served its purpose in
-                        // Chrome — close it once Custom Tabs opened.
-                        // Deferred (scope) — never destroy the
-                        // WebView inside its own callback.
-                        if (isPopup && opened) {
-                            scope.launch { closeTab(tabId) }
-                        }
+                        view.loadUrl(url)
                     }
                 } else {
                     lastGoogleOfferUrl = null
+                    view?.let { JarvisBrowserSetup.ensureSignInMode(it, url) }
                 }
             }
         }
@@ -2987,19 +2977,11 @@ private fun WebViewBrowserScreen(
             statusMessage = "Ye URL nahi khol sakta — sirf http/https pages allowed hain."
             return
         }
-        // 1.33.1: Google sign-in never loads in the WebView —
-        // Google blocks it (disallowed_useragent). Open it in
-        // the system browser instead; nothing is loaded here
-        // and the bar keeps the typed text.
-        if (GoogleSignInGuard.isGoogleSignInUrl(normalized)) {
-            val opened = GoogleSignInOpener.openGoogleSignIn(context, normalized)
-            statusMessage = if (opened) {
-                "Google sign-in apne browser me nahi hota — system browser me khol diya hai. App me hi sign in karna ho to AI Brain > Google me 'Google se sign in karo' dabao."
-            } else {
-                "Google sign-in apne browser me nahi hota — system browser nahi khul paya. AI Brain > Google me 'Google se sign in karo' dabao — usme Chrome nahi chahiye."
-            }
-            return
-        }
+        // 1.36.17 — a Google sign-in URL typed in the bar loads
+        // in the WebView with the WhopClip UA (no Chrome
+        // redirect). The UA switch runs in
+        // shouldOverrideUrlLoading too; ensureSignInMode here is
+        // belt-and-braces for the loadUrl path.
         // 1.28.2: the user typed / tapped Go — from here the bar
         // tracks the page (the initial home load is the only arrival
         // that must leave it empty).
@@ -3025,6 +3007,9 @@ private fun WebViewBrowserScreen(
         host.reportDisplayedUrl(normalized)
         val existing = webViewHolder[0]
         if (existing != null && !urlsEqualIgnoringPreviewNonce(existing.url, normalized)) {
+            // 1.36.17: WhopClip sign-in UA for a Google sign-in
+            // URL; a non-sign-in URL restores the desktop UA.
+            JarvisBrowserSetup.ensureSignInMode(existing, normalized)
             existing.loadUrl(normalized)
         }
     }

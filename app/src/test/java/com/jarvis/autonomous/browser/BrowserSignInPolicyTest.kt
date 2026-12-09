@@ -239,4 +239,40 @@ class BrowserSignInPolicyTest {
         assertNull(BrowserSignInPolicy.extractIntentFallbackUrl("intent://x/#Intent;end"))
         assertNull(BrowserSignInPolicy.extractIntentFallbackUrl("not an intent uri"))
     }
+
+    // -- whopClipUserAgent (1.36.17) -----------------------------------
+
+    @Test
+    fun whopClipUaStripsWvToken() {
+        // The exact WhopClip mechanism (LoginActivity.kt:79 /
+        // MainActivity.kt:188): stock WebView UA minus "; wv".
+        // In a real WebView UA the token sits inside the
+        // parentheses, after the device model.
+        assertEquals(
+            "Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWebKit/537.36 " +
+                "(KHTML, like Gecko) Version/4.0 Chrome/126.0.0.0 Mobile Safari/537.36",
+            BrowserSignInPolicy.whopClipUserAgent(
+                "Mozilla/5.0 (Linux; Android 15; Pixel 8; wv) AppleWebKit/537.36 " +
+                    "(KHTML, like Gecko) Version/4.0 Chrome/126.0.0.0 Mobile Safari/537.36"
+            )
+        )
+    }
+
+    @Test
+    fun whopClipUaLeavesCleanUaUnchanged() {
+        val clean =
+            "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 " +
+                "(KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+        assertEquals(clean, BrowserSignInPolicy.whopClipUserAgent(clean))
+        assertEquals("", BrowserSignInPolicy.whopClipUserAgent(""))
+    }
+
+    @Test
+    fun whopClipUaHasNoWvTokenLeft() {
+        val stripped = BrowserSignInPolicy.whopClipUserAgent(
+            "Mozilla/5.0 (Linux; Android 15; Pixel 8; wv) AppleWebKit/537.36 " +
+                "(KHTML, like Gecko) Version/4.0 Chrome/126.0.0.0 Mobile Safari/537.36"
+        )
+        assertFalse(stripped.contains("; wv"))
+    }
 }

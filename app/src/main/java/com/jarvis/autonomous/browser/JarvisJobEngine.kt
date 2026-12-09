@@ -1110,6 +1110,14 @@ class JarvisJobEngine(private val ctx: Context) {
                                             return true
                                         }
                                     }
+                                    // 1.36.17: WhopClip sign-in UA
+                                    // for a Google sign-in URL (the
+                                    // engine WebView has no
+                                    // shouldOverrideUrlLoading, so the
+                                    // switch happens here, before the
+                                    // load); a non-sign-in URL
+                                    // restores the desktop UA.
+                                    JarvisBrowserSetup.ensureSignInMode(wv, url)
                                     wv.loadUrl(url)
                                 }
                                 if (!latch.await(45, TimeUnit.SECONDS))
@@ -1124,7 +1132,15 @@ class JarvisJobEngine(private val ctx: Context) {
                                 // Navigation wipes the injected dsbridge.js —
                                 // the next evalJs re-injects (self-healing).
                                 dsBridgeInjected = false
-                                mainHandler.post { wv.loadUrl(url) }
+                                // 1.36.17: WhopClip sign-in UA for a
+                                // Google sign-in URL (same as the
+                                // internal branch above — the external
+                                // host WebView has no Jarvis client
+                                // to switch it, so it happens here).
+                                mainHandler.post {
+                                    JarvisBrowserSetup.ensureSignInMode(wv, url)
+                                    wv.loadUrl(url)
+                                }
                                 val targetHost = runCatching {
                                     android.net.Uri.parse(url).host?.lowercase()
                                 }.getOrNull()
