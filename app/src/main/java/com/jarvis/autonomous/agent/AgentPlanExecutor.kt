@@ -1767,6 +1767,11 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
         when (step.kind) {
             "SHELL_TAP", "SHELL_TYPE", "SHELL_SCREENSHOT", "SHELL_APP", "SHELL_SETTING" ->
                 taskBudget?.noteShellCall()
+            // 1.36.16 (Audit 1 D2 + Audit 3 S3-4): the FILE_* plan
+            // tools run through the Shizuku shell too.
+            "FILE_LIST", "FILE_READ", "FILE_WRITE", "FILE_COPY",
+            "FILE_MOVE", "FILE_DELETE", "FILE_SEARCH", "FILE_INSTALL_APK" ->
+                taskBudget?.noteShellCall()
             "HTTP_CHECK", "GMAIL_SEND", "GMAIL_READ", "DRIVE_READ", "DRIVE_UPLOAD",
             "CALENDAR_LIST", "CALENDAR_CREATE", "GITHUB_PUSH", "SUPABASE_TABLES",
             "VERCEL_DEPLOY", "BROWSER_JOB", "SCHEDULE_CREATE", "SCHEDULE_LIST" ->
@@ -1803,6 +1808,14 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
             "SHELL_SCREENSHOT" -> executeShellScreenshot(step)
             "SHELL_APP" -> executeShellApp(step)
             "SHELL_SETTING" -> executeShellSetting(step)
+            // 1.36.16 (Audit 1 D2 + Audit 3 S3-4): the files-on-device
+            // plan tools — one runner (FileToolRunner) shared with
+            // the planner actions, so the two can never drift. The
+            // gate (gateStep, via ToolRegistry) already asked for
+            // CONFIRM / SENSITIVE kinds before this runs.
+            "FILE_LIST", "FILE_READ", "FILE_WRITE", "FILE_COPY",
+            "FILE_MOVE", "FILE_DELETE", "FILE_SEARCH", "FILE_INSTALL_APK" ->
+                executeFile(step)
             // Unreachable after the registry resolve above (kept as a
             // safety net — see the T-NO-HANDLER comment there).
             else -> StepOutcome.Failed("Unknown kaam kind: ${step.kind} (T-NO-HANDLER)")
@@ -2695,6 +2708,82 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
     // Shizuku not Ready is BLOCKED (the plan parks so the user can
     // start the server), never a terminal Failed — except when the
     // Accessibility fallback already did the work.
+
+    /**
+     * 1.36.16 (Audit 1 D2 + Audit 3 S3-4): the files-on-device plan
+     * tools. One method for all eight kinds — the runner
+     * (FileToolRunner) owns the shell work, the safety checks and
+     * the user-facing line; this method only maps the plan step's
+     * detail ("k=v k=v") to the runner's arguments and the
+     * runner's Result to a StepOutcome. `content` / `query` are
+     * read with parseDetailRest (they may contain spaces);
+     * paths use parseDetailValue. A failed run is Failed (the
+     * runner's reason names the cause); a success is Done with
+     * the runner's line as evidence. The gate (CONFIRM once per
+     * step, SENSITIVE every time) already ran in gateStep.
+     */
+    private suspend fun executeFile(step: PlanStep): StepOutcome {
+        val kind = step.kind
+        val path = parseDetailValue(step.detail, "path")
+        val dst = parseDetailValue(step.detail, "dst")
+            ?: parseDetailValue(step.detail, "dest")
+        val result: Result<String> = when (kind) {
+            "FILE_LIST" -> {
+                if (path.isNullOrBlank()) {
+                    return StepOutcome.Failed("FILE_LIST me path chahiye (path=/sdcard/...).")
+                }
+                FileToolRunner.list(path)
+            }
+            "FILE_READ" -> {
+                if (path.isNullOrBlank()) {
+                    return StepOutcome.Failed("FILE_READ me path chahiye (path=/sdcard/...).")
+                }
+                FileToolRunner.read(path)
+            }
+            "FILE_WRITE" -> {
+                val content = parseDetailRest(step.detail, "content")
+                if (path.isNullOrBlank() || content.isNullOrBlank()) {
+                    return StepOutcome.Failed("FILE_WRITE me path aur content chahiye (path=... content=...).")
+                }
+                FileToolRunner.write(path, content)
+            }
+            "FILE_COPY" -> {
+                if (path.isNullOrBlank() || dst.isNullOrBlank()) {
+                    return StepOutcome.Failed("FILE_COPY me path (source) aur dst chahiye.")
+                }
+                FileToolRunner.copy(path, dst)
+            }
+            "FILE_MOVE" -> {
+                if (path.isNullOrBlank() || dst.isNullOrBlank()) {
+                    return StepOutcome.Failed("FILE_MOVE me path (source) aur dst chahiye.")
+                }
+                FileToolRunner.move(path, dst)
+            }
+            "FILE_DELETE" -> {
+                if (path.isNullOrBlank()) {
+                    return StepOutcome.Failed("FILE_DELETE me path chahiye (path=/sdcard/...).")
+                }
+                FileToolRunner.delete(path)
+            }
+            "FILE_SEARCH" -> {
+                val query = parseDetailRest(step.detail, "query")
+                if (path.isNullOrBlank() || query.isNullOrBlank()) {
+                    return StepOutcome.Failed("FILE_SEARCH me path (dir) aur query chahiye.")
+                }
+                FileToolRunner.search(path, query)
+            }
+            else -> { // FILE_INSTALL_APK
+                if (path.isNullOrBlank()) {
+                    return StepOutcome.Failed("FILE_INSTALL_APK me path chahiye (path=/sdcard/...apk).")
+                }
+                FileToolRunner.installApk(path)
+            }
+        }
+        return result.fold(
+            onSuccess = { StepOutcome.Done(it) },
+            onFailure = { StepOutcome.Failed(it.message ?: "$kind fail hua.") }
+        )
+    }
 
     private suspend fun executeShellTap(step: PlanStep): StepOutcome {
         val x = parseDetailValue(step.detail, "x")?.toIntOrNull()

@@ -41,7 +41,10 @@ class DecisionSchemaTest {
             "pasteTarget", "askUser", "isCompleted", "taskRef",
             // 1.36.10: HEALTH_READ / UPI_HELPER / CHAT_EXPORT fields.
             "healthMetric", "healthPeriod", "upiAction", "upiPeriod",
-            "upiPayee", "upiAmount", "exportFormat", "exportScope"
+            "upiPayee", "upiAmount", "exportFormat", "exportScope",
+            // 1.36.16: EXECUTE_SKILL / FILE_* fields (SHOW_SCREEN
+            // needs no extra field).
+            "skillId", "skillArgs", "filePath", "fileDestPath", "fileQuery"
         )
         assertEquals(expected.size, props.length())
         for (field in expected) {
@@ -75,12 +78,18 @@ class DecisionSchemaTest {
         assertEquals("NUMBER", props.getJSONObject("upiAmount").getString("type"))
         assertEquals("STRING", props.getJSONObject("exportFormat").getString("type"))
         assertEquals("STRING", props.getJSONObject("exportScope").getString("type"))
+        // 1.36.16: the EXECUTE_SKILL / FILE_* fields are strings.
+        assertEquals("STRING", props.getJSONObject("skillId").getString("type"))
+        assertEquals("STRING", props.getJSONObject("skillArgs").getString("type"))
+        assertEquals("STRING", props.getJSONObject("filePath").getString("type"))
+        assertEquals("STRING", props.getJSONObject("fileDestPath").getString("type"))
+        assertEquals("STRING", props.getJSONObject("fileQuery").getString("type"))
     }
 
     @Test
-    fun actionEnumHasAll31ParserActions() {
-        assertEquals(31, DecisionSchema.ACTIONS.size)
-        assertEquals(31, DecisionSchema.ACTIONS.toSet().size) // no duplicates
+    fun actionEnumHasAll41ParserActions() {
+        assertEquals(41, DecisionSchema.ACTIONS.size)
+        assertEquals(41, DecisionSchema.ACTIONS.toSet().size) // no duplicates
         val expected = listOf(
             "NONE", "OPEN_APP", "YOUTUBE_SEARCH", "YOUTUBE_PLAY",
             "WHATSAPP_SEND", "OPEN_URL", "OPEN_BROWSER", "BROWSER_CLICK",
@@ -91,12 +100,17 @@ class DecisionSchemaTest {
             "VOLUME", "CALL", "SET_ALARM", "SAVE_MEMORY",
             "CREATE_PROJECT", "WRITE_PROJECT_FILE", "RESUME_TASK",
             // 1.36.10: the missing skill executors.
-            "HEALTH_READ", "UPI_HELPER", "CHAT_EXPORT"
+            "HEALTH_READ", "UPI_HELPER", "CHAT_EXPORT",
+            // 1.36.16: the generic skill executor + live screen +
+            // the files-on-device actions.
+            "EXECUTE_SKILL", "SHOW_SCREEN",
+            "FILE_LIST", "FILE_READ", "FILE_WRITE", "FILE_COPY",
+            "FILE_MOVE", "FILE_DELETE", "FILE_SEARCH", "FILE_INSTALL_APK"
         )
         assertEquals(expected, DecisionSchema.ACTIONS)
         val enumJson = schema().getJSONObject("properties")
             .getJSONObject("action").getJSONArray("enum")
-        assertEquals(31, enumJson.length())
+        assertEquals(41, enumJson.length())
         for (i in expected.indices) {
             assertEquals(expected[i], enumJson.getString(i))
         }

@@ -158,7 +158,9 @@ class JarvisJobEngine(private val ctx: Context) {
             // agent's answer to elements JS clicks cannot reach
             // (icons, canvas, sliders, maps); copy/paste move text
             // through the clipboard (no new permission).
-            "tap_xy", "swipe", "copy", "paste"
+            // 1.36.16 (Audit 1 L4): pinch (two-finger zoom) and
+            // long_press (hold for context menus / selection).
+            "tap_xy", "swipe", "copy", "paste", "pinch", "long_press"
         )
 
         /**
@@ -317,6 +319,26 @@ class JarvisJobEngine(private val ctx: Context) {
                             throw JobFailed("step $i (copy): selector or text missing")
                     }
                     "paste" -> Unit // selector optional — blank = focused field
+                    // 1.36.16 (Audit 1 L4): pinch needs a centre
+                    // point + a scale (0.25–4.0; 1.0 is a no-op);
+                    // long_press needs a point to hold.
+                    "pinch" -> {
+                        val x = s.optInt("x", -1)
+                        val y = s.optInt("y", -1)
+                        if (!BrowserVision.isValidCoord(x) || !BrowserVision.isValidCoord(y))
+                            throw JobFailed("step $i (pinch): x and y must be 0-1000")
+                        if (!s.has("scale"))
+                            throw JobFailed("step $i (pinch): scale missing")
+                        val scale = s.optDouble("scale", 1.0)
+                        if (scale.isNaN() || scale < 0.25 || scale > 4.0 || scale == 1.0)
+                            throw JobFailed("step $i (pinch): scale must be 0.25-4.0 and not 1.0")
+                    }
+                    "long_press" -> {
+                        val x = s.optInt("x", -1)
+                        val y = s.optInt("y", -1)
+                        if (!BrowserVision.isValidCoord(x) || !BrowserVision.isValidCoord(y))
+                            throw JobFailed("step $i (long_press): x and y must be 0-1000")
+                    }
                     else -> throw JobFailed("step $i: unknown action: $action")
                 }
             }
@@ -663,6 +685,129 @@ class JarvisJobEngine(private val ctx: Context) {
             }
         }
 
+    /**
+     * A real two-finger pinch: finger 0 goes down, finger 1 joins,
+     * both move apart (scale > 1, zoom in) or together (scale < 1,
+     * zoom out) in 12 interpolated MOVEs (16 ms apart, like the
+     * swipe), finger 1 lifts, finger 0 lifts. The start span is a
+     * fixed 100 px around the centre; the end span is start ×
+     * scale. 1.36.16 (Audit 1 L4).
+     */
+    private suspend fun dispatchPinch(wv: WebView, xPx: Float, yPx: Float, scale: Double) {
+        suspendCancellableCoroutine<Unit> { cont ->
+            mainHandler.post {
+                try {
+                    val downTime = SystemClock.uptimeMillis()
+                    val startSpan = 100f
+                    val endSpan = (startSpan * scale).toFloat()
+                    val steps = 12
+                    fun props(id: Int) = MotionEvent.PointerProperties().apply {
+                        this.id = id
+                        toolType = MotionEvent.TOOL_TYPE_FINGER
+                    }
+                    fun coords(x: Float) = MotionEvent.PointerCoords().apply {
+                        this.x = x
+                        this.y = yPx
+                        pressure = 1f
+                        size = 1f
+                    }
+                    fun spanAt(t: Float) = startSpan + (endSpan - startSpan) * t
+                    val p0 = props(0)
+                    val p1 = props(1)
+                    val down = MotionEvent.obtain(
+                        downTime, downTime, MotionEvent.ACTION_DOWN, 1,
+                        arrayOf(p0), arrayOf(coords(xPx - startSpan / 2)),
+                        0, 0, 1f, 1f, 0, 0, 0, 0
+                    )
+                    try {
+                        wv.dispatchTouchEvent(down)
+                        val pointerDownAction = MotionEvent.ACTION_POINTER_DOWN or
+                            (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT)
+                        val pointerDown = MotionEvent.obtain(
+                            downTime, downTime + 16L, pointerDownAction, 2,
+                            arrayOf(p0, p1),
+                            arrayOf(coords(xPx - startSpan / 2), coords(xPx + startSpan / 2)),
+                            0, 0, 1f, 1f, 0, 0, 0, 0
+                        )
+                        try {
+                            wv.dispatchTouchEvent(pointerDown)
+                            for (i in 1..steps) {
+                                val t = i.toFloat() / steps
+                                val span = spanAt(t)
+                                val move = MotionEvent.obtain(
+                                    downTime, downTime + (i + 1) * 16L, MotionEvent.ACTION_MOVE, 2,
+                                    arrayOf(p0, p1),
+                                    arrayOf(coords(xPx - span / 2), coords(xPx + span / 2)),
+                                    0, 0, 1f, 1f, 0, 0, 0, 0
+                                )
+                                try {
+                                    wv.dispatchTouchEvent(move)
+                                } finally {
+                                    move.recycle()
+                                }
+                            }
+                            val pointerUpAction = MotionEvent.ACTION_POINTER_UP or
+                                (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT)
+                            val pointerUp = MotionEvent.obtain(
+                                downTime, downTime + (steps + 2) * 16L, pointerUpAction, 2,
+                                arrayOf(p0, p1),
+                                arrayOf(coords(xPx - endSpan / 2), coords(xPx + endSpan / 2)),
+                                0, 0, 1f, 1f, 0, 0, 0, 0
+                            )
+                            try {
+                                wv.dispatchTouchEvent(pointerUp)
+                            } finally {
+                                pointerUp.recycle()
+                            }
+                        } finally {
+                            pointerDown.recycle()
+                        }
+                        val up = MotionEvent.obtain(
+                            downTime, downTime + (steps + 3) * 16L, MotionEvent.ACTION_UP,
+                            xPx - endSpan / 2, yPx, 0
+                        )
+                        try {
+                            wv.dispatchTouchEvent(up)
+                        } finally {
+                            up.recycle()
+                        }
+                    } finally {
+                        down.recycle()
+                    }
+                    cont.resume(Unit)
+                } catch (e: Exception) {
+                    if (cont.isActive) cont.resumeWithException(e)
+                }
+            }
+        }
+    }
+
+    /**
+     * A real long press: ACTION_DOWN, hold 500 ms (the platform's
+     * long-press threshold), ACTION_UP — the gesture that opens
+     * context menus and starts text selection. 1.36.16 (Audit 1 L4).
+     */
+    private suspend fun dispatchLongPress(wv: WebView, xPx: Float, yPx: Float) {
+        suspendCancellableCoroutine<Unit> { cont ->
+            mainHandler.post {
+                try {
+                    val downTime = SystemClock.uptimeMillis()
+                    val down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, xPx, yPx, 0)
+                    val up = MotionEvent.obtain(downTime, downTime + 500, MotionEvent.ACTION_UP, xPx, yPx, 0)
+                    try {
+                        wv.dispatchTouchEvent(down)
+                        wv.dispatchTouchEvent(up)
+                    } finally {
+                        down.recycle()
+                        up.recycle()
+                    }
+                    cont.resume(Unit)
+                } catch (e: Exception) {
+                    if (cont.isActive) cont.resumeWithException(e)
+                }
+            }
+        }
+    }
     /** A real tap: ACTION_DOWN + ACTION_UP at (xPx, yPx). */
     private suspend fun dispatchTap(wv: WebView, xPx: Float, yPx: Float) {
         suspendCancellableCoroutine<Unit> { cont ->
@@ -1499,6 +1644,26 @@ class JarvisJobEngine(private val ctx: Context) {
                             val (px2, py2) = BrowserVision.toViewPoint(ex, ey, vw, vh)
                             dispatchSwipe(wv, px1, py1, px2, py2)
                             extracted.put("swipe", "$sx,$sy->$ex,$ey")
+                            delay(800)
+                        }
+                        // ---- 1.36.16 (Audit 1 L4): pinch + long press ----
+                        "pinch" -> {
+                            val nx = s.optInt("x")
+                            val ny = s.optInt("y")
+                            val scale = s.optDouble("scale", 1.0)
+                            val (vw, vh) = viewSizeOnMain(wv)
+                            val (px, py) = BrowserVision.toViewPoint(nx, ny, vw, vh)
+                            dispatchPinch(wv, px, py, scale)
+                            extracted.put("pinch", "$nx,$ny x$scale")
+                            delay(800)
+                        }
+                        "long_press" -> {
+                            val nx = s.optInt("x")
+                            val ny = s.optInt("y")
+                            val (vw, vh) = viewSizeOnMain(wv)
+                            val (px, py) = BrowserVision.toViewPoint(nx, ny, vw, vh)
+                            dispatchLongPress(wv, px, py)
+                            extracted.put("long_press", "$nx,$ny")
                             delay(800)
                         }
                         "copy" -> {

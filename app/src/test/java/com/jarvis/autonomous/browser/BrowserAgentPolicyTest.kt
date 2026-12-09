@@ -256,4 +256,63 @@ class BrowserAgentPolicyTest {
         assertTrue("copy" in BrowserAgentPolicy.AGENT_ACTIONS)
         assertTrue("paste" in BrowserAgentPolicy.AGENT_ACTIONS)
     }
+
+    // ---- 1.36.16 (Audit 1 L4): pinch + long_press ----
+
+    @Test
+    fun parseStep_pinchAndLongPressValid() {
+        val pinch = BrowserAgentPolicy.parseStep("""{"action":"pinch","x":500,"y":500,"scale":1.5}""")
+        assertNotNull(pinch)
+        assertEquals(500, pinch!!.x)
+        assertEquals(500, pinch.y)
+        assertEquals(1.5, pinch.scale, 0.001)
+        // Zoom out is a valid scale too.
+        val pinchOut = BrowserAgentPolicy.parseStep("""{"action":"pinch","x":500,"y":500,"scale":0.5}""")
+        assertNotNull(pinchOut)
+        assertEquals(0.5, pinchOut!!.scale, 0.001)
+        val press = BrowserAgentPolicy.parseStep("""{"action":"long_press","x":500,"y":300}""")
+        assertNotNull(press)
+        assertEquals(500, press!!.x)
+        assertEquals(300, press.y)
+        assertTrue("pinch" in BrowserAgentPolicy.AGENT_ACTIONS)
+        assertTrue("long_press" in BrowserAgentPolicy.AGENT_ACTIONS)
+    }
+
+    @Test
+    fun parseStep_pinchAndLongPressRejectBadInput() {
+        // Scale 1.0 is a no-op pinch.
+        assertNull(BrowserAgentPolicy.parseStep("""{"action":"pinch","x":500,"y":500,"scale":1.0}"""))
+        // Scale outside 0.25–4.0.
+        assertNull(BrowserAgentPolicy.parseStep("""{"action":"pinch","x":500,"y":500,"scale":0.1}"""))
+        assertNull(BrowserAgentPolicy.parseStep("""{"action":"pinch","x":500,"y":500,"scale":5.0}"""))
+        // Scale missing.
+        assertNull(BrowserAgentPolicy.parseStep("""{"action":"pinch","x":500,"y":500}"""))
+        // Bad coordinates.
+        assertNull(BrowserAgentPolicy.parseStep("""{"action":"pinch","x":1200,"y":500,"scale":1.5}"""))
+        assertNull(BrowserAgentPolicy.parseStep("""{"action":"long_press","x":500,"y":-1}"""))
+        assertNull(BrowserAgentPolicy.parseStep("""{"action":"long_press"}"""))
+    }
+
+    @Test
+    fun stepToJobJson_pinchAndLongPress() {
+        val pinch = BrowserAgentPolicy.BrowserAgentStep(action = "pinch", x = 500, y = 500, scale = 2.0)
+        val pinchJob = BrowserAgentPolicy.stepToJobJson(pinch)
+        assertNotNull(pinchJob)
+        assertEquals("pinch", pinchJob!!.optString("action"))
+        assertEquals(500, pinchJob.optInt("x"))
+        assertEquals(500, pinchJob.optInt("y"))
+        assertEquals(2.0, pinchJob.optDouble("scale"), 0.001)
+        val press = BrowserAgentPolicy.BrowserAgentStep(action = "long_press", x = 500, y = 300)
+        val pressJob = BrowserAgentPolicy.stepToJobJson(press)
+        assertNotNull(pressJob)
+        assertEquals("long_press", pressJob!!.optString("action"))
+        assertEquals(500, pressJob.optInt("x"))
+        assertEquals(300, pressJob.optInt("y"))
+    }
+
+    @Test
+    fun requiresUserForStep_pinchAndLongPressAreNotGated() {
+        assertFalse(BrowserAgentPolicy.requiresUserForStep(BrowserAgentPolicy.BrowserAgentStep(action = "pinch", x = 500, y = 500, scale = 1.5)))
+        assertFalse(BrowserAgentPolicy.requiresUserForStep(BrowserAgentPolicy.BrowserAgentStep(action = "long_press", x = 500, y = 300)))
+    }
 }

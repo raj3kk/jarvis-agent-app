@@ -58,6 +58,18 @@ class WorkTaskPolicyTest {
         assertEquals(listOf("t1"), done.map { it.taskId })
     }
 
+    // 1.36.16 (Audit 1 K3): a CANCELLED record is finished — it
+    // must show in DONE, never vanish from the Work tab (before
+    // this fix it matched NEITHER filter).
+    @Test
+    fun groupTasksPutsCancelledInDoneNotActive() {
+        val cancelled = rec("t1", "roka hua kaam", "CANCELLED", updatedAtMs = 3_000L)
+        val running = rec("t2", "chal raha kaam", "RUNNING", updatedAtMs = 2_000L)
+        val (active, done) = WorkTaskPolicy.groupTasks(listOf(cancelled, running))
+        assertEquals(listOf("t2"), active.map { it.taskId })
+        assertEquals(listOf("t1"), done.map { it.taskId })
+    }
+
     // ---- task reference resolution ----
 
     @Test
@@ -184,5 +196,20 @@ class WorkTaskPolicyTest {
         assertTrue(report.contains("Ho gaya."))
         assertTrue(report.contains("Steps ka hisaab nahi hai."))
         assertTrue(!report.contains("Nahi hua:"))
+    }
+
+    // 1.36.16 (Audit 1 K3): a cancelled task reports "Rok diya
+    // gaya." — neither "Ho gaya." nor "Poora nahi hua."
+    @Test
+    fun buildReportCancelledSaysRokDiyaGaya() {
+        val r = rec(
+            "t1", "form bharo", "CANCELLED", stepIndex = 0,
+            steps = listOf("goto form", "fill name", "submit")
+        )
+        val report = WorkTaskPolicy.buildReport(r)
+        assertTrue(report.contains("Rok diya gaya."))
+        assertTrue(!report.contains("Ho gaya."))
+        assertTrue(!report.contains("Poora nahi hua."))
+        assertTrue(report.contains("Steps: 1/3."))
     }
 }

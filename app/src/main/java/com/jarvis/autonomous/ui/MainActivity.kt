@@ -2152,18 +2152,31 @@ fun CommandCenterScreen(
                             }
                         }
                         Text("Scope", fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        // 1.36.16 (Audit 1 D5): the old "Ye section"
+                        // chip was a no-op (onClick = {}) — a dead
+                        // control in the export sheet. It is now a
+                        // real per-section picker, same pattern as
+                        // the chat chip row above (title • count):
+                        // "Sabhi sections" exports everything, one
+                        // chip per section exports only that section.
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                             FilterChip(
                                 selected = selectedSectionId == null,
                                 onClick = { selectedSectionId = null },
                                 label = { Text("Sabhi sections", fontSize = 11.sp) }
                             )
-                            FilterChip(
-                                selected = selectedSectionId != null,
-                                enabled = selectedSectionId != null,
-                                onClick = {},
-                                label = { Text("Ye section", fontSize = 11.sp) }
-                            )
+                            chatSections.forEach { section ->
+                                val count = chatHistory.count { effectiveSectionId(it) == section.id }
+                                FilterChip(
+                                    selected = selectedSectionId == section.id,
+                                    onClick = { selectedSectionId = section.id },
+                                    label = { Text("${section.title} • $count", fontSize = 11.sp) }
+                                )
+                            }
                         }
                         FilterChip(
                             selected = exportIncludeSystem,

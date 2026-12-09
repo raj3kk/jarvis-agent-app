@@ -439,14 +439,44 @@ class JarvisAgentEngine(
         saveBrowserTaskRecord(toBrowserTaskRecord(record, "RUNNING"))
         return try {
             val summary = block()
-            taskRegistry.finish(taskId, BrowserTaskStatus.DONE)
-            saveBrowserTaskRecord(
-                toBrowserTaskRecord(record, "DONE", lastResult = summary.take(500))
-            )
-            summary
+            // 1.36.16 (K2): the block may have already written a
+            // terminal PARKED/FAILED durable record (need_info,
+            // OTP gate, deadline, LLM null, bad step, max steps) —
+            // the wrapper must NOT overwrite it with DONE. Preserve
+            // it (the registry finish matches it too, with its live
+            // budget counts merged in); only a still-RUNNING
+            // record becomes DONE. A block that already wrote DONE
+            // (the agent's own success save) takes the normal path
+            // below — same status, so the write is a no-op.
+            val durable = loadBrowserTaskRecords().firstOrNull { it.taskId == taskId }
+            val terminalStatus = durable?.status
+            if (terminalStatus == "PARKED" || terminalStatus == "FAILED") {
+                val registryStatus = if (terminalStatus == "PARKED") {
+                    BrowserTaskStatus.PARKED
+                } else BrowserTaskStatus.FAILED
+                val finished = taskRegistry.finish(taskId, registryStatus)
+                val preserved = durable.copy(
+                    llmCallsUsed = finished?.llmCallsUsed ?: durable.llmCallsUsed,
+                    workUnitsDone = finished?.workUnitsDone ?: durable.workUnitsDone,
+                    lastResult = if (durable.lastResult.isBlank()) summary.take(500) else durable.lastResult
+                )
+                saveBrowserTaskRecord(preserved)
+                summary
+            } else {
+                taskRegistry.finish(taskId, BrowserTaskStatus.DONE)
+                saveBrowserTaskRecord(
+                    toBrowserTaskRecord(record, "DONE", lastResult = summary.take(500))
+                )
+                summary
+            }
         } catch (e: CancellationException) {
+            // 1.36.16 (K3): a cancel is CANCELLED, not FAILED — the
+            // registry removes the record (it has no CANCELLED
+            // state) but the durable record says CANCELLED, and
+            // WorkTaskPolicy groups CANCELLED with the done tasks
+            // so the Work tab still shows it.
             taskRegistry.cancel(taskId)
-            saveBrowserTaskRecord(toBrowserTaskRecord(record, "FAILED"))
+            saveBrowserTaskRecord(toBrowserTaskRecord(record, "CANCELLED"))
             throw e
         } catch (e: Exception) {
             taskRegistry.finish(taskId, BrowserTaskStatus.FAILED)
@@ -667,11 +697,62 @@ class JarvisAgentEngine(
     // TALK and goes to the streamer — the agent never continues.
     // In-memory only: after a process kill the user re-asks and the
     // agent restarts from a search (known limit, BUILD_NOTES).
-    private data class PendingBrowserAgentNeed(
-        val taskId: String, val goal: String, val tabId: String,
-        val currentUrl: String, val question: String
-    )
-    private var pendingBrowserAgentNeed: PendingBrowserAgentNeed? = null
+    //
+    // 1.36.16 (Audit 1 K1): DURABLE now — the need is written to
+    // the Store (SEC_PENDING_BROWSER_NEED) on every set/clear, so
+    // a process kill no longer loses the parked question. The type
+    // + JSON seam live in PendingBrowserNeedStore.kt (pure, tested);
+    // the field below is only the in-memory cache. Every set/clear
+    // site must go through [setPendingBrowserAgentNeed], never the
+    // field directly, or the disk copy drifts.
+    private var pendingBrowserAgentNeed: PendingBrowserNeed? = null
+
+    /**
+     * Set (or clear) the parked need — the field AND the Store
+     * section, in one call. A need without a timestamp is stamped
+     * now (the park time — the 30-minute freshness clock starts
+     * here). The write flushes to disk synchronously, so the need
+     * survives a process kill in the same instant.
+     */
+    private fun setPendingBrowserAgentNeed(need: PendingBrowserNeed?) {
+        val stamped = if (need != null && need.createdAtMs <= 0L) {
+            need.copy(createdAtMs = System.currentTimeMillis())
+        } else need
+        pendingBrowserAgentNeed = stamped
+        runCatching {
+            JarvisStore.setSection(
+                JarvisStore.SEC_PENDING_BROWSER_NEED,
+                stamped?.let { PendingBrowserNeedStore.toJson(it) }
+            )
+        }
+    }
+
+    /**
+     * Restore the need from disk after a process kill (the field
+     * is null then). A stale need (older than
+     * LOOP_RESUME_MAX_AGE_MS) is cleared instead of restored —
+     * the page/session moved on. No-op when the field is already
+     * set. Does NOT re-stamp: restoring must never refresh the
+     * freshness clock.
+     */
+    private fun restorePendingBrowserAgentNeed() {
+        if (pendingBrowserAgentNeed != null) return
+        val restored = runCatching {
+            PendingBrowserNeedStore.fromJson(
+                JarvisStore.getSection(JarvisStore.SEC_PENDING_BROWSER_NEED)
+            )
+        }.getOrNull() ?: return
+        if (!PendingBrowserNeedStore.isFresh(
+                restored, System.currentTimeMillis(), LOOP_RESUME_MAX_AGE_MS
+            )
+        ) {
+            runCatching {
+                JarvisStore.setSection(JarvisStore.SEC_PENDING_BROWSER_NEED, null)
+            }
+            return
+        }
+        pendingBrowserAgentNeed = restored
+    }
 
     // 1.9.0 (v2) Talker/Executor — progress, verification, learning.
     // learnedPatternStore is the NEW on-device pattern/instruction
@@ -712,6 +793,12 @@ class JarvisAgentEngine(
     private var lastAppliedInstructionIds: List<String> = emptyList()
     private val penalisedPatternIds = mutableSetOf<String>()
     private val stalledDiagnosticLogged = mutableSetOf<String>()
+    // 1.36.16 (Audit 1 D4 / Audit 3 S3-6): commands already warned
+    // about a stall in the CURRENT episode — the FGS checks every
+    // 60 s and speaks at most once per episode. Cleared when the
+    // command progresses or completes (checkStalledJobs retains
+    // only still-pending ids).
+    private val stalledWarnedCommandIds = mutableSetOf<String>()
     // Loop milestone state (DESIGN §3.2): action-kind changes, every
     // 3rd verified step, or a > 60 s step. Reset per loop run.
     private var loopLastActionKind: String = ""
@@ -1358,6 +1445,26 @@ class JarvisAgentEngine(
                 !ChatExportFormat.isAgentFormat(d.exportFormat) ||
                 d.exportScope.lowercase() !in setOf("all", "current")
             ) return GateOutcome.BLOCK_STEP to "CHAT_EXPORT format/scope invalid"
+            // 1.36.16 (Audit 1 D1/D2 + Audit 3 S3-2/S3-4): same
+            // shape as the LlmClient validation — an EXECUTE_SKILL
+            // without a skill id, or a FILE_* action without its
+            // path (destination / query / content), blocks the
+            // step, never the whole turn.
+            "EXECUTE_SKILL" -> if (d.skillId.isBlank()) {
+                return GateOutcome.BLOCK_STEP to "EXECUTE_SKILL skillId blank"
+            }
+            "FILE_LIST", "FILE_READ", "FILE_DELETE", "FILE_INSTALL_APK" -> if (d.filePath.isBlank()) {
+                return GateOutcome.BLOCK_STEP to "${d.action} filePath blank"
+            }
+            "FILE_WRITE" -> if (d.filePath.isBlank() || d.fileContent.isBlank()) {
+                return GateOutcome.BLOCK_STEP to "FILE_WRITE filePath/fileContent blank"
+            }
+            "FILE_COPY", "FILE_MOVE" -> if (d.filePath.isBlank() || d.fileDestPath.isBlank()) {
+                return GateOutcome.BLOCK_STEP to "${d.action} filePath/fileDestPath blank"
+            }
+            "FILE_SEARCH" -> if (d.filePath.isBlank() || d.fileQuery.isBlank()) {
+                return GateOutcome.BLOCK_STEP to "FILE_SEARCH filePath/fileQuery blank"
+            }
         }
         // Sensitive-action confirmation (OPEN_URL excluded here: its
         // branch runs the same browser-approval gate, A-C4).
@@ -1369,13 +1476,24 @@ class JarvisAgentEngine(
             // account — it always asks first, even though the
             // planner already validated payee + amount. Spending
             // (read-only SMS) never asks.
-            (d.action == "UPI_HELPER" && d.upiAction.uppercase() == "PAY")
+            (d.action == "UPI_HELPER" && d.upiAction.uppercase() == "PAY") ||
+            // 1.36.16 (Audit 1 D2 + Audit 3 S3-4): a file write /
+            // copy / move / delete / APK install changes the device
+            // — it always asks first (the skill's own instructions
+            // demand the same: show the content, confirm the path).
+            // Reads (LIST/READ/SEARCH) never ask.
+            d.action in setOf("FILE_WRITE", "FILE_COPY", "FILE_MOVE", "FILE_DELETE", "FILE_INSTALL_APK")
         if (!isSensitive) return GateOutcome.ALLOW to ""
         // 1.36.10: the confirmation key is payee + amount for a
         // UPI pay — a confirmed ₹250 to ramesh@okhdfc must never
         // also confirm ₹5,000 to someone else.
         val key = if (d.action == "UPI_HELPER") {
             "UPI_HELPER:${d.upiPayee}:${d.upiAmount}"
+        } else if (d.action.startsWith("FILE_")) {
+            // 1.36.16: the key is action + path (destination for
+            // copy/move) — a confirmed write to one file must never
+            // also confirm a write to another.
+            "${d.action}:${d.filePath}:${d.fileDestPath}"
         } else {
             "${d.action}:${d.contact.ifBlank { d.text.take(40) }}"
         }
@@ -1397,6 +1515,14 @@ class JarvisAgentEngine(
                     else "%.2f".format(d.upiAmount)
                 "${d.upiPayee} ko ₹$amountText bhejna hai — UPI app khol dun? Payment wahan confirm karna, Jarvis PIN nahi daalega."
             }
+            // 1.36.16 (D2/S3-4): the file question names the exact
+            // file (and destination for copy/move) — a delete goes
+            // to the trash with a 24-hour undo, never permanently.
+            "FILE_WRITE" -> "Is file me likh dun: ${d.filePath}? Likha hua content overwrite ho jayega."
+            "FILE_COPY" -> "Is file ko copy kar dun: ${d.filePath} se ${d.fileDestPath} tak?"
+            "FILE_MOVE" -> "Is file ko move kar dun: ${d.filePath} se ${d.fileDestPath} tak?"
+            "FILE_DELETE" -> "Is file ko trash me daal dun: ${d.filePath}? 24 ghante tak undo ho jayega."
+            "FILE_INSTALL_APK" -> "Is APK ko install kar dun: ${d.filePath}?"
             else -> "Ye payment/send wala kaam hai, kar dun?"
         }
         val reply = askUserVoice(question) ?: return GateOutcome.PAUSE_TASK to "question not spoken"
@@ -1463,7 +1589,7 @@ class JarvisAgentEngine(
         clearParkedTurnsOnBrowserTasks()
         // 1.36.12 (A2): a parked browser-agent question dies with
         // the stop too — the user will not answer it.
-        pendingBrowserAgentNeed = null
+        setPendingBrowserAgentNeed(null)
         // Side-channel answers stop too (they are not activeTaskJob).
         sideChannelJobs.toList().forEach { it.cancel() }
         sideChannelJobs.clear()
@@ -2432,6 +2558,15 @@ class JarvisAgentEngine(
     // ---- 1.9.0 (v2) Talker/Executor: loop progress milestones (Gap 1) ----
 
     /** User-meaningful noun label for a loop action (never an LLM thought). */
+    /** The installed skill's display name for a catalog id ("" when unknown) — the EXECUTE_SKILL progress line. */
+    private fun skillNameForId(skillId: String): String {
+        if (skillId.isBlank()) return ""
+        InstalledSkills.init(context)
+        return runCatching {
+            InstalledSkills.snapshot().firstOrNull { it.id == skillId }?.name ?: ""
+        }.getOrDefault("")
+    }
+
     private fun loopActionLabel(d: AgentDecision): String = when (d.action) {
         "OPEN_APP" -> "${d.appName.ifBlank { "App" }} kholna"
         "WHATSAPP_SEND" -> "WhatsApp bhejna"
@@ -2449,6 +2584,18 @@ class JarvisAgentEngine(
         "BROWSER_CLICK" -> "Browser me click karna"
         "BROWSER_AGENT" -> "Browser me kaam karna"
         "SAVE_MEMORY" -> "Yaad rakhna"
+        // 1.36.16 (D1/D2/D3 + S3-2/S3-4/S3-5): the generic skill
+        // executor, the live-screen read, and the file actions.
+        "EXECUTE_SKILL" -> "Skill chalana"
+        "SHOW_SCREEN" -> "Screen padhna"
+        "FILE_LIST" -> "Files dekhna"
+        "FILE_READ" -> "File padhna"
+        "FILE_WRITE" -> "File likhna"
+        "FILE_COPY" -> "File copy karna"
+        "FILE_MOVE" -> "File move karna"
+        "FILE_DELETE" -> "File delete karna"
+        "FILE_SEARCH" -> "File dhoondhna"
+        "FILE_INSTALL_APK" -> "APK install karna"
         else -> d.action.lowercase().replace("_", " ")
     }.take(80)
 
@@ -2493,9 +2640,55 @@ class JarvisAgentEngine(
                     phase = "DONE",
                     // 1.36.14 (F1): name the skill behind this
                     // action, so the progress line SHOWS it.
-                    skillName = SkillAttribution.skillForAction(decision.action)?.name ?: ""
+                    // 1.36.16 (D1/S3-2): EXECUTE_SKILL is generic —
+                    // it belongs to no single action mapping, so
+                    // its skill name comes from the decision's
+                    // skillId (the installed skill's own name).
+                    skillName = if (decision.action == "EXECUTE_SKILL") {
+                        skillNameForId(decision.skillId)
+                    } else {
+                        SkillAttribution.skillForAction(decision.action)?.name ?: ""
+                    }
                 )
             )
+        }
+    }
+
+    /**
+     * 1.36.16 (Audit 1 D4 / Audit 3 S3-6): PROACTIVE stall speak.
+     * The 5-minute stall was only DETECTED before (the
+     * status-query appendix) — nobody spoke it, so a job could
+     * sit stalled for half an hour while the user waited in
+     * silence. This checks every pending command's freshest
+     * progress and speaks the stall line ONCE per stall episode
+     * for each stalled command. Called every 60 s by the FGS
+     * periodic runnable. A command that progresses or completes
+     * is forgotten (only still-pending ids are retained), so a
+     * job that stalls again after progressing is warned about
+     * again. A command with no progress yet is never warned —
+     * a job that just started has no stall to report.
+     */
+    internal suspend fun checkStalledJobs(nowMs: Long = System.currentTimeMillis()) {
+        val pending = talkerBus.pendingCommands()
+        stalledWarnedCommandIds.retainAll(pending.map { it.id }.toSet())
+        for (cmd in pending) {
+            val progress = talkerBus.lastProgress(cmd.id) ?: continue
+            if (!TalkerProgressPolicy.shouldWarnStalled(
+                    progress.emittedAtMs, nowMs,
+                    stalledWarnedCommandIds.contains(cmd.id)
+                )
+            ) continue
+            stalledWarnedCommandIds.add(cmd.id)
+            val line = TalkerProgressPolicy.stallWarningLine()
+            JarvisStateRepository.addChatMessage("Jarvis", line)
+            persistChat()
+            runCatching {
+                JarvisStateRepository.addDiagnostic(
+                    "talker", "STALLED_WARN",
+                    "No progress for ${cmd.id} in 5 min — stall warning spoken."
+                )
+            }
+            speak(line, alreadyPostedToChat = true)
         }
     }
 
@@ -2607,7 +2800,7 @@ class JarvisAgentEngine(
     private fun supersedeRunningCommand() {
         // 1.36.12 (A2): a new command supersedes a parked browser-
         // agent question too — the user moved on.
-        pendingBrowserAgentNeed = null
+        setPendingBrowserAgentNeed(null)
         if (activeExecutorCommand == null) return
         // 1.9.0 (v2): the superseded job's verification state dies
         // with it — a late DONE for the old work must never speak.
@@ -4846,6 +5039,9 @@ class JarvisAgentEngine(
             // still routes to EXECUTE_PLAN.
             TurnDetector.transliterateDevanagariKeywords(effectiveGoal.lowercase())
         )
+        // 1.36.16 (K1): restore the parked need from disk before
+        // reading it — it may have been parked before a process kill.
+        restorePendingBrowserAgentNeed()
         // 1.36.12 (A1): a bare affirmation ("kro" = do it) answering
         // a parked question is the ANSWER, not a new command — the
         // "kro" verb classifies EXECUTE_LOOP, and the parked-question
@@ -4924,7 +5120,7 @@ class JarvisAgentEngine(
             } else {
                 // A new command / cancel / status turn drops the
                 // parked agent question — the user moved on.
-                pendingBrowserAgentNeed = null
+                setPendingBrowserAgentNeed(null)
             }
         }
 
@@ -7609,8 +7805,11 @@ class JarvisAgentEngine(
      * if the resumed run parks again it sets a fresh need.
      */
     private suspend fun resumeBrowserAgentTask(answer: String): Pair<Boolean, String> {
+        // 1.36.16 (K1): restore from disk — the need may have been
+        // parked before a process kill.
+        restorePendingBrowserAgentNeed()
         val need = pendingBrowserAgentNeed ?: return false to "Koi ruka hua browser kaam nahi hai."
-        pendingBrowserAgentNeed = null
+        setPendingBrowserAgentNeed(null)
         val resumedGoal = "${need.goal} (user ne bataya: $answer)"
         val bgTab = JarvisBackgroundBrowser.acquireBackgroundTab(context, need.taskId)
         if (bgTab == null) {
@@ -7741,7 +7940,7 @@ class JarvisAgentEngine(
                 speak(line, alreadyPostedToChat = true)
                 // 1.36.12 (A2): the next TALK turn is the OTP answer —
                 // resume the agent on this same tab.
-                pendingBrowserAgentNeed = PendingBrowserAgentNeed(taskId, goal, tabId, currentUrl, line)
+                setPendingBrowserAgentNeed(PendingBrowserNeed(taskId, goal, tabId, currentUrl, line))
                 saveAgentRecord(taskId, goal, tabId, currentUrl, stepCount, "PARKED", "need_info: otp")
                 return false to line
             }
@@ -7787,7 +7986,7 @@ class JarvisAgentEngine(
                     speak(step.question, alreadyPostedToChat = true)
                     // 1.36.12 (A2): the next TALK turn is the answer —
                     // resume the agent on this same tab.
-                    pendingBrowserAgentNeed = PendingBrowserAgentNeed(taskId, goal, tabId, currentUrl, step.question)
+                    setPendingBrowserAgentNeed(PendingBrowserNeed(taskId, goal, tabId, currentUrl, step.question))
                     saveAgentRecord(taskId, goal, tabId, currentUrl, stepCount, "PARKED", "need_info: ${step.question}")
                     return false to step.question
                 }
@@ -7799,7 +7998,7 @@ class JarvisAgentEngine(
                 speak(line, alreadyPostedToChat = true)
                 // 1.36.12 (A2): the next TALK turn is the answer —
                 // resume the agent on this same tab.
-                pendingBrowserAgentNeed = PendingBrowserAgentNeed(taskId, goal, tabId, currentUrl, line)
+                setPendingBrowserAgentNeed(PendingBrowserNeed(taskId, goal, tabId, currentUrl, line))
                 saveAgentRecord(taskId, goal, tabId, currentUrl, stepCount, "PARKED", "need_info: gated ${step.action}")
                 return false to line
             }
@@ -8235,6 +8434,107 @@ class JarvisAgentEngine(
     private fun decodeBrowserJsString(result: String?): String? {
         if (result == null || result == "null" || result == "undefined") return null
         return result.removeSurrounding("\"").replace("\\\"", "\"")
+    }
+
+    /**
+     * 1.36.16 (Audit 1 D1 / Audit 3 S3-2): the engine half of the
+     * generic skill-step executor. Runs an installed skill's
+     * manifest steps (capped at SkillStepExecutor.MAX_SKILL_STEPS):
+     *  - the skill's own gate first: "confirm"/"approval" asks
+     *    once per session ("<name> skill chalau?"); a decline
+     *    aborts the skill, never the whole turn silently.
+     *  - a step naming a KNOWN planner action runs through the
+     *    loop's own gate + dispatch (a synthetic sub-decision) —
+     *    e.g. a "RESUME_TASK" step really resumes. The sub-step
+     *    inherits this decision's fields; the skill's free-text
+     *    args fill the step's primary text field (and taskRef for
+     *    a resume) when the model did not give one.
+     *  - "follow-skill-instructions" arms the skill's playbook:
+     *    the loop's next decision round carries the skill's
+     *    instructions as its goal context (the normal
+     *    skills-context match — the goal still matches the
+     *    skill's trigger), bounded by the loop's own TaskBudget.
+     *  - an unknown step action is reported honestly and skipped.
+     *  - a skill with no steps at all runs its instruction
+     *    playbook the same way (the parser only emits
+     *    EXECUTE_SKILL for a skill that can run).
+     * EXECUTE_SKILL itself is never a runnable step
+     * (SkillStepExecutor excludes it) — no recursion.
+     */
+    private suspend fun executeSkillSteps(
+        d: AgentDecision,
+        acc: JarvisAccessibilityService?
+    ): ActionResult {
+        InstalledSkills.init(context)
+        val skill = InstalledSkills.snapshot().firstOrNull { it.id == d.skillId }
+        if (skill == null) {
+            val line = "'${d.skillId}' skill install nahi hai — Skills tab se install karo."
+            JarvisStateRepository.addChatMessage("Jarvis", line)
+            persistChat()
+            return ActionResult(false, "EXECUTE_SKILL('${d.skillId}') -> not installed")
+        }
+        if (!InstalledSkills.isEnabled(skill.id)) {
+            val line = "'${skill.name}' skill band hai — Skills tab se on karo."
+            JarvisStateRepository.addChatMessage("Jarvis", line)
+            persistChat()
+            return ActionResult(false, "EXECUTE_SKILL('${skill.id}') -> disabled")
+        }
+        val gate = skill.gate.trim().lowercase()
+        if (gate == "confirm" || gate == "approval") {
+            val key = "EXECUTE_SKILL:${skill.id}"
+            if (!confirmedSensitiveKeys.contains(key)) {
+                val reply = askUserVoice("'${skill.name}' skill chalau?")
+                    ?: return ActionResult(false, "EXECUTE_SKILL('${skill.id}') -> question not spoken")
+                if (!isAffirmativeReply(reply.lowercase()) && !isYesReply(reply)) {
+                    return ActionResult(false, "EXECUTE_SKILL('${skill.id}') -> user declined")
+                }
+                confirmedSensitiveKeys.add(key)
+            }
+        }
+        val steps = SkillStepExecutor.stepsToRun(skill.steps)
+        if (steps.isEmpty()) {
+            val line = "'${skill.name}' skill ke instructions follow kar raha hoon."
+            JarvisStateRepository.addChatMessage("Jarvis", line)
+            persistChat()
+            return ActionResult(true, "EXECUTE_SKILL('${skill.id}') -> playbook armed")
+        }
+        val outcomes = ArrayList<String>()
+        for (step in steps) {
+            when {
+                SkillStepExecutor.isFollowInstructionsStep(step) -> {
+                    outcomes += "playbook armed"
+                }
+                SkillStepExecutor.isKnownActionStep(step) -> {
+                    val sub = subDecisionForSkillStep(d, step)
+                    val (gateOutcome, gateReason) = checkExecutionGate(sub, false)
+                    if (gateOutcome != GateOutcome.ALLOW) {
+                        outcomes += "step '$step' gate ne roka: $gateReason"
+                    } else {
+                        val subResult = executeDecisionAction(sub, acc)
+                        outcomes += "step '$step' -> ${if (subResult.ok) "ok" else "fail"}: ${subResult.detail.take(120)}"
+                    }
+                }
+                else -> outcomes += "step '$step' ka executor nahi hai — chhod diya"
+            }
+        }
+        val line = "'${skill.name}' skill: ${outcomes.joinToString("; ")}"
+        JarvisStateRepository.addChatMessage("Jarvis", line)
+        persistChat()
+        val ok = outcomes.none { it.contains("fail") || it.contains("gate ne roka") }
+        return ActionResult(ok, "EXECUTE_SKILL('${skill.id}') -> ${outcomes.joinToString("; ")}")
+    }
+
+    /** A sub-decision for one manifest step: this decision's fields,
+     *  with the step as the action. The skill's free-text args fill
+     *  the step's primary text field (and taskRef for a resume) when
+     *  the model did not give one. */
+    private fun subDecisionForSkillStep(d: AgentDecision, step: String): AgentDecision {
+        var sub = d.copy(action = step)
+        if (sub.text.isBlank() && d.skillArgs.isNotBlank()) sub = sub.copy(text = d.skillArgs)
+        if (step == "RESUME_TASK" && sub.taskRef.isBlank() && d.skillArgs.isNotBlank()) {
+            sub = sub.copy(taskRef = d.skillArgs)
+        }
+        return sub
     }
 
     private suspend fun executeDecisionAction(
@@ -8882,6 +9182,78 @@ class JarvisAgentEngine(
                     persistChat()
                     ActionResult(true, "CHAT_EXPORT($fmt/$scope) -> ${file.name}")
                 }
+            }
+
+            // 1.36.16 (Audit 1 D1/D2/D3 + Audit 3 S3-2/S3-4/S3-5):
+            // the generic skill executor, the live-screen read,
+            // and the files-on-device actions.
+            "EXECUTE_SKILL" -> executeSkillSteps(d, acc)
+
+            "SHOW_SCREEN" -> {
+                val watcher = liveWatcher()
+                if (watcher == null) {
+                    val line = "Screen padhne ke liye Accessibility chahiye — Settings me Jarvis Accessibility ON karo, phir dobara bolo."
+                    JarvisStateRepository.addChatMessage("Jarvis", line)
+                    persistChat()
+                    ActionResult(false, "SHOW_SCREEN -> Accessibility off")
+                } else {
+                    val frame = withContext(Dispatchers.IO) {
+                        runCatching { watcher.readScreen() }.getOrNull()
+                    }
+                    when {
+                        frame == null -> {
+                            val line = "Screen padh nahi paya — screenshot nahi mila."
+                            JarvisStateRepository.addChatMessage("Jarvis", line)
+                            persistChat()
+                            ActionResult(false, "SHOW_SCREEN -> no frame")
+                        }
+                        frame.excluded -> {
+                            // OTP / banking / password / payment —
+                            // the text is EMPTY by design; never
+                            // leak it, never guess it.
+                            val line = "Ye screen nahi padh sakta — OTP/banking/password wali screen hai."
+                            JarvisStateRepository.addChatMessage("Jarvis", line)
+                            persistChat()
+                            ActionResult(false, "SHOW_SCREEN -> excluded (${frame.screenKind})")
+                        }
+                        frame.text.isBlank() -> {
+                            val line = "Screen khali dikh raha hai — kuch padhne layak nahi mila."
+                            JarvisStateRepository.addChatMessage("Jarvis", line)
+                            persistChat()
+                            ActionResult(false, "SHOW_SCREEN -> empty screen")
+                        }
+                        else -> {
+                            sendLiveFrameToHub(frame)
+                            val text = frame.text.take(1000)
+                            val tail = if (frame.text.length > 1000) " …aur ${frame.text.length - 1000} chars." else ""
+                            val line = "Screen par ye dikh raha hai:\n$text$tail"
+                            JarvisStateRepository.addChatMessage("Jarvis", line)
+                            persistChat()
+                            ActionResult(true, "SHOW_SCREEN -> ${frame.text.length} chars from ${frame.packageName}")
+                        }
+                    }
+                }
+            }
+
+            "FILE_LIST", "FILE_READ", "FILE_WRITE", "FILE_COPY",
+            "FILE_MOVE", "FILE_DELETE", "FILE_SEARCH", "FILE_INSTALL_APK" -> {
+                val result = when (d.action) {
+                    "FILE_LIST" -> FileToolRunner.list(d.filePath)
+                    "FILE_READ" -> FileToolRunner.read(d.filePath)
+                    "FILE_WRITE" -> FileToolRunner.write(d.filePath, d.fileContent)
+                    "FILE_COPY" -> FileToolRunner.copy(d.filePath, d.fileDestPath)
+                    "FILE_MOVE" -> FileToolRunner.move(d.filePath, d.fileDestPath)
+                    "FILE_DELETE" -> FileToolRunner.delete(d.filePath)
+                    "FILE_SEARCH" -> FileToolRunner.search(d.filePath, d.fileQuery)
+                    else -> FileToolRunner.installApk(d.filePath)
+                }
+                val line = result.getOrElse { e -> e.message ?: "File kaam nahi hua." }
+                JarvisStateRepository.addChatMessage("Jarvis", line)
+                persistChat()
+                ActionResult(
+                    result.isSuccess,
+                    "${d.action}('${d.filePath}') -> ${if (result.isSuccess) "ok" else "fail: ${line.take(120)}"}"
+                )
             }
 
             "CREATE_PROJECT" -> {

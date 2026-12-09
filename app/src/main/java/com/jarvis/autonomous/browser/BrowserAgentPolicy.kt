@@ -73,7 +73,11 @@ object BrowserAgentPolicy {
         "cookies_count", "cookies_clear", "done", "need_info",
         // 1.36.13 (vc 95): vision actions — tap_xy / swipe / copy /
         // paste. Coordinates are 0-1000 in the screenshot's space.
-        "tap_xy", "swipe", "copy", "paste"
+        "tap_xy", "swipe", "copy", "paste",
+        // 1.36.16 (Audit 1 L4): two-finger pinch (zoom) and long
+        // press (context menus / text selection) — the two gestures
+        // the single-finger set could not express.
+        "pinch", "long_press"
     )
 
     // ---- 1. Speak rule -----------------------------------------
@@ -169,7 +173,10 @@ object BrowserAgentPolicy {
         val y: Int = -1,
         val x2: Int = -1,
         val y2: Int = -1,
-        val direction: String = ""
+        val direction: String = "",
+        // 1.36.16 (Audit 1 L4): pinch target scale (> 1 zoom in,
+        // < 1 zoom out; 1.0 = no-op, rejected by parseStep).
+        val scale: Double = 1.0
     )
 
     /**
@@ -262,6 +269,24 @@ object BrowserAgentPolicy {
                     if (selector.isEmpty() && text.isEmpty()) return null
                     BrowserAgentStep(action = action, selector = selector, text = text)
                 }
+                // 1.36.16 (Audit 1 L4): pinch — a centre point +
+                // a target scale (0.25–4.0; 1.0 is a no-op, so it
+                // is rejected); long_press — a point to hold.
+                "pinch" -> {
+                    val x = obj.optInt("x", -1)
+                    val y = obj.optInt("y", -1)
+                    if (!BrowserVision.isValidCoord(x) || !BrowserVision.isValidCoord(y)) return null
+                    if (!obj.has("scale")) return null
+                    val scale = obj.optDouble("scale", 1.0)
+                    if (scale.isNaN() || scale < 0.25 || scale > 4.0 || scale == 1.0) return null
+                    BrowserAgentStep(action = action, x = x, y = y, scale = scale)
+                }
+                "long_press" -> {
+                    val x = obj.optInt("x", -1)
+                    val y = obj.optInt("y", -1)
+                    if (!BrowserVision.isValidCoord(x) || !BrowserVision.isValidCoord(y)) return null
+                    BrowserAgentStep(action = action, x = x, y = y)
+                }
                 "paste" -> {
                     // Selector optional — blank pastes into the
                     // focused field (the agent tapped it first).
@@ -326,6 +351,13 @@ object BrowserAgentPolicy {
             // the MotionEvent / clipboard work.
             "tap_xy" -> JSONObject().apply {
                 put("action", "tap_xy"); put("x", step.x); put("y", step.y)
+            }
+            // 1.36.16 (Audit 1 L4): pinch + long_press.
+            "pinch" -> JSONObject().apply {
+                put("action", "pinch"); put("x", step.x); put("y", step.y); put("scale", step.scale)
+            }
+            "long_press" -> JSONObject().apply {
+                put("action", "long_press"); put("x", step.x); put("y", step.y)
             }
             "swipe" -> JSONObject().apply {
                 put("action", "swipe")

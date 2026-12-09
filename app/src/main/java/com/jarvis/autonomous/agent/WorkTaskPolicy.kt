@@ -25,7 +25,11 @@ object WorkTaskPolicy {
     private val ACTIVE_STATUSES = setOf("RUNNING", "QUEUED", "PARKED")
 
     /** Statuses shown in the DONE section (incl. discarded). */
-    private val DONE_STATUSES = setOf("DONE", "FAILED")
+    // 1.36.16 (Audit 1 K3): CANCELLED is a finished status too —
+    // runBrowserTask writes it when the user stops a task. Without
+    // it, a cancelled record matches NEITHER filter in groupTasks
+    // and vanishes from the Work tab entirely.
+    private val DONE_STATUSES = setOf("DONE", "FAILED", "CANCELLED")
 
     /**
      * Split the records into (ACTIVE, DONE), each newest-first
@@ -164,6 +168,11 @@ object WorkTaskPolicy {
             record.status == "FAILED" -> {
                 val reason = record.lastResult.takeIf { it.isNotBlank() } ?: "Beech me ruk gaya."
                 "Poora nahi hua. $reason $stepPart $budgetPart$durationPart$notDonePart"
+            }
+            // 1.36.16 (Audit 1 K3): a task the user stopped is
+            // neither done nor failed — say so plainly.
+            record.status == "CANCELLED" -> {
+                "Rok diya gaya. $stepPart $budgetPart$durationPart$notDonePart"
             }
             else -> statusLine(record)
         }.replace("  ", " ").trim()
