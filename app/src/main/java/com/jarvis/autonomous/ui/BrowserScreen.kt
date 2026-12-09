@@ -1270,6 +1270,34 @@ object JarvisBackgroundBrowser {
         val tab = tabs.firstOrNull { it.id == tabId } ?: return null
         return runCatching { BrowserVision.capture(tab.webView) }.getOrNull()
     }
+
+    /**
+     * 1.41.0 (vc 106) — SoM: the tab's interactable elements,
+     * numbered (BrowserVision.SOM_JS). Returns an empty list when
+     * the tab is gone or the inventory cannot be read — the sense
+     * round falls back to the plain frame. Labels only, never
+     * `input.value` (same privacy boundary as the inventory).
+     */
+    suspend fun readSomElements(tabId: String): List<BrowserVision.SomElement> {
+        val tab = tabs.firstOrNull { it.id == tabId } ?: return emptyList()
+        val raw = runCatching { evaluateJs(tab.webView, BrowserVision.SOM_JS) }.getOrNull()
+            ?: return emptyList()
+        return BrowserVision.parseSomElements(raw)
+    }
+
+    /**
+     * 1.41.0 (vc 106) — the vision frame with the SoM numbered
+     * boxes drawn on it. An empty element list is the plain frame.
+     * Best-effort by design — callers never fail a sense round on
+     * it (null = text-only this round).
+     */
+    suspend fun captureTabVisionMarked(tabId: String, elements: List<BrowserVision.SomElement>): String? {
+        val tab = tabs.firstOrNull { it.id == tabId } ?: return null
+        return runCatching {
+            if (elements.isEmpty()) BrowserVision.capture(tab.webView)
+            else BrowserVision.captureMarked(tab.webView, elements)
+        }.getOrNull()
+    }
     // -- 3c (D3 human-assist-first): captcha wait state ---------------
     // A URL with a live challenge is never re-loaded by the engine
     // loop — every browse short-circuits to CAPTCHA until the user

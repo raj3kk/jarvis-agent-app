@@ -332,4 +332,40 @@ class BrowserAgentPolicyTest {
         assertFalse(BrowserAgentPolicy.requiresUserForStep(BrowserAgentPolicy.BrowserAgentStep(action = "pinch", x = 500, y = 500, scale = 1.5)))
         assertFalse(BrowserAgentPolicy.requiresUserForStep(BrowserAgentPolicy.BrowserAgentStep(action = "long_press", x = 500, y = 300)))
     }
+
+    // ---- 1.41.0 (vc 106): tap_element (SoM) --------------------------
+
+    @Test
+    fun parseStep_tapElementValid() {
+        val step = BrowserAgentPolicy.parseStep("""{"action":"tap_element","element":3}""")
+        assertNotNull(step)
+        assertEquals("tap_element", step!!.action)
+        assertEquals(3, step.element)
+        // Element 0 is valid (the first numbered element).
+        assertNotNull(BrowserAgentPolicy.parseStep("""{"action":"tap_element","element":0}"""))
+    }
+
+    @Test
+    fun parseStep_tapElementRejectsBadInput() {
+        // No element number.
+        assertNull(BrowserAgentPolicy.parseStep("""{"action":"tap_element"}"""))
+        // Negative element number.
+        assertNull(BrowserAgentPolicy.parseStep("""{"action":"tap_element","element":-1}"""))
+    }
+
+    @Test
+    fun stepToJobJson_tapElement() {
+        val step = BrowserAgentPolicy.BrowserAgentStep(action = "tap_element", element = 3)
+        val job = BrowserAgentPolicy.stepToJobJson(step)
+        assertNotNull(job)
+        assertEquals("tap_element", job!!.optString("action"))
+        assertEquals(3, job.optInt("element"))
+    }
+
+    @Test
+    fun requiresUserForStep_tapElementIsNotGated() {
+        // Same as tap_xy: ordinary interaction — the safety gates
+        // apply to what the page IS, not to the input method.
+        assertFalse(BrowserAgentPolicy.requiresUserForStep(BrowserAgentPolicy.BrowserAgentStep(action = "tap_element", element = 3)))
+    }
 }
