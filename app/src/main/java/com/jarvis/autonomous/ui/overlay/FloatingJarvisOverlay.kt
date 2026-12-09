@@ -9,43 +9,69 @@ import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.provider.Settings
+import android.text.Editable
 import android.text.TextUtils
+import android.text.TextWatcher
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.SeekBar
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
 import com.jarvis.autonomous.R
 import com.jarvis.autonomous.data.AgentRunState
+import com.jarvis.autonomous.data.HudPermissionAnswer
+import com.jarvis.autonomous.data.HudPermissionRequest
 import com.jarvis.autonomous.data.JarvisStateRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
 /**
- * Floating Jarvis overlay — pill + R3.3 panel (U21).
+ * Floating Jarvis overlay — 1.38.0 redesign: circle / square + HUD
+ * controls.
  *
- * The pill (mic toggle + live status + stop) is unchanged from
- * 1.4.8. The panel opens from the pill's ＋ button: mic ON/OFF
- * state + toggle, a text field (type → send as a command, or
- * speak it aloud), add document / photo / link (Trained Jarvis
- * ingestion — the pickers run in MainActivity, the overlay only
- * opens the app to the Trained tab), a plain-words status line,
- * and collapse. The panel is a launcher into the app's flows —
- * it never ingests or executes anything itself.
+ * SHAPE (user spec 2026-12-09): the HUD is a CIRCLE by default (a small
+ * icon showing the state emoji); TAP it -> it becomes a SQUARE
+ * (expanded: status header + panel); any tap inside the square
+ * (re)starts a 10-second countdown -> it shrinks back to a small circle
+ * icon. While a permission request is pending (unanswered), the
+ * auto-collapse timer is SUSPENDED. The collapse button shrinks it
+ * immediately.
  *
- * Window flags: collapsed = FLAG_NOT_FOCUSABLE (the pill never
- * steals touch/keyboard from the app under it). Expanded = the
- * flag is REMOVED so the EditText takes focus + keyboard, and
- * restored on collapse (keyboard hidden, focus cleared).
+ * BEHAVIOUR CHANGE (1.38.0): the circle tap no longer toggles the mic
+ * (that was the 1.4.8 behaviour) — a tap cannot both expand the square
+ * and toggle the mic. The mic ON/OFF toggle STAYS in the HUD, in the
+ * square panel's mic row, arranged with the other controls.
+ *
+ * The square panel holds, in order: mic state + toggle, the permission
+ * card (Allow / Allow all time / Deny — shown only while a request is
+ * pending), the detail-fill section (the parked question + an input),
+ * the command text input (send / speak), add document / photo / link
+ * (Trained Jarvis ingestion — the pickers run in MainActivity, the
+ * overlay only opens the app to the Trained tab), the mini-screen
+ * (a WebView showing a page Jarvis loaded), the stored-text card
+ * ("Memory me save ho gaya" — what Jarvis just remembered), the
+ * transparency SeekBar, a plain-words status line, and collapse + hide.
+ * The panel is a launcher into the app's flows — it never ingests or
+ * executes anything itself.
+ *
+ * Window flags: circle = FLAG_NOT_FOCUSABLE (the circle never steals
+ * touch/keyboard from the app under it). Square = the flag is REMOVED
+ * so the EditTexts take focus + keyboard, and restored on collapse
+ * (keyboard hidden, focus cleared).
  */
 class FloatingJarvisOverlay(
     private val context: Context,
@@ -55,27 +81,57 @@ class FloatingJarvisOverlay(
     private val onSpeakText: (String) -> Unit = {},
     private val onAddDoc: () -> Unit = {},
     private val onAddImage: () -> Unit = {},
-    private val onAddLink: () -> Unit = {}
+    private val onAddLink: () -> Unit = {},
+    // 1.38.0: permission answer (request + one of the three options),
+    // hide (user hides the HUD — the service persists it off), view
+    // stored doc (open the Trained tab), alpha change (persist the
+    // transparency), and the persisted starting alpha.
+    private val onPermissionAnswer: (HudPermissionRequest, HudPermissionAnswer) -> Unit = { _, _ -> },
+    private val onHide: () -> Unit = {},
+    private val onViewStoredDoc: () -> Unit = {},
+    private val onAlphaChanged: (Float) -> Unit = {},
+    private val initialAlpha: Float = HudShapePolicy.DEFAULT_ALPHA
 ) {
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private var rootView: LinearLayout? = null
+    private var circleView: TextView? = null
+    private var squareContainer: LinearLayout? = null
     private var pillRow: LinearLayout? = null
-    private var panelView: LinearLayout? = null
     private var panelInput: EditText? = null
     private var panelStatusTextView: TextView? = null
     private var panelMicTextView: TextView? = null
     private var panelMicToggleView: TextView? = null
-    private var expandButton: TextView? = null
     private var statusTextView: TextView? = null
-    private var orbButton: TextView? = null
     private var stopButton: TextView? = null
     private var overlayScope: CoroutineScope? = null
     private var layoutParams: WindowManager.LayoutParams? = null
-    private var isPanelOpen = false
+    private var currentShape = HudShapePolicy.Shape.CIRCLE
+    private var timerJob: Job? = null
+
+    // 1.38.0 sections.
+    private var pendingPermission: HudPermissionRequest? = null
+    private var permissionCard: LinearLayout? = null
+    private var permissionTitleView: TextView? = null
+    private var permissionDetailView: TextView? = null
+    private var detailQuestionView: TextView? = null
+    private var detailInput: EditText? = null
+    private var miniScreenContainer: LinearLayout? = null
+    private var miniScreenToggleView: TextView? = null
+    private var miniScreenErrorView: TextView? = null
+    private var miniScreenWebView: WebView? = null
+    private var miniScreenUrlValue: String? = null
+    private var miniScreenHiddenUrl: String? = null
+    private var storedDocCard: LinearLayout? = null
+    private var storedDocLineView: TextView? = null
+    private var storedDocSnippetView: TextView? = null
 
     @SuppressLint("ClickableViewAccessibility")
-    fun show() {
-        if (rootView != null) return
+    fun show(expanded: Boolean = false) {
+        if (rootView != null) {
+            // Already shown — an expanded show is an expand request.
+            if (expanded) expandToSquare()
+            return
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(context)) {
             // B-L13: a denied overlay used to fail silently — the user
             // just saw no pill and no reason. Surface it on both
@@ -106,11 +162,37 @@ class FloatingJarvisOverlay(
         }
         layoutParams = params
 
-        // Root: vertical — the pill row on top, the panel below it.
+        // Root: vertical — the circle on top, the square below it.
+        // Only one is visible at a time.
         val root = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
+            alpha = HudShapePolicy.clampAlpha(initialAlpha)
         }
 
+        // The circle: a small icon showing the state emoji.
+        val circle = TextView(context).apply {
+            text = "🎙️"
+            textSize = 22f
+            gravity = Gravity.CENTER
+            setPadding(24, 24, 24, 24)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                // 1.4.8: slightly transparent (was 0xE6 = 90%
+                // opaque, now 0xB3 = 70%) — the HUD sits lighter
+                // on screen, but the icon stays near-opaque so it
+                // remains readable and the circle stays tappable
+                // (never faded to invisible). The transparency
+                // SeekBar multiplies the whole root on top of this.
+                setColor(Color.parseColor("#B3071120"))
+                setStroke(3, Color.parseColor("#00E5FF"))
+            }
+        }
+
+        // The square: the status header (pill row) + the panel.
+        val square = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
         val pill = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -118,21 +200,9 @@ class FloatingJarvisOverlay(
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 64f
-                // 1.4.8: slightly transparent (was 0xE6 = 90%
-                // opaque, now 0xB3 = 70%) — the pill sits lighter
-                // on screen, but text stays near-opaque so it
-                // remains readable and the pill stays tappable
-                // (never faded to invisible).
                 setColor(Color.parseColor("#B3071120"))
                 setStroke(3, Color.parseColor("#00E5FF"))
             }
-        }
-
-        val orb = TextView(context).apply {
-            text = "🎙️"
-            textSize = 18f
-            gravity = Gravity.CENTER
-            setPadding(16, 6, 16, 6)
         }
 
         val statusLabel = TextView(context).apply {
@@ -145,12 +215,12 @@ class FloatingJarvisOverlay(
             setPadding(8, 0, 12, 0)
         }
 
-        val expandBtn = TextView(context).apply {
-            text = "＋"
+        val collapseBtn = TextView(context).apply {
+            text = "－"
             setTextColor(Color.parseColor("#00E5FF"))
             textSize = 16f
             setPadding(12, 4, 8, 4)
-            setOnClickListener { setPanelOpen(!isPanelOpen) }
+            setOnClickListener { collapseToCircle() }
         }
 
         val stopBtn = TextView(context).apply {
@@ -159,65 +229,32 @@ class FloatingJarvisOverlay(
             textSize = 16f
             setPadding(12, 4, 8, 4)
             visibility = View.GONE
-            setOnClickListener { onStopTap() }
+            setOnClickListener {
+                resetAutoCollapseTimer()
+                onStopTap()
+            }
         }
 
-        pill.addView(orb)
         pill.addView(statusLabel)
-        pill.addView(expandBtn)
+        pill.addView(collapseBtn)
         pill.addView(stopBtn)
 
         val panel = buildPanel()
-        panel.visibility = View.GONE
+        panel.visibility = View.VISIBLE
 
-        root.addView(pill)
-        root.addView(panel)
+        square.addView(pill)
+        square.addView(panel)
 
-        // Support dragging and tapping the floating pill (the pill
-        // row only — the panel's own taps must never drag it).
-        var initialX = 0
-        var initialY = 0
-        var initialTouchX = 0f
-        var initialTouchY = 0f
-
-        pill.setOnTouchListener { _, event ->
-            when (event.action) {
-                MotionEvent.ACTION_DOWN -> {
-                    initialX = params.x
-                    initialY = params.y
-                    initialTouchX = event.rawX
-                    initialTouchY = event.rawY
-                    true
-                }
-
-                MotionEvent.ACTION_MOVE -> {
-                    params.x = initialX + (event.rawX - initialTouchX).toInt()
-                    params.y = initialY + (event.rawY - initialTouchY).toInt()
-                    runCatching { windowManager.updateViewLayout(root, params) }
-                    true
-                }
-
-                MotionEvent.ACTION_UP -> {
-                    val dx = abs(event.rawX - initialTouchX)
-                    val dy = abs(event.rawY - initialTouchY)
-                    if (dx < 15 && dy < 15) {
-                        onMicTap()
-                    }
-                    true
-                }
-
-                else -> false
-            }
-        }
+        root.addView(circle)
+        root.addView(square)
 
         runCatching {
             windowManager.addView(root, params)
             rootView = root
+            circleView = circle
+            squareContainer = square
             pillRow = pill
-            panelView = panel
-            orbButton = orb
             statusTextView = statusLabel
-            expandButton = expandBtn
             stopButton = stopBtn
         }.onFailure {
             // B-L13: a failed addView must not leave a live status
@@ -228,9 +265,17 @@ class FloatingJarvisOverlay(
             return
         }
 
+        // Dragging: the circle AND the square's header (pill row)
+        // drag; the panel's own taps must never drag it. A tap
+        // (small movement) on the circle EXPANDS to the square; a
+        // tap on the header just resets the auto-collapse timer.
+        // (Attached after addView — attachDrag needs rootView set.)
+        attachDrag(circle) { expandToSquare() }
+        attachDrag(pill) { resetAutoCollapseTimer() }
+
         overlayScope = CoroutineScope(SupervisorJob() + Dispatchers.Main).apply {
             launch {
-                // 1.4.8: the pill now also follows the LIVE mic
+                // 1.4.8: the HUD now also follows the LIVE mic
                 // loop state (toggle + status need it) — agent
                 // state alone cannot tell "mic OFF" from "idle".
                 // WAVE-2 (§D-8) FIX for the 6-flow combine:
@@ -258,13 +303,284 @@ class FloatingJarvisOverlay(
                 }
             }
         }
+
+        // Initial shape: expanded when asked (auto-show), or when a
+        // permission is already pending; otherwise the circle.
+        if (expanded || pendingPermission != null) {
+            applyDecision(
+                HudShapePolicy.next(
+                    HudShapePolicy.Shape.CIRCLE,
+                    HudShapePolicy.ShapeEvent.CIRCLE_TAP,
+                    pendingPermission != null
+                )
+            )
+        } else {
+            applyDecision(
+                HudShapePolicy.ShapeDecision(HudShapePolicy.Shape.CIRCLE, false)
+            )
+        }
+    }
+
+    /** True when the overlay window is currently added. */
+    fun isShown(): Boolean = rootView != null
+
+    /** True when the HUD is currently in its square (expanded) shape. */
+    fun isPanelOpen(): Boolean = currentShape == HudShapePolicy.Shape.SQUARE
+
+    /** Expand to the square (auto-show path — the service calls this
+     *  when Jarvis needs the user's attention). */
+    fun expandToSquare() {
+        applyDecision(
+            HudShapePolicy.next(
+                currentShape,
+                HudShapePolicy.ShapeEvent.CIRCLE_TAP,
+                pendingPermission != null
+            )
+        )
+    }
+
+    /** Shrink back to the circle immediately (collapse button). */
+    fun collapseToCircle() {
+        applyDecision(
+            HudShapePolicy.next(
+                currentShape,
+                HudShapePolicy.ShapeEvent.COLLAPSE_TAP,
+                pendingPermission != null
+            )
+        )
     }
 
     /**
-     * R3.3 panel: mic state + toggle, text input (send / speak),
-     * add document / photo / link, plain-words status, collapse.
-     * Built once in show(); hidden until the ＋ button opens it.
+     * Apply a shape decision from [HudShapePolicy]: set the visible
+     * shape, the focus flags (square takes focus + keyboard, circle
+     * never steals touch), and the auto-collapse timer.
      */
+    private fun applyDecision(decision: HudShapePolicy.ShapeDecision) {
+        currentShape = decision.shape
+        circleView?.visibility =
+            if (decision.shape == HudShapePolicy.Shape.CIRCLE) View.VISIBLE else View.GONE
+        squareContainer?.visibility =
+            if (decision.shape == HudShapePolicy.Shape.SQUARE) View.VISIBLE else View.GONE
+        val params = layoutParams
+        val root = rootView
+        if (params != null && root != null) {
+            if (decision.shape == HudShapePolicy.Shape.SQUARE) {
+                params.flags = params.flags and
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
+                params.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN
+            } else {
+                params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                imm?.hideSoftInputFromWindow(root.windowToken, 0)
+                panelInput?.clearFocus()
+                detailInput?.clearFocus()
+            }
+            runCatching { windowManager.updateViewLayout(root, params) }
+        }
+        if (decision.timerRunning) startAutoCollapseTimer() else cancelAutoCollapseTimer()
+        if (decision.shape == HudShapePolicy.Shape.SQUARE) maybeShowMiniScreen()
+    }
+
+    private fun startAutoCollapseTimer() {
+        cancelAutoCollapseTimer()
+        val scope = overlayScope ?: return
+        timerJob = scope.launch {
+            delay(HudShapePolicy.AUTO_COLLAPSE_MS)
+            applyDecision(
+                HudShapePolicy.next(
+                    currentShape,
+                    HudShapePolicy.ShapeEvent.TIMER_FIRED,
+                    pendingPermission != null
+                )
+            )
+        }
+    }
+
+    private fun cancelAutoCollapseTimer() {
+        timerJob?.cancel()
+        timerJob = null
+    }
+
+    /** Any tap inside the square (re)starts the 10 s countdown. */
+    private fun resetAutoCollapseTimer() {
+        if (currentShape != HudShapePolicy.Shape.SQUARE) return
+        applyDecision(
+            HudShapePolicy.next(
+                currentShape,
+                HudShapePolicy.ShapeEvent.SQUARE_TAP,
+                pendingPermission != null
+            )
+        )
+    }
+
+    /**
+     * 1.38.0 — show / clear a pending permission request. A new
+     * request auto-expands the square (the timer stays suspended
+     * while it is unanswered). Clearing it (answered) restarts the
+     * timer when the square is open.
+     */
+    fun setPendingPermission(request: HudPermissionRequest?) {
+        val wasPending = pendingPermission != null
+        pendingPermission = request
+        if (request == null) {
+            permissionCard?.visibility = View.GONE
+            if (wasPending) {
+                applyDecision(
+                    HudShapePolicy.next(
+                        currentShape,
+                        HudShapePolicy.ShapeEvent.PERMISSION_ANSWERED,
+                        false
+                    )
+                )
+            }
+            return
+        }
+        permissionTitleView?.text = request.title
+        permissionDetailView?.text = request.detail
+        permissionCard?.visibility = View.VISIBLE
+        applyDecision(
+            HudShapePolicy.next(
+                currentShape,
+                HudShapePolicy.ShapeEvent.PERMISSION_ARRIVED,
+                true
+            )
+        )
+    }
+
+    /** 1.38.0 — show the detail Jarvis is waiting for (null = none). */
+    fun setDetailQuestion(question: String?) {
+        if (question.isNullOrBlank()) {
+            detailQuestionView?.text = "Jarvis jab koi detail maangega, sawal yahan dikhega."
+        } else {
+            detailQuestionView?.text = "Jarvis ko ye detail chahiye:\n$question"
+        }
+    }
+
+    /**
+     * 1.38.0 — the page Jarvis loaded/shows (null = none). Stored
+     * here; auto-loaded when the square is open (and when it opens),
+     * unless the user hid this URL with the mini-screen toggle.
+     */
+    fun setMiniScreenUrl(url: String?) {
+        miniScreenUrlValue = url
+        if (url == null) {
+            miniScreenContainer?.visibility = View.GONE
+            miniScreenToggleView?.text = "Dikhao"
+            return
+        }
+        if (currentShape == HudShapePolicy.Shape.SQUARE) maybeShowMiniScreen()
+    }
+
+    /** 1.38.0 — show the doc Jarvis just stored (null = clear). */
+    fun setLastIngestedDoc(view: JarvisStateRepository.IngestedDocView?) {
+        if (view == null) {
+            storedDocCard?.visibility = View.GONE
+            return
+        }
+        storedDocLineView?.text = HudMemoryPolicy.formatSavedLine(view.title, view.chars, view.d1Note)
+        storedDocSnippetView?.text = view.snippet
+        storedDocCard?.visibility = View.VISIBLE
+    }
+
+    private fun maybeShowMiniScreen() {
+        val url = miniScreenUrlValue ?: return
+        if (url == miniScreenHiddenUrl) return
+        showMiniScreen()
+    }
+
+    private fun showMiniScreen() {
+        val url = miniScreenUrlValue ?: return
+        miniScreenContainer?.visibility = View.VISIBLE
+        miniScreenToggleView?.text = "Chhupao"
+        val web = ensureMiniScreenWebView()
+        if (web == null) {
+            miniScreenErrorView?.visibility = View.VISIBLE
+            miniScreenErrorView?.text = "Screen nahi khul paya"
+            return
+        }
+        miniScreenErrorView?.visibility = View.GONE
+        if (web.url != url) {
+            runCatching { web.loadUrl(url) }
+        }
+    }
+
+    private fun hideMiniScreen() {
+        miniScreenContainer?.visibility = View.GONE
+        miniScreenToggleView?.text = "Dikhao"
+        miniScreenHiddenUrl = miniScreenUrlValue
+    }
+
+    /** Lazily create the mini-screen WebView (first use only). A
+     *  failure returns null — the caller shows the honest error
+     *  instead of crashing. */
+    @SuppressLint("ClickableViewAccessibility", "SetJavaScriptEnabled")
+    private fun ensureMiniScreenWebView(): WebView? {
+        miniScreenWebView?.let { return it }
+        val container = miniScreenContainer ?: return null
+        val density = context.resources.displayMetrics.density
+        return runCatching {
+            WebView(context).apply {
+                settings.javaScriptEnabled = true
+                webViewClient = WebViewClient()
+                setOnTouchListener { _, event ->
+                    if (event.action == MotionEvent.ACTION_DOWN) resetAutoCollapseTimer()
+                    false
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    (300 * density).toInt(),
+                    (380 * density).toInt()
+                )
+            }.also {
+                container.addView(it)
+                miniScreenWebView = it
+            }
+        }.getOrNull()
+    }
+
+    /** Drag + tap helper for the circle and the square header. A tap
+     *  (small movement on release) runs [onTap]; a drag moves the
+     *  whole HUD. */
+    @SuppressLint("ClickableViewAccessibility")
+    private fun attachDrag(view: View, onTap: () -> Unit) {
+        val params = layoutParams ?: return
+        val root = rootView ?: return
+        var initialX = 0
+        var initialY = 0
+        var initialTouchX = 0f
+        var initialTouchY = 0f
+        view.setOnTouchListener { _, event ->
+            when (event.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    initialX = params.x
+                    initialY = params.y
+                    initialTouchX = event.rawX
+                    initialTouchY = event.rawY
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    params.x = initialX + (event.rawX - initialTouchX).toInt()
+                    params.y = initialY + (event.rawY - initialTouchY).toInt()
+                    runCatching { windowManager.updateViewLayout(root, params) }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    val dx = abs(event.rawX - initialTouchX)
+                    val dy = abs(event.rawY - initialTouchY)
+                    if (dx < 15 && dy < 15) onTap()
+                    true
+                }
+                else -> false
+            }
+        }
+    }
+
+    /**
+     * Square panel: mic state + toggle, permission card, detail-fill,
+     * text input (send / speak), add document / photo / link,
+     * mini-screen, stored-text card, transparency, plain-words
+     * status, collapse + hide. Built once in show().
+     */
+    @SuppressLint("ClickableViewAccessibility")
     private fun buildPanel(): LinearLayout {
         val density = context.resources.displayMetrics.density
         val panel = LinearLayout(context).apply {
@@ -275,6 +591,15 @@ class FloatingJarvisOverlay(
                 cornerRadius = 32f
                 setColor(Color.parseColor("#E6071120"))
                 setStroke(3, Color.parseColor("#00E5FF"))
+            }
+            // Taps on empty panel space reset the 10 s countdown.
+            // (Button taps reset it in their own click listeners;
+            // inputs reset it via TextWatcher; the WebView via its
+            // touch listener — a child that consumes the touch
+            // never reaches this listener, so nothing double-fires.)
+            setOnTouchListener { _, event ->
+                if (event.action == MotionEvent.ACTION_DOWN) resetAutoCollapseTimer()
+                false
             }
         }
 
@@ -295,11 +620,138 @@ class FloatingJarvisOverlay(
             textSize = 13f
             setPadding(28, 14, 28, 14)
             background = panelButtonBackground("#B31E3A34")
-            setOnClickListener { onMicTap() }
+            setOnClickListener {
+                resetAutoCollapseTimer()
+                onMicTap()
+            }
         }
         micRow.addView(micLabel)
         micRow.addView(micToggle)
         panel.addView(micRow)
+
+        // ---- Permission card (hidden until a request arrives). ----
+        val permCard = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            setPadding(0, 14, 0, 0)
+        }
+        val permTitle = TextView(context).apply {
+            text = "Permission chahiye"
+            setTextColor(Color.parseColor("#FFD54F"))
+            textSize = 14f
+            setPadding(0, 0, 0, 4)
+        }
+        val permDetail = TextView(context).apply {
+            text = ""
+            setTextColor(Color.parseColor("#E0F7FA"))
+            textSize = 12f
+            maxLines = 3
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(0, 0, 0, 10)
+        }
+        val permRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val allowBtn = TextView(context).apply {
+            text = "Allow"
+            setTextColor(Color.parseColor("#FFFFFF"))
+            textSize = 13f
+            setPadding(24, 14, 24, 14)
+            background = panelButtonBackground("#B32E7D32")
+            setOnClickListener { answerPermission(HudPermissionAnswer.ALLOW_ONCE) }
+        }
+        val allowAllBtn = TextView(context).apply {
+            text = "Allow all time"
+            setTextColor(Color.parseColor("#FFFFFF"))
+            textSize = 13f
+            setPadding(24, 14, 24, 14)
+            background = panelButtonBackground("#B31E3A34")
+            setOnClickListener { answerPermission(HudPermissionAnswer.ALLOW_ALL_TIME) }
+        }
+        val denyBtn = TextView(context).apply {
+            text = "Deny"
+            setTextColor(Color.parseColor("#FFFFFF"))
+            textSize = 13f
+            setPadding(24, 14, 24, 14)
+            background = panelButtonBackground("#B3B71C1C")
+            setOnClickListener { answerPermission(HudPermissionAnswer.DENY) }
+        }
+        permRow.addView(allowBtn)
+        permRow.addView(allowAllBtn)
+        permRow.addView(denyBtn)
+        permCard.addView(permTitle)
+        permCard.addView(permDetail)
+        permCard.addView(permRow)
+        panel.addView(permCard)
+        permissionCard = permCard
+        permissionTitleView = permTitle
+        permissionDetailView = permDetail
+
+        // ---- Detail-fill: the question Jarvis is waiting for. ----
+        val detailLabel = TextView(context).apply {
+            text = "📝 Detail bharo"
+            setTextColor(Color.parseColor("#E0F7FA"))
+            textSize = 13f
+            setPadding(0, 14, 0, 4)
+        }
+        panel.addView(detailLabel)
+        val detailQuestion = TextView(context).apply {
+            text = "Jarvis jab koi detail maangega, sawal yahan dikhega."
+            setTextColor(Color.parseColor("#B0BEC5"))
+            textSize = 12f
+            maxLines = 3
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(0, 0, 0, 8)
+        }
+        panel.addView(detailQuestion)
+        detailQuestionView = detailQuestion
+        val detailField = EditText(context).apply {
+            hint = "Detail yahan likho…"
+            setHintTextColor(Color.parseColor("#78909C"))
+            setTextColor(Color.parseColor("#E0F7FA"))
+            textSize = 14f
+            maxLines = 4
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = 24f
+                setColor(Color.parseColor("#FF0A2E3A"))
+                setStroke(2, Color.parseColor("#455A64"))
+            }
+            setPadding(24, 16, 24, 16)
+            layoutParams = LinearLayout.LayoutParams(
+                (260 * density).toInt(),
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+            addTextChangedListener(timerResetWatcher())
+        }
+        panel.addView(detailField)
+        detailInput = detailField
+        val detailSendBtn = TextView(context).apply {
+            text = "Detail bhejo"
+            setTextColor(Color.parseColor("#FFFFFF"))
+            textSize = 13f
+            setPadding(28, 14, 28, 14)
+            background = panelButtonBackground("#B31E3A34")
+            setOnClickListener {
+                resetAutoCollapseTimer()
+                val text = detailField.text?.toString()?.trim().orEmpty()
+                if (text.isNotBlank()) {
+                    // The next user turn answers the parked question
+                    // (the engine's existing mechanism) — the HUD
+                    // just hands Jarvis the detail.
+                    onTextSend(text)
+                    detailField.setText("")
+                }
+            }
+        }
+        val detailSendRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 10, 0, 0)
+        }
+        detailSendRow.addView(detailSendBtn)
+        panel.addView(detailSendRow)
 
         // Text input.
         val input = EditText(context).apply {
@@ -319,6 +771,7 @@ class FloatingJarvisOverlay(
                 (260 * density).toInt(),
                 LinearLayout.LayoutParams.WRAP_CONTENT
             )
+            addTextChangedListener(timerResetWatcher())
         }
         panel.addView(input)
         panelInput = input
@@ -336,6 +789,7 @@ class FloatingJarvisOverlay(
             setPadding(28, 14, 28, 14)
             background = panelButtonBackground("#B31E3A34")
             setOnClickListener {
+                resetAutoCollapseTimer()
                 val text = input.text?.toString()?.trim().orEmpty()
                 if (text.isNotBlank()) {
                     onTextSend(text)
@@ -350,6 +804,7 @@ class FloatingJarvisOverlay(
             setPadding(28, 14, 28, 14)
             background = panelButtonBackground("#B31E3A34")
             setOnClickListener {
+                resetAutoCollapseTimer()
                 val text = input.text?.toString()?.trim().orEmpty()
                 if (text.isNotBlank()) {
                     onSpeakText(text)
@@ -373,7 +828,10 @@ class FloatingJarvisOverlay(
             textSize = 13f
             setPadding(24, 14, 24, 14)
             background = panelButtonBackground("#B31E3A34")
-            setOnClickListener { onAddDoc() }
+            setOnClickListener {
+                resetAutoCollapseTimer()
+                onAddDoc()
+            }
         }
         val photoBtn = TextView(context).apply {
             text = "＋ Photo"
@@ -381,7 +839,10 @@ class FloatingJarvisOverlay(
             textSize = 13f
             setPadding(24, 14, 24, 14)
             background = panelButtonBackground("#B31E3A34")
-            setOnClickListener { onAddImage() }
+            setOnClickListener {
+                resetAutoCollapseTimer()
+                onAddImage()
+            }
         }
         val linkBtn = TextView(context).apply {
             text = "＋ Link"
@@ -389,12 +850,135 @@ class FloatingJarvisOverlay(
             textSize = 13f
             setPadding(24, 14, 24, 14)
             background = panelButtonBackground("#B31E3A34")
-            setOnClickListener { onAddLink() }
+            setOnClickListener {
+                resetAutoCollapseTimer()
+                onAddLink()
+            }
         }
         addRow.addView(docBtn)
         addRow.addView(photoBtn)
         addRow.addView(linkBtn)
         panel.addView(addRow)
+
+        // ---- Mini-screen: the page Jarvis loaded/shows. ----
+        val screenHeaderRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 14, 0, 0)
+        }
+        val screenLabel = TextView(context).apply {
+            text = "📺 Screen"
+            setTextColor(Color.parseColor("#E0F7FA"))
+            textSize = 13f
+            setPadding(0, 0, 16, 0)
+        }
+        val screenToggle = TextView(context).apply {
+            text = "Dikhao"
+            setTextColor(Color.parseColor("#FFFFFF"))
+            textSize = 13f
+            setPadding(24, 14, 24, 14)
+            background = panelButtonBackground("#B31E3A34")
+            setOnClickListener {
+                resetAutoCollapseTimer()
+                if (miniScreenContainer?.visibility == View.VISIBLE) {
+                    hideMiniScreen()
+                } else if (miniScreenUrlValue != null) {
+                    showMiniScreen()
+                }
+            }
+        }
+        screenHeaderRow.addView(screenLabel)
+        screenHeaderRow.addView(screenToggle)
+        panel.addView(screenHeaderRow)
+        miniScreenToggleView = screenToggle
+        val screenContainer = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            setPadding(0, 10, 0, 0)
+        }
+        val screenError = TextView(context).apply {
+            text = ""
+            setTextColor(Color.parseColor("#FF8A65"))
+            textSize = 12f
+            visibility = View.GONE
+        }
+        screenContainer.addView(screenError)
+        panel.addView(screenContainer)
+        miniScreenContainer = screenContainer
+        miniScreenErrorView = screenError
+
+        // ---- Stored-text card ("Memory me save ho gaya"). ----
+        val docCard = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            setPadding(0, 14, 0, 0)
+        }
+        val docLine = TextView(context).apply {
+            text = ""
+            setTextColor(Color.parseColor("#A5D6A7"))
+            textSize = 12f
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        val docSnippet = TextView(context).apply {
+            text = ""
+            setTextColor(Color.parseColor("#E0F7FA"))
+            textSize = 12f
+            maxLines = 4
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(0, 6, 0, 8)
+        }
+        val docViewBtn = TextView(context).apply {
+            text = "Trained tab me dekho"
+            setTextColor(Color.parseColor("#FFFFFF"))
+            textSize = 13f
+            setPadding(24, 14, 24, 14)
+            background = panelButtonBackground("#B31E3A34")
+            setOnClickListener {
+                resetAutoCollapseTimer()
+                onViewStoredDoc()
+            }
+        }
+        docCard.addView(docLine)
+        docCard.addView(docSnippet)
+        docCard.addView(docViewBtn)
+        panel.addView(docCard)
+        storedDocCard = docCard
+        storedDocLineView = docLine
+        storedDocSnippetView = docSnippet
+
+        // ---- Transparency (SeekBar, 0..100 -> alpha 0.4..1.0). ----
+        val alphaLabel = TextView(context).apply {
+            text = "Transparency"
+            setTextColor(Color.parseColor("#B0BEC5"))
+            textSize = 12f
+            setPadding(0, 14, 0, 4)
+        }
+        panel.addView(alphaLabel)
+        val alphaSeek = SeekBar(context).apply {
+            max = 100
+            progress = HudShapePolicy.seekFromAlpha(initialAlpha)
+            layoutParams = LinearLayout.LayoutParams(
+                (260 * density).toInt(),
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    if (!fromUser) return
+                    val alpha = HudShapePolicy.alphaFromSeek(progress)
+                    rootView?.alpha = alpha
+                    resetAutoCollapseTimer()
+                }
+
+                override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
+
+                override fun onStopTrackingTouch(seekBar: SeekBar?) {
+                    val alpha = HudShapePolicy.alphaFromSeek(seekBar?.progress ?: 100)
+                    onAlphaChanged(alpha)
+                }
+            })
+        }
+        panel.addView(alphaSeek)
 
         // Plain-words status (same line as the pill).
         val status = TextView(context).apply {
@@ -410,17 +994,53 @@ class FloatingJarvisOverlay(
         panelMicTextView = micLabel
         panelMicToggleView = micToggle
 
-        // Collapse.
+        // Collapse + hide.
+        val bottomRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 14, 0, 0)
+        }
         val collapseBtn = TextView(context).apply {
             text = "Band karo"
             setTextColor(Color.parseColor("#B0BEC5"))
             textSize = 12f
-            setPadding(0, 14, 0, 0)
-            setOnClickListener { setPanelOpen(false) }
+            setPadding(0, 0, 24, 0)
+            setOnClickListener { collapseToCircle() }
         }
-        panel.addView(collapseBtn)
+        val hideBtn = TextView(context).apply {
+            text = "Chhupao"
+            setTextColor(Color.parseColor("#B0BEC5"))
+            textSize = 12f
+            setPadding(0, 0, 0, 0)
+            setOnClickListener {
+                // Hiding is the user's choice — the service
+                // persists the HUD off, so it stays hidden until
+                // the user brings it back (Settings / notification).
+                onHide()
+            }
+        }
+        bottomRow.addView(collapseBtn)
+        bottomRow.addView(hideBtn)
+        panel.addView(bottomRow)
 
         return panel
+    }
+
+    /** Answer the pending permission with one of the three options. */
+    private fun answerPermission(answer: HudPermissionAnswer) {
+        val req = pendingPermission ?: return
+        resetAutoCollapseTimer()
+        onPermissionAnswer(req, answer)
+        setPendingPermission(null)
+    }
+
+    /** Typing in either input resets the 10 s countdown. */
+    private fun timerResetWatcher(): TextWatcher = object : TextWatcher {
+        override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+        override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+        override fun afterTextChanged(s: Editable?) {
+            resetAutoCollapseTimer()
+        }
     }
 
     private fun panelButtonBackground(colorHex: String): GradientDrawable {
@@ -431,33 +1051,6 @@ class FloatingJarvisOverlay(
             setStroke(2, Color.parseColor("#00E5FF"))
         }
     }
-
-    /**
-     * Open/close the panel. Opening removes FLAG_NOT_FOCUSABLE so
-     * the EditText takes focus + keyboard; closing restores it
-     * (keyboard hidden, focus cleared) so the pill never steals
-     * touch from the app under it again.
-     */
-    fun setPanelOpen(open: Boolean) {
-        isPanelOpen = open
-        panelView?.visibility = if (open) View.VISIBLE else View.GONE
-        expandButton?.text = if (open) "－" else "＋"
-        val params = layoutParams ?: return
-        val root = rootView ?: return
-        if (open) {
-            params.flags = params.flags and
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
-            params.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN
-        } else {
-            params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-            val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-            imm?.hideSoftInputFromWindow(root.windowToken, 0)
-            panelInput?.clearFocus()
-        }
-        runCatching { windowManager.updateViewLayout(root, params) }
-    }
-
-    fun isPanelOpen(): Boolean = isPanelOpen
 
     private data class Quint(
         val state: AgentRunState,
@@ -500,7 +1093,7 @@ class FloatingJarvisOverlay(
     }
 
     /**
-     * 1.4.8: the pill shows ONLY true states (user order
+     * 1.4.8: the HUD shows ONLY true states (user order
      * 22:15 IST: mic toggle + transparency + real status).
      * Non-IDLE agent states keep their existing mapping.
      * IDLE used to always read "JARVIS Ready", hiding whether
@@ -513,6 +1106,8 @@ class FloatingJarvisOverlay(
      * itself tells the user the mic is off and tappable).
      * No state is invented: every branch reads a live flow.
      * R3.3: the panel's status + mic lines follow the same label.
+     * 1.38.0: the icon now lives on the CIRCLE (the square header
+     * shows the status text); the label text is unchanged.
      */
     private fun updateHudAppearance(
         state: AgentRunState,
@@ -528,7 +1123,7 @@ class FloatingJarvisOverlay(
 
         // WAVE-2 (§D-8): true playback wins over agentState
         // for speaking — agentState SPEAKING is set at speak
-        // REQUEST time, so without this the pill shows
+        // REQUEST time, so without this the HUD shows
         // "Bol raha hoon" through the whole connect gap.
         // PREPARING is its own label, never hidden.
         val (icon, label, borderColor, showStop) = when {
@@ -556,7 +1151,7 @@ class FloatingJarvisOverlay(
             else -> Quad("🎙️", "Mic OFF — tap karo", "#00E5FF", false)
         }
 
-        orbButton?.text = icon
+        circleView?.text = icon
         statusTextView?.text = label
         stopButton?.visibility = if (showStop) View.VISIBLE else View.GONE
         bg?.setStroke(3, Color.parseColor(borderColor))
@@ -575,15 +1170,23 @@ class FloatingJarvisOverlay(
     )
 
     fun hide() {
+        cancelAutoCollapseTimer()
         overlayScope?.cancel()
         overlayScope = null
-        isPanelOpen = false
+        currentShape = HudShapePolicy.Shape.CIRCLE
+        pendingPermission = null
+        miniScreenUrlValue = null
+        miniScreenHiddenUrl = null
         panelInput?.clearFocus()
+        detailInput?.clearFocus()
+        runCatching { miniScreenWebView?.destroy() }
+        miniScreenWebView = null
         rootView?.let { view ->
             runCatching { windowManager.removeView(view) }
         }
         rootView = null
+        circleView = null
+        squareContainer = null
         pillRow = null
-        panelView = null
     }
 }

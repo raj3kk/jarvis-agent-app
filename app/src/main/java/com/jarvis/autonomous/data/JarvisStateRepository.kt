@@ -660,6 +660,66 @@ object JarvisStateRepository {
         _pendingPermissionRequest.value = null
     }
 
+    // ---- 1.38.0 HUD redesign: permission / detail / mini-screen /
+    // stored-text / show-request flows ------------------------------
+    // The engine (and the Trained tab, for the stored doc) publish;
+    // the foreground service collects and drives the floating
+    // overlay. One pending permission / detail question / stored doc
+    // at a time (last publish wins); the show request is a timestamp
+    // trigger (the service acts on each new value).
+
+    /** One document Jarvis just saw and stored (see-once-remember):
+     *  the stored text's title, how many characters were read, a
+     *  snippet of the stored text, and the hub-sync note. */
+    data class IngestedDocView(
+        val docId: String,
+        val title: String,
+        val chars: Int,
+        val snippet: String,
+        val d1Note: String,
+        val atMs: Long
+    )
+
+    private val _pendingHudPermission = MutableStateFlow<HudPermissionRequest?>(null)
+    val pendingHudPermission: StateFlow<HudPermissionRequest?> =
+        _pendingHudPermission.asStateFlow()
+
+    fun requestHudPermission(request: HudPermissionRequest) {
+        _pendingHudPermission.value = request
+    }
+
+    fun clearHudPermission() {
+        _pendingHudPermission.value = null
+    }
+
+    private val _miniScreenUrl = MutableStateFlow<String?>(null)
+    val miniScreenUrl: StateFlow<String?> = _miniScreenUrl.asStateFlow()
+
+    fun setMiniScreenUrl(url: String?) {
+        _miniScreenUrl.value = url
+    }
+
+    private val _pendingDetailQuestion = MutableStateFlow<String?>(null)
+    val pendingDetailQuestion: StateFlow<String?> = _pendingDetailQuestion.asStateFlow()
+
+    fun setPendingDetailQuestion(question: String?) {
+        _pendingDetailQuestion.value = question
+    }
+
+    private val _lastIngestedDoc = MutableStateFlow<IngestedDocView?>(null)
+    val lastIngestedDoc: StateFlow<IngestedDocView?> = _lastIngestedDoc.asStateFlow()
+
+    fun setLastIngestedDoc(view: IngestedDocView?) {
+        _lastIngestedDoc.value = view
+    }
+
+    private val _hudShowRequest = MutableStateFlow<Long?>(null)
+    val hudShowRequest: StateFlow<Long?> = _hudShowRequest.asStateFlow()
+
+    fun requestShowHud() {
+        _hudShowRequest.value = System.currentTimeMillis()
+    }
+
     // ---- 1.36.10: agent-staged export ------------------------------
     // The CHAT_EXPORT branch stages its file here (path + name) so
     // the Command tab export card can offer Share/Save on it —

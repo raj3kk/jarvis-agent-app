@@ -31,6 +31,8 @@ import com.jarvis.autonomous.agent.JarvisAgentEngine
 import com.jarvis.autonomous.agent.TalkerReplyPolicy
 import com.jarvis.autonomous.data.AiProvider
 import com.jarvis.autonomous.data.HubWsClient
+import com.jarvis.autonomous.data.HudPermissionAnswer
+import com.jarvis.autonomous.data.HudPermissionKind
 import com.jarvis.autonomous.data.JarvisEventLog
 import com.jarvis.autonomous.data.JarvisPreferences
 import com.jarvis.autonomous.data.ChatSummary
@@ -52,6 +54,7 @@ import com.jarvis.autonomous.data.writeBounceReportFile
 import com.jarvis.autonomous.ui.JarvisBrowserHost
 import com.jarvis.autonomous.ui.MainActivity
 import com.jarvis.autonomous.ui.overlay.FloatingJarvisOverlay
+import com.jarvis.autonomous.ui.overlay.HudPermissionPolicy
 import com.jarvis.autonomous.voice.AlwaysOnMicListener
 import com.jarvis.autonomous.voice.AlwaysOnMicManager
 import com.jarvis.autonomous.voice.GeminiLiveSession
@@ -117,6 +120,19 @@ class JarvisForegroundService : Service() {
         // browser-approval answer (the U8 phone-side record).
         const val ACTION_ANSWER_BROWSER_APPROVAL = "com.jarvis.autonomous.ACTION_ANSWER_BROWSER_APPROVAL"
         const val EXTRA_APPROVAL_GRANTED = "extra_approval_granted"
+        // 1.38.0: the HUD's "Allow all time" option on the same
+        // approval — persists the grant for the host.
+        const val EXTRA_APPROVAL_ALLOW_ALL_TIME = "extra_approval_allow_all_time"
+        // 1.38.0: HUD permission answer (the ANDROID kind — the
+        // BROWSER_OPEN kind reuses ACTION_ANSWER_BROWSER_APPROVAL
+        // above). Carries the request key + kind + answer names.
+        const val ACTION_ANSWER_HUD_PERMISSION = "com.jarvis.autonomous.ACTION_ANSWER_HUD_PERMISSION"
+        const val EXTRA_HUD_PERMISSION_KEY = "extra_hud_permission_key"
+        const val EXTRA_HUD_PERMISSION_KIND = "extra_hud_permission_kind"
+        const val EXTRA_HUD_PERMISSION_ANSWER = "extra_hud_permission_answer"
+        // 1.38.0: bring the HUD back (notification "HUD dikhao"
+        // action) — re-enables it and shows it expanded.
+        const val ACTION_SHOW_HUD = "com.jarvis.autonomous.ACTION_SHOW_HUD"
         const val ACTION_REFRESH_OVERLAY = "com.jarvis.autonomous.ACTION_REFRESH_OVERLAY"
         /** WAVE-2 (§A): foreground-entry re-qualification — MainActivity
          * onResume sends this so a background-downgraded service
@@ -883,23 +899,14 @@ class JarvisForegroundService : Service() {
 
         floatingOverlay = FloatingJarvisOverlay(
             context = this,
-            // 1.4.8: the pill orb is now the mic ON/OFF toggle
-            // (user order 22:15 IST), synced with the live loop
-            // state. Loop OFF -> start via the SAME intent path
-            // as the Command-tab mic button (no duplicated start
-            // logic); loop ON + live -> stop Live (loop resumes);
-            // loop ON otherwise -> stop (user-action off, same
-            // intent path as the Command-tab Mic-off button).
-            // 1.4.23-PRO: no suspended state exists any more (no
-            // stream to suspend), so the tap is a plain toggle
-            // now. The old tap =
-            // one-shot manual command behavior is replaced by
-            // the toggle: with the loop, one-shot is redundant
-            // on the pill, and the toggle is what the user
-            // asked for. Overlay permission flow untouched:
-            // this lambda only runs when the pill is shown,
-            // which already requires the grant (show() fails
-            // safe otherwise).
+            // 1.38.0: the circle tap no longer toggles the mic —
+            // it EXPANDS the HUD to the square (user spec). The mic
+            // ON/OFF toggle lives in the square panel and still
+            // calls onMicTap below (same intent path as the
+            // Command-tab mic button; loop OFF -> start, loop ON +
+            // live -> stop Live and resume the loop, loop ON
+            // otherwise -> stop). The old 1.4.8 "pill orb = mic
+            // toggle" comment is superseded by this.
             onMicTap = {
                 // 1.4.17: pill tap during Live = stop Live +
                 // resume loop (new FIRST branch — the loop
@@ -963,11 +970,101 @@ class JarvisForegroundService : Service() {
             },
             onAddDoc = { openTrainedTab("add_doc") },
             onAddImage = { openTrainedTab("add_image") },
-            onAddLink = { openTrainedTab("add_link") }
+            onAddLink = { openTrainedTab("add_link") },
+            // 1.38.0: HUD permission answer / hide / stored-doc /
+            // transparency. A BROWSER_OPEN answer reuses the
+            // existing browser-approval intent path (with the
+            // allow-all-time extra); an ANDROID answer goes through
+            // the new HUD-permission action below. Hiding persists
+            // the HUD off — the user brings it back from Settings
+            // or the notification's "HUD dikhao" action.
+            onPermissionAnswer = { request, answer ->
+                when (request.kind) {
+                    HudPermissionKind.BROWSER_OPEN -> {
+                        startService(
+                            Intent(this, JarvisForegroundService::class.java).apply {
+                                action = ACTION_ANSWER_BROWSER_APPROVAL
+                                putExtra(EXTRA_APPROVAL_GRANTED, answer != HudPermissionAnswer.DENY)
+                                putExtra(
+                                    EXTRA_APPROVAL_ALLOW_ALL_TIME,
+                                    answer == HudPermissionAnswer.ALLOW_ALL_TIME
+                                )
+                            }
+                        )
+                    }
+                    HudPermissionKind.ANDROID -> {
+                        startService(
+                            Intent(this, JarvisForegroundService::class.java).apply {
+                                action = ACTION_ANSWER_HUD_PERMISSION
+                                putExtra(EXTRA_HUD_PERMISSION_KEY, request.key)
+                                putExtra(EXTRA_HUD_PERMISSION_KIND, request.kind.name)
+                                putExtra(EXTRA_HUD_PERMISSION_ANSWER, answer.name)
+                            }
+                        )
+                    }
+                }
+            },
+            onHide = {
+                prefs.floatingOverlayEnabled = false
+                floatingOverlay?.hide()
+                serviceScope.launch {
+                    runCatching {
+                        speakWrapped(
+                            "HUD chhupa diya — notification se wapas la sakte ho.",
+                            "hud-hide"
+                        )
+                    }
+                }
+            },
+            onViewStoredDoc = { openAppTab(9) },
+            onAlphaChanged = { alpha -> prefs.hudAlpha = alpha },
+            initialAlpha = prefs.hudAlpha
         )
 
         if (prefs.floatingOverlayEnabled) {
             floatingOverlay?.show()
+        }
+
+        // 1.38.0: drive the floating HUD from the repository flows
+        // the engine publishes (permission / detail / mini-screen /
+        // stored doc / show request). The overlay is a plain class —
+        // the service collects and forwards to it.
+        serviceScope.launch {
+            JarvisStateRepository.pendingHudPermission.collect { request ->
+                val overlay = floatingOverlay ?: return@collect
+                if (request == null) {
+                    overlay.setPendingPermission(null)
+                } else {
+                    overlay.show(expanded = true)
+                    overlay.setPendingPermission(request)
+                }
+            }
+        }
+        serviceScope.launch {
+            JarvisStateRepository.miniScreenUrl.collect { url ->
+                floatingOverlay?.setMiniScreenUrl(url)
+            }
+        }
+        serviceScope.launch {
+            JarvisStateRepository.pendingDetailQuestion.collect { question ->
+                floatingOverlay?.setDetailQuestion(question)
+            }
+        }
+        serviceScope.launch {
+            JarvisStateRepository.lastIngestedDoc.collect { view ->
+                floatingOverlay?.setLastIngestedDoc(view)
+            }
+        }
+        serviceScope.launch {
+            // A timestamp trigger — guard against re-emission on
+            // service recreation (the flow keeps its last value in
+            // this process); only a NEW request shows the HUD.
+            var lastHudShowAt: Long? = null
+            JarvisStateRepository.hudShowRequest.collect { atMs ->
+                if (atMs == null || atMs == lastHudShowAt) return@collect
+                lastHudShowAt = atMs
+                floatingOverlay?.show(expanded = true)
+            }
         }
 
         if (prefs.wakeWordEnabled) {
@@ -995,6 +1092,24 @@ class JarvisForegroundService : Service() {
                 JarvisStateRepository.addLog(
                     "Mic not restored: RECORD_AUDIO revoked since last run."
                 )
+                // 1.38.0: the HUD asks for the mic permission — Allow
+                // opens the Permissions tab, Allow all time remembers
+                // it (a later restore then goes straight to the
+                // Permissions tab with no HUD question), Deny is
+                // session-only. The HUD auto-shows with the options.
+                if (prefs.isHudPermissionGranted(
+                        HudPermissionPolicy.androidKey(Manifest.permission.RECORD_AUDIO)
+                    )
+                ) {
+                    openPermissionsTab()
+                } else {
+                    JarvisStateRepository.requestHudPermission(
+                        HudPermissionPolicy.androidRequest(
+                            Manifest.permission.RECORD_AUDIO, "Mic"
+                        )
+                    )
+                    JarvisStateRepository.requestShowHud()
+                }
             } else {
                 // 1.4.24-PRO step 2 (RC-C): stop wake
                 // synchronously — the async post would only run
@@ -1241,8 +1356,60 @@ class JarvisForegroundService : Service() {
                 // R3.10: Talker-card tap answer — the engine mirrors
                 // the voice-answer branch exactly (record + open, or
                 // decline). No-op when nothing is pending.
+                // 1.38.0: the HUD's Allow / Allow all time / Deny
+                // arrives on this same path (with the allow-all-time
+                // extra). A transient show (the user hid the HUD)
+                // returns to hidden once answered — unless the
+                // answer asked to show a page, in which case the
+                // engine's requestShowHud re-shows it right after
+                // (the collector runs after this handler).
                 val granted = intent.getBooleanExtra(EXTRA_APPROVAL_GRANTED, false)
-                agentEngine?.answerBrowserApproval(granted)
+                val allowAllTime = intent.getBooleanExtra(EXTRA_APPROVAL_ALLOW_ALL_TIME, false)
+                agentEngine?.answerBrowserApproval(granted, allowAllTime)
+                if (!prefs.floatingOverlayEnabled) {
+                    floatingOverlay?.hide()
+                }
+            }
+            ACTION_ANSWER_HUD_PERMISSION -> {
+                // 1.38.0: HUD answer for the ANDROID kind (the mic
+                // permission). Only the currently pending request
+                // can be answered — a stale tap is a no-op. Allow /
+                // Allow all time open the Permissions tab (the user
+                // grants the permission in the system UI there);
+                // Allow all time also persists the grant, so a later
+                // need goes straight to the tab with no HUD question.
+                // Deny is session-only suppression, never persisted.
+                val key = intent.getStringExtra(EXTRA_HUD_PERMISSION_KEY).orEmpty()
+                val answerName = intent.getStringExtra(EXTRA_HUD_PERMISSION_ANSWER).orEmpty()
+                val answer = runCatching { HudPermissionAnswer.valueOf(answerName) }
+                    .getOrNull() ?: HudPermissionAnswer.DENY
+                val pending = JarvisStateRepository.pendingHudPermission.value
+                if (pending == null || pending.key != key ||
+                    pending.kind != HudPermissionKind.ANDROID
+                ) {
+                    return START_STICKY
+                }
+                JarvisStateRepository.clearHudPermission()
+                when (answer) {
+                    HudPermissionAnswer.DENY -> Unit
+                    HudPermissionAnswer.ALLOW_ONCE,
+                    HudPermissionAnswer.ALLOW_ALL_TIME -> {
+                        if (answer == HudPermissionAnswer.ALLOW_ALL_TIME) {
+                            prefs.grantHudPermission(key)
+                        }
+                        openPermissionsTab()
+                    }
+                }
+                if (!prefs.floatingOverlayEnabled) {
+                    floatingOverlay?.hide()
+                }
+            }
+            ACTION_SHOW_HUD -> {
+                // 1.38.0: bring the HUD back (notification "HUD
+                // dikhao" action) — re-enables it and shows it
+                // expanded.
+                prefs.floatingOverlayEnabled = true
+                floatingOverlay?.show(expanded = true)
             }
             ACTION_START_LISTENING -> {
                 // Always-on mic path (1.4.0): start once, stays on.
@@ -1724,6 +1891,24 @@ class JarvisForegroundService : Service() {
             putExtra(MainActivity.EXTRA_OVERLAY_ACTION, action)
         }
         runCatching { startActivity(intent) }
+    }
+
+    /**
+     * 1.38.0: open MainActivity on a tab (the app consumes the
+     * request and shows the tab). Tab 1 = Permissions, tab 9 =
+     * Trained.
+     */
+    private fun openAppTab(tab: Int) {
+        JarvisStateRepository.requestOpenTab(tab)
+        val intent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        runCatching { startActivity(intent) }
+    }
+
+    /** 1.38.0: open MainActivity on the Permissions tab (tab 1). */
+    private fun openPermissionsTab() {
+        openAppTab(1)
     }
 
     private fun refreshForegroundTypes() {
@@ -2262,6 +2447,18 @@ class JarvisForegroundService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
+        // 1.38.0: "HUD dikhao" — the user's way back after hiding
+        // the HUD (re-enables it and shows it expanded). Request
+        // code 4: listen=1, stop=2, share=3.
+        val showHudIntent = PendingIntent.getService(
+            this,
+            4,
+            Intent(this, JarvisForegroundService::class.java).apply {
+                action = ACTION_SHOW_HUD
+            },
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+
         // 1.4.4 notification Share action (UI-independent report
         // path): when a bounce report file exists, the persistent
         // notification gains "Share bounce report", which opens
@@ -2301,6 +2498,7 @@ class JarvisForegroundService : Service() {
             .setContentIntent(openAppIntent)
             .addAction(0, "🎙️ Speak", listenIntent)
             .addAction(0, "⏹ Stop Task", stopIntent)
+            .addAction(0, "HUD dikhao", showHudIntent)
         if (shareAction != null) {
             builder.addAction(shareAction)
             bounceShareActionAdded = true
