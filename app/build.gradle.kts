@@ -49,8 +49,8 @@ android {
         applicationId = "com.jarvis.autonomous"
         minSdk = 26
         targetSdk = 34
-        versionCode = 104
-        versionName = "1.39.0-PRO"
+        versionCode = 105
+        versionName = "1.40.0-PRO"
 
         // 1.19.0 (R4.4 AppAuth plumbing): AppAuth's
         // RedirectUriReceiverActivity needs a redirect scheme at
@@ -335,6 +335,27 @@ dependencies {
     // pin, no BOM, so resolution cannot drift. google-services.json
     // (Firebase project omnijarvis-2bdd6) is client config, not a secret.
     implementation("com.google.firebase:firebase-messaging:24.0.0")
+
+    // 1.40.0 (M1) local semantic memory: bge-small-en-v1.5 INT8
+    // embedder (ONNX Runtime) + sqlite-vec vector store. Maven
+    // Central, Apache-2.0. The model itself (~33 MB) is NEVER
+    // bundled — it downloads on Wi-Fi only, resumable +
+    // SHA-256-verified (see data/SemanticModelDownloader.kt).
+    // Do NOT use sqlite-vec 0.1.10-alpha (ANN data-leak bugs
+    // admitted) or Vec1 (pre-1.0). ksqlite 0.1.6 publishes both
+    // debug + release AAR variants, so AGP selects the AAR (not
+    // the plain JVM jar) for both build types.
+    // NOTE: sentence-embeddings is pinned to v6, NOT v6.1 — the
+    // README's install snippet says v6.1, but Maven Central only
+    // publishes v6 and 0.0.6 (v6.1 was GitLab-Packages-only and
+    // does not resolve; CI run 48330407728 failed on exactly
+    // this). v6's SentenceEmbedding.init takes 7 params — the
+    // 7th, normalizeEmbeddings, is REQUIRED (no default) and the
+    // README's 6-arg example predates it; LocalEmbedder passes
+    // normalizeEmbeddings = true (verified against the v6 tag
+    // source + javap on the v6 AAR's classes.jar).
+    implementation("io.gitlab.shubham0204:sentence-embeddings:v6")
+    implementation("pw.binom.db:ksqlite:0.1.6")
 
     // 1.7.1 (I1): unit tests for on-device document memory
     // (DocumentMemoryTest). JUnit4 for the pure search/chunk logic;

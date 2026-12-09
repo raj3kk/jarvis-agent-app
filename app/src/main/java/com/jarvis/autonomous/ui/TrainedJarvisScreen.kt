@@ -48,6 +48,7 @@ import com.jarvis.autonomous.data.JarvisStore
 import com.jarvis.autonomous.data.JarvisStorePatternStorage
 import com.jarvis.autonomous.data.LearnedPatternStore
 import com.jarvis.autonomous.data.MemoryClient
+import com.jarvis.autonomous.data.SemanticMemoryCoordinator
 import com.jarvis.autonomous.data.TrainedIngestion
 import com.jarvis.autonomous.service.JarvisForegroundService
 import com.jarvis.autonomous.ui.overlay.HudMemoryPolicy
@@ -90,7 +91,12 @@ fun TrainedJarvisScreen() {
     }
     val memoryClient = remember { MemoryClient(context.applicationContext) }
     val scope = rememberCoroutineScope()
-    val ingestion = remember { TrainedIngestion(context, documentMemory, memoryClient) }
+    // 1.40.0 (M1): local semantic memory — shared singleton with
+    // the engine (ingest embeds + delete prunes vectors).
+    val semanticMemory = remember { SemanticMemoryCoordinator.getInstance(context) }
+    val ingestion = remember {
+        TrainedIngestion(context, documentMemory, memoryClient, semanticMemory)
+    }
 
     var docs by remember { mutableStateOf<List<DocumentMeta>>(emptyList()) }
     var search by remember { mutableStateOf("") }
@@ -454,6 +460,9 @@ fun TrainedJarvisScreen() {
                                             refresh()
                                             return@launch
                                         }
+                                        // 1.40.0 (M1): the deleted doc's
+                                        // vectors go too.
+                                        semanticMemory.deleteForRefAsync(docId)
                                         refresh()
                                         status = when (val deleted =
                                             memoryClient.deleteDocumentMemory(title)) {

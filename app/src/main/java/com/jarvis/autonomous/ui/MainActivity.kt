@@ -165,6 +165,7 @@ import com.jarvis.autonomous.data.ChatSectionStore
 import com.jarvis.autonomous.data.ExportTurn
 import com.jarvis.autonomous.data.JarvisPreferences
 import com.jarvis.autonomous.data.MemoryIndex
+import com.jarvis.autonomous.data.SemanticMemoryCoordinator
 import com.jarvis.autonomous.data.SkillApprovalClient
 import com.jarvis.autonomous.data.JarvisStateRepository
 import com.jarvis.autonomous.data.LaunchSession
@@ -1154,6 +1155,10 @@ fun CommandCenterScreen(
 
     var textInput by remember { mutableStateOf("") }
     val whiteboardContext = LocalContext.current
+    // 1.40.0 (M1): app Context for the semantic-memory singleton —
+    // hoisted (LocalContext.current is a @Composable call and must
+    // NOT sit inside the clickable {} lambda below).
+    val appContext = LocalContext.current.applicationContext
 
     val quickChips = listOf(
         "Aur bhai kya haal hai?",
@@ -1633,6 +1638,11 @@ fun CommandCenterScreen(
                                             withContext(Dispatchers.IO) {
                                                 docStore.deleteDocument(id)
                                             }
+                                            // 1.40.0 (M1): the deleted
+                                            // doc's vectors go too.
+                                            SemanticMemoryCoordinator.getInstance(
+                                                appContext
+                                            ).deleteForRefAsync(id)
                                             docListVersion++
                                         }
                                     }
