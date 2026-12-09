@@ -55,7 +55,11 @@ import org.json.JSONObject
 class TrainedIngestion(
     private val context: Context,
     private val documentMemory: DocumentMemoryStore,
-    private val memoryClient: MemoryClient
+    private val memoryClient: MemoryClient,
+    // 1.40.0 (M1): local semantic memory — null when the caller
+    // has no coordinator (the engine's rememberDocument path has
+    // its own). Best-effort: embedding never blocks the save.
+    private val semanticMemory: SemanticMemoryCoordinator? = null
 ) {
     sealed class IngestResult {
         data class Ok(
@@ -116,6 +120,19 @@ class TrainedIngestion(
         } ?: return IngestResult.Err("Phone par save nahi ho paya.")
         if (!saved.ok) return IngestResult.Err("Save nahi hua: ${saved.reason}")
         val docId = saved.id ?: ""
+        // 1.40.0 (M1): embed the doc's chunks in the background
+        // (no-op when the model is not ready — the backfill picks
+        // it up later). Evicted docs lose their vectors too. The
+        // chunks are the store's own (same as backfill).
+        if (docId.isNotBlank()) {
+            val chunks = documentMemory.getDocument(docId)?.chunks
+            if (!chunks.isNullOrEmpty()) {
+                semanticMemory?.indexDocumentAsync(docId, chunks, source)
+            }
+        }
+        for (evictedId in saved.evictedIds) {
+            semanticMemory?.deleteForRefAsync(evictedId)
+        }
         val d1 = pushSummaryToHub(saved.title, clean)
         return IngestResult.Ok(docId, saved.title, saved.charCount, d1.first, d1.second)
     }

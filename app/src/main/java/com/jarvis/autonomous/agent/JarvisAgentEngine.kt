@@ -46,8 +46,10 @@ import com.jarvis.autonomous.data.JarvisStorePatternStorage
 import com.jarvis.autonomous.data.LicenceKeyStore
 import com.jarvis.autonomous.data.LocalScheduler
 import com.jarvis.autonomous.data.SkillsClient
-import com.jarvis.autonomous.data.WeatherClient
 import com.jarvis.autonomous.data.MediaSessionControl
+import com.jarvis.autonomous.data.SemanticMemoryCoordinator
+import com.jarvis.autonomous.data.SemanticMemoryPolicy
+import com.jarvis.autonomous.data.WeatherClient
 import com.jarvis.autonomous.data.DocumentMemoryStore
 import com.jarvis.autonomous.data.DocumentSearch
 import com.jarvis.autonomous.data.DocumentText
@@ -171,6 +173,12 @@ class JarvisAgentEngine(
     // files (the store keeps no in-memory cache, so both see the
     // same data).
     private val documentMemory = DocumentMemoryStore(FileDocumentStorage(context))
+    // 1.40.0 (M1): local semantic memory — hybrid recall. A process
+    // singleton (the UI shares it for doc delete + ingest). Every
+    // call is best-effort and fail-closed: when the model is not
+    // downloaded / not ready, recall returns empty and indexing is
+    // a no-op, so keyword recall never waits on it.
+    private val semanticMemory = SemanticMemoryCoordinator.getInstance(context)
     // 1.4.21 Agent Mode: planner + executor, owned by the engine
     // (same ownership shape as llmClient above). Lazy so the
     // executor receives a fully-constructed engine.
@@ -917,6 +925,29 @@ class JarvisAgentEngine(
         talkerBus.addFixListener { fixResult ->
             scope.launch { handleFixResult(fixResult) }
         }
+        // 1.40.0 (M1): local semantic memory — start the model
+        // download (Wi-Fi-only) + backfill in the background. The
+        // user never waits on it; keyword recall works immediately
+        // and semantic recall joins in once the model is ready.
+        // The lambdas are the backfill's providers (the coordinator
+        // never reads the JSON stores itself — they stay the source
+        // of truth). A failed run retries on the next recall.
+        semanticMemory.ensureReadyAsync(
+            getDocs = {
+                documentMemory.listDocuments().mapNotNull { meta ->
+                    documentMemory.getDocument(meta.id)?.let { record ->
+                        SemanticMemoryCoordinator.DocToEmbed(
+                            id = record.id,
+                            title = record.title,
+                            source = record.source,
+                            chunks = record.chunks
+                        )
+                    }
+                }
+            },
+            getTurns = { memoryIndex.summaries().toList() },
+            onProgress = { note -> JarvisStateRepository.addLog(note) }
+        )
     }
     // 1.4.14 (D1): announce dedupe — in-memory only, dies with
     // process death, never persisted. Key = trimmed sender +
@@ -3195,7 +3226,22 @@ class JarvisAgentEngine(
         val memorySummaries = memoryIndex.search(goal)
             .mapNotNull { memoryIndex.getSummary(it) }
         val turnContext = memorySummaries.joinToString(" | ")
-        val memoryContext = listOf(docContext, turnContext)
+        // 1.40.0 (M1): semantic turn recall — hybrid (keyword +
+        // semantic). Best-effort: empty when the model is not ready.
+        // A hit whose turn is gone (should not happen — turns are
+        // never deleted — but defensive) is skipped.
+        val semanticTurnContext = runCatching {
+            val hits = semanticMemory.semanticTurnHits(goal)
+            if (hits.isEmpty()) "" else {
+                val resolved = hits.mapNotNull { hit ->
+                    memoryIndex.getSummary(hit.refId)?.let { summary ->
+                        SemanticMemoryPolicy.ResolvedTurnHit(hit.refId, summary, hit.similarity)
+                    }
+                }
+                SemanticMemoryPolicy.buildSemanticTurnContext(resolved)
+            }
+        }.getOrDefault("")
+        val memoryContext = listOf(docContext, turnContext, semanticTurnContext)
             .filter { it.isNotBlank() }.joinToString("\n")
         if (memoryContext.isNotBlank()) {
             JarvisStateRepository.addLog("Memory-first: ${memorySummaries.size} pehle ki baat-cheet, $recallHitCount document mile.")
@@ -4132,6 +4178,20 @@ class JarvisAgentEngine(
                 parts.add("Yaad rakha (memory): $top")
             }
         }
+        // 1.40.0 (M1): semantic turn hits for the planner too —
+        // same fail-closed contract as buildMemoryContext.
+        runCatching {
+            val hits = semanticMemory.semanticTurnHits(goal)
+            if (hits.isNotEmpty()) {
+                val resolved = hits.mapNotNull { hit ->
+                    memoryIndex.getSummary(hit.refId)?.let { summary ->
+                        SemanticMemoryPolicy.ResolvedTurnHit(hit.refId, summary, hit.similarity)
+                    }
+                }
+                val line = SemanticMemoryPolicy.buildSemanticTurnContext(resolved)
+                if (line.isNotBlank()) parts.add(line)
+            }
+        }
         return parts.joinToString("\n")
     }
 
@@ -4342,6 +4402,21 @@ class JarvisAgentEngine(
             JarvisStateRepository.addLog(
                 "Document yaad rakha: '${result.title}' (${result.charCount} chars)"
             )
+            // 1.40.0 (M1): embed the doc's chunks in the background
+            // (no-op when the model is not ready — the backfill
+            // picks it up later). Evicted docs lose their vectors
+            // too, so the store never recalls a doc that is gone.
+            // The chunks are the store's own (same as backfill).
+            val docId = result.id
+            if (!docId.isNullOrBlank()) {
+                val chunks = documentMemory.getDocument(docId)?.chunks
+                if (!chunks.isNullOrEmpty()) {
+                    semanticMemory.indexDocumentAsync(docId, chunks, source)
+                }
+            }
+            for (evictedId in result.evictedIds) {
+                semanticMemory.deleteForRefAsync(evictedId)
+            }
         }
         return result
     }
@@ -5471,16 +5546,47 @@ class JarvisAgentEngine(
         val recallHits = docHits.filter {
             DocumentSearch.isRecallHit(it.score, it.titleMatched)
         }
-        val docContext = DocumentText.buildDocContext(recallHits)
+        // 1.40.0 (M1): semantic doc recall — hybrid (keyword +
+        // semantic, RRF-fused in the policy). Best-effort: empty
+        // when the model is not ready. A hit whose doc is gone
+        // (evicted by the 50-doc cap / deleted) is skipped and its
+        // vectors pruned, so stale vectors self-heal.
+        val semanticDocHits = runCatching { semanticMemory.semanticDocHits(effectiveGoal) }
+            .getOrDefault(emptyList())
+        val resolvedSemanticDocs = semanticDocHits.mapNotNull { hit ->
+            val record = documentMemory.getDocument(hit.refId)
+            if (record == null) {
+                semanticMemory.deleteForRefAsync(hit.refId)
+                null
+            } else {
+                val chunk = record.chunks.getOrNull(hit.chunkIndex)
+                    ?: return@mapNotNull null
+                SemanticMemoryPolicy.ResolvedDocHit(
+                    hit.refId, record.title, chunk, hit.similarity
+                )
+            }
+        }
+        val semanticDocContext =
+            SemanticMemoryPolicy.buildSemanticDocContext(resolvedSemanticDocs)
+        val docContext = listOf(
+            DocumentText.buildDocContext(recallHits), semanticDocContext
+        ).filter { it.isNotBlank() }.joinToString("\n")
         // R3.10: recalled docs get a card (the turn's doc source).
         // A loop turn replaces it with its progress card.
-        if (recallHits.isNotEmpty()) {
+        // 1.40.0 (M1): the card gains a "milta-julta" line when a
+        // doc matched by meaning, not keyword.
+        if (recallHits.isNotEmpty() || resolvedSemanticDocs.isNotEmpty()) {
             JarvisStateRepository.setTalkerCard(
                 TalkerCard(
                     kind = TalkerCardKind.DOC,
                     title = "Yaad rakhe docs se",
                     body = docContext.take(300),
-                    sourceLabel = "${recallHits.size} document mile"
+                    sourceLabel = "${recallHits.size} document mile" +
+                        if (resolvedSemanticDocs.isNotEmpty()) {
+                            " + ${resolvedSemanticDocs.size} milta-julta"
+                        } else {
+                            ""
+                        }
                 )
             )
         }
@@ -7984,10 +8090,13 @@ class JarvisAgentEngine(
                             }
                             val lastReply = JarvisStateRepository.chatHistory.value
                                 .lastOrNull { it.sender == "Jarvis" }?.message ?: ""
-                            memoryIndex.indexTurn(
-                                System.currentTimeMillis().toString(),
-                                ChatSummary.summarize(initialGoal, lastReply)
-                            )
+                            val turnId = System.currentTimeMillis().toString()
+                            val turnSummary = ChatSummary.summarize(initialGoal, lastReply)
+                            memoryIndex.indexTurn(turnId, turnSummary)
+                            // 1.40.0 (M1): embed the turn summary in the
+                            // background (no-op when the model is not
+                            // ready — the backfill picks it up later).
+                            semanticMemory.indexTurnSummaryAsync(turnId, turnSummary)
                             JarvisStateRepository.setAgentState(
                                 AgentRunState.IDLE,
                                 "Task Completed — Ready for next command"
