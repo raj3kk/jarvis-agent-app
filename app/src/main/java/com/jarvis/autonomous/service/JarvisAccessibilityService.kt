@@ -59,6 +59,26 @@ class JarvisAccessibilityService : AccessibilityService() {
         @Volatile
         var instance: JarvisAccessibilityService? = null
             private set
+
+        /**
+         * 1.36.19 (S-E/E2): the event types that mean the
+         * foreground UI is still changing (see lastUiEventMs).
+         * Notification / touch-exploration / hover events are
+         * deliberately excluded — they do not mean the screen
+         * Jarvis is working on changed.
+         */
+        private val UI_CHANGE_EVENT_TYPES = setOf(
+            AccessibilityEvent.TYPE_VIEW_CLICKED,
+            AccessibilityEvent.TYPE_VIEW_LONG_CLICKED,
+            AccessibilityEvent.TYPE_VIEW_SELECTED,
+            AccessibilityEvent.TYPE_VIEW_FOCUSED,
+            AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED,
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
+            AccessibilityEvent.TYPE_WINDOWS_CHANGED,
+            AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED,
+            AccessibilityEvent.TYPE_VIEW_SCROLLED,
+            AccessibilityEvent.TYPE_ANNOUNCEMENT
+        )
     }
 
     private val latestNodesMap = mutableMapOf<Int, AccessibilityNodeInfo>()
@@ -75,6 +95,20 @@ class JarvisAccessibilityService : AccessibilityService() {
 
     @Volatile
     private var torchCallbackRegistered = false
+
+    // 1.36.19 (S-E/E2): the last time a UI-change accessibility
+    // event arrived (uptime ms) — the event-driven settle signal.
+    // The agent loop waits for QUIESCENCE (no UI event for 150 ms,
+    // capped at stepDelayMs) instead of a fixed sleep. Only
+    // foreground UI-change event types count; notification /
+    // touch-exploration events do not reset the quiet timer (a
+    // notification arriving mid-task must not stretch the settle
+    // to the cap). 0 = no UI event has arrived yet.
+    @Volatile
+    private var lastUiEventMs: Long = 0L
+
+    /** The last UI-change event time (uptime ms), or 0 if none has arrived yet. */
+    fun lastUiEventMs(): Long = lastUiEventMs
 
     private val torchCallback = object : CameraManager.TorchCallback() {
         override fun onTorchModeChanged(cameraId: String, enabled: Boolean) {
@@ -93,7 +127,13 @@ class JarvisAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // Real-time window changes are captured on demand during agent loop
+        // 1.36.19 (S-E/E2): record the UI-change event time for
+        // the loop's quiescence settle (see lastUiEventMs). The
+        // snapshot itself is still captured on demand, as before.
+        val type = event?.eventType ?: return
+        if (type in UI_CHANGE_EVENT_TYPES) {
+            lastUiEventMs = SystemClock.uptimeMillis()
+        }
     }
 
     override fun onInterrupt() {

@@ -99,4 +99,43 @@ class ModelRouterTest {
         assertEquals("Groq key save karo to backup model milega.", ModelRouter.providerSwitchHint(AiProvider.OPENAI))
         assertEquals("Gemini key save karo to backup model milega.", ModelRouter.providerSwitchHint(AiProvider.GROQ))
     }
+
+    // ---- 1.36.19 (S-D/S-E): per-model timeout + BROWSER_STEP ----
+
+    @Test
+    fun `browser step routes fast (per-round agent step, not the multi-step plan)`() {
+        assertEquals("gemini-3.5-flash-lite", ModelRouter.modelFor(WorkKind.BROWSER_STEP, AiProvider.GEMINI))
+        assertEquals("openai/gpt-oss-20b", ModelRouter.modelFor(WorkKind.BROWSER_STEP, AiProvider.GROQ))
+        assertEquals("gpt-4o-mini", ModelRouter.modelFor(WorkKind.BROWSER_STEP, AiProvider.OPENAI))
+        assertFalse(ModelRouter.needsStrongModel(WorkKind.BROWSER_STEP))
+        // The multi-step PLAN stays strong.
+        assertTrue(ModelRouter.needsStrongModel(WorkKind.BROWSER_PLAN))
+    }
+
+    @Test
+    fun `per-model timeout is 8s for non-final candidates`() {
+        assertEquals(8_000L, ModelRouter.PER_MODEL_TIMEOUT_MS)
+        // 3 candidates, 30s chain left: candidates 0 and 1 get 8s.
+        assertEquals(8_000L, ModelRouter.perModelTimeoutMs(0, 3, 30_000L))
+        assertEquals(8_000L, ModelRouter.perModelTimeoutMs(1, 3, 30_000L))
+    }
+
+    @Test
+    fun `last candidate gets the remaining chain time`() {
+        // A slow-but-working tail must still be able to answer.
+        assertEquals(30_000L, ModelRouter.perModelTimeoutMs(2, 3, 30_000L))
+        assertEquals(5_000L, ModelRouter.perModelTimeoutMs(0, 1, 5_000L))
+    }
+
+    @Test
+    fun `per-model timeout never exceeds the remaining chain time`() {
+        // 3s left in the chain: a non-final candidate gets 3s, not 8s.
+        assertEquals(3_000L, ModelRouter.perModelTimeoutMs(0, 3, 3_000L))
+        assertEquals(0L, ModelRouter.perModelTimeoutMs(0, 3, 0L))
+    }
+
+    @Test
+    fun `hedge delay is 2_5s`() {
+        assertEquals(2_500L, ModelRouter.HEDGE_DELAY_MS)
+    }
 }

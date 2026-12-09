@@ -4,6 +4,7 @@ import com.jarvis.autonomous.browser.JarvisJobEngine
 import com.jarvis.autonomous.ui.JarvisBackgroundBrowser
 import com.jarvis.autonomous.data.AgentPlan
 import com.jarvis.autonomous.data.AgentPlanStore
+import com.jarvis.autonomous.data.TaskJournalStore
 import com.jarvis.autonomous.data.BrowserTaskRecord
 import com.jarvis.autonomous.data.BrowserTaskStore
 import com.jarvis.autonomous.data.AgentRunState
@@ -672,17 +673,19 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
 
     /** Resume after service recreation / app kill (called from
      *  FGS onCreate via engine.resumePersistedPlanIfAny). Silent
-     *  when there is nothing resumable. */
-    suspend fun resumePersistedPlan() {
-        if (engine.isTaskRunning()) return
+     *  when there is nothing resumable. 1.36.19 (L3/B1): returns
+     *  true when a plan was actually resumed — the FGS counts it
+     *  into the FGS_RESUME_RAN diagnostic. */
+    suspend fun resumePersistedPlan(): Boolean {
+        if (engine.isTaskRunning()) return false
         val context = engine.planContext()
-        val loaded = AgentPlanStore.load(context) ?: return
-        if (loaded.completed) return
+        val loaded = AgentPlanStore.load(context) ?: return false
+        if (loaded.completed) return false
         if (loaded.steps.none {
                 it.state == PlanState.PENDING || it.state == PlanState.RUNNING || it.state == PlanState.BLOCKED ||
                     it.state == PlanState.AWAITING_USER
             }
-        ) return
+        ) return false
         // answeredClarifications are restored into the engine list
         // (capped 12, as today) so the resumed plan never re-asks.
         engine.planRestoreClarifications(loaded.answeredClarifications)
@@ -743,6 +746,7 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
         // Launch as the engine's activeTaskJob (same pattern as a
         // new task) so isTaskRunning() is true while it runs.
         engine.planLaunch { runPlan(plan) }
+        return true
     }
 
     // ---- Main loop ----
@@ -782,24 +786,37 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
             publish(current)
             var idx = 0
             while (idx < current.steps.size) {
-                // R1 (N3): watchdog — the 15-min stop. The task ends
-                // (FAILED, plain words), never silently, never late.
+                // R1 (N3): watchdog — the 15-min stop. 1.36.19 (C3):
+                // a ceiling hit WITH progress (some steps DONE)
+                // finishes as CONTINUABLE, not FAILED — the plan
+                // stays resumable (the current step is NOT marked
+                // FAILED; it was interrupted by the ceiling, and
+                // the resume demotes a RUNNING step). No progress
+                // keeps the old terminal FAILED path.
                 if (budget.watchdogExpired()) {
-                    current = updateStep(current, current.steps[idx].id) {
-                        it.copy(
-                            state = PlanState.FAILED,
-                            evidence = "15 minute ho gaye — kaam samay par poora nahi ho paya."
-                        )
+                    val hasProgress = current.steps.any { it.state == PlanState.DONE }
+                    if (!hasProgress) {
+                        current = updateStep(current, current.steps[idx].id) {
+                            it.copy(
+                                state = PlanState.FAILED,
+                                evidence = "15 minute ho gaye — kaam samay par poora nahi ho paya."
+                            )
+                        }
+                        saveAndPublish(current)
                     }
-                    saveAndPublish(current)
-                    finishPlan(current, allDone = false)
+                    finishPlan(current, allDone = false, continuable = hasProgress)
                     return
                 }
                 // R1 (N3): hard work-unit budget — a plan longer
                 // than 20 units cannot exist (planner caps at 8),
                 // so this fires only on pathological re-runs.
+                // 1.36.19 (C3): same continuable rule as the
+                // watchdog above.
                 if (budget.workUnitsDone >= TaskBudgetDefaults.WORK_UNITS_HARD) {
-                    finishPlan(current, allDone = false)
+                    finishPlan(
+                        current, allDone = false,
+                        continuable = current.steps.any { it.state == PlanState.DONE }
+                    )
                     return
                 }
                 val step = current.steps[idx]
@@ -1305,7 +1322,17 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
     private suspend fun finishPlan(
         plan: AgentPlan,
         allDone: Boolean,
-        refs: List<EvidenceRef> = emptyList()
+        refs: List<EvidenceRef> = emptyList(),
+        // 1.36.19 (C3): a ceiling hit (watchdog / work-unit budget)
+        // WITH progress (some steps DONE) finishes as CONTINUABLE,
+        // not FAILED. The plan stays resumable (completed=false,
+        // unstarted steps stay PENDING — the persisted plan IS the
+        // resume source, via resumePersistedPlan) and the outcome
+        // is BLOCKED (paused, not failed). A fresh budget is saved
+        // so the resumed chunk gets a fresh 15-min window — the
+        // exhausted budget would make the resume hit the watchdog
+        // again instantly.
+        continuable: Boolean = false
     ) {
         // 1.28.5 (W2): a non-DONE finish used to strand unstarted
         // steps as PENDING inside a completed plan — never
@@ -1314,8 +1341,10 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
         // does) and name them in the summary, so the plan ends in
         // an honest state and the user knows exactly what did not
         // run. The plan stays terminal (completed=true).
+        // 1.36.19 (C3): a CONTINUABLE plan keeps its unstarted
+        // steps PENDING — they are the resume, not a loss.
         val now = System.currentTimeMillis()
-        val justSkipped = if (!allDone) {
+        val justSkipped = if (!allDone && !continuable) {
             plan.steps.filter { it.state == PlanState.PENDING || it.state == PlanState.RUNNING }
         } else emptyList()
         // 1.30.0 (W5): execution counters.
@@ -1341,6 +1370,15 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
                 append("Plan poora ho gaya — ")
                 append(done.joinToString("; ") { "${it.title}: ${it.evidence.take(120)}" })
                 if (empty.isNotEmpty()) append(" Kuch nahi mila: ${empty.joinToString(", ") { it.title }}.")
+            } else if (continuable) {
+                // 1.36.19 (C3): the plan continues — the done steps
+                // are named, the remaining steps are named, and the
+                // user hears that the work goes on (not that it failed).
+                append("Plan ka pehla hissa ho gaya — ")
+                append("Ho gaya: ${done.joinToString(", ") { it.title }}. ")
+                val remaining = effectivePlan.steps.filter { it.state == PlanState.PENDING || it.state == PlanState.RUNNING }
+                if (remaining.isNotEmpty()) append("Baaki: ${remaining.joinToString(", ") { it.title }} — aage continue kar raha hoon. ")
+                if (empty.isNotEmpty()) append("Kuch nahi mila: ${empty.joinToString(", ") { it.title }}. ")
             } else {
                 append("Plan ruk gaya — ")
                 failed.forEach { append("${it.title} nahi hua (${it.evidence.take(120)}). ") }
@@ -1358,8 +1396,41 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
                 ChatSummary.summarize(effectivePlan.goal, summary)
             )
         }
+        // 1.36.19 (C3): a CONTINUABLE plan is saved NOT completed
+        // (resumePersistedPlan only resumes non-completed plans)
+        // with a FRESH budget snapshot — the resumed chunk gets a
+        // fresh 15-min window. The journal records the continuation
+        // (kind PLAN, chunkIndex, done-step count) for the Work tab.
+        if (continuable) {
+            taskBudget = TaskBudget()
+            runCatching {
+                val dayKey = TaskJournal.dayKeyFor(now)
+                val id = TaskJournal.entryId(TaskKind.PLAN, effectivePlan.goal, dayKey)
+                val existing = TaskJournalStore.load().firstOrNull { it.id == id }
+                TaskJournalStore.upsert(
+                    JournalEntry(
+                        id = id,
+                        kind = TaskKind.PLAN,
+                        goal = effectivePlan.goal,
+                        chunkIndex = (existing?.chunkIndex ?: 0) + 1,
+                        status = JournalStatus.QUEUED,
+                        stepIndex = done.size,
+                        trajectory = done.map { it.title },
+                        llmCallsUsed = 0,
+                        workUnitsDone = 0,
+                        skillId = "",
+                        remainingSkillSteps = emptyList(),
+                        browserTaskId = "",
+                        browserUrl = "",
+                        createdAtMs = existing?.createdAtMs ?: now,
+                        updatedAtMs = now,
+                        dayKey = dayKey
+                    )
+                )
+            }
+        }
         val completedPlan = effectivePlan.copy(
-            completed = true,
+            completed = !continuable,
             currentStepId = null,
             updatedAtMs = System.currentTimeMillis(),
             budget = taskBudget?.snapshot()
@@ -1368,7 +1439,7 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
         publish(completedPlan)
         JarvisStateRepository.setAgentState(
             AgentRunState.IDLE,
-            if (allDone) "Plan complete" else "Plan stopped"
+            if (allDone) "Plan complete" else if (continuable) "Plan continue ho raha hai" else "Plan stopped"
         )
         JarvisStateRepository.setCurrentGoal("")
         engine.planClearTaskState()
@@ -1383,6 +1454,18 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
                 speakResult = false, chatResult = true,
                 evidenceJson = EvidenceRefs.toJson(refs)
             )
+        } else if (continuable) {
+            // 1.36.19 (C3): BLOCKED, not FAILED — the plan is
+            // paused mid-work and resumes from the persisted plan
+            // (backstop / FGS start). The summary is spoken here
+            // (the gate does not speak for a non-DONE outcome).
+            engine.planReportExecutorResult(
+                ExecutorResultStatus.BLOCKED,
+                summary.take(300),
+                "plan continuable: ${done.size} steps done, ${effectivePlan.steps.size - done.size} remaining",
+                speakResult = false, chatResult = false
+            )
+            engine.planSpeak(summary)
         } else {
             // FAILED is not verified — the summary is spoken here,
             // exactly as v1 did.
@@ -1398,9 +1481,14 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
         // (goal + steps + outcome + why it changed).
         AgentPlanStore.saveVersion(
             context, completedPlan,
-            if (allDone) "done" else "stopped",
+            if (allDone) "done" else if (continuable) "continuable" else "stopped",
             summary.take(300)
         )
+        // 1.36.19 (C3): a CONTINUABLE plan resumes (backstop / FGS
+        // start) — it does NOT chain phase 2 or start the next
+        // queued goal now. Those run when the plan actually
+        // finishes (the normal finishPlan path on the resume).
+        if (continuable) return
         // 1.31.0 (T-7): a phased plan chains its phase 2 FIRST
         // (with the phase-1 outcome as context) — ahead of any
         // user-queued goal. A failed / stopped phase 1 drops its

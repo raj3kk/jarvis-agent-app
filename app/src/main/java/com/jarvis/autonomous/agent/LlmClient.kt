@@ -8,7 +8,9 @@ import com.jarvis.autonomous.data.ProjectStore
 import com.jarvis.autonomous.data.WebsiteBuildSpec
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.MediaType.Companion.toMediaType
@@ -684,6 +686,85 @@ class LlmClient(private val prefs: JarvisPreferences) {
         .writeTimeout(25, TimeUnit.SECONDS)
         .build()
 
+    /**
+     * 1.36.19 (S-D/D1+D2): one decision candidate attempt — the
+     * API call plus its diagnostics. Used by the sequential chain
+     * AND by the delayed hedge in [decideNextStep], so both paths
+     * share one timeout + one diagnostic shape.
+     *
+     * [timeoutMs] is the per-model timeout for this attempt
+     * ([ModelRouter.perModelTimeoutMs]): 8 s for a non-final
+     * candidate, the remaining chain deadline for the last one.
+     * A socket timeout on a non-final candidate is diagnosed as
+     * LLM_PER_MODEL_TIMEOUT so the phone trace can prove the
+     * gain. Cancellation is never diagnosed and never swallowed
+     * — it rethrows, exactly as the old inline loop did.
+     */
+    private suspend fun callDecisionCandidate(
+        candidate: String,
+        attemptIndex: Int,
+        candidateCount: Int,
+        timeoutMs: Long,
+        apiKey: String,
+        systemPrompt: String,
+        userPrompt: String,
+        imageBase64: String?
+    ): String {
+        val attemptStartMs = System.currentTimeMillis()
+        runCatching {
+            JarvisStateRepository.addDiagnostic(
+                "llm", "LLM_ATTEMPT_START",
+                "attempt=${attemptIndex + 1}/$candidateCount model=$candidate"
+            )
+        }
+        try {
+            val raw = when (prefs.provider) {
+                AiProvider.GEMINI -> callGeminiDecisionApi(
+                    apiKey = apiKey,
+                    model = candidate,
+                    systemPrompt = systemPrompt,
+                    userPrompt = userPrompt,
+                    imageBase64 = imageBase64,
+                    timeoutMs = timeoutMs
+                )
+                else -> callOpenAiCompatibleApi(
+                    provider = prefs.provider,
+                    baseUrl = prefs.provider.baseUrl,
+                    apiKey = apiKey,
+                    model = candidate,
+                    systemPrompt = systemPrompt,
+                    userPrompt = userPrompt,
+                    timeoutMs = timeoutMs
+                )
+            }
+            runCatching {
+                JarvisStateRepository.addDiagnostic(
+                    "llm", "LLM_ATTEMPT_END",
+                    "attempt=${attemptIndex + 1}/$candidateCount model=$candidate ms=${System.currentTimeMillis() - attemptStartMs} outcome=ok"
+                )
+            }
+            return raw
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            runCatching {
+                JarvisStateRepository.addDiagnostic(
+                    "llm", "LLM_ATTEMPT_END",
+                    "attempt=${attemptIndex + 1}/$candidateCount model=$candidate ms=${System.currentTimeMillis() - attemptStartMs} outcome=${llmAttemptOutcome(e)}"
+                )
+            }
+            if (e is java.net.SocketTimeoutException && attemptIndex < candidateCount - 1) {
+                runCatching {
+                    JarvisStateRepository.addDiagnostic(
+                        "llm", "LLM_PER_MODEL_TIMEOUT",
+                        "attempt=${attemptIndex + 1}/$candidateCount model=$candidate timeoutMs=$timeoutMs"
+                    )
+                }
+            }
+            throw e
+        }
+    }
+
     suspend fun decideNextStep(
         userGoal: String,
         stepNumber: Int,
@@ -857,94 +938,234 @@ class LlmClient(private val prefs: JarvisPreferences) {
             // withTimeoutOrNull returns null on timeout (a
             // CancellationException from the caller still rethrows,
             // and the loop's own throws still propagate).
+            // 1.36.19 (S-D/D1+D2): per-model timeout + delayed
+            // hedge. A non-final candidate gets 8 s (its own
+            // client timeout — the call really stops, socket
+            // closed); the last candidate gets the remaining chain
+            // deadline. The hedge: candidate[0] starts alone; if
+            // it has not answered within HEDGE_DELAY_MS,
+            // candidate[1] also starts and the first success wins
+            // (loser cancelled). In the common fast case no second
+            // call is launched (zero extra quota). A fast answer
+            // or fast failure on candidate[0] behaves EXACTLY like
+            // the old sequential first iteration (same retry line,
+            // same 429 backoff); both hedged attempts failing
+            // falls through to the sequential loop from index 2.
+            // runCatching inside the hedge asyncs wraps
+            // CancellationException too, so a wrapped cancellation
+            // is rethrown explicitly (never treated as a model
+            // failure) — the outer catch turns it into the same
+            // ERROR decision the old loop produced on cancel.
             val chainFinished = withTimeoutOrNull(deadlineMs) {
-                for ((attemptIndex, candidate) in candidates.withIndex()) {
-                // attemptStartMs is declared OUTSIDE the try: the
-                // catch below must also see it for the END marker.
-                var attemptStartMs = 0L
-                try {
-                    attemptStartMs = System.currentTimeMillis()
-                    runCatching {
-                        JarvisStateRepository.addDiagnostic(
-                            "llm", "LLM_ATTEMPT_START",
-                            "attempt=${attemptIndex + 1}/${candidates.size} model=$candidate"
-                        )
-                    }
-                    rawJson = when (prefs.provider) {
-                        AiProvider.GEMINI -> callGeminiDecisionApi(
-                            apiKey = apiKey,
-                            model = candidate,
-                            systemPrompt = systemInstruction,
-                            userPrompt = userPayload,
-                            imageBase64 = screenImageBase64
-                        )
-                        else -> callOpenAiCompatibleApi(
-                            provider = prefs.provider,
-                            baseUrl = prefs.provider.baseUrl,
-                            apiKey = apiKey,
-                            model = candidate,
-                            systemPrompt = systemInstruction,
-                            userPrompt = userPayload
-                        )
-                    }
-                    runCatching {
-                        JarvisStateRepository.addDiagnostic(
-                            "llm", "LLM_ATTEMPT_END",
-                            "attempt=${attemptIndex + 1}/${candidates.size} model=$candidate ms=${System.currentTimeMillis() - attemptStartMs} outcome=ok"
-                        )
-                    }
-                    break
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (e: Exception) {
-                    runCatching {
-                        JarvisStateRepository.addDiagnostic(
-                            "llm", "LLM_ATTEMPT_END",
-                            "attempt=${attemptIndex + 1}/${candidates.size} model=$candidate ms=${System.currentTimeMillis() - attemptStartMs} outcome=${llmAttemptOutcome(e)}"
-                        )
-                    }
-                    lastError = e
-                    if (candidate == candidates.last()) throw e
-                    // 1.4.13 (F-L2): fail FAST on non-retryable
-                    // errors — do NOT burn the remaining
-                    // candidates (each up to 25 s connect / 45 s
-                    // read) on a dead key or a dead endpoint.
-                    // 401 = the key is dead for EVERY candidate
-                    // (same key); 404 = the endpoint/model path
-                    // is dead. Retryable errors (429 / 5xx /
-                    // network / timeouts) still fall through to
-                    // the next candidate model, as before. Model
-                    // choice and timeout values are untouched.
-                    if (isNonRetryableLlmError(e)) throw e
-                    // 1.36.12 (E1): first retryable fallback — make
-                    // the retry visible instead of silent.
-                    if (!retryLinePosted) {
-                        retryLinePosted = true
+                var startIndex = 0
+                if (candidates.size >= 2) {
+                    val first = async {
                         runCatching {
-                            JarvisStateRepository.addChatMessage(
-                                "Jarvis", "Pehla model busy hai — doosra try kar raha hoon."
+                            callDecisionCandidate(
+                                candidate = candidates[0],
+                                attemptIndex = 0,
+                                candidateCount = candidates.size,
+                                timeoutMs = ModelRouter.perModelTimeoutMs(0, candidates.size, deadlineMs),
+                                apiKey = apiKey,
+                                systemPrompt = systemInstruction,
+                                userPrompt = userPayload,
+                                imageBase64 = screenImageBase64
                             )
                         }
                     }
-                    // 1.5.0-PRO (L1): 429 backoff. Wait 2 s
-                    // before the next candidate (same quota, so
-                    // hammering it immediately just burns RPD);
-                    // after the 2nd 429 in this call, stop the
-                    // chain — the loop's RATE_LIMITED path (retry
-                    // 2 x 5 s) owns the retry budget from here.
-                    if (isRateLimitError(e)) {
-                        rate429Count++
+                    // Wait for candidate[0] only up to the hedge
+                    // delay — a timeout here does NOT cancel the
+                    // attempt, it only stops waiting for it.
+                    val fast = withTimeoutOrNull(ModelRouter.HEDGE_DELAY_MS) { first.await() }
+                    if (fast != null) {
+                        // Candidate[0] answered within the hedge
+                        // delay — the hedge never fires.
+                        if (fast.isSuccess) {
+                            rawJson = fast.getOrThrow()
+                        } else {
+                            val e = fast.exceptionOrNull() as? Exception
+                            if (e is CancellationException) throw e
+                            lastError = e
+                            if (e != null && isNonRetryableLlmError(e)) throw e
+                            if (!retryLinePosted) {
+                                retryLinePosted = true
+                                runCatching {
+                                    JarvisStateRepository.addChatMessage(
+                                        "Jarvis", "Pehla model busy hai — doosra try kar raha hoon."
+                                    )
+                                }
+                            }
+                            if (e != null && isRateLimitError(e)) {
+                                rate429Count++
+                                runCatching {
+                                    JarvisStateRepository.addDiagnostic(
+                                        "llm", "LLM_429_BACKOFF",
+                                        "attempt=1/${candidates.size} model=${candidates[0]} count=$rate429Count"
+                                    )
+                                }
+                                delay(2000L)
+                            }
+                            startIndex = 1
+                        }
+                    } else {
+                        // Candidate[0] is slow — hedge with
+                        // candidate[1]. First SUCCESS wins; a
+                        // failure waits for the other one (unless
+                        // it is non-retryable — a dead key/endpoint
+                        // fails fast, as before).
                         runCatching {
                             JarvisStateRepository.addDiagnostic(
-                                "llm", "LLM_429_BACKOFF",
-                                "attempt=${attemptIndex + 1}/${candidates.size} model=$candidate count=$rate429Count"
+                                "llm", "LLM_HEDGE_START",
+                                "model0=${candidates[0]} model1=${candidates[1]} afterMs=${ModelRouter.HEDGE_DELAY_MS}"
                             )
                         }
-                        if (rate429Count >= 2) throw e
-                        delay(2000L)
+                        val second = async {
+                            runCatching {
+                                callDecisionCandidate(
+                                    candidate = candidates[1],
+                                    attemptIndex = 1,
+                                    candidateCount = candidates.size,
+                                    timeoutMs = ModelRouter.perModelTimeoutMs(1, candidates.size, deadlineMs - (System.currentTimeMillis() - llmStartMs)),
+                                    apiKey = apiKey,
+                                    systemPrompt = systemInstruction,
+                                    userPrompt = userPayload,
+                                    imageBase64 = screenImageBase64
+                                )
+                            }
+                        }
+                        var hedgeWinner = ""
+                        val r1 = select<Result<String>> {
+                            first.onAwait { hedgeWinner = candidates[0]; it }
+                            second.onAwait { hedgeWinner = candidates[1]; it }
+                        }
+                        if (r1.isSuccess) {
+                            rawJson = r1.getOrThrow()
+                            runCatching {
+                                JarvisStateRepository.addDiagnostic(
+                                    "llm", "LLM_HEDGE_WIN",
+                                    "winner=$hedgeWinner"
+                                )
+                            }
+                        } else {
+                            val e1 = r1.exceptionOrNull() as? Exception
+                            if (e1 is CancellationException) {
+                                first.cancel()
+                                second.cancel()
+                                throw e1
+                            }
+                            if (e1 != null && isNonRetryableLlmError(e1)) {
+                                first.cancel()
+                                second.cancel()
+                                throw e1
+                            }
+                            lastError = e1
+                            val other = if (first.isCompleted) second else first
+                            val r2 = other.await()
+                            if (r2.isSuccess) {
+                                rawJson = r2.getOrThrow()
+                                runCatching {
+                                    JarvisStateRepository.addDiagnostic(
+                                        "llm", "LLM_HEDGE_WIN",
+                                        "winner=${if (other === second) candidates[1] else candidates[0]} (second finisher)"
+                                    )
+                                }
+                            } else {
+                                // lastError is a var captured by the
+                                // withTimeoutOrNull closure, so it
+                                // cannot be smart-cast — bind the
+                                // failure to a local val first.
+                                val err2 = r2.exceptionOrNull() as? Exception
+                                lastError = err2
+                                if (err2 is CancellationException) {
+                                    first.cancel()
+                                    second.cancel()
+                                    throw err2
+                                }
+                                // 1.5.0-PRO (L1): a 429 on either
+                                // hedged attempt counts toward the
+                                // chain's 2-429 stop — same quota
+                                // backs every candidate, so two 429s
+                                // here mean the next candidate would
+                                // 429 too.
+                                if (e1 != null && isRateLimitError(e1)) rate429Count++
+                                if (err2 != null && isRateLimitError(err2)) rate429Count++
+                                if (rate429Count >= 2) throw (err2 ?: e1 ?: IllegalStateException("No model responded"))
+                                if (!retryLinePosted) {
+                                    retryLinePosted = true
+                                    runCatching {
+                                        JarvisStateRepository.addChatMessage(
+                                            "Jarvis", "Pehla model busy hai — doosra try kar raha hoon."
+                                        )
+                                    }
+                                }
+                                startIndex = 2
+                            }
+                        }
+                        first.cancel()
+                        second.cancel()
                     }
-                    // else: fall through to the next candidate model
                 }
+                if (rawJson == null) {
+                    for (attemptIndex in startIndex until candidates.size) {
+                        val candidate = candidates[attemptIndex]
+                        try {
+                            rawJson = callDecisionCandidate(
+                                candidate = candidate,
+                                attemptIndex = attemptIndex,
+                                candidateCount = candidates.size,
+                                timeoutMs = ModelRouter.perModelTimeoutMs(attemptIndex, candidates.size, deadlineMs - (System.currentTimeMillis() - llmStartMs)),
+                                apiKey = apiKey,
+                                systemPrompt = systemInstruction,
+                                userPrompt = userPayload,
+                                imageBase64 = screenImageBase64
+                            )
+                            break
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (e: Exception) {
+                            lastError = e
+                            if (candidate == candidates.last()) throw e
+                            // 1.4.13 (F-L2): fail FAST on non-retryable
+                            // errors — do NOT burn the remaining
+                            // candidates (each up to 25 s connect / 45 s
+                            // read) on a dead key or a dead endpoint.
+                            // 401 = the key is dead for EVERY candidate
+                            // (same key); 404 = the endpoint/model path
+                            // is dead. Retryable errors (429 / 5xx /
+                            // network / timeouts) still fall through to
+                            // the next candidate model, as before. Model
+                            // choice and timeout values are untouched.
+                            if (isNonRetryableLlmError(e)) throw e
+                            // 1.36.12 (E1): first retryable fallback — make
+                            // the retry visible instead of silent.
+                            if (!retryLinePosted) {
+                                retryLinePosted = true
+                                runCatching {
+                                    JarvisStateRepository.addChatMessage(
+                                        "Jarvis", "Pehla model busy hai — doosra try kar raha hoon."
+                                    )
+                                }
+                            }
+                            // 1.5.0-PRO (L1): 429 backoff. Wait 2 s
+                            // before the next candidate (same quota, so
+                            // hammering it immediately just burns RPD);
+                            // after the 2nd 429 in this call, stop the
+                            // chain — the loop's RATE_LIMITED path (retry
+                            // 2 x 5 s) owns the retry budget from there.
+                            if (isRateLimitError(e)) {
+                                rate429Count++
+                                runCatching {
+                                    JarvisStateRepository.addDiagnostic(
+                                        "llm", "LLM_429_BACKOFF",
+                                        "attempt=${attemptIndex + 1}/${candidates.size} model=$candidate count=$rate429Count"
+                                    )
+                                }
+                                if (rate429Count >= 2) throw e
+                                delay(2000L)
+                            }
+                            // else: fall through to the next candidate model
+                        }
+                    }
                 }
                 true
             }
@@ -1111,14 +1332,29 @@ class LlmClient(private val prefs: JarvisPreferences) {
             appendLine()
             appendLine("Return ONLY the next step as JSON.")
         }
-        val candidates = ModelRouter.candidateChain(WorkKind.BROWSER_PLAN, prefs.provider, prefs.modelName)
+        // 1.36.19 (S-E/E3): a per-round browser step is a small
+        // decision (which button, what the page says) — the FAST
+        // model goes first, the strong model is only the failure
+        // fallback (via the candidate chain). The multi-step PLAN
+        // itself stays BROWSER_PLAN (strong) in planNext.
+        val candidates = ModelRouter.candidateChain(WorkKind.BROWSER_STEP, prefs.provider, prefs.modelName)
         var rate429Count = 0
         // 1.36.12 (E1): same visible-retry line as decideNextStep.
         var retryLinePosted = false
+        // 1.36.19 (S-D/D1): the chain start, for the per-model
+        // timeout's remaining-deadline computation (below).
+        val chainStartMs = System.currentTimeMillis()
         try {
             withTimeoutOrNull(deadlineMs) {
                 for ((attemptIndex, candidate) in candidates.withIndex()) {
                     try {
+                        // 1.36.19 (S-D/D1): a non-final candidate
+                        // gets 8 s; the last gets the remaining
+                        // chain deadline.
+                        val perModelMs = ModelRouter.perModelTimeoutMs(
+                            attemptIndex, candidates.size,
+                            deadlineMs - (System.currentTimeMillis() - chainStartMs)
+                        )
                         val raw = when (prefs.provider) {
                             AiProvider.GEMINI -> callGeminiApi(
                                 apiKey = apiKey,
@@ -1127,7 +1363,8 @@ class LlmClient(private val prefs: JarvisPreferences) {
                                 userPrompt = userPrompt,
                                 // 1.36.13 (vc 95): the screenshot rides
                                 // with the step call (Gemini inlineData).
-                                imageBase64 = imageBase64
+                                imageBase64 = imageBase64,
+                                timeoutMs = perModelMs
                             )
                             else -> {
                                 // 1.36.16 (Audit 1 L3): vision is no
@@ -1147,7 +1384,8 @@ class LlmClient(private val prefs: JarvisPreferences) {
                                         model = candidate,
                                         systemPrompt = systemPrompt,
                                         userPrompt = userPrompt,
-                                        imageBase64 = imageBase64
+                                        imageBase64 = imageBase64,
+                                        timeoutMs = perModelMs
                                     )
                                 } catch (e: Exception) {
                                     if (!imageBase64.isNullOrBlank() &&
@@ -1159,7 +1397,8 @@ class LlmClient(private val prefs: JarvisPreferences) {
                                             apiKey = apiKey,
                                             model = candidate,
                                             systemPrompt = systemPrompt,
-                                            userPrompt = userPrompt
+                                            userPrompt = userPrompt,
+                                            timeoutMs = perModelMs
                                         )
                                     } else throw e
                                 }
@@ -1171,6 +1410,16 @@ class LlmClient(private val prefs: JarvisPreferences) {
                     } catch (ce: CancellationException) {
                         throw ce
                     } catch (e: Exception) {
+                        // 1.36.19 (S-D/D1): name the per-model
+                        // timeout so the phone trace can prove it.
+                        if (e is java.net.SocketTimeoutException && candidate != candidates.last()) {
+                            runCatching {
+                                JarvisStateRepository.addDiagnostic(
+                                    "llm", "LLM_PER_MODEL_TIMEOUT",
+                                    "browser-step attempt=${attemptIndex + 1}/${candidates.size} model=$candidate"
+                                )
+                            }
+                        }
                         if (candidate == candidates.last()) throw e
                         if (isNonRetryableLlmError(e)) throw e
                         if (!retryLinePosted) {
@@ -1531,7 +1780,12 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
         model: String,
         systemPrompt: String,
         userPrompt: String,
-        imageBase64: String? = null
+        imageBase64: String? = null,
+        // 1.36.19 (S-D/D1): per-model timeout for this attempt —
+        // passed through to [callGeminiApi] (both the schema call
+        // and the schema-less retry share it: one attempt, one
+        // timeout).
+        timeoutMs: Long? = null
     ): String {
         return try {
             callGeminiApi(
@@ -1540,7 +1794,8 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
                 systemPrompt = systemPrompt,
                 userPrompt = userPrompt,
                 imageBase64 = imageBase64,
-                responseSchema = DecisionSchema.build()
+                responseSchema = DecisionSchema.build(),
+                timeoutMs = timeoutMs
             )
         } catch (e: Exception) {
             if (e is CancellationException) throw e
@@ -1556,10 +1811,29 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
                 model = model,
                 systemPrompt = systemPrompt,
                 userPrompt = userPrompt,
-                imageBase64 = imageBase64
+                imageBase64 = imageBase64,
+                timeoutMs = timeoutMs
             )
         }
     }
+
+    /**
+     * 1.36.19 (S-D/D1): the client for one attempt. Null timeout
+     * = the shared client (25 s connect / 45 s read, as before).
+     * A non-null timeout is a DERIVED client (same connection
+     * pool/dispatcher, shorter timeouts) — the same pattern as
+     * [streamHttpClient] below. A non-final candidate that has
+     * not delivered in [timeoutMs] throws SocketTimeoutException
+     * instead of eating the whole chain deadline: the call is
+     * really stopped (socket closed), not merely abandoned.
+     */
+    private fun clientForTimeout(timeoutMs: Long?): OkHttpClient =
+        if (timeoutMs == null) httpClient
+        else httpClient.newBuilder()
+            .connectTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+            .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+            .writeTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+            .build()
 
     private fun callGeminiApi(
         apiKey: String,
@@ -1573,7 +1847,11 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
         // decision path passes DecisionSchema.build(); a schema
         // rejection (400) is retried schema-less by the caller
         // (callGeminiDecisionApi), never by this function.
-        responseSchema: JSONObject? = null
+        responseSchema: JSONObject? = null,
+        // 1.36.19 (S-D/D1): per-model timeout for this attempt
+        // (see [clientForTimeout]). Null = the shared 25/45 s
+        // client (the last candidate's behaviour, unchanged).
+        timeoutMs: Long? = null
     ): String {
         // 1.4.5 (item 8): key via HEADER, never the URL query.
         // The step-call path put the key in ?key= (logged URLs,
@@ -1621,7 +1899,9 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
             .post(bodyJson.toString().toRequestBody("application/json".toMediaType()))
             .build()
 
-        httpClient.newCall(req).execute().use { resp ->
+        // 1.36.19 (S-D/D1): the per-model timeout rides on the
+        // client for this one call (see [clientForTimeout]).
+        clientForTimeout(timeoutMs).newCall(req).execute().use { resp ->
             val respBody = resp.body?.string() ?: ""
             if (!resp.isSuccessful) {
                 throw IllegalStateException("HTTP ${resp.code}: ${respBody.take(400)}")
@@ -1983,7 +2263,11 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
         // text-only model 400s on image content — the caller
         // (decideBrowserAgentStep) retries that candidate without
         // the image.
-        imageBase64: String? = null
+        imageBase64: String? = null,
+        // 1.36.19 (S-D/D1): per-model timeout for this attempt
+        // (see [clientForTimeout]). Null = the shared 25/45 s
+        // client (the last candidate's behaviour, unchanged).
+        timeoutMs: Long? = null
     ): String {
         // The user message is plain text, or a multipart content
         // array when a screenshot rides along (OpenAI / Groq /
@@ -2020,7 +2304,9 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
             .post(bodyJson.toString().toRequestBody("application/json".toMediaType()))
             .build()
 
-        httpClient.newCall(req).execute().use { resp ->
+        // 1.36.19 (S-D/D1): the per-model timeout rides on the
+        // client for this one call (see [clientForTimeout]).
+        clientForTimeout(timeoutMs).newCall(req).execute().use { resp ->
             val respBody = resp.body?.string() ?: ""
             if (!resp.isSuccessful) {
                 throw IllegalStateException("HTTP ${resp.code}: ${respBody.take(400)}")
@@ -2426,7 +2712,7 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
             try {
                 var rawJson: String? = null
                 var lastError: Exception? = null
-                for (candidate in candidates) {
+                for ((candidateIndex, candidate) in candidates.withIndex()) {
                     // attemptStartMs is declared OUTSIDE the try: the
                     // catch below must also see it for the END marker.
                     var attemptStartMs = 0L
@@ -2438,6 +2724,14 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
                                 "attempt=$attempt/2 model=$candidate"
                             )
                         }
+                        // 1.36.19 (S-D/D1): a non-final candidate
+                        // gets 8 s; the last gets the remaining
+                        // chain deadline (planStartMs is the chain
+                        // start — see the PLAN_LLM_START marker).
+                        val perModelMs = ModelRouter.perModelTimeoutMs(
+                            candidateIndex, candidates.size,
+                            deadlineMs - (System.currentTimeMillis() - planStartMs)
+                        )
                         // 1.30.0 (T-2): provider routing — the
                         // planner used to be Gemini-only even though
                         // decideNextStep already branches per
@@ -2449,7 +2743,8 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
                                 apiKey = apiKey,
                                 model = candidate,
                                 systemPrompt = systemPrompt,
-                                userPrompt = prompt
+                                userPrompt = prompt,
+                                timeoutMs = perModelMs
                             )
                             else -> callOpenAiCompatibleApi(
                                 provider = prefs.provider,
@@ -2457,7 +2752,8 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
                                 apiKey = apiKey,
                                 model = candidate,
                                 systemPrompt = systemPrompt,
-                                userPrompt = prompt
+                                userPrompt = prompt,
+                                timeoutMs = perModelMs
                             )
                         }
                         runCatching {
@@ -2475,6 +2771,15 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
                                 "llm", "PLAN_LLM_ATTEMPT_END",
                                 "attempt=$attempt/2 model=$candidate ms=${System.currentTimeMillis() - attemptStartMs} outcome=${llmAttemptOutcome(e)}"
                             )
+                        }
+                        // 1.36.19 (S-D/D1): name the per-model timeout.
+                        if (e is java.net.SocketTimeoutException && candidate != candidates.last()) {
+                            runCatching {
+                                JarvisStateRepository.addDiagnostic(
+                                    "llm", "PLAN_PER_MODEL_TIMEOUT",
+                                    "attempt=$attempt/2 model=$candidate"
+                                )
+                            }
                         }
                         lastError = e
                         if (candidate == candidates.last()) throw e

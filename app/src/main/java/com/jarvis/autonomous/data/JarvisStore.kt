@@ -101,6 +101,22 @@ object JarvisStore {
     // verbatim, bounded 500 entries / ~1 MB (ChatArchivePolicy).
     // JSONArray [{sender,message,tsMs,sectionId}].
     const val SEC_CHAT_ARCHIVE = "chat_archive"
+    // 1.36.19 (L1): the durable task journal — one entry per
+    // in-flight / queued / continued task (loop | plan | browser |
+    // skill), see agent/TaskJournal.kt. JSONObject
+    // {entries:[{id,kind,goal,chunkIndex,status,stepIndex,
+    // trajectory,llmCallsUsed,workUnitsDone,skillId,
+    // remainingSkillSteps,browserTaskId,browserUrl,createdAtMs,
+    // updatedAtMs,dayKey}],updatedAtMs}. The journal is the resume
+    // source after a kill — it survives where the in-memory
+    // TaskRegistry and the loop_task record do not.
+    const val SEC_TASK_JOURNAL = "task_journal"
+    // 1.36.19 (L6): the durable loop-relaunch cap — per goal, per
+    // day, see agent/LoopRelaunchPolicy.kt. JSONObject
+    // {goals:{goalHash:{day,count,lastStepCount,stuck}},updatedAtMs}.
+    // Replaces the per-process loopRelaunchCounts map (which forgot
+    // every relaunch on a process kill).
+    const val SEC_LOOP_RELAUNCH = "loop_relaunch"
 
     private val lock = Any()
     private var filesDir: File? = null

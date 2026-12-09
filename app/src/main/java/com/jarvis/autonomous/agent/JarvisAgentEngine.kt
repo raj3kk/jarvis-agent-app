@@ -14,6 +14,7 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.net.NetworkCapabilities
 import com.jarvis.autonomous.data.AgentPlanStore
+import com.jarvis.autonomous.data.BackstopResumeMarkers
 import com.jarvis.autonomous.data.AgentRunState
 import com.jarvis.autonomous.data.AiProvider
 import com.jarvis.autonomous.data.CallPower
@@ -34,8 +35,11 @@ import com.jarvis.autonomous.data.JarvisEventLog
 import com.jarvis.autonomous.data.JarvisPreferences
 import com.jarvis.autonomous.data.JarvisStateRepository
 import com.jarvis.autonomous.data.JarvisStore
+import com.jarvis.autonomous.data.LoopRelaunchStore
+import com.jarvis.autonomous.data.TaskJournalStore
 import com.jarvis.autonomous.data.BrowserTaskRecord
 import com.jarvis.autonomous.data.BrowserTaskStore
+import com.jarvis.autonomous.data.PlanState
 import com.jarvis.autonomous.data.ResumeCardAction
 import com.jarvis.autonomous.data.ResumeCardCommand
 import com.jarvis.autonomous.data.JarvisStorePatternStorage
@@ -713,16 +717,10 @@ class JarvisAgentEngine(
     // and is never auto-relaunched (loop watchdog is 15 min).
     private companion object {
         const val LOOP_RESUME_MAX_AGE_MS: Long = 30 * 60 * 1000L
-        // 1.36.12 (B2): a parked-question answer may relaunch the
-        // same goal at most this many times per process run — a task
-        // that parks again after relaunching is stuck, not waiting.
-        const val MAX_LOOP_RELAUNCHES_PER_GOAL: Int = 2
+        // 1.36.19 (L6): the loop-relaunch cap (2 per goal per day)
+        // now lives in LoopRelaunchPolicy (durable, per IST day,
+        // with stuck-detection) — the old per-process map is gone.
     }
-
-    // 1.36.12 (B2): relaunch counts per goal (normalised goal text
-    // -> relaunches this process run). A goal that hits the cap is
-    // FAILED with a spoken line, never relaunched again.
-    private val loopRelaunchCounts = mutableMapOf<String, Int>()
 
     // 1.36.12 (C1): set by cancelActiveTask (a USER stop). The
     // job-completion hook must NOT replay a parked turn after a
@@ -832,6 +830,15 @@ class JarvisAgentEngine(
     private val verificationInFlight = mutableSetOf<String>()
     private val verificationStates = mutableMapOf<String, VerificationState>()
     private val fixAttempts = mutableMapOf<String, Int>()
+    // 1.36.19 (S-F/F1): the Executor command id whose completion
+    // reply was already spoken provisionally at the decision site
+    // (before verification). The verification gate (deliverVerdict
+    // VERIFIED) suppresses its duplicate result speak for this
+    // command — the user already heard the result. Cleared when
+    // the verdict is delivered or the command is cancelled /
+    // superseded (clearVerificationState). UNVERIFIED/MISMATCH
+    // still speak (a correction, not a duplicate).
+    private var provisionalResultSpokenCommandId: String? = null
     private var lastDeliveredCommand: ExecutorCommand? = null
     private var lastExecutorWorkKind: ExecutorWorkKind? = null
     private var lastVerifiedLoopRoutine: LearnedRoutine? = null
@@ -849,6 +856,12 @@ class JarvisAgentEngine(
     // command progresses or completes (checkStalledJobs retains
     // only still-pending ids).
     private val stalledWarnedCommandIds = mutableSetOf<String>()
+    // 1.36.19 (L7): stall-resume guard — the last time
+    // checkStalledJobs resumed a checkpointed task. At most one
+    // stall resume per 5 min, so a resume that immediately stalls
+    // again never spins the FGS.
+    private var lastStallResumeMs: Long = 0L
+    private val STALL_RESUME_MIN_INTERVAL_MS: Long = 5 * 60 * 1000L
     // Loop milestone state (DESIGN §3.2): action-kind changes, every
     // 3rd verified step, or a > 60 s step. Reset per loop run.
     private var loopLastActionKind: String = ""
@@ -1022,6 +1035,35 @@ class JarvisAgentEngine(
                 }
             )
         }
+        // 1.36.19 (L1): the journal entry for this loop run. The
+        // chunkIndex is preserved across continuations — the entry
+        // id is per goal per day, so a continuation upserts the
+        // same entry with its new chunkIndex, never a reset.
+        runCatching {
+            val dayKey = TaskJournal.dayKeyFor(loopTaskStartedAtMs)
+            val id = TaskJournal.entryId(TaskKind.LOOP, goal, dayKey)
+            val existing = TaskJournalStore.load().firstOrNull { it.id == id }
+            TaskJournalStore.upsert(
+                JournalEntry(
+                    id = id,
+                    kind = TaskKind.LOOP,
+                    goal = goal,
+                    chunkIndex = existing?.chunkIndex ?: 0,
+                    status = JournalStatus.RUNNING,
+                    stepIndex = existing?.stepIndex ?: 0,
+                    trajectory = existing?.trajectory ?: emptyList(),
+                    llmCallsUsed = 0,
+                    workUnitsDone = 0,
+                    skillId = "",
+                    remainingSkillSteps = emptyList(),
+                    browserTaskId = "",
+                    browserUrl = "",
+                    createdAtMs = existing?.createdAtMs ?: loopTaskStartedAtMs,
+                    updatedAtMs = loopTaskStartedAtMs,
+                    dayKey = dayKey
+                )
+            )
+        }
     }
 
     // 1.30.0 (P2.1): the run's start epoch, kept so
@@ -1031,7 +1073,9 @@ class JarvisAgentEngine(
     /** 1.30.0 (P2.1): re-persist the loop-task record with the
      *  latest completed step + trajectory (called after every
      *  executed step). Best-effort — a Store failure never fails
-     *  the step. */
+     *  the step. 1.36.19 (L1): the journal entry is updated too
+     *  (stepIndex = steps completed, trajectory capped at 12) —
+     *  a kill mid-task resumes from the journal, not from scratch. */
     private fun updateLoopTaskRecord(goal: String, lastStepSummary: String, trajectory: List<String>) {
         runCatching {
             JarvisStore.setSection(
@@ -1044,10 +1088,53 @@ class JarvisAgentEngine(
                 }
             )
         }
+        runCatching {
+            val now = System.currentTimeMillis()
+            val dayKey = TaskJournal.dayKeyFor(now)
+            val id = TaskJournal.entryId(TaskKind.LOOP, goal, dayKey)
+            val existing = TaskJournalStore.load().firstOrNull { it.id == id }
+            TaskJournalStore.upsert(
+                JournalEntry(
+                    id = id,
+                    kind = TaskKind.LOOP,
+                    goal = goal,
+                    chunkIndex = existing?.chunkIndex ?: 0,
+                    status = JournalStatus.RUNNING,
+                    stepIndex = trajectory.size,
+                    trajectory = trajectory.takeLast(TaskJournal.MAX_TRAJECTORY),
+                    llmCallsUsed = existing?.llmCallsUsed ?: 0,
+                    workUnitsDone = existing?.workUnitsDone ?: 0,
+                    skillId = "",
+                    remainingSkillSteps = emptyList(),
+                    browserTaskId = "",
+                    browserUrl = "",
+                    createdAtMs = existing?.createdAtMs ?: now,
+                    updatedAtMs = now,
+                    dayKey = dayKey
+                )
+            )
+        }
     }
 
     private fun clearLoopTaskRecord() {
         runCatching { JarvisStore.setSection(JarvisStore.SEC_LOOP_TASK, null) }
+    }
+
+    /**
+     * 1.36.19 (L1): mark today's LOOP journal entry for [goal]
+     * terminal ([status]). A completed task must not stay RUNNING
+     * in the journal — a stale RUNNING entry would be auto-resumed
+     * on the next restart (resumableForAutoResume). FAILED with
+     * progress stays resumable by hand from the card
+     * (resumableForCard). Best-effort — a Store failure never
+     * fails the exit.
+     */
+    private fun markLoopJournalTerminal(goal: String, status: JournalStatus) {
+        runCatching {
+            val dayKey = TaskJournal.dayKeyFor(System.currentTimeMillis())
+            val id = TaskJournal.entryId(TaskKind.LOOP, goal, dayKey)
+            TaskJournalStore.markStatus(id, status)
+        }
     }
 
     // Last build validation, set by the CREATE/WRITE branches so
@@ -2161,8 +2248,20 @@ class JarvisAgentEngine(
                 val spokenLine = TalkerVerificationPolicy.verifiedResultSpokenLine(state.result.summary, state.result.isLate)
                 JarvisStateRepository.addChatMessage("Jarvis", chatLine)
                 persistChat()
-                JarvisStateRepository.setAgentState(AgentRunState.SPEAKING, "Speaking: $spokenLine")
-                speak(spokenLine, alreadyPostedToChat = true)
+                // 1.36.19 (S-F/F1): the completion reply was already
+                // spoken provisionally at the decision site — the
+                // gate's verified result speak would be a duplicate.
+                // The chat line above still posts (the verified
+                // record); only the speak is suppressed.
+                // UNVERIFIED/MISMATCH below still speak (a
+                // correction, not a duplicate).
+                if (provisionalResultSpokenCommandId == commandId) {
+                    provisionalResultSpokenCommandId = null
+                    JarvisStateRepository.addLog("F1: gate result speak suppressed — provisional reply already spoken (command $commandId)")
+                } else {
+                    JarvisStateRepository.setAgentState(AgentRunState.SPEAKING, "Speaking: $spokenLine")
+                    speak(spokenLine, alreadyPostedToChat = true)
+                }
                 JarvisStateRepository.setAgentState(AgentRunState.IDLE, "Ready for next command")
                 // Learn only from VERIFIED outcomes (DESIGN §5.5) —
                 // never from unverified claims or failures.
@@ -2747,6 +2846,48 @@ class JarvisAgentEngine(
             }
             speak(line, alreadyPostedToChat = true)
         }
+        // 1.36.19 (L7): stall RESUME — the FGS is alive (this
+        // check runs on its 60s tick) but the engine is idle-stuck:
+        // a checkpointed task exists (a non-completed plan, a loop
+        // record / auto-resumable journal entry, or an unfinished
+        // browser task) but no job is running. Resume it (the same
+        // resumePersistedPlanIfAny the FGS start runs). Guarded by
+        // lastStallResumeMs (≥5 min between stall resumes) so a
+        // resume that immediately stalls again never spins.
+        if (!isTaskRunning() && nowMs - lastStallResumeMs >= STALL_RESUME_MIN_INTERVAL_MS) {
+            val hasCheckpoint = runCatching { hasCheckpointedTask() }.getOrDefault(false)
+            if (hasCheckpoint) {
+                lastStallResumeMs = nowMs
+                JarvisStateRepository.addDiagnostic(
+                    "stall", "STALL_RESUME",
+                    "FGS alive but engine idle with a checkpointed task — resuming."
+                )
+                resumePersistedPlanIfAny()
+            }
+        }
+    }
+
+    /**
+     * 1.36.19 (L7): true when a checkpointed task exists — a
+     * non-completed plan with unfinished steps, a loop record or
+     * an auto-resumable LOOP journal entry, or an unfinished
+     * browser task. The stall-resume (checkStalledJobs) uses it
+     * to tell "idle-stuck" from "idle with nothing to do".
+     */
+    private fun hasCheckpointedTask(): Boolean {
+        val plan = runCatching { AgentPlanStore.load(context) }.getOrNull()
+        if (plan != null && !plan.completed) {
+            val planPending = plan.steps.any {
+                it.state == PlanState.PENDING || it.state == PlanState.RUNNING ||
+                    it.state == PlanState.BLOCKED || it.state == PlanState.AWAITING_USER
+            }
+            if (planPending) return true
+        }
+        if (JarvisStore.getSection(JarvisStore.SEC_LOOP_TASK) != null) return true
+        val journal = runCatching { TaskJournalStore.load() }.getOrDefault(emptyList())
+        if (TaskJournal.resumableForAutoResume(journal, System.currentTimeMillis()).isNotEmpty()) return true
+        val tasks = runCatching { loadBrowserTaskRecords() }.getOrDefault(emptyList())
+        return BrowserTaskStore.unfinishedForResumeCard(tasks).isNotEmpty()
     }
 
     /**
@@ -2854,7 +2995,51 @@ class JarvisAgentEngine(
      * Talker tells the user in one line; 1.28.0 F5/F22 — the line
      * never names the new goal). No-op when nothing runs.
      */
+    /**
+     * 1.36.19 (S-H): work-turn pre-emption parks the running task
+     * durably BEFORE it is cancelled. The running task's journal
+     * entry (written per step by the loop) is marked PARKED with
+     * its trajectory + stepIndex intact, so it is resumable from
+     * the Work tab card — pre-empted work is never lost. The
+     * legacy loop_task record is cleared ONLY when it belongs to
+     * the same goal AND the park landed (the journal is now the
+     * single resume source for the pre-empted task; leaving the
+     * loop record would make a restart auto-resume the OLD task
+     * over the NEW one). A task with no journal entry, or no
+     * progress yet, has nothing to park — the supersede proceeds
+     * as before. TALK turns never reach here (side-channel/park),
+     * so they keep their existing behaviour.
+     */
+    private fun parkRunningTaskForPreemption() {
+        val runningGoal = activeExecutorCommand?.goal ?: return
+        val dayKey = TaskJournal.dayKeyFor(System.currentTimeMillis())
+        val entries = TaskJournalStore.load()
+        val entry = entries.firstOrNull { it.goal == runningGoal && it.dayKey == dayKey && it.status == JournalStatus.RUNNING }
+            ?: entries.firstOrNull { it.goal == runningGoal && it.dayKey == dayKey }
+            ?: return
+        if (entry.stepIndex <= 0 && entry.trajectory.isEmpty()) return
+        val updated = TaskJournalStore.markStatus(entry.id, JournalStatus.PARKED)
+        val parked = updated.firstOrNull { it.id == entry.id }?.status == JournalStatus.PARKED
+        if (!parked) return
+        val loopRecordGoal = runCatching {
+            (JarvisStore.getSection(JarvisStore.SEC_LOOP_TASK) as? JSONObject)?.optString("goal", "")
+        }.getOrDefault("") ?: ""
+        if (loopRecordGoal == runningGoal.take(300)) clearLoopTaskRecord()
+        JarvisStateRepository.addChatMessage(
+            "Jarvis",
+            "Pehla kaam '${runningGoal.take(80)}' ruk gaya hai — Work tab se dobara shuru kar sakte ho."
+        )
+        JarvisStateRepository.addDiagnostic(
+            "preemption", "TASK_PARKED",
+            "goal='${runningGoal.take(80)}' stepIndex=${entry.stepIndex} chunk=${entry.chunkIndex}"
+        )
+    }
+
     private fun supersedeRunningCommand() {
+        // 1.36.19 (S-H): park the running task durably before the
+        // cancel below — the new work turn pre-empts it, it does
+        // not delete it.
+        parkRunningTaskForPreemption()
         // 1.36.12 (A2): a new command supersedes a parked browser-
         // agent question too — the user moved on.
         setPendingBrowserAgentNeed(null)
@@ -2885,6 +3070,10 @@ class JarvisAgentEngine(
         verificationStates.remove(commandId)
         fixAttempts.remove(commandId)
         appliedPatternByCommand.remove(commandId)
+        // 1.36.19 (F1): a cancelled/superseded command's
+        // provisional-speak flag dies with it — a stale flag must
+        // never suppress a LATER command's verdict speak.
+        if (provisionalResultSpokenCommandId == commandId) provisionalResultSpokenCommandId = null
     }
 
     /**
@@ -3418,18 +3607,18 @@ class JarvisAgentEngine(
      *  planLaunch and cancel it, so none exists. */
     fun resumePersistedPlanIfAny() {
         scope.launch {
-            runCatching { planExecutor.resumePersistedPlan() }.onFailure { e ->
+            val planResumed = runCatching { planExecutor.resumePersistedPlan() }.onFailure { e ->
                 JarvisStateRepository.addDiagnostic(
                     "plan", "RESUME_ERROR",
                     "Plan resume fail hua: ${e.javaClass.simpleName}: ${(e.message ?: "").take(120)}"
                 )
-            }
-            runCatching { resumeLoopTaskIfAny() }.onFailure { e ->
+            }.getOrDefault(false)
+            val loopResumed = runCatching { resumeLoopTaskIfAny() }.onFailure { e ->
                 JarvisStateRepository.addDiagnostic(
                     "loop", "LOOP_RESUME_FAIL",
                     "resumeLoopTaskIfAny fail: ${e.javaClass.simpleName}: ${(e.message ?: "").take(100)}"
                 )
-            }
+            }.getOrDefault(false)
             runCatching { reaskSurvivingParkedQuestion() }.onFailure { e ->
                 JarvisStateRepository.addDiagnostic(
                     "plan", "PARKED_REASK_FAIL",
@@ -3454,6 +3643,23 @@ class JarvisAgentEngine(
                     "postBrowserTasksResumeCard fail: ${e.javaClass.simpleName}"
                 )
             }
+            // 1.36.19 (L3/B1): the FGS proves the resume ran — the
+            // backstop reads the marker on each tick and records
+            // BACKSTOP_RESUME_OK (a resume ran since the last tick)
+            // or BACKSTOP_RESUME_MISS (pending work exists but no
+            // resume ran). The diagnostic carries the count; the
+            // SharedPreferences timestamp is what the worker reads
+            // (the worker cannot read the diagnostics log).
+            val resumedCount = (if (planResumed) 1 else 0) + (if (loopResumed) 1 else 0) + autoResumed.size
+            val now = System.currentTimeMillis()
+            JarvisStateRepository.addDiagnostic(
+                "backstop", "FGS_RESUME_RAN",
+                "resumePersistedPlanIfAny ran — plan=$planResumed loop=$loopResumed browser=${autoResumed.size} resumedCount=$resumedCount"
+            )
+            runCatching {
+                context.getSharedPreferences(BackstopResumeMarkers.PREFS, Context.MODE_PRIVATE)
+                    .edit().putLong(BackstopResumeMarkers.FGS_RESUME_RAN_MS, now).apply()
+            }
         }
     }
 
@@ -3472,14 +3678,22 @@ class JarvisAgentEngine(
      */
     private fun autoResumeBrowserTasksIfAny(): Set<String> {
         val now = System.currentTimeMillis()
+        // 1.36.19 (L4/A2): the continuation marker comes from the
+        // journal — a BROWSER entry for this task with chunkIndex
+        // > 0 means it continued past a ceiling (72h window).
+        val journalEntries = runCatching { TaskJournalStore.load() }.getOrDefault(emptyList())
         val toResume = BrowserTaskStore.unfinishedForResumeCard(loadBrowserTaskRecords())
             .filter { record ->
+                val hasContinuation = journalEntries.any {
+                    it.kind == TaskKind.BROWSER && it.browserTaskId == record.taskId && it.chunkIndex > 0
+                }
                 BrowserTaskAutoResumePolicy.shouldAutoResume(
                     status = record.status,
                     discarded = record.discarded,
                     goal = record.goal,
                     updatedAtMs = record.updatedAtMs,
-                    nowMs = now
+                    nowMs = now,
+                    hasContinuation = hasContinuation
                 )
             }
         if (toResume.isEmpty()) return emptySet()
@@ -3964,25 +4178,49 @@ class JarvisAgentEngine(
      *  Runs ONLY from resumePersistedPlanIfAny (one coroutine,
      *  sequential: plan first, loop only if no task is running) —
      *  never from a separate FGS call, or the two planLaunch calls
-     *  would race and cancel each other. Clear-before-launch: the
-     *  record is removed before the loop starts, so a crash during
-     *  resume never re-posts or re-resumes. */
-    fun resumeLoopTaskIfAny() {
-        val record = JarvisStore.getSection(JarvisStore.SEC_LOOP_TASK) as? JSONObject ?: return
-        val goal = record.optString("goal", "")
-        val lastSummary = record.optString("lastStepSummary", "")
-        val startedAtMs = record.optLong("startedAtMs", 0L)
+     *  would race and cancel each other.
+     *  1.36.19 (L1/J2): the clear-before-defer bug is fixed — the
+     *  record is cleared ONLY when the relaunch actually starts
+     *  (or when the task is stale and dropped). A deferred task
+     *  (a plan is running) keeps its record AND its journal entry,
+     *  so a later resume picks it up instead of losing it. The
+     *  journal is the fallback resume source when the loop_task
+     *  record is absent. */
+    /** 1.36.19 (L3/B1): returns true when a loop task was actually
+     *  relaunched — the FGS counts it into the FGS_RESUME_RAN
+     *  diagnostic. A defer (task running) is NOT a resume. */
+    fun resumeLoopTaskIfAny(): Boolean {
+        val record = JarvisStore.getSection(JarvisStore.SEC_LOOP_TASK) as? JSONObject
+        // 1.36.19 (L1): journal fallback — when the loop_task
+        // record is absent (cleared by an older release, or the
+        // task was journal-only), the newest auto-resumable LOOP
+        // entry carries the same goal + trajectory.
+        val journalEntry = if (record == null) {
+            TaskJournal.resumableForAutoResume(
+                TaskJournalStore.load().filter { it.kind == TaskKind.LOOP },
+                System.currentTimeMillis()
+            ).firstOrNull()
+        } else null
+        if (record == null && journalEntry == null) return false
+        val goal = record?.optString("goal", "")?.takeIf { it.isNotBlank() }
+            ?: journalEntry?.goal ?: ""
+        val lastSummary = record?.optString("lastStepSummary", "") ?: ""
+        // L4: a journal entry's age is measured from its last
+        // progress (updatedAtMs), not its creation — an
+        // actively-progressing task never goes stale mid-work.
+        val startedAtMs = record?.optLong("startedAtMs", 0L)?.takeIf { it != 0L }
+            ?: journalEntry?.updatedAtMs ?: 0L
         val traj = mutableListOf<String>()
-        val trajArr = record.optJSONArray("trajectory")
+        val trajArr = record?.optJSONArray("trajectory")
         if (trajArr != null) {
             for (i in 0 until trajArr.length()) {
                 trajArr.optString(i, "").takeIf { it.isNotBlank() }?.let { traj.add(it) }
             }
         }
-        runCatching { JarvisStore.setSection(JarvisStore.SEC_LOOP_TASK, null) }
+        if (traj.isEmpty() && journalEntry != null) traj.addAll(journalEntry.trajectory)
         if (goal.isBlank()) {
             postLoopDeathLine("")
-            return
+            return false
         }
         // 1.36.12 (B3): a loop task that started over 30 min ago is
         // STALE — the loop watchdog is 15 min, so no live loop can
@@ -3994,6 +4232,12 @@ class JarvisAgentEngine(
         // user re-asks if he still wants it.
         val ageMs = System.currentTimeMillis() - startedAtMs
         if (startedAtMs == 0L || ageMs > LOOP_RESUME_MAX_AGE_MS) {
+            // Stale: dropping the record is a legitimate clear.
+            // The journal entry is marked FAILED (terminal, with
+            // progress) so it stays resumable by hand from the
+            // resume card (J3) instead of vanishing.
+            runCatching { JarvisStore.setSection(JarvisStore.SEC_LOOP_TASK, null) }
+            journalEntry?.let { TaskJournalStore.markStatus(it.id, JournalStatus.FAILED) }
             JarvisStateRepository.addChatMessage(
                 "Jarvis",
                 "Pichla kaam '${goal.take(80)}' purana ho gaya — dobara shuru nahi kar raha. Dobara bolo to phir se karunga."
@@ -4003,18 +4247,20 @@ class JarvisAgentEngine(
                 "loop", "LOOP_TASK_STALE",
                 "loop goal='${goal.take(80)}' dropped — startedAtMs=$startedAtMs ageMs=$ageMs"
             )
-            return
+            return false
         }
         if (isTaskRunning()) {
             // A plan just resumed above — the loop waits. The death
             // line is NOT posted here: the plan is running, the user
             // sees its progress; the loop's goal is named in the
-            // diagnostic for the next turn.
+            // diagnostic for the next turn. 1.36.19 (J2): the
+            // record is NOT cleared here — a defer must not lose
+            // the task; the next resume picks it up.
             JarvisStateRepository.addDiagnostic(
                 "loop", "LOOP_TASK_DEFERRED",
                 "loop goal='${goal.take(80)}' deferred — plan running"
             )
-            return
+            return false
         }
         val parkedQ = AgentPlanStore.loadParkedQuestion(context)?.takeIf { it.kind == "loop" }?.question
         JarvisStateRepository.addChatMessage(
@@ -4027,7 +4273,13 @@ class JarvisAgentEngine(
         if (parkedQ != null) {
             seeded.add("Pichli baar sawal poochha tha (jawab nahi mila): $parkedQ")
         }
+        // 1.36.19 (J2): clear ONLY when the relaunch actually
+        // starts — a crash during resume never re-resumes (the
+        // original intent), and a defer never loses the task.
+        runCatching { JarvisStore.setSection(JarvisStore.SEC_LOOP_TASK, null) }
+        journalEntry?.let { TaskJournalStore.markStatus(it.id, JournalStatus.CONTINUED) }
         planLaunch { runAutonomousLoop(goal, seededPreviousActions = seeded) }
+        return true
     }
 
     /** 1.30.0 (T-3): re-ask a parked question that survived a
@@ -5584,17 +5836,35 @@ class JarvisAgentEngine(
                     // Plan relaunches are NOT capped here — the
                     // planner's own terminal states bound them.
                     if (loopRelaunchGoal != null) {
-                        val relaunchKey = relaunchGoal.trim().lowercase()
-                        val relaunches = (loopRelaunchCounts[relaunchKey] ?: 0) + 1
-                        if (relaunches > MAX_LOOP_RELAUNCHES_PER_GOAL) {
-                            val line = "Ye kaam baar-baar ruk raha hai — isliye ab dobara shuru nahi kar raha. Dobara bolo to naye tareeke se koshish karunga."
+                        // 1.36.19 (L6): the relaunch cap is durable
+                        // now (per goal, per IST day) — the old
+                        // per-process map forgot every relaunch on
+                        // a kill, so a dying task could relaunch
+                        // forever, 2 times per process run. The
+                        // step count comes from the journal (0 when
+                        // unknown) for the stuck-detection: a goal
+                        // that hits the cap with no progress is
+                        // STUCK, not waiting — and the spoken line
+                        // names that instead of the generic line.
+                        val relaunchKey = relaunchGoal.trim().lowercase().hashCode().toString(16)
+                        val dayKey = TaskJournal.dayKeyFor(System.currentTimeMillis())
+                        val record = LoopRelaunchStore.load()[relaunchKey]
+                        if (!LoopRelaunchPolicy.canRelaunch(record, dayKey)) {
+                            val line = if (record?.stuck == true) {
+                                "Ye kaam baar-baar wahin atak raha hai — isliye ab dobara shuru nahi kar raha. Dobara bolo to naye tareeke se koshish karunga."
+                            } else {
+                                "Ye kaam baar-baar ruk raha hai — isliye ab dobara shuru nahi kar raha. Dobara bolo to naye tareeke se koshish karunga."
+                            }
                             JarvisStateRepository.addChatMessage("You", effectiveGoal)
                             JarvisStateRepository.addChatMessage("Jarvis", line)
                             persistChat()
                             scope.launch { speak(line, alreadyPostedToChat = true) }
                             return
                         }
-                        loopRelaunchCounts[relaunchKey] = relaunches
+                        val stepCount = TaskJournalStore.load()
+                            .firstOrNull { it.kind == TaskKind.LOOP && it.goal.trim().lowercase() == relaunchGoal.trim().lowercase() }
+                            ?.stepIndex ?: 0
+                        LoopRelaunchStore.recordRelaunch(relaunchKey, dayKey, stepCount)
                     }
                     val relaunchKind = if (planRelaunchGoal != null) {
                         ExecutorWorkKind.PLAN
@@ -6580,6 +6850,125 @@ class JarvisAgentEngine(
         }
     }
 
+    /**
+     * 1.36.19 (S-E/E2): event-driven inter-turn settle — the
+     * replacement for the fixed delay(prefs.stepDelayMs) at the
+     * end of a loop turn. Returns immediately (0 ms) when there
+     * is nothing to settle: no Accessibility service (blind
+     * loop — the snapshot is blank anyway), a screen-invariant
+     * action (FLASHLIGHT / VOLUME / MEDIA_CONTROL / WAIT), or
+     * no action at all (NONE / chat turn). Otherwise it waits
+     * for UI QUIESCENCE — no UI-change accessibility event for
+     * 150 ms (see JarvisAccessibilityService.lastUiEventMs) —
+     * capped at [capMs] (the pref, default 650 ms). A busy
+     * screen (video, live ticker) never goes quiet, so it just
+     * costs the cap — exactly like the old fixed sleep. The
+     * 150 ms grace lets the action's own event arrive before
+     * the first quiescence check (an event that arrives late
+     * would otherwise look like silence).
+     */
+    private suspend fun waitForUiSettled(
+        accService: JarvisAccessibilityService?,
+        lastAction: String,
+        capMs: Long
+    ) {
+        if (accService == null) return
+        if (lastAction.isBlank() || lastAction == "NONE") return
+        if (lastAction in setOf("FLASHLIGHT", "VOLUME", "MEDIA_CONTROL", "WAIT")) return
+        val cap = capMs.coerceAtLeast(0L)
+        if (cap == 0L) return
+        val t0 = SystemClock.uptimeMillis()
+        delay(150)
+        while (SystemClock.uptimeMillis() - t0 < cap) {
+            val quietFor = SystemClock.uptimeMillis() - accService.lastUiEventMs()
+            if (quietFor >= 150) return
+            delay(100)
+        }
+    }
+
+    /**
+     * 1.36.19 (L2/C1): the ceiling outcome for a loop run that hit
+     * the watchdog / LLM budget. CONTINUED = a new chunk was queued
+     * and the caller must reset the budget and keep looping.
+     * PARKED = the day's chunk cap is hit — the task waits for the
+     * user (reported BLOCKED, never FAILED). FAILED = nothing to
+     * continue (no progress saved) — the caller runs the old
+     * terminal FAILED path.
+     */
+    private enum class LoopCeilingOutcome { CONTINUED, PARKED, FAILED }
+
+    /**
+     * 1.36.19 (L2/C1): continuation instead of terminal FAILED at
+     * a ceiling. When the loop hits the watchdog / LLM budget with
+     * progress saved (a non-empty trajectory), the next chunk is
+     * queued in the durable journal (same entry id, chunkIndex+1,
+     * trajectory carried over, fresh budget) and the caller
+     * continues in place with a fresh TaskBudget. When the day's
+     * chunk cap (8) is hit, the task PARKS — the journal entry
+     * stays resumable by hand, the outcome is BLOCKED, and the
+     * user decides whether the work goes on. Never FAILED when
+     * progress exists.
+     */
+    private suspend fun tryContinueLoopChunk(
+        goal: String,
+        reason: String,
+        step: Int,
+        trajectory: List<String>
+    ): LoopCeilingOutcome {
+        if (trajectory.isEmpty()) return LoopCeilingOutcome.FAILED
+        val now = System.currentTimeMillis()
+        val dayKey = TaskJournal.dayKeyFor(now)
+        val entries = TaskJournalStore.load()
+        val entryId = TaskJournal.entryId(TaskKind.LOOP, goal, dayKey)
+        if (!TaskJournal.canContinue(entries, goal, dayKey)) {
+            TaskJournalStore.markStatus(entryId, JournalStatus.PARKED)
+            val chunkCount = TaskJournal.continuationCount(entries, goal, dayKey)
+            val line = "Kaam $chunkCount hisso me bhi poora nahi hua — ab ruk raha hoon. Aage badhaun to bolo."
+            JarvisStateRepository.addChatMessage("Jarvis", line)
+            planPersistChat()
+            reportExecutorOutcome(
+                ExecutorResultStatus.BLOCKED,
+                line, "continuation cap hit ($chunkCount chunks)", speakResult = false
+            )
+            JarvisStateRepository.setAgentState(AgentRunState.WAITING_USER_REPLY, "Ruka hua — aage badhaun?")
+            JarvisStateRepository.setCurrentGoal("")
+            clearTaskScopedState()
+            speak(line, alreadyPostedToChat = true)
+            return LoopCeilingOutcome.PARKED
+        }
+        val chunkIndex = TaskJournal.continuationCount(entries, goal, dayKey)
+        val existing = entries.firstOrNull { it.id == entryId }
+        TaskJournalStore.upsert(
+            JournalEntry(
+                id = entryId,
+                kind = TaskKind.LOOP,
+                goal = goal,
+                chunkIndex = chunkIndex,
+                status = JournalStatus.QUEUED,
+                stepIndex = step,
+                trajectory = trajectory.takeLast(TaskJournal.MAX_TRAJECTORY),
+                llmCallsUsed = 0,
+                workUnitsDone = 0,
+                skillId = "",
+                remainingSkillSteps = emptyList(),
+                browserTaskId = "",
+                browserUrl = "",
+                createdAtMs = existing?.createdAtMs ?: now,
+                updatedAtMs = now,
+                dayKey = dayKey
+            )
+        )
+        val line = "Pehla hissa poora hua ($reason) — aage ka hissa continue kar raha hoon, hissa ${chunkIndex + 1}."
+        JarvisStateRepository.addChatMessage("Jarvis", line)
+        planPersistChat()
+        JarvisStateRepository.addDiagnostic(
+            "loop", "LOOP_CONTINUATION",
+            "goal='${goal.take(80)}' chunk=$chunkIndex reason=$reason"
+        )
+        speak(line, alreadyPostedToChat = true)
+        return LoopCeilingOutcome.CONTINUED
+    }
+
     private suspend fun runAutonomousLoop(
         initialGoal: String,
         memoryContext: String = "",
@@ -6657,8 +7046,10 @@ class JarvisAgentEngine(
         // bound. The loop runs until DONE (verified) or budget
         // exhausted or watchdog — never after N steps. The hub's
         // 5-calls/turn cap does NOT apply here: LlmClient calls
-        // Gemini/Groq directly (BYOK).
-        val budget = TaskBudget()
+        // Gemini/Groq directly (BYOK). 1.36.19 (L2/C1): the budget
+        // is a var — a continuation chunk resets it (fresh 15 min
+        // / 20 calls) and the loop continues in place.
+        var budget = TaskBudget()
         var step = 1
         var lastScreenHash = 0
         var consecutiveSameScreenCount = 0
@@ -6678,31 +7069,49 @@ class JarvisAgentEngine(
 
         try {
             while (true) {
-                // R1 (N3): watchdog — the 15-min stop. The task ends
-                // (FAILED, plain words), never silently, never late.
-                if (budget.watchdogExpired()) {
-                    reportExecutorOutcome(
-                        ExecutorResultStatus.FAILED,
-                        "15 minute ho gaye — kaam samay par poora nahi ho paya. Dobara bolo to phir se koshish karunga.",
-                        "watchdog", speakResult = false
-                    )
-                    clearTaskScopedState()
-                    JarvisStateRepository.setAgentState(AgentRunState.IDLE, "Time khatm — kaam ruk gaya")
-                    JarvisStateRepository.setCurrentGoal("")
-                    return
-                }
-                // R1 (N3): hard LLM budget — the decideNextStep call
-                // below is the call this check pays for.
-                if (!budget.noteLlmCall()) {
-                    reportExecutorOutcome(
-                        ExecutorResultStatus.FAILED,
-                        "Kaam ka budget khatam ho gaya — kaam poora nahi ho paya. Dobara bolo to phir se koshish karunga.",
-                        "llm budget exhausted", speakResult = false
-                    )
-                    clearTaskScopedState()
-                    JarvisStateRepository.setAgentState(AgentRunState.IDLE, "Budget khatm — kaam ruk gaya")
-                    JarvisStateRepository.setCurrentGoal("")
-                    return
+                // R1 (N3): watchdog — the 15-min stop, and the hard
+                // LLM budget (the decideNextStep call below is the
+                // call this check pays for). 1.36.19 (L2/C1): hitting
+                // a ceiling with progress saved CONTINUES in a fresh
+                // chunk (fresh budget, trajectory carried over)
+                // instead of failing terminally. No progress, or the
+                // day's chunk cap hit, keeps the old terminal path
+                // (cap hit PARKS — tryContinueLoopChunk reports it —
+                // never FAILED).
+                if (budget.watchdogExpired() || !budget.noteLlmCall()) {
+                    val reason = if (budget.watchdogExpired()) "watchdog" else "llm budget exhausted"
+                    when (tryContinueLoopChunk(currentGoal, reason, step, previousActions)) {
+                        LoopCeilingOutcome.CONTINUED -> {
+                            budget = TaskBudget()
+                            // L4/A1: the continuation re-stamps the
+                            // loop record — the 30-min resume window
+                            // renews, so an actively-progressing
+                            // task never goes stale mid-work.
+                            persistLoopTaskRecord(currentGoal)
+                            updateLoopTaskRecord(currentGoal, previousActions.lastOrNull() ?: "", previousActions)
+                            continue
+                        }
+                        LoopCeilingOutcome.PARKED -> return
+                        LoopCeilingOutcome.FAILED -> {
+                            // 1.36.19 (L1): no progress to continue —
+                            // the old terminal FAILED path. The journal
+                            // entry goes FAILED (resumable by hand).
+                            markLoopJournalTerminal(currentGoal, JournalStatus.FAILED)
+                            reportExecutorOutcome(
+                                ExecutorResultStatus.FAILED,
+                                if (reason == "watchdog") "15 minute ho gaye — kaam samay par poora nahi ho paya. Dobara bolo to phir se koshish karunga."
+                                else "Kaam ka budget khatam ho gaya — kaam poora nahi ho paya. Dobara bolo to phir se koshish karunga.",
+                                reason, speakResult = false
+                            )
+                            clearTaskScopedState()
+                            JarvisStateRepository.setAgentState(
+                                AgentRunState.IDLE,
+                                if (reason == "watchdog") "Time khatm — kaam ruk gaya" else "Budget khatm — kaam ruk gaya"
+                            )
+                            JarvisStateRepository.setCurrentGoal("")
+                            return
+                        }
+                    }
                 }
                 // A-M7: per-step connectivity re-check — offline
                 // mid-task = pause (warn, do not complete, do not
@@ -7037,20 +7446,45 @@ class JarvisAgentEngine(
                 // Speaking every step serialises seconds of TTS in front of
                 // the next action and is the biggest perceived slowdown.
                 // Final answers, questions and casual chat are always spoken.
-                // 1.4.23-PRO Item 2 (C2): a completion claim is HELD,
-                // not spoken — when the model says the task is done on
-                // a step that takes a real action, its reply is neither
-                // posted to chat nor spoken until the action's evidence
-                // has been checked at the exit below. Speaking it now
-                // would present the LLM's word as Jarvis's claim before
-                // any check. A question (askUser) and a pure chat turn
+                // 1.4.23-PRO Item 2 (C2): a completion claim was
+                // HELD, not spoken — when the model says the task
+                // is done on a step that takes a real action, its
+                // reply was neither posted to chat nor spoken until
+                // the action's evidence had been checked at the exit
+                // below. 1.36.19 (S-F/F1) OVERRIDES the hold: the
+                // reply is spoken NOW (provisional) so the user
+                // hears the result immediately instead of waiting
+                // up to 60s for verification; verification still
+                // runs and gates DONE, and a failed verification
+                // speaks a correction (FAILED/UNVERIFIED branches
+                // below). A question (askUser) and a pure chat turn
                 // (NONE) are not completion claims and speak as before.
                 var deferredCompletionReply: String? = null
+                // 1.36.19 (F1): true when this iteration's
+                // completion reply was already spoken provisionally
+                // at the decision site — the VERIFIED exit below
+                // must not post/speak it a second time, and the
+                // gate suppresses its duplicate verdict speak.
+                var provisionalCompletionSpoken = false
                 val isCompletionClaim = decision.isCompleted &&
                     decision.action != "NONE" && !decision.askUser
                 if (decision.reply.isNotBlank()) {
                     if (isCompletionClaim) {
                         deferredCompletionReply = decision.reply
+                        // 1.36.19 (F1): speak the completion reply
+                        // NOW (provisional) — the user hears the
+                        // result immediately; the gate suppresses
+                        // its duplicate speak (see
+                        // provisionalResultSpokenCommandId).
+                        JarvisStateRepository.addChatMessage("Jarvis", decision.reply)
+                        persistChat()
+                        JarvisStateRepository.setAgentState(
+                            AgentRunState.SPEAKING,
+                            "Speaking: ${decision.reply}"
+                        )
+                        speak(decision.reply, alreadyPostedToChat = true)
+                        provisionalCompletionSpoken = true
+                        activeExecutorCommand?.id?.let { provisionalResultSpokenCommandId = it }
                     } else {
                         JarvisStateRepository.addChatMessage("Jarvis", decision.reply)
                         persistChat()
@@ -7417,8 +7851,14 @@ class JarvisAgentEngine(
                                     .firstOrNull { it.name == projectName }?.files ?: emptyList()
                                 if (!decision.reply.contains("Browser me kholo")) {
                                     deferredCompletionReply?.let {
-                                        JarvisStateRepository.addChatMessage("Jarvis", it)
-                                        persistChat()
+                                        // 1.36.19 (F1): the provisional
+                                        // speak already posted this
+                                        // reply to chat — do not post
+                                        // it a second time.
+                                        if (!provisionalCompletionSpoken) {
+                                            JarvisStateRepository.addChatMessage("Jarvis", it)
+                                            persistChat()
+                                        }
                                     }
                                     doneSummary = "Project '$projectName' ban gaya — " +
                                         "files: ${builtFiles.joinToString(", ")}. " +
@@ -7428,8 +7868,16 @@ class JarvisAgentEngine(
                                     plainChatLine = plainSpeakLine
                                 } else {
                                     deferredCompletionReply?.let { raw ->
-                                        JarvisStateRepository.addChatMessage("Jarvis", raw)
-                                        persistChat()
+                                        // 1.36.19 (F1): the provisional
+                                        // speak already posted this
+                                        // reply to chat — the
+                                        // second-claim guard below
+                                        // still runs (its note refers
+                                        // to the reply in chat).
+                                        if (!provisionalCompletionSpoken) {
+                                            JarvisStateRepository.addChatMessage("Jarvis", raw)
+                                            persistChat()
+                                        }
                                         // 1.5.2-PRO (second-claim
                                         // guard): the second claim goes
                                         // to chat with a note that it
@@ -7451,8 +7899,14 @@ class JarvisAgentEngine(
                                 // chat keeps the FULL reply; the
                                 // second claim is noted, never spoken.
                                 deferredCompletionReply?.let { raw ->
-                                    JarvisStateRepository.addChatMessage("Jarvis", raw)
-                                    persistChat()
+                                    // 1.36.19 (F1): the provisional
+                                    // speak already posted this reply
+                                    // to chat — the second-claim
+                                    // guard below still runs.
+                                    if (!provisionalCompletionSpoken) {
+                                        JarvisStateRepository.addChatMessage("Jarvis", raw)
+                                        persistChat()
+                                    }
                                     val (guarded, secondClaim) = guardSecondClaim(raw)
                                     secondClaim?.let { claim ->
                                         JarvisStateRepository.addChatMessage(
@@ -7492,6 +7946,11 @@ class JarvisAgentEngine(
                             )
                             JarvisStateRepository.setCurrentGoal("")
                             clearTaskScopedState()
+                            // 1.36.19 (L1): the journal entry goes
+                            // DONE — a completed task must not stay
+                            // RUNNING (it would auto-resume on the
+                            // next restart).
+                            markLoopJournalTerminal(currentGoal, JournalStatus.DONE)
                             // 1.9.0 (v2): DONE, chat-posted but NOT
                             // spoken — the verification gate speaks
                             // the verdict (or the fix / honest line).
@@ -7512,8 +7971,16 @@ class JarvisAgentEngine(
                                     JarvisStateRepository.addChatMessage("Jarvis", it)
                                     persistChat()
                                 }
-                                plainSpeakLine?.let {
-                                    speak(it, alreadyPostedToChat = plainChatLine != null)
+                                // 1.36.19 (F1): the provisional speak
+                                // already delivered the result — do
+                                // not speak the verified summary
+                                // again. "Aur kya karna hai?" below
+                                // still speaks (the follow-up, not a
+                                // duplicate).
+                                if (!provisionalCompletionSpoken) {
+                                    plainSpeakLine?.let {
+                                        speak(it, alreadyPostedToChat = plainChatLine != null)
+                                    }
                                 }
                                 speak("Aur kya karna hai?")
                             }
@@ -7552,6 +8019,11 @@ class JarvisAgentEngine(
                             )
                             JarvisStateRepository.setCurrentGoal("")
                             clearTaskScopedState()
+                            // 1.36.19 (L1): FAILED with progress stays
+                            // resumable by hand from the card
+                            // (resumableForCard) — the journal entry
+                            // goes FAILED, never stays RUNNING.
+                            markLoopJournalTerminal(currentGoal, JournalStatus.FAILED)
                             // 1.8.0: FAILED, unannounced — the
                             // failure line is already fully in chat
                             // AND spoken below.
@@ -7581,12 +8053,20 @@ class JarvisAgentEngine(
                     }
                 }
 
-                // Wait for UI to settle before next observation
-                delay(prefs.stepDelayMs)
+                // 1.36.19 (S-E/E2): the fixed inter-turn sleep
+                // is an event-driven settle now — UI quiescence
+                // (no UI event for 150 ms), capped at the pref
+                // (default 650 ms). A turn whose action did not
+                // touch the screen costs 0 ms.
+                waitForUiSettled(accService, lastExecutedAction, prefs.stepDelayMs)
                 step++
             }
 
             clearTaskScopedState()
+            // 1.36.19 (L1): the loop ended on budget without a
+            // return above — the journal entry goes FAILED
+            // (resumable by hand), never stays RUNNING.
+            markLoopJournalTerminal(currentGoal, JournalStatus.FAILED)
             JarvisStateRepository.setAgentState(
                 AgentRunState.IDLE,
                 "Budget khatm — kaam ruk gaya. Ready."
@@ -8132,7 +8612,20 @@ class JarvisAgentEngine(
         // URL and the sense round reads the live page from there.
         resume: Boolean = false
     ): Pair<Boolean, String> {
-        val deadline = System.currentTimeMillis() + BrowserAgentPolicy.AGENT_DEADLINE_MS
+        // 1.36.19 (C2): the ceiling is per-CHUNK, not per-task.
+        // chunkSteps / chunkDeadline bound one chunk (MAX_AGENT_STEPS
+        // + AGENT_DEADLINE_MS); stepCount stays cumulative (the
+        // record's stepIndex is the true progress, and the job ids
+        // stay unique). continuationCount persists in the journal —
+        // a resume does not reset the cap of 4 continuations per
+        // task.
+        var chunkSteps = 0
+        var chunkDeadline = System.currentTimeMillis() + BrowserAgentPolicy.AGENT_DEADLINE_MS
+        var continuationCount = runCatching {
+            TaskJournalStore.load()
+                .firstOrNull { it.kind == TaskKind.BROWSER && it.browserTaskId == taskId }
+                ?.chunkIndex ?: 0
+        }.getOrDefault(0)
         val history = mutableListOf<String>()
         val jobEngine = JarvisJobEngine(context)
         val webView = JarvisBackgroundBrowser.tabDWebView(tabId)
@@ -8189,13 +8682,73 @@ class JarvisAgentEngine(
         // 1.36.18 (U7): one malformed-step repair retry per TASK
         // (not per round — the counter lives outside the loop).
         var stepNullRetries = 0
-        while (stepCount < BrowserAgentPolicy.MAX_AGENT_STEPS) {
-            if (System.currentTimeMillis() > deadline) {
-                val line = "Time zyada lag gaya — kaam adhura reh gaya. Dobara bolo to wahi se aage badhunga."
+
+        // 1.36.19 (C2): per-chunk ceiling — the chunk's step budget
+        // or deadline. With progress (stepCount>0) the task CONTINUES
+        // in a fresh chunk (fresh step budget + deadline, journal
+        // entry queued), capped at 4 continuations per task. No
+        // progress, or the cap hit, ends the task — FAILED with
+        // progress appears on the resume card (J3) and the journal
+        // entry goes PARKED/FAILED (resumable by hand).
+        while (true) {
+            if (chunkSteps >= BrowserAgentPolicy.MAX_AGENT_STEPS || System.currentTimeMillis() > chunkDeadline) {
+                val reason = if (chunkSteps >= BrowserAgentPolicy.MAX_AGENT_STEPS) "max steps" else "deadline"
+                if (stepCount > 0 && continuationCount < TaskJournal.MAX_BROWSER_CONTINUATIONS) {
+                    continuationCount++
+                    chunkSteps = 0
+                    chunkDeadline = System.currentTimeMillis() + BrowserAgentPolicy.AGENT_DEADLINE_MS
+                    runCatching {
+                        val now = System.currentTimeMillis()
+                        val dayKey = TaskJournal.dayKeyFor(now)
+                        val id = TaskJournal.entryId(TaskKind.BROWSER, goal, dayKey)
+                        val existing = TaskJournalStore.load().firstOrNull { it.id == id }
+                        TaskJournalStore.upsert(
+                            JournalEntry(
+                                id = id,
+                                kind = TaskKind.BROWSER,
+                                goal = goal,
+                                chunkIndex = continuationCount,
+                                status = JournalStatus.RUNNING,
+                                stepIndex = stepCount,
+                                trajectory = history.takeLast(TaskJournal.MAX_TRAJECTORY),
+                                llmCallsUsed = 0,
+                                workUnitsDone = 0,
+                                skillId = "",
+                                remainingSkillSteps = emptyList(),
+                                browserTaskId = taskId,
+                                browserUrl = currentUrl,
+                                createdAtMs = existing?.createdAtMs ?: now,
+                                updatedAtMs = now,
+                                dayKey = dayKey
+                            )
+                        )
+                    }
+                    val contLine = "Pehla hissa poora hua ($reason) — aage ka hissa continue kar raha hoon, hissa ${continuationCount + 1}."
+                    JarvisStateRepository.addChatMessage("Jarvis", contLine)
+                    persistChat()
+                    JarvisStateRepository.addDiagnostic(
+                        "browser", "BROWSER_CONTINUATION",
+                        "task=$taskId chunk=$continuationCount reason=$reason stepCount=$stepCount"
+                    )
+                    speak(contLine, alreadyPostedToChat = true)
+                    continue
+                }
+                val line = if (stepCount > 0) {
+                    "Kaam ${continuationCount + 1} hisso me bhi poora nahi hua — ruk raha hoon. Dobara bolo to wahi se aage badhunga."
+                } else {
+                    "Time zyada lag gaya — kaam adhura reh gaya. Dobara bolo to wahi se aage badhunga."
+                }
                 JarvisStateRepository.addChatMessage("Jarvis", line)
                 persistChat()
                 speak(line, alreadyPostedToChat = true)
-                saveAgentRecord(taskId, goal, tabId, currentUrl, stepCount, "FAILED", "failed: deadline")
+                saveAgentRecord(taskId, goal, tabId, currentUrl, stepCount, "FAILED", "failed: $reason")
+                runCatching {
+                    val dayKey = TaskJournal.dayKeyFor(System.currentTimeMillis())
+                    val id = TaskJournal.entryId(TaskKind.BROWSER, goal, dayKey)
+                    TaskJournalStore.markStatus(
+                        id, if (stepCount > 0) JournalStatus.PARKED else JournalStatus.FAILED
+                    )
+                }
                 return false to line
             }
             val inventory = JarvisBackgroundBrowser.readPageInventory(tabId)
@@ -8347,14 +8900,14 @@ class JarvisAgentEngine(
             history.add("${step.action}: ${describeAgentStep(step, extract)}")
             saveAgentRecord(taskId, goal, tabId, currentUrl, stepCount + 1, "RUNNING", progress)
             stepCount++
+            chunkSteps++
             delay(500)
         }
-        val line = "Kaam ${BrowserAgentPolicy.MAX_AGENT_STEPS} steps me poora nahi hua — dobara bolo to wahi se aage badhunga."
-        JarvisStateRepository.addChatMessage("Jarvis", line)
-        persistChat()
-        speak(line, alreadyPostedToChat = true)
-        saveAgentRecord(taskId, goal, tabId, currentUrl, stepCount, "FAILED", "failed: max steps")
-        return false to line
+        // 1.36.19 (C2): the while above is while(true) — the
+        // max-steps / deadline ceiling is handled INSIDE the loop
+        // (the continuation check at the top), so this point is
+        // never reached. Kotlin treats the infinite loop as
+        // non-terminating; no return is needed here.
     }
 
     /** One per-step durable record for the Work tab's live progress (§3.1). */
@@ -8841,10 +9394,48 @@ class JarvisAgentEngine(
         // steps when one exists; otherwise the manifest steps run.
         val manifestSteps = SkillStepExecutor.stepsForSkill(skill.id, skill.steps)
         val steps = SkillStepExecutor.stepsToRun(manifestSteps)
+        // 1.36.19 (L5): record the skill run in the journal
+        // BEFORE running — a kill mid-skill resumes from the
+        // recorded stepIndex, and the steps not yet run persist
+        // (steps beyond the per-turn cap of 20, plus — on a
+        // failure — the un-run steps from the failed step). The
+        // entry is cleared on success when nothing remains.
+        val skillGoal = JarvisStateRepository.currentGoal.value.ifBlank { skill.name }
+        val skillDayKey = TaskJournal.dayKeyFor(System.currentTimeMillis())
+        val skillEntryId = TaskJournal.entryId(TaskKind.SKILL, skillGoal, skillDayKey)
+        val skillStartedAtMs = System.currentTimeMillis()
+        fun upsertSkillJournal(stepIndex: Int, status: JournalStatus, remaining: List<String>) {
+            runCatching {
+                TaskJournalStore.upsert(
+                    JournalEntry(
+                        id = skillEntryId,
+                        kind = TaskKind.SKILL,
+                        goal = skillGoal,
+                        chunkIndex = 0,
+                        status = status,
+                        stepIndex = stepIndex,
+                        trajectory = emptyList(),
+                        llmCallsUsed = 0,
+                        workUnitsDone = 0,
+                        skillId = skill.id,
+                        remainingSkillSteps = remaining,
+                        browserTaskId = "",
+                        browserUrl = "",
+                        createdAtMs = skillStartedAtMs,
+                        updatedAtMs = System.currentTimeMillis(),
+                        dayKey = skillDayKey
+                    )
+                )
+            }
+        }
+        upsertSkillJournal(0, JournalStatus.RUNNING, skill.steps)
         if (steps.isEmpty()) {
             val line = "'${skill.name}' skill ke instructions follow kar raha hoon."
             JarvisStateRepository.addChatMessage("Jarvis", line)
             persistChat()
+            // A playbook-only skill has no steps to resume —
+            // nothing to keep in the journal.
+            runCatching { TaskJournalStore.remove(skillEntryId) }
             return ActionResult(true, "EXECUTE_SKILL('${skill.id}') -> playbook armed")
         }
         val outcomes = ArrayList<String>()
@@ -8855,7 +9446,7 @@ class JarvisAgentEngine(
         // cannot run (never silent success); the learned skill,
         // when verified, is usable from the next decision round.
         var learnAttempted = false
-        for (step in steps) {
+        for ((index, step) in steps.withIndex()) {
             when {
                 SkillStepExecutor.isFollowInstructionsStep(step) -> {
                     outcomes += "playbook armed"
@@ -8922,6 +9513,9 @@ class JarvisAgentEngine(
                     }
                 }
             }
+            // Per-step journal update — a kill mid-skill resumes
+            // from the recorded index with the un-run steps.
+            upsertSkillJournal(index + 1, JournalStatus.RUNNING, skill.steps.drop(index + 1))
         }
         // 1.36.18 (U3): a truncated manifest is reported, never
         // silently dropped — the user hears which steps ran.
@@ -8932,6 +9526,23 @@ class JarvisAgentEngine(
         JarvisStateRepository.addChatMessage("Jarvis", line)
         persistChat()
         val ok = outcomes.none { it.contains("fail") || it.contains("gate ne roka") }
+        if (ok) {
+            val remaining = SkillStepExecutor.remainingSteps(skill.steps)
+            if (remaining.isEmpty()) {
+                // All steps done, nothing beyond the cap — clear.
+                runCatching { TaskJournalStore.remove(skillEntryId) }
+            } else {
+                // Steps beyond the per-turn cap persist as a
+                // resumable skill task (QUEUED, not RUNNING).
+                upsertSkillJournal(steps.size, JournalStatus.QUEUED, remaining)
+            }
+        } else {
+            // Failed with steps un-run — resumable by hand from
+            // the card (the failed step re-runs on resume).
+            val failedAt = outcomes.indexOfFirst { it.contains("fail") || it.contains("gate ne roka") }
+                .takeIf { it >= 0 } ?: steps.size
+            upsertSkillJournal(failedAt, JournalStatus.FAILED, skill.steps.drop(failedAt))
+        }
         return ActionResult(ok, "EXECUTE_SKILL('${skill.id}') -> ${outcomes.joinToString("; ")}")
     }
 

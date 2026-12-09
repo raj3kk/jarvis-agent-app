@@ -106,7 +106,7 @@ class SkillStepExecutorTest {
     // ---- stepsToRun ----
 
     @Test
-    fun `steps are capped at twenty`() {
+    fun `steps are capped at twenty (1_36_19 L5)`() {
         val steps = (1..25).map { "S$it" }
         assertEquals((1..20).map { "S$it" }, SkillStepExecutor.stepsToRun(steps))
         assertEquals(listOf("A", "B"), SkillStepExecutor.stepsToRun(listOf("A", "B")))
@@ -118,6 +118,15 @@ class SkillStepExecutorTest {
     @Test
     fun `max steps constant is twenty`() {
         assertEquals(20, SkillStepExecutor.MAX_SKILL_STEPS)
+    }
+
+    @Test
+    fun `remainingSteps returns the steps beyond the cap`() {
+        val steps = (1..25).map { "S$it" }
+        assertEquals((21..25).map { "S$it" }, SkillStepExecutor.remainingSteps(steps))
+        assertTrue(SkillStepExecutor.remainingSteps((1..20).map { "S$it" }).isEmpty())
+        assertTrue(SkillStepExecutor.remainingSteps(listOf("A", "B")).isEmpty())
+        assertTrue(SkillStepExecutor.remainingSteps(emptyList()).isEmpty())
     }
 
     // ---- 1.36.18 (U10): per-skill manifest steps -> real actions ----

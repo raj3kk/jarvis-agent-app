@@ -15,6 +15,7 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.jarvis.autonomous.data.AgentPlanStore
+import com.jarvis.autonomous.data.BackstopResumeMarkers
 import com.jarvis.autonomous.data.BrowserTaskStore
 import com.jarvis.autonomous.data.EventSyncClient
 import com.jarvis.autonomous.data.FilePower
@@ -96,6 +97,8 @@ class JarvisBackstopWorker(
         const val UNIQUE_NAME = "jarvis-backstop"
         /** T-5 (1.30.0): a BLOCKED plan is "long-parked" after this long. */
         const val BLOCKED_NUDGE_AFTER_MS = 6L * 60 * 60 * 1000
+        /** 1.36.19 (L4/A3): a PARKED browser task is "long-parked" after this long (1 h). */
+        const val PARKED_NUDGE_AFTER_MS = 1L * 60 * 60 * 1000
         /** 1.34.0 (B3): SharedPreferences holding the due-job handoff list (JSON string). */
         const val HANDOFF_PREFS = "jarvis_due_job_handoffs"
         const val HANDOFF_KEY = "handoffs_json"
@@ -144,6 +147,14 @@ class JarvisBackstopWorker(
                 // for targetSdk 34).
                 tryAutoStartService()
             }
+            // 1.36.19 (L3/B1): verify the FGS actually resumed
+            // pending work — the check compares this tick with the
+            // last one (did a resume run since the last tick's
+            // FGS start?). Records BACKSTOP_RESUME_OK or
+            // BACKSTOP_RESUME_MISS. Runs after the start attempt
+            // above, so this tick's pending state is what it
+            // records for the next tick.
+            runCatching { verifyResumeRan(pending) }
             // 1.28.0 (Batch 8, §3.2.3): the Accessibility guard runs
             // AFTER the unfinished-plan check, on EVERY tick — even
             // when no plan is pending (that is the whole point: the
@@ -185,6 +196,10 @@ class JarvisBackstopWorker(
             // per day when a plan has sat BLOCKED for a long time.
             // The park-time notification itself is the parent's job.
             runCatching { maybeNudgeBlockedPlan() }
+            // 1.36.19 (L4/A3): the same nudge for a PARKED browser
+            // task (waiting for the user > 1h) — once per task per
+            // day. Mirrors maybeNudgeBlockedPlan (6h, plans).
+            runCatching { maybeNudgeParkedBrowserTask() }
             Result.success()
         } catch (e: Exception) {
             // A backstop must never crash-loop: the next tick retries.
@@ -571,6 +586,80 @@ class JarvisBackstopWorker(
             "plan", "BLOCKED_NUDGE",
             "goal=${goal.take(80)} parkedMs=${System.currentTimeMillis() - parkedAtMs}"
         )
+    }
+
+    /**
+     * 1.36.19 (L3/B1): backstop resume verification. The FGS writes
+     * the resume timestamp (FGS_RESUME_RAN) when
+     * resumePersistedPlanIfAny runs; this tick compares it with
+     * the LAST tick. If the last tick saw pending work and a resume
+     * ran since then, the FGS start worked (BACKSTOP_RESUME_OK).
+     * If the last tick saw pending work but NO resume ran since,
+     * the FGS start or the resume itself did not happen
+     * (BACKSTOP_RESUME_MISS) — the next tick retries the start.
+     * No verification when the last tick saw no pending work.
+     * This tick's pending state is recorded for the next tick.
+     */
+    private fun verifyResumeRan(pendingNow: Boolean) {
+        val prefs = applicationContext.getSharedPreferences(
+            BackstopResumeMarkers.PREFS, Context.MODE_PRIVATE
+        )
+        val lastTickMs = prefs.getLong(BackstopResumeMarkers.BACKSTOP_LAST_TICK_MS, 0L)
+        val lastTickHadPending = prefs.getBoolean(BackstopResumeMarkers.BACKSTOP_LAST_TICK_HAD_PENDING, false)
+        val resumeRanMs = prefs.getLong(BackstopResumeMarkers.FGS_RESUME_RAN_MS, 0L)
+        val now = System.currentTimeMillis()
+        if (lastTickHadPending && lastTickMs > 0L) {
+            if (resumeRanMs > lastTickMs) {
+                JarvisStateRepository.addDiagnostic(
+                    "backstop", "BACKSTOP_RESUME_OK",
+                    "Pichle tick ke pending kaam ke liye resume chala (resumeRanMs=$resumeRanMs, lastTickMs=$lastTickMs)."
+                )
+            } else {
+                JarvisStateRepository.addDiagnostic(
+                    "backstop", "BACKSTOP_RESUME_MISS",
+                    "Pichle tick par pending kaam tha, lekin uske baad koi resume nahi chala — FGS start ya resume nahi hua. Agle tick par dobara try hoga."
+                )
+            }
+        }
+        prefs.edit()
+            .putLong(BackstopResumeMarkers.BACKSTOP_LAST_TICK_MS, now)
+            .putBoolean(BackstopResumeMarkers.BACKSTOP_LAST_TICK_HAD_PENDING, pendingNow)
+            .apply()
+    }
+
+    /**
+     * 1.36.19 (L4/A3): PARKED browser-task re-ask nudge — when a
+     * browser task has been PARKED (waiting for the user: OTP /
+     * need_info / gated step) for > 1h, post ONE notification
+     * asking for the answer. Mirrors maybeNudgeBlockedPlan (6h,
+     * plans): the kind carries the task id, so each parked task
+     * nudges at most once a day (ChainFailureSurfacer.notifyOnly
+     * dedupe). A task that has since resumed / completed / been
+     * discarded is never nudged. The age is measured from the
+     * last progress (updatedAtMs), not creation.
+     */
+    private fun maybeNudgeParkedBrowserTask() {
+        val tasks = runCatching {
+            BrowserTaskStore.decode(JarvisStore.getSection(JarvisStore.SEC_BROWSER_TASKS))
+        }.getOrDefault(emptyList())
+        val now = System.currentTimeMillis()
+        for (task in tasks) {
+            if (task.discarded || task.status != "PARKED") continue
+            val parkedAtMs = task.updatedAtMs.takeIf { it > 0L }
+                ?: task.createdAtMs.takeIf { it > 0L } ?: continue
+            if (now - parkedAtMs < PARKED_NUDGE_AFTER_MS) continue
+            val goal = task.goal.take(120)
+            ChainFailureSurfacer.notifyOnly(
+                applicationContext,
+                "browser_task_parked_nudge_${task.taskId}",
+                "Jarvis — browser kaam ruka hua hai",
+                "Browser kaam ruka hua hai — $goal — jawab ka intezaar hai. App kholo aur batao, phir aage badhunga."
+            )
+            JarvisStateRepository.addDiagnostic(
+                "browser_tasks", "PARKED_TASK_NUDGE",
+                "task=${task.taskId} goal=${goal.take(80)} parkedMs=${now - parkedAtMs}"
+            )
+        }
     }
 
     /** True when a persisted plan exists with unfinished steps (same rule as resumePersistedPlan) — or when unfinished browser tasks exist (1.34.0 multitask §3.2, A-F1 extension: the backstop also resumes pending browser tasks). */
