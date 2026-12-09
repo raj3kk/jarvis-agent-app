@@ -89,6 +89,10 @@ object JarvisStore {
     // createdAtMs,updatedAtMs,parkedTurnText,parkedTurnReceivedMs,
     // discarded}],updatedAtMs}.
     const val SEC_BROWSER_TASKS = "browser_tasks"
+    // 1.36.16 (Audit 1 K1): the parked browser-agent need — one
+    // row, see agent/PendingBrowserNeedStore.kt. JSONObject
+    // {taskId,goal,tabId,currentUrl,question,createdAtMs}.
+    const val SEC_PENDING_BROWSER_NEED = "pending_browser_agent_need"
     // 1.35.0 (chat sections + export): chat sections — one row per
     // section, see data/ChatSections.kt. JSONObject
     // {sections:[{id,title,createdAtMs}]}.

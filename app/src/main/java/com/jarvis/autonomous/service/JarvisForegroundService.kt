@@ -132,6 +132,11 @@ class JarvisForegroundService : Service() {
         /** A-M8: wake-lock timeout + renewal before expiry. */
         const val WAKE_LOCK_TIMEOUT_MS: Long = 4 * 60 * 60 * 1000L
         const val WAKE_LOCK_RENEWAL_MS: Long = 3 * 60 * 60 * 1000L
+        /** 1.36.16 (Audit 1 D4 / Audit 3 S3-6): proactive stall
+         *  check cadence — the engine warns once per 5-minute
+         *  stall episode; 60 s keeps the warning prompt without
+         *  waking the device for it (the FGS is already awake). */
+        const val STALL_CHECK_INTERVAL_MS: Long = 60_000L
         /** A-M8: SharedPreferences key for the mic-enabled flag. */
         const val KEY_MIC_LOOP_PERSISTED: String = "mic_loop_enabled_persisted"
     }
@@ -157,6 +162,21 @@ class JarvisForegroundService : Service() {
                 )
             }
         }
+    }
+    // 1.36.16 (Audit 1 D4 / Audit 3 S3-6): proactive stall speak —
+    // every 60 s the engine checks pending commands for a 5-minute
+    // stall and speaks the warning once per stall episode. Started
+    // in finishServiceInit (after the engine exists), stopped in
+    // onDestroy. Self-rescheduling like the wake-lock renewal
+    // above; the engine call is a suspend fun, so it runs in the
+    // service scope (never on the main thread).
+    private val stallCheckRunnable: Runnable = Runnable {
+        if (::agentEngine.isInitialized) {
+            serviceScope.launch {
+                runCatching { agentEngine.checkStalledJobs() }
+            }
+        }
+        wakeLockHandler.postDelayed(stallCheckRunnable, STALL_CHECK_INTERVAL_MS)
     }
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     /** 1.4.10: last FGS type set applied via refreshForegroundTypes
@@ -632,6 +652,10 @@ class JarvisForegroundService : Service() {
             HubWsClient.setInstance(it)
             it.start()
         }
+
+        // 1.36.16 (Audit 1 D4 / Audit 3 S3-6): start the proactive
+        // stall check — every 60 s from now on.
+        wakeLockHandler.postDelayed(stallCheckRunnable, STALL_CHECK_INTERVAL_MS)
 
         voiceManager = VoiceManager(
             context = this,
@@ -2315,6 +2339,8 @@ class JarvisForegroundService : Service() {
         // an explicit user stop clears it.
         cancelPendingVoiceReply()
         wakeLockHandler.removeCallbacks(wakeLockRenewalRunnable)
+        // 1.36.16 (D4/S3-6): stop the proactive stall check.
+        wakeLockHandler.removeCallbacks(stallCheckRunnable)
         if (::micManager.isInitialized) {
             micManager.shutdown()
         }

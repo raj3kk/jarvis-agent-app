@@ -208,4 +208,29 @@ class LlmClientExecHonestyTest {
         val failed = LlmClient.PlanResult.Failed("x").withAttempts(1) as LlmClient.PlanResult.Failed
         assertEquals(1, failed.attempts)
     }
+
+    // ---- 1.36.16 (Audit 1 L3): OpenAI-compatible vision content ----
+
+    @Test
+    fun `openAiUserContent without an image is plain text`() {
+        val content = openAiUserContent("do the thing", null)
+        assertEquals("do the thing", content)
+        assertEquals("do the thing", openAiUserContent("do the thing", ""))
+        assertEquals("do the thing", openAiUserContent("do the thing", "   "))
+    }
+
+    @Test
+    fun `openAiUserContent with an image is a multipart text plus image_url array`() {
+        val content = openAiUserContent("do the thing", "abcd1234")
+        assertTrue(content is org.json.JSONArray)
+        val arr = content as org.json.JSONArray
+        assertEquals(2, arr.length())
+        assertEquals("text", arr.getJSONObject(0).getString("type"))
+        assertEquals("do the thing", arr.getJSONObject(0).getString("text"))
+        assertEquals("image_url", arr.getJSONObject(1).getString("type"))
+        assertEquals(
+            "data:image/jpeg;base64,abcd1234",
+            arr.getJSONObject(1).getJSONObject("image_url").getString("url")
+        )
+    }
 }

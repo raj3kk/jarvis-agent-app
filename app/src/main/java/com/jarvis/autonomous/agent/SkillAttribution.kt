@@ -4,10 +4,13 @@ package com.jarvis.autonomous.agent
  * 1.36.14 (F1/F4): which hub skill a planner action belongs to.
  * Pure Kotlin — zero Android imports — so it unit-tests on a plain JVM.
  *
- * The catalog has 50 skills but the planner can emit only 31 actions
+ * The catalog has 50 skills but the planner can emit only 41 actions
  * (DecisionSchema.kt); most skills have no dedicated action and reach
- * the agent only as prompt guidance. This map is the single source of
- * truth for the actions that DO have a skill behind them:
+ * the agent only as prompt guidance — 1.36.16 (D1/S3-2) adds the
+ * generic EXECUTE_SKILL action for those (it is deliberately NOT in
+ * this map: it belongs to no single skill, and the progress line for
+ * it uses the decision's skillId directly). This map is the single
+ * source of truth for the actions that DO have a skill behind them:
  *  - F1: the Talker shows "Skill: <name>" while such an action runs
  *    (progress chat line + Talker card), so the user SEES the skill.
  *  - F4: SkillsClient.promptLineForSkill tells the LLM the exact
@@ -47,7 +50,20 @@ object SkillAttribution {
         "OPEN_APP" to SkillRef("cat-device-control", "Device Control"),
         "FLASHLIGHT" to SkillRef("cat-device-control", "Device Control"),
         "VOLUME" to SkillRef("cat-device-control", "Device Control"),
-        "MEDIA_CONTROL" to SkillRef("cat-device-control", "Device Control")
+        "MEDIA_CONTROL" to SkillRef("cat-device-control", "Device Control"),
+        // 1.36.16 (Audit 1 D3 + Audit 3 S3-5): the live-screen read.
+        "SHOW_SCREEN" to SkillRef("cat-live-screen", "Live Screen"),
+        // 1.36.16 (Audit 1 D2 + Audit 3 S3-4): the files-on-device
+        // actions. EXECUTE_SKILL is NOT here on purpose — it is
+        // generic, not one skill's action.
+        "FILE_LIST" to SkillRef("cat-files-on-device", "Files on Device"),
+        "FILE_READ" to SkillRef("cat-files-on-device", "Files on Device"),
+        "FILE_WRITE" to SkillRef("cat-files-on-device", "Files on Device"),
+        "FILE_COPY" to SkillRef("cat-files-on-device", "Files on Device"),
+        "FILE_MOVE" to SkillRef("cat-files-on-device", "Files on Device"),
+        "FILE_DELETE" to SkillRef("cat-files-on-device", "Files on Device"),
+        "FILE_SEARCH" to SkillRef("cat-files-on-device", "Files on Device"),
+        "FILE_INSTALL_APK" to SkillRef("cat-files-on-device", "Files on Device")
     )
 
     /** The skill behind a planner action, or null when it has none. */
@@ -89,7 +105,18 @@ object SkillAttribution {
         "SHELL_APP" to SkillRef("cat-device-control", "Device Control"),
         "SHELL_SETTING" to SkillRef("cat-device-control", "Device Control"),
         "BUILD" to SkillRef("cat-coding-builder", "Coding Builder"),
-        "GITHUB_PUSH" to SkillRef("cat-coding-builder", "Coding Builder")
+        "GITHUB_PUSH" to SkillRef("cat-coding-builder", "Coding Builder"),
+        // 1.36.16 (Audit 1 D2 + Audit 3 S3-4): the FILE_* plan
+        // tools — the plan-tool half of the files-on-device set
+        // (the planner-action half is in ACTION_TO_SKILL above).
+        "FILE_LIST" to SkillRef("cat-files-on-device", "Files on Device"),
+        "FILE_READ" to SkillRef("cat-files-on-device", "Files on Device"),
+        "FILE_WRITE" to SkillRef("cat-files-on-device", "Files on Device"),
+        "FILE_COPY" to SkillRef("cat-files-on-device", "Files on Device"),
+        "FILE_MOVE" to SkillRef("cat-files-on-device", "Files on Device"),
+        "FILE_DELETE" to SkillRef("cat-files-on-device", "Files on Device"),
+        "FILE_SEARCH" to SkillRef("cat-files-on-device", "Files on Device"),
+        "FILE_INSTALL_APK" to SkillRef("cat-files-on-device", "Files on Device")
     )
 
     /** The skill behind a plan step's tool, or null when it has none. */

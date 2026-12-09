@@ -37,6 +37,23 @@ class SkillAttribution13614Test {
         assertEquals("cat-browser-driving", SkillAttribution.skillForAction("BROWSER_AGENT")?.id)
         assertEquals("cat-browser-driving", SkillAttribution.skillForAction("OPEN_URL")?.id)
         assertEquals("cat-device-control", SkillAttribution.skillForAction("OPEN_APP")?.id)
+        // 1.36.16 (D2/D3 + S3-4/S3-5): the files-on-device actions
+        // and the live-screen read.
+        assertEquals("cat-files-on-device", SkillAttribution.skillForAction("FILE_LIST")?.id)
+        assertEquals("Files on Device", SkillAttribution.skillForAction("FILE_LIST")?.name)
+        assertEquals("cat-files-on-device", SkillAttribution.skillForAction("FILE_READ")?.id)
+        assertEquals("cat-files-on-device", SkillAttribution.skillForAction("FILE_WRITE")?.id)
+        assertEquals("cat-files-on-device", SkillAttribution.skillForAction("FILE_COPY")?.id)
+        assertEquals("cat-files-on-device", SkillAttribution.skillForAction("FILE_MOVE")?.id)
+        assertEquals("cat-files-on-device", SkillAttribution.skillForAction("FILE_DELETE")?.id)
+        assertEquals("cat-files-on-device", SkillAttribution.skillForAction("FILE_SEARCH")?.id)
+        assertEquals("cat-files-on-device", SkillAttribution.skillForAction("FILE_INSTALL_APK")?.id)
+        assertEquals("cat-live-screen", SkillAttribution.skillForAction("SHOW_SCREEN")?.id)
+        assertEquals("Live Screen", SkillAttribution.skillForAction("SHOW_SCREEN")?.name)
+        // EXECUTE_SKILL is generic (1.36.16 D1/S3-2): it belongs
+        // to no single skill, so it maps to nothing here — the
+        // progress line for it uses the decision's skillId.
+        assertNull(SkillAttribution.skillForAction("EXECUTE_SKILL"))
     }
 
     @Test
@@ -59,13 +76,17 @@ class SkillAttribution13614Test {
         // Browser Driving has many actions — the primary is BROWSER_AGENT.
         assertEquals("BROWSER_AGENT", SkillAttribution.actionForSkill("cat-browser-driving"))
         assertEquals("OPEN_APP", SkillAttribution.actionForSkill("cat-device-control"))
+        // 1.36.16 (D2/D3 + S3-4/S3-5): Files on Device and Live
+        // Screen now have dedicated actions (FILE_LIST is the
+        // primary file action — list first, then decide).
+        assertEquals("FILE_LIST", SkillAttribution.actionForSkill("cat-files-on-device"))
+        assertEquals("SHOW_SCREEN", SkillAttribution.actionForSkill("cat-live-screen"))
     }
 
     @Test
     fun `actionForSkill returns null for a skill with no action`() {
         assertNull(SkillAttribution.actionForSkill("cat-flipify-store"))
         assertNull(SkillAttribution.actionForSkill("cat-morning-briefing"))
-        assertNull(SkillAttribution.actionForSkill("cat-files-on-device"))
         assertNull(SkillAttribution.actionForSkill("cat-unknown"))
     }
 
@@ -83,6 +104,15 @@ class SkillAttribution13614Test {
         assertEquals("cat-device-control", SkillAttribution.skillForTool("SHELL_APP")?.id)
         assertEquals("cat-coding-builder", SkillAttribution.skillForTool("BUILD")?.id)
         assertEquals("cat-coding-builder", SkillAttribution.skillForTool("GITHUB_PUSH")?.id)
+        // 1.36.16 (D2 + S3-4): the FILE_* plan tools.
+        assertEquals("cat-files-on-device", SkillAttribution.skillForTool("FILE_LIST")?.id)
+        assertEquals("cat-files-on-device", SkillAttribution.skillForTool("FILE_READ")?.id)
+        assertEquals("cat-files-on-device", SkillAttribution.skillForTool("FILE_WRITE")?.id)
+        assertEquals("cat-files-on-device", SkillAttribution.skillForTool("FILE_COPY")?.id)
+        assertEquals("cat-files-on-device", SkillAttribution.skillForTool("FILE_MOVE")?.id)
+        assertEquals("cat-files-on-device", SkillAttribution.skillForTool("FILE_DELETE")?.id)
+        assertEquals("cat-files-on-device", SkillAttribution.skillForTool("FILE_SEARCH")?.id)
+        assertEquals("cat-files-on-device", SkillAttribution.skillForTool("FILE_INSTALL_APK")?.id)
     }
 
     @Test
@@ -168,6 +198,35 @@ class SkillAttribution13614Test {
         )
         val line = SkillsClient.promptLineForSkill(store)
         assertFalse(line.contains("Action:"))
+    }
+
+    // 1.36.16 (D1/S3-2): a stepped skill with no dedicated action
+    // gets the generic executor in its prompt line.
+    @Test
+    fun `prompt line names EXECUTE_SKILL for a stepped skill without a dedicated action`() {
+        val cookies = InstalledSkill(
+            id = "cat-browser-cookies", name = "Browser Cookies",
+            trigger = "cookies", description = "Manage browser cookies",
+            instructions = "Read and manage cookies.",
+            allowedTools = listOf("browser-cookies-read"),
+            gate = "none",
+            steps = listOf("follow-skill-instructions")
+        )
+        val line = SkillsClient.promptLineForSkill(cookies)
+        assertTrue(line.contains("Action: EXECUTE_SKILL"))
+        assertTrue(line.contains("skillId \"cat-browser-cookies\""))
+    }
+
+    @Test
+    fun `prompt line names EXECUTE_SKILL for an instructions-only skill`() {
+        val briefing = InstalledSkill(
+            id = "cat-morning-briefing", name = "Morning Briefing",
+            trigger = "briefing", description = "Morning briefing",
+            instructions = "Summarise the morning.",
+            allowedTools = emptyList(), gate = "none"
+        )
+        val line = SkillsClient.promptLineForSkill(briefing)
+        assertTrue(line.contains("Action: EXECUTE_SKILL"))
     }
 
     // ---- F3: auto-resume policy ----

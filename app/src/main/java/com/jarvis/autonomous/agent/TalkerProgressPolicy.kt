@@ -67,6 +67,27 @@ object TalkerProgressPolicy {
     fun stalledLine(): String =
         "Pichle 5 minute se koi nayi halchal nahi dikh rahi — kaam chal raha hai, par slow lag raha hai."
 
+    /**
+     * 1.36.16 (Audit 1 D4 / Audit 3 S3-6): PROACTIVE stall speak.
+     * `isStalled` only DETECTED a stall (the status appendix above)
+     * — nobody spoke it. A 5-minute stall is a genuine blocker-shaped
+     * status, and the speaking rule (speak the result, a genuine
+     * question, a blocker, or a confirmation) covers it: the engine
+     * checks every 60 s and speaks at most ONCE per stall episode.
+     * `alreadyWarned` is the engine's per-episode flag for this
+     * command, cleared when the job progresses or completes — so a
+     * job that stays stalled for 30 minutes is warned about once,
+     * and a job that stalls again after progressing is warned about
+     * again. Never true before the 5-minute mark, never true twice
+     * in one episode.
+     */
+    fun shouldWarnStalled(lastProgressAtMs: Long, nowMs: Long, alreadyWarned: Boolean): Boolean =
+        isStalled(lastProgressAtMs, nowMs) && !alreadyWarned
+
+    /** The spoken stall line — the SAME words as the status appendix,
+     *  so the user hears exactly what a status query would say. */
+    fun stallWarningLine(): String = stalledLine()
+
     /** ETA clause for a spoken/status line. Loops never carry an ETA. */
     fun etaClause(etaSeconds: Long): String {
         if (etaSeconds <= 0) return ""

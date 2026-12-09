@@ -2,7 +2,7 @@ package com.jarvis.autonomous.data
 
 import android.content.Context
 import android.util.Base64
-import com.jarvis.autonomous.agent.SkillAttribution
+import com.jarvis.autonomous.agent.SkillStepExecutor
 import java.security.SecureRandom
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
@@ -717,14 +717,27 @@ object SkillsClient {
         // 1.36.14 (F4): when the skill has a dedicated planner
         // action (SkillAttribution), name it — the LLM gets an
         // unambiguous action to emit for this skill instead of
-        // improvising with a generic one. Skills with no action
-        // keep the old line (prompt guidance only).
-        val action = SkillAttribution.actionForSkill(skill.id)
+        // improvising with a generic one.
+        //
+        // 1.36.16 (Audit 1 D1 / Audit 3 S3-2): a skill with NO
+        // dedicated action is no longer prompt-only — the generic
+        // executor runs it via EXECUTE_SKILL when it has manifest
+        // steps or an instruction playbook
+        // (SkillStepExecutor.executionAction). A skill with
+        // neither steps nor instructions keeps the old line
+        // (prompt guidance only — there is nothing to run).
+        val action = SkillStepExecutor.executionAction(skill.id, skill.steps, skill.instructions)
         val line = buildString {
             append("- ${skill.name}: $whenToUse.")
             if (playbook.isNotBlank()) append(" Instructions: $playbook")
             append(" Tools: $tools. Gate: ${skill.gate.ifBlank { "none" }}.")
-            if (action != null) append(" Action: $action (use this planner action for this skill).")
+            if (action != null) {
+                if (action == "EXECUTE_SKILL") {
+                    append(" Action: EXECUTE_SKILL (run this skill's steps with skillId \"${skill.id}\").")
+                } else {
+                    append(" Action: $action (use this planner action for this skill).")
+                }
+            }
         }
         return line
     }

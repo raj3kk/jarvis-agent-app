@@ -686,6 +686,22 @@ class AlwaysOnMicManager(
                 reconnectAttempt = 0
                 busyRetryCount = 0
                 lastSpeechMs = System.currentTimeMillis()
+                // 1.36.16 (Audit 1 M3): the pill is the MIC
+                // reconnect state, and it was STICKING. The repo
+                // flow (setMicReconnecting) was cleared ONLY by
+                // onMicRecovered(), which fires inside a
+                // mainHandler.post gated on sessionActive — a
+                // session that died between this callback and the
+                // post dropped the recovery forever, and a session
+                // opened after the backoff runnable had already
+                // cleared the flag (wasReconnecting=false) never
+                // fired it at all. A live session means
+                // not-reconnecting, so clear the repo flow HERE,
+                // synchronously, with no chat line (the recovery
+                // announcement stays gated in the post below, once
+                // per episode). A later failure re-enters
+                // reconnecting and re-sets the flow.
+                JarvisStateRepository.setMicReconnecting(null)
                 if (wasReconnecting) {
                     JarvisStateRepository.addDiagnostic(
                         "stt", "SR_OPEN",
@@ -1081,6 +1097,10 @@ class AlwaysOnMicManager(
         }
         enabled = true
         reconnecting = false
+        // 1.36.16 (Audit 1 M3): a fresh start inherits a stale
+        // pill from the previous session otherwise — clear the
+        // repo flow with the flag (a later failure re-sets it).
+        JarvisStateRepository.setMicReconnecting(null)
         reconnectAttempt = 0
         // 1.5.0-PRO (L1 fast-revive): register BEFORE the
         // hasNetwork branch below, so a no-network start is
@@ -1358,7 +1378,14 @@ class AlwaysOnMicManager(
             // reconnecting, the guard must see a clean flag and
             // schedule a new backoff (onReadyForSpeech clears it
             // too, on success).
+            // 1.36.16 (Audit 1 M3): clear the repo flow with the
+            // flag — this runnable is the STUCK-PILL path: it
+            // cleared the flag while the pill stayed set, and the
+            // session that then opened saw wasReconnecting=false,
+            // so onMicRecovered never fired. A failed start
+            // re-enters reconnecting and re-sets the flow.
             reconnecting = false
+            JarvisStateRepository.setMicReconnecting(null)
             startSession()
         }
         reconnectRunnable = runnable
@@ -1414,6 +1441,10 @@ class AlwaysOnMicManager(
         reconnectRunnable?.let { mainHandler.removeCallbacks(it) }
         reconnectRunnable = null
         reconnecting = false
+        // 1.36.16 (Audit 1 M3): same stuck-pill shape as the
+        // backoff runnable — clear the repo flow with the flag
+        // (a failed revive re-enters reconnecting and re-sets it).
+        JarvisStateRepository.setMicReconnecting(null)
         JarvisStateRepository.addDiagnostic(
             "stt", "NETWORK_REVIVE",
             "Network returned while reconnecting — reviving mic now (attempt ${reconnectAttempt + 1})."
@@ -1432,6 +1463,9 @@ class AlwaysOnMicManager(
     private fun stopPermanently(reason: String, recognizerErrorCode: Int = -1) {
         enabled = false
         reconnecting = false
+        // 1.36.16 (Audit 1 M3): the loop is dead — the pill must
+        // not show a reconnect that will never come.
+        JarvisStateRepository.setMicReconnecting(null)
         unregisterNetworkCallback()
         reconnectRunnable?.let { mainHandler.removeCallbacks(it) }
         reconnectRunnable = null
@@ -1847,6 +1881,9 @@ class AlwaysOnMicManager(
         if (!enabled && !reconnecting) return
         enabled = false
         reconnecting = false
+        // 1.36.16 (Audit 1 M3): the loop is off — the pill must
+        // not show a reconnect that will never come.
+        JarvisStateRepository.setMicReconnecting(null)
         // A cancelled reconnect must never revive a stopped loop.
         reconnectRunnable?.let { mainHandler.removeCallbacks(it) }
         reconnectRunnable = null

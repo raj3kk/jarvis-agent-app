@@ -201,6 +201,59 @@ class BrowserAgentStepsTest {
         }
     }
 
+    // ---- 1.36.16 (Audit 1 L4): pinch + long_press ----
+
+    @Test
+    fun `pinch and long_press steps pass validation after goto`() {
+        val steps = job(
+            step("goto") { put("url", "https://example.com") },
+            step("pinch") { put("x", 500); put("y", 500); put("scale", 1.5) },
+            step("pinch") { put("x", 500); put("y", 500); put("scale", 0.5) },
+            step("long_press") { put("x", 500); put("y", 300) },
+            step("assert_text") { put("text", "Welcome") }
+        )
+        JarvisJobEngine.validateSteps(steps, requireGotoFirst = true, requireAssertion = true)
+    }
+
+    @Test
+    fun `pinch and long_press are in the ACTIONS set and do not replay on resume`() {
+        for (a in listOf("pinch", "long_press")) {
+            assertTrue("missing action $a", JarvisJobEngine.ACTIONS.contains(a))
+            assertTrue("step $a must not replay", !JarvisJobEngine.replaysOnResume(a))
+        }
+    }
+
+    @Test
+    fun `pinch with bad scale fails validation`() {
+        val bad = listOf(
+            step("pinch") { put("x", 500); put("y", 500); put("scale", 1.0) },
+            step("pinch") { put("x", 500); put("y", 500); put("scale", 0.1) },
+            step("pinch") { put("x", 500); put("y", 500); put("scale", 5.0) },
+            step("pinch") { put("x", 500); put("y", 500) },
+            step("pinch") { put("x", 1200); put("y", 500); put("scale", 1.5) }
+        )
+        for (s in bad) {
+            val steps = job(step("goto") { put("url", "https://example.com") }, s)
+            assertThrows(JarvisJobEngine.JobFailed::class.java) {
+                JarvisJobEngine.validateSteps(steps)
+            }
+        }
+    }
+
+    @Test
+    fun `long_press with bad coordinates fails validation`() {
+        val bad = listOf(
+            step("long_press") { put("x", 500); put("y", -1) },
+            step("long_press")
+        )
+        for (s in bad) {
+            val steps = job(step("goto") { put("url", "https://example.com") }, s)
+            assertThrows(JarvisJobEngine.JobFailed::class.java) {
+                JarvisJobEngine.validateSteps(steps)
+            }
+        }
+    }
+
     @Test
     fun `copy without selector or text fails validation`() {
         val steps = job(

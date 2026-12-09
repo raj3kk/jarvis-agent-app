@@ -57,7 +57,16 @@ data class InstalledSkill(
     /** 1.31.0 (S6): true when the catalog lists a newer version than [version]. */
     val updateAvailable: Boolean = false,
     /** The newer catalog version seen at the last sync ("" when no update is pending). */
-    val latestVersion: String = ""
+    val latestVersion: String = "",
+    /**
+     * 1.36.16 (Audit 1 D1 / Audit 3 S3-2): the manifest step ACTION
+     * names in order (e.g. ["follow-skill-instructions"]). The
+     * stored form already persisted them (storedSkillToJson /
+     * storedSkillFromJson) but snapshot() dropped them, so the
+     * runtime view of a skill had no steps to run — the generic
+     * executor (SkillStepExecutor) reads them from here.
+     */
+    val steps: List<String> = emptyList()
 )
 
 object InstalledSkills {
@@ -108,7 +117,11 @@ object InstalledSkills {
                 gate = s.gate,
                 version = s.version,
                 updateAvailable = stored.updateAvailable,
-                latestVersion = stored.latestVersion
+                latestVersion = stored.latestVersion,
+                // 1.36.16 (D1/S3-2): the stored form already had
+                // the steps — snapshot() dropped them. Copy them
+                // so the generic executor can run the skill.
+                steps = s.steps
             )
         }
     }.getOrDefault(emptyList())

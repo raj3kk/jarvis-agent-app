@@ -68,6 +68,20 @@ data class AgentDecision(
     val upiAmount: Double = 0.0,
     val exportFormat: String = "",
     val exportScope: String = "",
+    // 1.36.16 (Audit 1 D1/D2/D3 + Audit 3 S3-2/S3-4/S3-5):
+    // EXECUTE_SKILL identifies the installed skill (`skillId` =
+    // catalog id, e.g. "cat-task-control") and carries its
+    // free-text arguments (`skillArgs`); the FILE_* actions
+    // identify the device path (`filePath`), the destination for
+    // copy/move (`fileDestPath`) and the search query
+    // (`fileQuery`). The write content reuses `fileContent`
+    // (shared with WRITE_PROJECT_FILE). SHOW_SCREEN needs no
+    // extra field — it reads whatever is on screen now.
+    val skillId: String = "",
+    val skillArgs: String = "",
+    val filePath: String = "",
+    val fileDestPath: String = "",
+    val fileQuery: String = "",
     // 1.28.4 (G1): PASTE_CLIPBOARD target — "BROWSER" (open a copied
     // link), "TYPE" (type the copied text into the focused field),
     // "AUTO" (default: a link opens, other text is typed). Blank
@@ -436,6 +450,27 @@ internal fun isSchemaRejection(e: Exception): Boolean {
         m.contains("response_schema") ||
         m.contains("response schema") ||
         m.contains("invalid json payload")
+}
+
+/**
+ * 1.36.16 (Audit 1 L3): the user-message content for an
+ * OpenAI-compatible call. Plain text when there is no screenshot;
+ * a multipart [text, image_url] array (OpenAI / Groq / OpenRouter
+ * vision format — data URL, JPEG) when one rides along. Pure
+ * (top-level) so the harness covers it without an LlmClient
+ * instance; the image is never logged.
+ */
+internal fun openAiUserContent(userPrompt: String, imageBase64: String?): Any {
+    if (imageBase64.isNullOrBlank()) return userPrompt
+    return JSONArray()
+        .put(JSONObject().put("type", "text").put("text", userPrompt))
+        .put(
+            JSONObject().put("type", "image_url").put(
+                "image_url", JSONObject().put(
+                    "url", "data:image/jpeg;base64,$imageBase64"
+                )
+            )
+        )
 }
 
 /**
@@ -975,9 +1010,11 @@ class LlmClient(private val prefs: JarvisPreferences) {
         deadlineMs: Long = 30_000L,
         // 1.36.13 (vc 95): a base64 JPEG of the current page (the
         // agent SEES the page now). Null = text-only (capture
-        // failed, or a non-Gemini provider — the OpenAI-compatible
-        // caller has no image input, so vision is Gemini-only).
-        // The image is in-memory only — never saved, never logged.
+        // failed). 1.36.16 (Audit 1 L3): vision is no longer
+        // Gemini-only — the OpenAI-compatible caller sends the
+        // image as an image_url part, and a text-only model that
+        // 400s on it is retried without the image. The image is
+        // in-memory only — never saved, never logged.
         imageBase64: String? = null
     ): BrowserAgentPolicy.BrowserAgentStep? = withContext(Dispatchers.IO) {
         val apiKey = prefs.apiKey
@@ -999,6 +1036,8 @@ class LlmClient(private val prefs: JarvisPreferences) {
             - {"action":"type","selector":"#q","text":"..."} — type into one field by CSS selector.
             - {"action":"tap_xy","x":500,"y":300} — tap the point (x,y) in the screenshot (0-1000). Use this for icons, images, canvas, sliders, map pins, and anything the text lists cannot name — a REAL tap, not a text click. Prefer click_link / fill_form for text links and forms (more reliable than coordinates).
             - {"action":"swipe","x1":500,"y1":700,"x2":500,"y2":300} — drag from one screenshot point to another (carousels, sliders, maps, pull to refresh). Or {"action":"swipe","direction":"up"} (up/down/left/right).
+            - {"action":"pinch","x":500,"y":500,"scale":1.5} — pinch-zoom at the point (x,y): scale > 1 zooms in (1.5 = 50% bigger), scale < 1 zooms out (0.5 = half). Use for maps, images, and pages that need zooming.
+            - {"action":"long_press","x":500,"y":300} — press and hold the point for half a second (context menus, text selection, long-press options on icons).
             - {"action":"copy","selector":"#result"} — copy the text of one element to the clipboard. Or {"action":"copy","text":"..."} to copy literal text.
             - {"action":"paste","selector":"#notes"} — paste the clipboard into one field (blank selector pastes into the focused field).
             - {"action":"extract","key":"name","code":"...js..."} — run JS and store the result under key.
@@ -1037,17 +1076,43 @@ class LlmClient(private val prefs: JarvisPreferences) {
                                 userPrompt = userPrompt,
                                 // 1.36.13 (vc 95): the screenshot rides
                                 // with the step call (Gemini inlineData).
-                                // Non-Gemini providers get text-only.
                                 imageBase64 = imageBase64
                             )
-                            else -> callOpenAiCompatibleApi(
-                                provider = prefs.provider,
-                                baseUrl = prefs.provider.baseUrl,
-                                apiKey = apiKey,
-                                model = candidate,
-                                systemPrompt = systemPrompt,
-                                userPrompt = userPrompt
-                            )
+                            else -> {
+                                // 1.36.16 (Audit 1 L3): vision is no
+                                // longer Gemini-only — the screenshot
+                                // rides as an OpenAI-style image_url
+                                // part. A text-only model 400s on
+                                // image content, so a 400 retries the
+                                // SAME candidate without the image
+                                // (the model still decides from the
+                                // page text). Any other failure falls
+                                // through to the next candidate.
+                                try {
+                                    callOpenAiCompatibleApi(
+                                        provider = prefs.provider,
+                                        baseUrl = prefs.provider.baseUrl,
+                                        apiKey = apiKey,
+                                        model = candidate,
+                                        systemPrompt = systemPrompt,
+                                        userPrompt = userPrompt,
+                                        imageBase64 = imageBase64
+                                    )
+                                } catch (e: Exception) {
+                                    if (!imageBase64.isNullOrBlank() &&
+                                        (e.message ?: "").trim().startsWith("HTTP 400")
+                                    ) {
+                                        callOpenAiCompatibleApi(
+                                            provider = prefs.provider,
+                                            baseUrl = prefs.provider.baseUrl,
+                                            apiKey = apiKey,
+                                            model = candidate,
+                                            systemPrompt = systemPrompt,
+                                            userPrompt = userPrompt
+                                        )
+                                    } else throw e
+                                }
+                            }
                         }
                         val parsed = BrowserAgentPolicy.parseStep(raw)
                             ?: throw IllegalStateException("agent step parse failed: ${raw.take(120)}")
@@ -1191,13 +1256,23 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
             - "HEALTH_READ": Read the user's on-device Health Connect data — sleep, steps, or workouts. Use this when the user asks about his sleep, steps, or exercise ("meri neend kaisi rahi?", "aaj kitne steps?", "is hafte workout kaisa raha?"). Fill `healthMetric` ("sleep", "steps", "workout" or "summary") and `healthPeriod` ("today", "yesterday" or "week"). Read-only; if the data is not there, say so — never guess numbers, never give medical advice.
             - "UPI_HELPER": UPI/money helper — spending from the user's bank SMS, or opening a UPI payment in his own UPI app. Fill `upiAction` ("spending" or "pay") and `upiPeriod` ("today", "week" or "month") for spending. For a payment fill `upiPayee` (the payee's UPI ID, e.g. "ramesh@okhdfc" — a display NAME is not enough, ask for the UPI ID instead of guessing) and `upiAmount` (rupees, must be > 0). Jarvis NEVER completes a payment and NEVER enters a PIN — the UPI app opens and the user confirms there.
             - "CHAT_EXPORT": Export the chat (PDF, Text, JSON, or Markdown) to a file. Fill `exportFormat` ("PDF", "Text", "JSON" or "Markdown") and `exportScope` ("all" for the whole chat, "current" for the current section only). The file lands in the app's JarvisExports folder and the Export card offers Share/Save — never email or upload it anywhere.
+            - "EXECUTE_SKILL": Run an installed skill by its steps (the generic skill executor — use this when the goal matches an installed skill that has no dedicated action above; the INSTALLED SKILLS section names the skill id). Fill `skillId` (the skill's catalog id, e.g. "cat-task-control") and `skillArgs` (the user's words for the skill, if any). The skill's gate still applies (a confirm/approval skill asks first); a skill with no steps and no instructions cannot run — say so instead of emitting this.
+            - "SHOW_SCREEN": Read what is on the phone's screen right now (OCR snapshot) and describe it to the user. No fields. Never use for OTP/banking/password screens — those are excluded by design; if the screen is one of those, say you cannot read it instead of guessing.
+            - "FILE_LIST": List a device directory. Fill `filePath` (the directory, e.g. "/sdcard/Download").
+            - "FILE_READ": Read a device file. Fill `filePath`. Read-only; max 1 MB.
+            - "FILE_WRITE": Write a device file. Fill `filePath` and `fileContent` (the full new content). Show the exact content and confirm the path first — a write overwrites.
+            - "FILE_COPY": Copy a device file. Fill `filePath` (source) and `fileDestPath` (destination).
+            - "FILE_MOVE": Move/rename a device file. Fill `filePath` (source) and `fileDestPath` (destination).
+            - "FILE_DELETE": Delete a device file — it goes to the trash (24-hour undo), never permanently. Fill `filePath`. Confirm the exact file first.
+            - "FILE_SEARCH": Find files by name on the device. Fill `filePath` (the directory to search in) and `fileQuery` (the name or part of it).
+            - "FILE_INSTALL_APK": Install an APK from the device. Fill `filePath` (the APK). Confirm the exact APK first.
 
             OUTPUT FORMAT:
             Respond ONLY with a valid JSON object matching this exact schema (no markdown fences):
             {
               "reply": "Short natural spoken response in ${prefs.languageMode} — talk exactly like a close playful friend, concisely: 1-2 short sentences for EVERY reply (not just progress updates), never a lecture, never 'As an AI'; concise but complete — never drop file names, preview lines, or details the user asked for",
               "thought": "Your internal reasoning for this turn",
-              "action": "NONE | OPEN_APP | YOUTUBE_SEARCH | YOUTUBE_PLAY | WHATSAPP_SEND | OPEN_URL | OPEN_BROWSER | BROWSER_CLICK | BROWSER_AGENT | REPLY_NOTIFICATION | TAP_NODE | TAP_XY | LONG_PRESS_XY | TYPE_TEXT | SCROLL | NAVIGATE | MEDIA_CONTROL | COPY_CLIPBOARD | PASTE_CLIPBOARD | WAIT | FLASHLIGHT | VOLUME | CALL | SET_ALARM | SAVE_MEMORY | CREATE_PROJECT | WRITE_PROJECT_FILE | RESUME_TASK | HEALTH_READ | UPI_HELPER | CHAT_EXPORT",
+              "action": "NONE | OPEN_APP | YOUTUBE_SEARCH | YOUTUBE_PLAY | WHATSAPP_SEND | OPEN_URL | OPEN_BROWSER | BROWSER_CLICK | BROWSER_AGENT | REPLY_NOTIFICATION | TAP_NODE | TAP_XY | LONG_PRESS_XY | TYPE_TEXT | SCROLL | NAVIGATE | MEDIA_CONTROL | COPY_CLIPBOARD | PASTE_CLIPBOARD | WAIT | FLASHLIGHT | VOLUME | CALL | SET_ALARM | SAVE_MEMORY | CREATE_PROJECT | WRITE_PROJECT_FILE | RESUME_TASK | HEALTH_READ | UPI_HELPER | CHAT_EXPORT | EXECUTE_SKILL | SHOW_SCREEN | FILE_LIST | FILE_READ | FILE_WRITE | FILE_COPY | FILE_MOVE | FILE_DELETE | FILE_SEARCH | FILE_INSTALL_APK",
               "appName": "",
               "nodeId": -1,
               "x": -1,
@@ -1228,6 +1303,11 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
               "upiAmount": 0,
               "exportFormat": "",
               "exportScope": "",
+              "skillId": "",
+              "skillArgs": "",
+              "filePath": "",
+              "fileDestPath": "",
+              "fileQuery": "",
               "pasteTarget": "AUTO",
               "askUser": false,
               "isCompleted": false
@@ -1840,11 +1920,22 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
         apiKey: String,
         model: String,
         systemPrompt: String,
-        userPrompt: String
+        userPrompt: String,
+        // 1.36.16 (Audit 1 L3): a base64 JPEG of the current page.
+        // Sent as an OpenAI-style image_url part so non-Gemini
+        // vision models see the page too. Null = text-only. A
+        // text-only model 400s on image content — the caller
+        // (decideBrowserAgentStep) retries that candidate without
+        // the image.
+        imageBase64: String? = null
     ): String {
+        // The user message is plain text, or a multipart content
+        // array when a screenshot rides along (OpenAI / Groq /
+        // OpenRouter vision format — data URL, JPEG).
+        val userContent: Any = openAiUserContent(userPrompt, imageBase64)
         val messages = JSONArray()
             .put(JSONObject().put("role", "system").put("content", systemPrompt))
-            .put(JSONObject().put("role", "user").put("content", userPrompt))
+            .put(JSONObject().put("role", "user").put("content", userContent))
 
         val bodyJson = JSONObject().apply {
             put("model", model)
@@ -1968,6 +2059,13 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
         val upiAmount = obj.optDouble("upiAmount", 0.0)
         val exportFormat = obj.optString("exportFormat", "").uppercase()
         val exportScope = obj.optString("exportScope", "").lowercase()
+        // 1.36.16 (Audit 1 D1/D2/D3 + Audit 3 S3-2/S3-4/S3-5):
+        // EXECUTE_SKILL's skill id + args, and the FILE_* paths.
+        val skillId = obj.optString("skillId", "")
+        val skillArgs = obj.optString("skillArgs", "")
+        val filePath = obj.optString("filePath", "")
+        val fileDestPath = obj.optString("fileDestPath", "")
+        val fileQuery = obj.optString("fileQuery", "")
         // 1.28.4 (G1): blank from the model means AUTO — the
         // engine resolves it from the clipboard text (a link
         // opens, other text is typed). A stray value fails
@@ -2055,6 +2153,33 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
                     exportScope in setOf("all", "current"),
                 "CHAT_EXPORT format/scope invalid"
             )
+            // 1.36.16 (Audit 1 D1/D2/D3 + Audit 3 S3-2/S3-4/S3-5):
+            // an EXECUTE_SKILL without a skill id is not
+            // executable — the engine cannot guess which skill to
+            // run. A FILE_* action without its path (destination
+            // for copy/move, query for search, content for write)
+            // is not executable either — the engine cannot guess
+            // the file. SHOW_SCREEN needs no field (it reads
+            // whatever is on screen now). The path SAFETY checks
+            // (blocked paths, traversal) live in FilePower and
+            // run in the engine, not here.
+            "EXECUTE_SKILL" -> need(skillId.isNotBlank(), "EXECUTE_SKILL skillId blank")
+            "SHOW_SCREEN" -> Unit
+            "FILE_LIST", "FILE_READ", "FILE_DELETE", "FILE_INSTALL_APK" -> need(
+                filePath.isNotBlank(), "$action filePath blank"
+            )
+            "FILE_WRITE" -> need(
+                filePath.isNotBlank() && fileContent.isNotBlank(),
+                "FILE_WRITE filePath/fileContent blank"
+            )
+            "FILE_COPY", "FILE_MOVE" -> need(
+                filePath.isNotBlank() && fileDestPath.isNotBlank(),
+                "$action filePath/fileDestPath blank"
+            )
+            "FILE_SEARCH" -> need(
+                filePath.isNotBlank() && fileQuery.isNotBlank(),
+                "FILE_SEARCH filePath/fileQuery blank"
+            )
         }
         return AgentDecision(
             reply = obj.optString("reply", ""),
@@ -2090,6 +2215,11 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
             upiAmount = upiAmount,
             exportFormat = exportFormat,
             exportScope = exportScope,
+            skillId = skillId,
+            skillArgs = skillArgs,
+            filePath = filePath,
+            fileDestPath = fileDestPath,
+            fileQuery = fileQuery,
             pasteTarget = pasteTarget,
             askUser = obj.optBoolean("askUser", false),
             // A-H1 (1.4.25-PRO Step 1A): isCompleted defaults FALSE
@@ -2403,7 +2533,7 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
             appendLine(ToolRegistry.describeForPlanner())
             appendLine("Koi aur kind mat likho.")
             appendLine("4. Order dependency ka dhyaan rakho: BUILD pehle, phir GITHUB_PUSH, phir SUPABASE_TABLES, phir VERCEL_DEPLOY. Vercel deploy ke liye GitHub push DONE hona zaroori hai — uske bina Vercel kaam mat rakho. SCHEDULE_CREATE hamesha akhri kaam ho (kaam complete hone ke baad schedule karo).")
-            appendLine("5. detail me har kaam ke liye zaroori naam likho, is format me: BUILD -> \"project=<project-name>; <site kaisa ho, ek line>\"; GITHUB_PUSH -> \"repo=<repo-name>\" (user ne naam diya ho to wahi, nahi diya to \"repo=?\"); SUPABASE_TABLES -> \"project=<project-name>\"; VERCEL_DEPLOY -> \"project=<project-name>; repo=<owner>/<repo>\" (repo pata ho to); HTTP_CHECK -> \"url=<full-url> marker=<expected text>\"; BROWSER_JOB -> \"steps=<JSON array>\" — array ke har item me action + zaroori fields: goto {url}, click_text {text}, click_selector {selector}, type {selector, text}, extract {key, code}, screenshot {}, wait {ms}, wait_text {text}, assert_text {text}, scroll {y} ya {dy} ya {selector} ya {to: top|bottom}, select {selector, value}, check {selector, checked}, download {url} ya {selector}, js {code} (allowUndefined=true sirf fire-and-forget JS ke liye), upload {selector}. Login wali site ho to aage likho: login_url=<url> (user ko pehle Browser tab me login karna hoga). GMAIL_SEND -> \"to=<email>; subject=<...>; body=<...>\"; GMAIL_READ -> \"query=<...>; limit=<n>\"; DRIVE_READ -> \"file_id=<id> ya name=<...>\"; DRIVE_UPLOAD -> \"name=<...>; mime_type=<...>; content_base64=<...>\"; CALENDAR_LIST -> \"max_results=<n>\"; CALENDAR_CREATE -> \"summary=<...>; start=<RFC 3339>; end=<RFC 3339>; description=<...>\"; SHELL_TAP -> \"x=<...>; y=<...>\"; SHELL_TYPE -> \"text=<...>\"; SHELL_SCREENSHOT -> \"path=<...>\"; SHELL_APP -> \"action=<launch|install|enable|disable|uninstall|clear|force-stop>; package=<...>\"; SHELL_SETTING -> \"setting=<...>; value=<...>\"; NOTIFY -> \"title=<...>; text=<...>\"; SCHEDULE_CREATE -> \"command=<...>; cron=<...> ya when=<ISO time>; label=<...>\"; SCHEDULE_LIST -> \"(koi detail nahi)\".")
+            appendLine("5. detail me har kaam ke liye zaroori naam likho, is format me: BUILD -> \"project=<project-name>; <site kaisa ho, ek line>\"; GITHUB_PUSH -> \"repo=<repo-name>\" (user ne naam diya ho to wahi, nahi diya to \"repo=?\"); SUPABASE_TABLES -> \"project=<project-name>\"; VERCEL_DEPLOY -> \"project=<project-name>; repo=<owner>/<repo>\" (repo pata ho to); HTTP_CHECK -> \"url=<full-url> marker=<expected text>\"; BROWSER_JOB -> \"steps=<JSON array>\" — array ke har item me action + zaroori fields: goto {url}, click_text {text}, click_selector {selector}, type {selector, text}, extract {key, code}, screenshot {}, wait {ms}, wait_text {text}, assert_text {text}, scroll {y} ya {dy} ya {selector} ya {to: top|bottom}, select {selector, value}, check {selector, checked}, download {url} ya {selector}, js {code} (allowUndefined=true sirf fire-and-forget JS ke liye), upload {selector}. Login wali site ho to aage likho: login_url=<url> (user ko pehle Browser tab me login karna hoga). GMAIL_SEND -> \"to=<email>; subject=<...>; body=<...>\"; GMAIL_READ -> \"query=<...>; limit=<n>\"; DRIVE_READ -> \"file_id=<id> ya name=<...>\"; DRIVE_UPLOAD -> \"name=<...>; mime_type=<...>; content_base64=<...>\"; CALENDAR_LIST -> \"max_results=<n>\"; CALENDAR_CREATE -> \"summary=<...>; start=<RFC 3339>; end=<RFC 3339>; description=<...>\"; SHELL_TAP -> \"x=<...>; y=<...>\"; SHELL_TYPE -> \"text=<...>\"; SHELL_SCREENSHOT -> \"path=<...>\"; SHELL_APP -> \"action=<launch|install|enable|disable|uninstall|clear|force-stop>; package=<...>\"; SHELL_SETTING -> \"setting=<...>; value=<...>\"; NOTIFY -> \"title=<...>; text=<...>\"; SCHEDULE_CREATE -> \"command=<...>; cron=<...> ya when=<ISO time>; label=<...>\"; SCHEDULE_LIST -> \"(koi detail nahi)\"; FILE_LIST -> \"path=<directory>\"; FILE_READ -> \"path=<file>\"; FILE_WRITE -> \"path=<file>; content=<full new content>\"; FILE_COPY -> \"path=<source>; dst=<destination>\"; FILE_MOVE -> \"path=<source>; dst=<destination>\"; FILE_DELETE -> \"path=<file>\" (trash me jata hai, 24 ghante ka undo); FILE_SEARCH -> \"path=<directory>; query=<name>\"; FILE_INSTALL_APK -> \"path=<...apk>\".")
             appendLine("6. Naam KABHI invent mat karo: repo naam, project naam, table naam, email, date user ne diya ho ya conversation me ho to wahi use karo — nahi ho to \"repo=?\" / detail missing likho, khud ka naam/date/email mat gadh lo.")
             appendLine("7. needsGate=true set karo jab kaam paise kharch kare, kuch delete kare, login/2FA maange, ya kisi existing non-empty project ko overwrite kare — us kaam se pehle user se poocha jayega.")
             appendLine("8. Phone par koi backend server nahi chalta — backend files (backend/server.js, backend/schema.sql) deploy ke liye generate hoti hain, phone par run hone ka daava mat karo.")

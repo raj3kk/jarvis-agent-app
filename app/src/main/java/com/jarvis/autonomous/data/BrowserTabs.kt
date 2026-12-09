@@ -238,7 +238,12 @@ data class BrowserTaskRecord(
     val taskId: String,
     val goal: String,
     val kind: String, // search | browser_job | loop
-    val status: String, // RUNNING | QUEUED | PARKED | DONE | FAILED
+    val status: String, // RUNNING | QUEUED | PARKED | DONE | FAILED | CANCELLED
+    // 1.36.16 (Audit 1 K3): CANCELLED — the user stopped the task
+    // (runBrowserTask's CancellationException path). It is a
+    // terminal status: the registry removes the record (it has no
+    // CANCELLED state) but the durable record keeps it, grouped
+    // with the done tasks in the Work tab.
     val tabId: String? = null,
     val currentUrl: String = "",
     val stepIndex: Int = -1,

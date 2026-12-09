@@ -60,4 +60,30 @@ class TalkerProgressPolicyTest {
         assertTrue(TalkerProgressPolicy.etaClause(90L).contains("1 minute"))
         assertTrue(TalkerProgressPolicy.etaClause(150L).contains("2 minute"))
     }
+
+    // ---- 1.36.16 (Audit 1 D4 / Audit 3 S3-6): proactive stall speak ----
+
+    @Test
+    fun shouldWarnStalledOnlyAfterFiveMinutesAndOncePerEpisode() {
+        val now = 1_700_000_000_000L
+        val fiveMin = TalkerProgressPolicy.STALLED_AFTER_MS
+        // Before the mark: never warn.
+        assertFalse(TalkerProgressPolicy.shouldWarnStalled(now - fiveMin + 1L, now, false))
+        // At the mark: warn (first time in the episode).
+        assertTrue(TalkerProgressPolicy.shouldWarnStalled(now - fiveMin, now, false))
+        // Past the mark: still warn on the first check.
+        assertTrue(TalkerProgressPolicy.shouldWarnStalled(now - fiveMin - 60_000L, now, false))
+        // Already warned in this episode: never again.
+        assertFalse(TalkerProgressPolicy.shouldWarnStalled(now - fiveMin, now, true))
+        assertFalse(TalkerProgressPolicy.shouldWarnStalled(now - fiveMin - 600_000L, now, true))
+    }
+
+    @Test
+    fun stallWarningLineMatchesTheStatusAppendix() {
+        assertEquals(
+            TalkerProgressPolicy.stalledLine(),
+            TalkerProgressPolicy.stallWarningLine()
+        )
+        assertTrue(TalkerProgressPolicy.stallWarningLine().contains("5 minute"))
+    }
 }

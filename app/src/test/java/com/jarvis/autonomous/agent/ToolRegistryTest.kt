@@ -25,7 +25,11 @@ class ToolRegistryTest {
             // 1.30.0 (G1): the six tools the planner could not emit
             // before — the prompt named 6, the registry held 14.
             "CALENDAR_LIST", "CALENDAR_CREATE", "DRIVE_UPLOAD",
-            "NOTIFY", "SCHEDULE_CREATE", "SCHEDULE_LIST"
+            "NOTIFY", "SCHEDULE_CREATE", "SCHEDULE_LIST",
+            // 1.36.16 (Audit 1 D2 + Audit 3 S3-4): the eight
+            // files-on-device tools.
+            "FILE_LIST", "FILE_READ", "FILE_WRITE", "FILE_COPY",
+            "FILE_MOVE", "FILE_DELETE", "FILE_SEARCH", "FILE_INSTALL_APK"
         )
         for (kind in kinds) {
             val entry = ToolRegistry.resolve(kind)
@@ -36,7 +40,7 @@ class ToolRegistryTest {
             // other tool names at least one arg.
             if (kind != "SCHEDULE_LIST") assertTrue(entry.args.isNotEmpty())
         }
-        assertEquals(20, ToolRegistry.all().size)
+        assertEquals(28, ToolRegistry.all().size)
     }
 
     @Test
@@ -85,21 +89,28 @@ class ToolRegistryTest {
     // SCHEDULE_LIST, NOTIFY) join the live-mode set (9 SAFE tools
     // now); the three new CONFIRM kinds (CALENDAR_CREATE,
     // DRIVE_UPLOAD, SCHEDULE_CREATE) stay refused from live mode.
+    //
+    // 1.36.16 (D2/S3-4): the three new SAFE file kinds
+    // (FILE_LIST, FILE_READ, FILE_SEARCH) join the live-mode set
+    // (12 SAFE tools now); the three new CONFIRM kinds
+    // (FILE_WRITE, FILE_COPY, FILE_MOVE) and the two new
+    // SENSITIVE kinds (FILE_DELETE, FILE_INSTALL_APK) stay
+    // refused from live mode.
     @Test
     fun liveModeRegistryToolsAreSafeOnly() {
-        for (kind in listOf("HTTP_CHECK", "GMAIL_READ", "DRIVE_READ", "SHELL_TAP", "SHELL_TYPE", "SHELL_SCREENSHOT", "CALENDAR_LIST", "SCHEDULE_LIST", "NOTIFY")) {
+        for (kind in listOf("HTTP_CHECK", "GMAIL_READ", "DRIVE_READ", "SHELL_TAP", "SHELL_TYPE", "SHELL_SCREENSHOT", "CALENDAR_LIST", "SCHEDULE_LIST", "NOTIFY", "FILE_LIST", "FILE_READ", "FILE_SEARCH")) {
             assertEquals(
                 ToolRegistry.GateLevel.SAFE,
                 ToolRegistry.resolve(kind)!!.gate
             )
         }
-        for (kind in listOf("BUILD", "GITHUB_PUSH", "VERCEL_DEPLOY", "BROWSER_JOB", "SHELL_APP", "SHELL_SETTING", "CALENDAR_CREATE", "DRIVE_UPLOAD", "SCHEDULE_CREATE")) {
+        for (kind in listOf("BUILD", "GITHUB_PUSH", "VERCEL_DEPLOY", "BROWSER_JOB", "SHELL_APP", "SHELL_SETTING", "CALENDAR_CREATE", "DRIVE_UPLOAD", "SCHEDULE_CREATE", "FILE_WRITE", "FILE_COPY", "FILE_MOVE")) {
             assertEquals(
                 ToolRegistry.GateLevel.CONFIRM,
                 ToolRegistry.resolve(kind)!!.gate
             )
         }
-        for (kind in listOf("GMAIL_SEND", "SUPABASE_TABLES")) {
+        for (kind in listOf("GMAIL_SEND", "SUPABASE_TABLES", "FILE_DELETE", "FILE_INSTALL_APK")) {
             assertEquals(
                 ToolRegistry.GateLevel.SENSITIVE,
                 ToolRegistry.resolve(kind)!!.gate

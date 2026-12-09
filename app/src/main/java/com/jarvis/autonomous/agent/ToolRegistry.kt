@@ -174,6 +174,62 @@ object ToolRegistry {
             description = "Schedule kiye hue kaam ki list dekho (read-only).",
             args = listOf(),
             gate = GateLevel.SAFE
+        ),
+        // 1.36.16 (Audit 1 D2 + Audit 3 S3-4): the files-on-device
+        // plan tools (cat-files-on-device) — the plan-tool half of
+        // the FILE_* set (the planner-action half is in
+        // DecisionSchema.ACTIONS). Gate levels follow the same rule
+        // as the entries above: reads are SAFE, state-changing
+        // writes/copies/moves are CONFIRM, deletes and APK installs
+        // are SENSITIVE (deletes go to the trash with a 24 h undo,
+        // never rm -rf; installs confirm the APK path first).
+        ToolEntry(
+            name = "FILE_LIST",
+            description = "Device ki kisi directory ki listing dikhao (read-only).",
+            args = listOf("path"),
+            gate = GateLevel.SAFE
+        ),
+        ToolEntry(
+            name = "FILE_READ",
+            description = "Device ki kisi file ka content padho (read-only; max 1 MB).",
+            args = listOf("path"),
+            gate = GateLevel.SAFE
+        ),
+        ToolEntry(
+            name = "FILE_WRITE",
+            description = "Device par file likho (content pehle dikhao, path confirm karo).",
+            args = listOf("path", "content"),
+            gate = GateLevel.CONFIRM
+        ),
+        ToolEntry(
+            name = "FILE_COPY",
+            description = "Device par file copy karo (src se dst tak).",
+            args = listOf("src", "dst"),
+            gate = GateLevel.CONFIRM
+        ),
+        ToolEntry(
+            name = "FILE_MOVE",
+            description = "Device par file move/rename karo (src se dst tak).",
+            args = listOf("src", "dst"),
+            gate = GateLevel.CONFIRM
+        ),
+        ToolEntry(
+            name = "FILE_DELETE",
+            description = "Device ki file ko trash me daalo (24 ghante ka undo; rm -rf kabhi nahi).",
+            args = listOf("path"),
+            gate = GateLevel.SENSITIVE
+        ),
+        ToolEntry(
+            name = "FILE_SEARCH",
+            description = "Device par file name se dhoondho (dir ke andar, read-only).",
+            args = listOf("dir", "query"),
+            gate = GateLevel.SAFE
+        ),
+        ToolEntry(
+            name = "FILE_INSTALL_APK",
+            description = "Device par APK install karo (path pehle confirm karo).",
+            args = listOf("path"),
+            gate = GateLevel.SENSITIVE
         )
     )
 

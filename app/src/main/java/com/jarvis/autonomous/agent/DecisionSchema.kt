@@ -41,7 +41,7 @@ import org.json.JSONObject
  */
 object DecisionSchema {
 
-    /** The 31 actions parseDecisionJson accepts (exact strings). */
+    /** The 41 actions parseDecisionJson accepts (exact strings). */
     val ACTIONS: List<String> = listOf(
         "NONE", "OPEN_APP", "YOUTUBE_SEARCH", "YOUTUBE_PLAY",
         "WHATSAPP_SEND", "OPEN_URL", "OPEN_BROWSER", "BROWSER_CLICK",
@@ -55,7 +55,20 @@ object DecisionSchema {
         // executors — HEALTH_READ (cat-health-connect),
         // UPI_HELPER (cat-upi-helper), CHAT_EXPORT (chat export
         // as an agent skill).
-        "HEALTH_READ", "UPI_HELPER", "CHAT_EXPORT"
+        "HEALTH_READ", "UPI_HELPER", "CHAT_EXPORT",
+        // 1.36.16 (Audit 1 D1/D3 + Audit 3 S3-2/S3-5): the
+        // generic skill-step executor (EXECUTE_SKILL runs any
+        // installed skill's manifest steps) and the live-screen
+        // read action (SHOW_SCREEN reads the current screen via
+        // OCR and describes it — cat-live-screen).
+        "EXECUTE_SKILL", "SHOW_SCREEN",
+        // 1.36.16 (Audit 1 D2 + Audit 3 S3-4): the files-on-device
+        // actions (cat-files-on-device) — the planner-action half
+        // of the FILE_* plan tools. Writes/deletes/installs are
+        // gated by confirmation in the engine (checkExecutionGate);
+        // deletes go to the trash (24 h undo), never rm -rf.
+        "FILE_LIST", "FILE_READ", "FILE_WRITE", "FILE_COPY",
+        "FILE_MOVE", "FILE_DELETE", "FILE_SEARCH", "FILE_INSTALL_APK"
     )
 
     private fun stringProp(): JSONObject = JSONObject().put("type", "STRING")
@@ -121,6 +134,22 @@ object DecisionSchema {
             put("upiAmount", numberProp())
             put("exportFormat", stringProp())
             put("exportScope", stringProp())
+            // 1.36.16 (Audit 1 D1/D2/D3 + Audit 3 S3-2/S3-4/S3-5):
+            // EXECUTE_SKILL identifies the installed skill
+            // (`skillId` = catalog id, e.g. "cat-task-control")
+            // and carries its free-text arguments (`skillArgs`);
+            // the FILE_* actions identify the device path
+            // (`filePath`), the destination for copy/move
+            // (`fileDestPath`) and the search query (`fileQuery`).
+            // The write content reuses the existing `fileContent`
+            // prop (shared with WRITE_PROJECT_FILE). SHOW_SCREEN
+            // needs no extra field — it reads whatever is on
+            // screen now.
+            put("skillId", stringProp())
+            put("skillArgs", stringProp())
+            put("filePath", stringProp())
+            put("fileDestPath", stringProp())
+            put("fileQuery", stringProp())
         }
         return JSONObject().apply {
             put("type", "OBJECT")
