@@ -47,8 +47,21 @@ object FilePower {
         "/system" to "/system (sirf padhne ke liye)"
     )
 
-    /** Max bytes the viewer reads/edits in one go (spec §5.1). */
+    /** Max bytes the viewer reads in one go (spec §5.1) — a whole-
+     *  file read. Bigger files are read in [READ_WINDOW_BYTES]
+     *  windows via [readRangeCommand] (1.36.18 U9). */
     const val MAX_EDIT_BYTES = 1_048_576L
+
+    /** 1.36.18 (Unrestricted U9): max bytes written in one go —
+     *  10 MB. The write already chunks base64 per exec call
+     *  (Binder-safe), so the 1 MB cap was the content, not the
+     *  transport. A write is still verified by stat afterwards. */
+    const val MAX_WRITE_BYTES = 10_485_760L
+
+    /** 1.36.18 (U9): one read window for a file over
+     *  [MAX_EDIT_BYTES] (64 KB — small enough for chat, big
+     *  enough to be useful; the caller names the next offset). */
+    const val READ_WINDOW_BYTES = 65_536L
 
     // ---- A4 (1.30.0): 24 h undo window for AGENT deletes ----
     // An autonomous agent that deletes the wrong file must be
@@ -236,6 +249,14 @@ object FilePower {
 
     fun readTextCommand(path: String): String =
         "cat ${quotePath(path)}"
+
+    /** 1.36.18 (U9): read a byte window — [offsetBytes]..+[lengthBytes].
+     * `tail -c +N` starts at byte N (1-based), `head -c M` caps the
+     * output. A window may split a multi-byte UTF-8 char at its
+     * edges (best-effort — the caller reports the byte offsets so
+     * the model can re-read cleanly). */
+    fun readRangeCommand(path: String, offsetBytes: Long, lengthBytes: Long): String =
+        "tail -c +${offsetBytes + 1} ${quotePath(path)} | head -c $lengthBytes"
 
     /**
      * Write edited text to [targetPath]: base64 (safe inside single

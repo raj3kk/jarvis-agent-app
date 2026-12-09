@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jarvis.autonomous.data.InstalledSkill
 import com.jarvis.autonomous.data.InstalledSkills
+import com.jarvis.autonomous.data.JarvisPreferences
 import com.jarvis.autonomous.data.LearnedRoutineStore
 import com.jarvis.autonomous.data.LocalSkillManifest
 import com.jarvis.autonomous.data.SkillsClient
@@ -197,6 +198,14 @@ fun SkillsScreen() {
                         // right away, then sync — the planner must see
                         // the skill without waiting for the next sync.
                         InstalledSkills.persistOne(context.applicationContext, result.skill)
+                        // 1.36.18 (P0, seed): a manual install lifts
+                        // the seed blocklist entry for this skill —
+                        // the user wants it back, so the seed must
+                        // not treat it as deliberately removed.
+                        runCatching {
+                            val prefs = JarvisPreferences(context.applicationContext)
+                            prefs.skillsSeedBlockedIds = prefs.skillsSeedBlockedIds - skill.id
+                        }
                         scope.launch {
                             skillsClient.syncInstalled(context.applicationContext)
                             refreshLocal()
@@ -264,6 +273,12 @@ fun SkillsScreen() {
                             SkillsClient.isNewerVersion(result.skill.version, beforeVersion)
                         ) {
                             InstalledSkills.persistOne(context.applicationContext, result.skill)
+                            // 1.36.18 (P0, seed): an update is an
+                            // install — it lifts the blocklist entry.
+                            runCatching {
+                                val prefs = JarvisPreferences(context.applicationContext)
+                                prefs.skillsSeedBlockedIds = prefs.skillsSeedBlockedIds - skill.id
+                            }
                             scope.launch {
                                 skillsClient.syncInstalled(context.applicationContext)
                                 refreshLocal()
@@ -321,6 +336,11 @@ fun SkillsScreen() {
         if (!SkillsClient.HUB_UNINSTALL_AVAILABLE) {
             val removed = InstalledSkills.remove(skill.id)
             if (removed) {
+                // 1.36.18 (P0, seed): same block as the hub path.
+                runCatching {
+                    val prefs = JarvisPreferences(context.applicationContext)
+                    prefs.skillsSeedBlockedIds = prefs.skillsSeedBlockedIds + skill.id
+                }
                 skills = skills.map {
                     if (it.id == skill.id) it.copy(installed = false) else it
                 }
@@ -341,6 +361,14 @@ fun SkillsScreen() {
                 when (val result = skillsClient.uninstallSkill(context.applicationContext, skill.id)) {
                     is SkillsClient.UninstallOutcome.Ok -> {
                         InstalledSkills.remove(skill.id)
+                        // 1.36.18 (P0, seed): a deliberate uninstall
+                        // blocks the seed from re-installing this
+                        // skill on the next sync. The block lifts
+                        // only when the user installs it again.
+                        runCatching {
+                            val prefs = JarvisPreferences(context.applicationContext)
+                            prefs.skillsSeedBlockedIds = prefs.skillsSeedBlockedIds + skill.id
+                        }
                         skills = skills.map {
                             if (it.id == skill.id) it.copy(installed = false) else it
                         }

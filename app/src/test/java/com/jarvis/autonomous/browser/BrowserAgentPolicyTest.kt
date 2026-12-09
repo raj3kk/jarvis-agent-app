@@ -39,6 +39,23 @@ class BrowserAgentPolicyTest {
         assertFalse(BrowserAgentPolicy.isPaymentText("Login karo"))
     }
 
+    // 1.36.18 (U7): narrowed payment keywords — "price",
+    // "amount" and "order" describe DATA, not a payment action,
+    // and must not block a fill/submit. Word boundaries keep
+    // "repayment" / "display" from matching "pay".
+    @Test
+    fun isPaymentText_narrowedWordsDoNotBlock() {
+        assertFalse(BrowserAgentPolicy.isPaymentText("Price kya hai?"))
+        assertFalse(BrowserAgentPolicy.isPaymentText("Total amount dikhao"))
+        assertFalse(BrowserAgentPolicy.isPaymentText("Order status check karo"))
+        assertFalse(BrowserAgentPolicy.isPaymentText("repayment schedule"))
+        assertFalse(BrowserAgentPolicy.isPaymentText("display price"))
+        assertTrue(BrowserAgentPolicy.isPaymentText("paisa bhejo"))
+        assertTrue(BrowserAgentPolicy.isPaymentText("checkout karo"))
+        assertTrue(BrowserAgentPolicy.isPaymentText("bill bharo"))
+        assertTrue(BrowserAgentPolicy.isPaymentText("CVV daalo"))
+    }
+
     @Test
     fun isOtpField_detects() {
         val otp = InventoryField("Enter OTP", "otp", "text", "6-digit code", "otp")

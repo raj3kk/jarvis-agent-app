@@ -354,12 +354,24 @@ class AecAudioPipeline(
         stopped = false
         framesProcessed = 0
         droppedFrames = 0
+        // 1.36.18: isRunning + teardownDone reset BEFORE the
+        // writer thread starts. The thread can drain a short
+        // source and finish() before start() returns — with
+        // isRunning = true after thread.start(), the finish
+        // set isRunning = false and start() then set it back
+        // to true on a dead pipeline (teardownDone blocked any
+        // later correction), so a stopped pipeline reported
+        // running (AecPipelineTest
+        // sourceEndingAloneStopsWithPipelineBroken). The same
+        // ordering also makes a restart after a stop work: the
+        // old teardownDone would have swallowed the next finish.
+        teardownDone = false
+        isRunning = true
         SwaraTtsClient.setFarEndListener(farEndListener, this)
         writerThread = Thread({ writerLoop() }, "jarvis-aec-writer").apply {
             isDaemon = true
             start()
         }
-        isRunning = true
         return p.readFd()
     }
 

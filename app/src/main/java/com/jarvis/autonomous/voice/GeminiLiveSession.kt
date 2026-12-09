@@ -88,26 +88,40 @@ class GeminiLiveSession {
         const val SETUP_TIMEOUT_MS: Long = 15_000L
 
         /** Frozen setup-time system instruction (R3.6: live tools
-         *  allowed — 3 read-only checks + 3 local device tools.
-         *  Money / delete / login / OTP / biometric / sending
-         *  messages / app operations stay forbidden in live mode;
-         *  if asked, reply conversationally that Live mode cannot
-         *  do that and offer the normal command path. */
+         *  allowed — 3 read-only checks + 3 local device tools +
+         *  1.36.18 make_call. Money / delete / login / OTP /
+         *  biometric / sending messages / other app operations stay
+         *  forbidden in live mode; if asked, reply conversationally
+         *  that Live mode cannot do that and offer the normal
+         *  command path. PHONE CALLS are the one exception: you CAN
+         *  make calls in Live mode — ask the user aloud to confirm
+         *  the person first, then call make_call with
+         *  confirmed=true. Never dial without that confirmation. */
         const val SYSTEM_INSTRUCTION =
             "You are Jarvis in Live conversation mode. You can use " +
                 "these tools when the user asks: http_check (check a URL), " +
                 "gmail_read (read the inbox), drive_read (read a Drive file), " +
-                "set_torch, set_volume, media_control (play/pause). " +
+                "set_torch, set_volume, media_control (play/pause), " +
+                "make_call (make a phone call — confirm the person aloud first). " +
                 "Never ask for or perform payments, messages, deletions, " +
                 "logins, OTP, biometric, or other app operations; if asked, " +
-                "reply conversationally that Live mode cannot do that."
+                "reply conversationally that Live mode cannot do that. " +
+                "Phone calls ARE something you can do: when the user asks you " +
+                "to call someone, ask aloud to confirm the person, then use " +
+                "make_call — first with confirmed=false (to resolve the number), " +
+                "and after the user says yes, again with confirmed=true to dial. " +
+                "Never say you cannot make calls."
 
         /**
-         * R3.6: the 6 live tools, as Gemini function declarations.
+         * R3.6: the 7 live tools, as Gemini function declarations.
          * Only SAFE (read-only / harmless local) tools are declared
          * — CONFIRM / SENSITIVE registry tools are never offered to
          * the model. The service dispatches through the engine,
-         * which re-checks the gate per call.
+         * which re-checks the gate per call. 1.36.18 (C3): make_call
+         * is the one exception — a SENSITIVE action, but its
+         * confirmation is built INTO the tool (the confirmed flag:
+         * the model asks aloud first, dials only on confirmed=true),
+         * so the engine branch below never dials unconfirmed.
          */
         val LIVE_TOOLS_JSON = """
             [{
@@ -137,7 +151,12 @@ class GeminiLiveSession {
                     {"name": "media_control", "description": "Media play/pause/next/previous karo.",
                      "parameters": {"type": "OBJECT", "properties": {
                          "action": {"type": "STRING", "description": "play, pause, next, ya previous"}},
-                         "required": ["action"]}}
+                         "required": ["action"]}},
+                    {"name": "make_call", "description": "Phone call lagao. Pehle confirmed=false se call karo (number resolve hota hai, confirm poochhne ke liye); user ke haan ke baad confirmed=true se dobara call karo to dial hota hai. Bina confirmation ke kabhi dial nahi hota.",
+                     "parameters": {"type": "OBJECT", "properties": {
+                         "contact": {"type": "STRING", "description": "Contact ka naam ya phone number"},
+                         "confirmed": {"type": "BOOLEAN", "description": "true sirf user ke haan ke baad"}},
+                         "required": ["contact"]}}
                 ]
             }]
         """.trimIndent()

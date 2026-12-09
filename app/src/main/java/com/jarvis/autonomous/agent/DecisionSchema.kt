@@ -41,7 +41,7 @@ import org.json.JSONObject
  */
 object DecisionSchema {
 
-    /** The 41 actions parseDecisionJson accepts (exact strings). */
+    /** The 43 actions parseDecisionJson accepts (exact strings). */
     val ACTIONS: List<String> = listOf(
         "NONE", "OPEN_APP", "YOUTUBE_SEARCH", "YOUTUBE_PLAY",
         "WHATSAPP_SEND", "OPEN_URL", "OPEN_BROWSER", "BROWSER_CLICK",
@@ -68,7 +68,23 @@ object DecisionSchema {
         // gated by confirmation in the engine (checkExecutionGate);
         // deletes go to the trash (24 h undo), never rm -rf.
         "FILE_LIST", "FILE_READ", "FILE_WRITE", "FILE_COPY",
-        "FILE_MOVE", "FILE_DELETE", "FILE_SEARCH", "FILE_INSTALL_APK"
+        "FILE_MOVE", "FILE_DELETE", "FILE_SEARCH", "FILE_INSTALL_APK",
+        // 1.36.18 (Unrestricted U2): LEARN_SKILL — the planner
+        // action for learning a new capability on demand ("ye
+        // kaam nahi aata to seekh lo"): the engine hands the
+        // capability (skillArgs, user's words) to
+        // SelfExtensionLoop.maybeExtend, which researches,
+        // installs and verifies a skill for it. The model must
+        // emit this INSTEAD of refusing with "I can't / no
+        // option" (see prompt rule 11 + RefusalDetector).
+        "LEARN_SKILL",
+        // 1.36.18 (P0, N1 weather-news): WEATHER_NEWS — the
+        // cat-weather-news executor. The city rides `skillArgs`
+        // (blank = the saved city, or ask when none is saved);
+        // the engine fetches Open-Meteo + news RSS determin-
+        // istically — the model has no HTTP tool, so a playbook-
+        // only weather skill could only hallucinate.
+        "WEATHER_NEWS"
     )
 
     private fun stringProp(): JSONObject = JSONObject().put("type", "STRING")
@@ -150,6 +166,10 @@ object DecisionSchema {
             put("filePath", stringProp())
             put("fileDestPath", stringProp())
             put("fileQuery", stringProp())
+            // 1.36.18 (U9): FILE_READ byte offset for big files
+            // (files over 1 MB read in 64 KB windows — the read
+            // result names the next offset).
+            put("fileOffset", intProp())
         }
         return JSONObject().apply {
             put("type", "OBJECT")

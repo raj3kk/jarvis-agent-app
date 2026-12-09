@@ -63,7 +63,17 @@ object SkillAttribution {
         "FILE_MOVE" to SkillRef("cat-files-on-device", "Files on Device"),
         "FILE_DELETE" to SkillRef("cat-files-on-device", "Files on Device"),
         "FILE_SEARCH" to SkillRef("cat-files-on-device", "Files on Device"),
-        "FILE_INSTALL_APK" to SkillRef("cat-files-on-device", "Files on Device")
+        "FILE_INSTALL_APK" to SkillRef("cat-files-on-device", "Files on Device"),
+        // 1.36.18 (Unrestricted U2/U10): the learn-a-capability
+        // action — the planner emits LEARN_SKILL (with skillArgs)
+        // instead of refusing, and the learn-skill catalog skill
+        // runs it via the SkillStepExecutor override.
+        "LEARN_SKILL" to SkillRef("cat-learn-skill", "Learn Skill"),
+        // 1.36.18 (P0, N1 weather-news): the weather + headlines
+        // action — the planner emits WEATHER_NEWS (with skillArgs
+        // = city) instead of improvising, and the weather-news
+        // catalog skill runs it via the SkillStepExecutor override.
+        "WEATHER_NEWS" to SkillRef("cat-weather-news", "Weather News")
     )
 
     /** The skill behind a planner action, or null when it has none. */

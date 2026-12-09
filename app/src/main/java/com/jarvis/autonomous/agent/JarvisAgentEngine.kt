@@ -42,6 +42,8 @@ import com.jarvis.autonomous.data.JarvisStorePatternStorage
 import com.jarvis.autonomous.data.LicenceKeyStore
 import com.jarvis.autonomous.data.LocalScheduler
 import com.jarvis.autonomous.data.SkillsClient
+import com.jarvis.autonomous.data.WeatherClient
+import com.jarvis.autonomous.data.MediaSessionControl
 import com.jarvis.autonomous.data.DocumentMemoryStore
 import com.jarvis.autonomous.data.DocumentSearch
 import com.jarvis.autonomous.data.DocumentText
@@ -68,11 +70,13 @@ import com.jarvis.autonomous.health.HealthReadPolicy
 import com.jarvis.autonomous.browser.BrowserAgentPolicy
 import com.jarvis.autonomous.browser.BrowserPageInventory
 import com.jarvis.autonomous.browser.BrowserUrlOpener
+import com.jarvis.autonomous.browser.BrowserVision
 import com.jarvis.autonomous.browser.JarvisJobEngine
 import com.jarvis.autonomous.service.JarvisAccessibilityService
 import com.jarvis.autonomous.service.JarvisNotificationService
 import com.jarvis.autonomous.service.LiveScreenFrame
 import com.jarvis.autonomous.service.LiveScreenWatcher
+import com.jarvis.autonomous.service.ScreenOcr
 import com.jarvis.autonomous.service.ScreenSnapshot
 import com.jarvis.autonomous.ui.BrowserBrowseStatus
 import com.jarvis.autonomous.ui.GOOGLE_HOME_URL
@@ -133,7 +137,24 @@ class JarvisAgentEngine(
      * Optional (default null) so existing callers keep compiling;
      * the service wires it to VoiceManager.stopSpeaking.
      */
-    private val onStopSpeaking: (() -> Unit)? = null
+    private val onStopSpeaking: (() -> Unit)? = null,
+    /**
+     * 1.36.18 (Unrestricted S-C): priority speak lane — short
+     * acks and confirmations bypass the TTS queue capacity (they
+     * must never be refused "queue full"). Optional (default
+     * null = fall back to [onSpeakAndAwait]); the service wires
+     * it to VoiceManager.speakAndWait(priority = true).
+     */
+    private val onSpeakPriority: (suspend (String, String) -> Boolean)? = null,
+    /**
+     * 1.36.18 (Unrestricted S-B): warm the Swara socket at turn
+     * start — one pre-connected socket per turn, so the first
+     * spoken line does not pay the WSS handshake. Optional
+     * (default null = no warm-up); the service wires it to
+     * VoiceManager.warmUp() (Swara only, no-op when latched or
+     * Swara is off).
+     */
+    private val onWarmTts: (() -> Unit)? = null
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val llmClient = LlmClient(prefs)
@@ -335,6 +356,36 @@ class JarvisAgentEngine(
                     text = args.optString("action", "play")
                 )
                 executeDecisionAction(d, JarvisAccessibilityService.instance).summary
+            }
+            // 1.36.18 (Unrestricted C3): make_call — the Live
+            // tool for phone calls. The confirmation (SL-5) is
+            // built into the tool: confirmed=false only resolves
+            // the number and returns CONFIRM_NEEDED (the model
+            // asks the user aloud; the user's yes comes back as
+            // a new turn and the model re-calls with
+            // confirmed=true). The engine NEVER dials on the
+            // first call. Dialling itself is CallDialer (no
+            // Accessibility), never the plan executor's SAFE-only
+            // executeLiveTool.
+            "make_call" -> {
+                val contact = args.optString("contact", "")
+                val confirmed = args.optBoolean("confirmed", false)
+                if (contact.isBlank()) {
+                    "ERROR: make_call me contact nahi diya gaya."
+                } else if (!confirmed) {
+                    val (number, error) = CallDialer.resolveNumber(context, contact, prefs.friendContact)
+                    if (number.isNullOrBlank()) {
+                        "ERROR: contact nahi mila ($error) — user se naam ya number poochho."
+                    } else {
+                        "CONFIRM_NEEDED: $contact ($number) ko call lagau? User se poochho — haan kahe to dobara make_call karo with confirmed=true."
+                    }
+                } else {
+                    when (val outcome = CallDialer.dial(context, contact, prefs.friendContact)) {
+                        is CallDialer.DialOutcome.Dialled -> "OK: ${outcome.displayName} ko call laga di — ${outcome.number}."
+                        is CallDialer.DialOutcome.DialerOpened -> "OK: dialer khol diya — ${outcome.number} bhar diya hai, user call dabaye."
+                        is CallDialer.DialOutcome.Failed -> "ERROR: call nahi lag payi (${outcome.reason})."
+                    }
+                }
             }
             else -> "ERROR: live mode me '$name' tool nahi hai."
         }
@@ -1088,7 +1139,11 @@ class JarvisAgentEngine(
     private suspend fun speak(
         text: String,
         origin: String = "reply",
-        alreadyPostedToChat: Boolean = false
+        alreadyPostedToChat: Boolean = false,
+        // 1.36.18 (Unrestricted S-C): priority lane — acks and
+        // short confirmations bypass the TTS queue capacity via
+        // onSpeakPriority (null = normal lane).
+        priority: Boolean = false
     ): Boolean {
         if (TalkerReplyPolicy.isInternalLine(text)) return false
         val sanitized = TalkerReplyPolicy.sanitizeReply(text, prefs.addressName)
@@ -1099,6 +1154,8 @@ class JarvisAgentEngine(
         // chat when the caller has not already posted it.
         val spoken = if (TalkerReplyPolicy.isThinkingOrProcessLine(sanitized)) {
             false
+        } else if (priority && onSpeakPriority != null) {
+            onSpeakPriority(sanitized, origin)
         } else {
             onSpeakAndAwait(sanitized, origin)
         }
@@ -1443,6 +1500,12 @@ class JarvisAgentEngine(
             // step, never the whole turn.
             "EXECUTE_SKILL" -> if (d.skillId.isBlank()) {
                 return GateOutcome.BLOCK_STEP to "EXECUTE_SKILL skillId blank"
+            }
+            // 1.36.18 (Unrestricted U2): LEARN_SKILL without the
+            // capability in the user's words cannot research
+            // anything — same shape as the LlmClient validation.
+            "LEARN_SKILL" -> if (d.skillArgs.isBlank() && d.text.isBlank()) {
+                return GateOutcome.BLOCK_STEP to "LEARN_SKILL skillArgs blank"
             }
             "FILE_LIST", "FILE_READ", "FILE_DELETE", "FILE_INSTALL_APK" -> if (d.filePath.isBlank()) {
                 return GateOutcome.BLOCK_STEP to "${d.action} filePath blank"
@@ -2568,6 +2631,7 @@ class JarvisAgentEngine(
         "SCROLL" -> "Scroll karna"
         "NAVIGATE" -> "Navigate karna"
         "MEDIA_CONTROL" -> "Media control karna"
+        "WEATHER_NEWS" -> "Mausam aur khabrein batana"
         "FLASHLIGHT" -> "Torch ${if (d.enableFlag) "on" else "off"} karna"
         "VOLUME" -> "Volume set karna"
         "WAIT" -> "Intezaar karna"
@@ -2578,6 +2642,8 @@ class JarvisAgentEngine(
         // 1.36.16 (D1/D2/D3 + S3-2/S3-4/S3-5): the generic skill
         // executor, the live-screen read, and the file actions.
         "EXECUTE_SKILL" -> "Skill chalana"
+        // 1.36.18 (Unrestricted U2): learning a new capability.
+        "LEARN_SKILL" -> "Naya kaam seekhna"
         "SHOW_SCREEN" -> "Screen padhna"
         "FILE_LIST" -> "Files dekhna"
         "FILE_READ" -> "File padhna"
@@ -2961,14 +3027,17 @@ class JarvisAgentEngine(
         // never the goal. Fire-and-forget: the stream / loop speaks
         // behind it through the same queue. Not spoken offline — the
         // loop's offline warning follows instead.
-        // 1.36.14 (F2): the ack is a THINKING line ("Haan bhai,
-        // soch raha hoon.") — it is SHOWN (chat + Talker card),
-        // never spoken. The user hears the result when it lands,
-        // not the thinking filler every turn.
+        // 1.36.18 (Unrestricted S-A): the ack line changed to a
+        // speakable line ("Haan bhai, ho raha hai." — passes the
+        // F2 filter, "ho" is not a process verb), so the ack is
+        // SPOKEN again on the priority lane, not just posted to
+        // chat. The 1.36.14 chat-only behaviour was the silence
+        // bug: the old line was swallowed by the choke point.
         if (isOnline()) {
             val ack = TalkerReplyPolicy.talkAckLine()
             JarvisStateRepository.addChatMessage("Jarvis", ack)
             persistChat()
+            scope.launch { speak(ack, origin = "ack", alreadyPostedToChat = true, priority = true) }
         }
         // 1.28.0 (F15/F2): plain chat streams (sentences spoken as
         // they arrive); a turn that mentions the screen, or an
@@ -3594,7 +3663,13 @@ class JarvisAgentEngine(
         runId: String,
         hasRealInput: Boolean,
         retryOriginal: (suspend () -> Boolean)? = null,
-        stepRunner: (suspend (SkillStep) -> Boolean)? = null
+        stepRunner: (suspend (SkillStep) -> Boolean)? = null,
+        // 1.36.18 (Unrestricted U12): confirmation ask for an
+        // AUTO install (the learn-skill manifest requires it).
+        // Default asks the user by voice (askUserVoice) and
+        // counts only a yes as confirmation — a decline, a
+        // no-reply, or a null reply means NO install.
+        askConfirm: (suspend (String) -> Boolean)? = null
     ): SelfExtensionLoop.LoopOutcome = selfExtensionLoop.maybeExtend(
         failure = failure,
         runId = runId,
@@ -3608,6 +3683,40 @@ class JarvisAgentEngine(
                     input = skillStep.input
                 )
             )
+        },
+        askConfirm = askConfirm ?: { prompt ->
+            val reply = askUserVoice(prompt)
+            reply != null && planIsYes(reply)
+        }
+    )
+
+    /**
+     * 1.36.18 (Unrestricted U2): the engine's entry into the
+     * DIRECT learn path — the planner's LEARN_SKILL action.
+     * No failure is involved, so no detector runs: the
+     * capability goes straight to [SelfExtensionLoop.learnCapability]
+     * with the same voice-ask confirmation as [planMaybeExtend].
+     */
+    internal suspend fun planLearnCapability(
+        capability: String,
+        askConfirm: (suspend (String) -> Boolean)? = null
+    ): SelfExtensionLoop.LoopOutcome = selfExtensionLoop.learnCapability(
+        capabilityWords = capability,
+        runId = activeExecutorCommand?.id ?: "loop",
+        hasRealInput = true,
+        retryOriginal = null,
+        stepRunner = { skillStep ->
+            planExecuteLearnedStep(
+                LearnedStep(
+                    action = skillStep.action,
+                    target = skillStep.target,
+                    input = skillStep.input
+                )
+            )
+        },
+        askConfirm = askConfirm ?: { prompt ->
+            val reply = askUserVoice(prompt)
+            reply != null && planIsYes(reply)
         }
     )
 
@@ -3800,6 +3909,39 @@ class JarvisAgentEngine(
         return runCatching {
             SkillsClient.promptContextForInstalled(context, goal)
         }.getOrDefault("")
+    }
+
+    /**
+     * 1.36.18 (Unrestricted U6): deterministic blank-field
+     * inference for a gate-blocked decision. Returns a filled
+     * copy, or null when no deterministic fill exists (the block
+     * then stands and the model re-plans).
+     *
+     * Only EXECUTE_SKILL with a blank skillId is filled: the
+     * goal text is keyword-matched against enabled installed
+     * skills ([SkillsClient.rankSkillsForGoal] — the same
+     * ranking the prompt context uses), and the fill applies
+     * ONLY when exactly ONE skill matches at all. Two or more
+     * matches are ambiguous — Jarvis must not guess between
+     * them; the model re-plans with the skill named. FILE-path
+     * blanks are NOT filled here (a path is not inferable from
+     * a keyword overlap — the model fills it from the goal on
+     * the re-plan).
+     */
+    internal fun tryInferBlockedDecision(
+        decision: AgentDecision,
+        gateReason: String,
+        goal: String
+    ): AgentDecision? {
+        if (decision.action != "EXECUTE_SKILL" || decision.skillId.isNotBlank()) return null
+        if (gateReason != "EXECUTE_SKILL skillId blank") return null
+        return runCatching {
+            InstalledSkills.init(context)
+            val enabled = InstalledSkills.snapshot()
+                .filter { InstalledSkills.isEnabled(it.id) }
+            val ranked = SkillsClient.rankSkillsForGoal(goal, enabled)
+            if (ranked.size == 1) decision.copy(skillId = ranked[0].id) else null
+        }.getOrNull()
     }
 
     /** The line the user sees when a loop task died mid-flight and
@@ -4109,6 +4251,58 @@ class JarvisAgentEngine(
         speak(failureLine, alreadyPostedToChat = true)
         JarvisStateRepository.addDiagnostic("l2", "QUICK_FALLBACK", "Quick-path fail — LLM loop re-plan.")
         runAutonomousLoop(trimmed)
+    }
+
+    /**
+     * 1.36.18 (Unrestricted C1/C2/C4): the quick-path call flow —
+     * resolve → confirm → dial, with NO Accessibility anywhere.
+     * [rawContact] is [TalkerDispatcher.extractCallContact]'s
+     * result ("" = no one named). A generic word ("my friend" /
+     * "mere dost") resolves via prefs.friendContact; when the
+     * mapping is blank the user is asked once ("Kaun dost?") and
+     * the answer is STORED, so the next "call my friend" dials
+     * without asking. Confirm-before-call (SL-5) asks with the
+     * resolved name + number ("Rahul (98765...) ko call lagau?")
+     * — a bare name is never dialled on the user's word alone
+     * when the number had to be looked up. A failure falls back
+     * to the LLM loop (L2 re-plan), exactly like the old path.
+     */
+    private suspend fun runQuickCall(rawContact: String, trimmed: String) {
+        var contact = rawContact.trim()
+        if (contact.isBlank() ||
+            (CallDialer.GENERIC_CALL_WORDS.contains(contact.lowercase()) && prefs.friendContact.isBlank())
+        ) {
+            val who = askUserVoice("Kisko call karun? Naam ya number batao.")
+            if (who.isNullOrBlank()) {
+                speak("Theek hai, call nahi lagayi.")
+                return
+            }
+            if (CallDialer.GENERIC_CALL_WORDS.contains(contact.lowercase())) {
+                prefs.friendContact = who.trim()
+            }
+            contact = who.trim()
+        }
+        val (number, error) = CallDialer.resolveNumber(context, contact, prefs.friendContact)
+        if (number.isNullOrBlank()) {
+            when (error) {
+                "contact_ambiguous" -> quickPathFallback(trimmed, "$contact naam ke kai contacts mile, kaun sa wala batao.")
+                "permission_denied" -> quickPathFallback(trimmed, "Contact dekhne ki permission nahi hai, isliye call nahi lag payi.")
+                "needs_name" -> quickPathFallback(trimmed, "Kisko call karun? Naam ya number batao.")
+                else -> quickPathFallback(trimmed, "$contact phone book me nahi mila.")
+            }
+            return
+        }
+        val display = if (CallDialer.isNumberLike(contact)) number else contact
+        val reply = askUserVoice("$display ($number) ko call lagau?")
+        if (reply == null || (!isYesReply(reply) && !isAffirmativeReply(reply.lowercase()))) {
+            speak("Theek hai, call nahi lagayi.")
+            return
+        }
+        when (val outcome = CallDialer.dial(context, contact, prefs.friendContact)) {
+            is CallDialer.DialOutcome.Dialled -> speak("$display ko call laga raha hoon.")
+            is CallDialer.DialOutcome.DialerOpened -> speak("Dialer khol diya hai — $number bhar diya hai, call dabao.")
+            is CallDialer.DialOutcome.Failed -> quickPathFallback(trimmed, "$display ko call nahi lag payi (${outcome.reason}).")
+        }
     }
 
     /**
@@ -4448,6 +4642,19 @@ class JarvisAgentEngine(
             }
             return true
         }
+        // 1.36.18 (Unrestricted C1/C2/C4): direct call — OUTSIDE
+        // the `if (acc != null)` wrapper below. Dialling never
+        // needed Accessibility (CallDialer: CallPower.dial +
+        // contact lookup), so a call turn must not die when the
+        // service is off. English phrasings ("call rahul", "call
+        // my friend") + the Hinglish "ko call karo/lagao" shape
+        // all land here; the voice ask + dial run in a job (the
+        // same shape as the WhatsApp block above).
+        val quickCallContact = TalkerDispatcher.extractCallContact(lower)
+        if (quickCallContact != null) {
+            setActiveTaskJob(scope.launch { runQuickCall(quickCallContact, trimmed) })
+            return true
+        }
         if (acc != null) {
             // Torch on/off
             if (lower.contains("torch on") || lower.contains("torch jalao") ||
@@ -4578,38 +4785,6 @@ class JarvisAgentEngine(
                 }
                 return true
             }
-            // Direct call: "<name> ko call karo/lagao"
-            val callMatch = Regex("(.+?)\\s+ko\\s+call\\s+(?:karo|lagao)\\s*$").find(lower)
-            if (callMatch != null) {
-                val contact = callMatch.groupValues[1].trim()
-                if (contact.isNotBlank()) {
-                    // 1.31.0 (E12): note the dial BEFORE dialling —
-                    // the call companion only tracks an outgoing
-                    // call as Jarvis's when a recent dial is noted
-                    // (CallPower.recentOutgoingDial, 60 s window);
-                    // without this the companion leaves callState
-                    // IDLE and CALL evidence can never verify.
-                    CallPower.noteOutgoingDial(contact)
-                    // C-B13: failure reason is distinguished, never
-                    // a blanket "phone book me nahi mila".
-                    val (ok, reason) = acc.makePhoneCallWithReason(contact)
-                    val msg = when {
-                        ok -> "$contact ko call laga raha hoon."
-                        reason == "contact_not_found" -> "$contact phone book me nahi mila."
-                        reason == "contact_ambiguous" -> "$contact naam ke kai contacts mile, kaun sa wala batao."
-                        reason == "permission_denied" -> "Contact dekhne ki permission nahi hai, isliye call nahi lag payi."
-                        else -> "$contact ko call nahi lag payi."
-                    }
-                    if (!ok) {
-                        // 1.5.1-PRO (L2): call fail -> LLM re-plan
-                        // (contact dhoondhna / poochhna).
-                        launchQuickFallback(trimmed, msg)
-                    } else {
-                        scope.launch { speak(msg) }
-                    }
-                    return true
-                }
-            }
             // Alarm: "alarm 7 baje lagao" / "alarm 6:30 lagao"
             val alarmMatch = Regex("alarm\\s+(\\d{1,2})(?::(\\d{2}))?").find(lower)
             if (alarmMatch != null && lower.contains("lagao")) {
@@ -4728,6 +4903,14 @@ class JarvisAgentEngine(
         // start, the action kinds, the results and the verdicts.
         currentTurnId = "turn-${System.currentTimeMillis()}-${(0..9999).random()}"
         JarvisEventLog.log(currentTurnId, "TURN", "STARTED", "", "User command aaya")
+        // 1.36.18 (Unrestricted S-B): warm the Swara socket NOW,
+        // while the LLM streams — one pre-connected socket per
+        // turn, so the first spoken line (ack / result) does not
+        // pay the WSS handshake + GEC + config round-trip. The
+        // callback is a no-op when Swara is off or latched (the
+        // VoiceManager owns that decision); fire-and-forget, never
+        // blocks the turn.
+        runCatching { onWarmTts?.invoke() }
         // 1.15.0 memory-loss fix (F2): restore before ANY chat line is
         // added or persisted — this is the single choke point for all
         // user commands, so no first-turn path can overwrite history.
@@ -5293,7 +5476,11 @@ class JarvisAgentEngine(
                 JarvisStateRepository.addChatMessage("Jarvis", ack)
                 persistChat()
                 executorTurnAlreadyPosted = true
-                scope.launch { speak(ack, alreadyPostedToChat = true) }
+                // 1.36.18 (Unrestricted S-A/S-C): the ack is spoken
+                // on the priority lane — the new ack lines pass the
+                // F2 filter, so the user hears Jarvis within ~300 ms
+                // instead of silence until the result lands.
+                scope.launch { speak(ack, alreadyPostedToChat = true, priority = true) }
                 // 1.9.0 (v2, DESIGN §5.4): no silent application —
                 // a chat-only note right after the ack (never spoken:
                 // the ack is already the spoken line for this turn).
@@ -6045,12 +6232,18 @@ class JarvisAgentEngine(
                 else acc?.typeText(null, text, pressEnter = false) ?: false
             }
             "CALL" -> {
-                // 1.31.0 (E12): note the dial so the companion
-                // tracks this outgoing call (see the loop CALL
-                // branch below).
-                CallPower.noteOutgoingDial(step.target)
-                val (ok, _) = acc?.makePhoneCallWithReason(step.target) ?: (false to "dial_failed")
-                ok
+                // 1.36.18 (Unrestricted C1/C6): the replay dials
+                // via CallDialer (CallPower.dial, no Accessibility)
+                // — a learned call routine must not die when the
+                // service is off. Confirmation (SL-5) is the
+                // plan/loop gate's job, as before; this branch
+                // only dials. The outgoing-dial note is written
+                // by CallPower.dial itself.
+                when (CallDialer.dial(context, step.target, prefs.friendContact)) {
+                    is CallDialer.DialOutcome.Dialled -> true
+                    is CallDialer.DialOutcome.DialerOpened -> true
+                    is CallDialer.DialOutcome.Failed -> false
+                }
             }
             "GMAIL" -> {
                 // target = recipient; input = "subject|body" or
@@ -6471,6 +6664,13 @@ class JarvisAgentEngine(
         var consecutiveSameScreenCount = 0
         var parseErrorRetries = 0
         var rateLimitRetries = 0
+        // 1.36.18 (Unrestricted U6/U1): one-shot repair context
+        // for the NEXT decideNextStep call — the parse error text
+        // after a PARSE_ERROR, or the refusal-re-ask hint after a
+        // refusal reply. Consumed (cleared) by the decide call.
+        var pendingParseRepair: String? = null
+        var pendingReAskHint: String? = null
+        var refusalReaskRetries = 0
         // 1.5.1-PRO (L2): FAILED-evidence retries — one re-plan
         // when the action itself failed (ok=false). See the
         // FAILED branch below.
@@ -6703,8 +6903,15 @@ class JarvisAgentEngine(
                     // 1.34.0 (model router, design §4): chat turns
                     // use the fast model; a browser turn uses the
                     // strong model (multi-step browser plan).
-                    workKind = loopWorkKind(currentGoal, isChatTurn)
+                    workKind = loopWorkKind(currentGoal, isChatTurn),
+                    // 1.36.18 (Unrestricted U6/U1): one-shot repair
+                    // context — set by the PARSE_ERROR / refusal
+                    // branches below, consumed here, cleared after.
+                    parseRepair = pendingParseRepair,
+                    reAskHint = pendingReAskHint
                 )
+                pendingParseRepair = null
+                pendingReAskHint = null
                 // 1.32.0 (SPK-3/SPK-5): sanitize the reply before
                 // anything speaks it — tone-echo repair + address
                 // name grounding. The chat line keeps the original
@@ -6716,7 +6923,9 @@ class JarvisAgentEngine(
                 // loop post/speak below (ERROR chat line, the
                 // completion-held reply, the deferred completion
                 // reply): they all read decision.reply.
-                val decision = rawDecision.copy(
+                // 1.36.18 (U6): `var` — the blank-field inference
+                // fill below may replace this with a filled copy.
+                var decision = rawDecision.copy(
                     reply = TalkerReplyPolicy.sanitizeReply(
                         stripJsonFromReply(rawDecision.reply), prefs.addressName
                     )
@@ -6757,6 +6966,14 @@ class JarvisAgentEngine(
                     "PARSE_ERROR" -> {
                         if (parseErrorRetries < 1) {
                             parseErrorRetries++
+                            // 1.36.18 (Unrestricted U6): the retry
+                            // is a REPAIR, not a repeat — the parse
+                            // error text rides the next decide call
+                            // (parseRepair), so the model can correct
+                            // the JSON. The error text lives in the
+                            // PARSE_ERROR decision's thought
+                            // ("Exception: <msg>").
+                            pendingParseRepair = decision.thought.ifBlank { "Previous reply was not valid decision JSON." }
                             speak("Jawab adhoora aaya, ek baar dobara koshish kar raha hoon.")
                             delay(2000L)
                             continue
@@ -6794,6 +7011,27 @@ class JarvisAgentEngine(
                     }
                 }
 
+                // 1.36.18 (Unrestricted U1): refusal re-ask — the
+                // model replied with a refusal ("main nahi kar
+                // sakta" / "I can't" / "no option") while attempting
+                // NOTHING (action NONE, no question, not done).
+                // The refusal is never posted to chat and never
+                // spoken: the turn re-asks ONCE with the refusal
+                // named (reAskHint), so the model attempts the
+                // closest real action or emits LEARN_SKILL. After
+                // the one re-ask, a repeated refusal flows through
+                // the normal path (and is spoken honestly — the
+                // user hears what Jarvis could not do, with the
+                // reason, never a bare "I can't").
+                if (decision.action == "NONE" && !decision.askUser && !decision.isCompleted &&
+                    refusalReaskRetries < 1 && RefusalDetector.isRefusalLine(decision.reply)
+                ) {
+                    refusalReaskRetries++
+                    pendingReAskHint = "Refused with: \"${RefusalDetector.findRefusal(decision.reply)}\" (full reply: \"${decision.reply.take(200)}\")."
+                    JarvisStateRepository.addLog("Refusal re-ask: ${RefusalDetector.findRefusal(decision.reply)}")
+                    continue
+                }
+
                 // Speak reply if non-empty — but in fast mode (default),
                 // intermediate step updates are chat-only, NOT spoken aloud.
                 // Speaking every step serialises seconds of TTS in front of
@@ -6821,8 +7059,23 @@ class JarvisAgentEngine(
                         // approval context — the next turn's
                         // affirmation ("kro") answers it.
                         recordBrowserSearchOffer(decision.reply)
+                        // 1.36.18 (Unrestricted S-A): stream the work
+                        // path — a short non-completion reply is
+                        // spoken right after parse, before the action
+                        // runs, so the user hears progress instead
+                        // of silence. Completion claims stay held
+                        // (isCompletionClaim above + the claim-verb
+                        // check here — a reply that SAYS "bhej diya"
+                        // without the flag is still a claim); process
+                        // lines are blocked by the F2 filter inside
+                        // speak() anyway. Trade-off (noted in
+                        // BUILD_NOTES): speaking serialises TTS
+                        // before the next action — the ack + priority
+                        // lane keep the turn live while it happens.
                         val shouldSpeak = decision.isCompleted || decision.askUser ||
-                            decision.action == "NONE" || prefs.speakIntermediateSteps
+                            decision.action == "NONE" || prefs.speakIntermediateSteps ||
+                            (!isCompletionClaim && !containsClaimVerb(decision.reply) &&
+                                decision.reply.length < 200)
                         if (shouldSpeak) {
                             JarvisStateRepository.setAgentState(
                                 AgentRunState.SPEAKING,
@@ -6883,9 +7136,40 @@ class JarvisAgentEngine(
 
                 // A-C2 hard gate, before ANY execution.
                 if (decision.action != "NONE") {
-                    val (gateOutcome, gateReason) = checkExecutionGate(
-                        decision, snapshot.hasSensitivePaymentPrompt
-                    )
+                    var gateOutcome: GateOutcome
+                    var gateReason: String
+                    checkExecutionGate(decision, snapshot.hasSensitivePaymentPrompt).let {
+                        gateOutcome = it.first
+                        gateReason = it.second
+                    }
+                    // 1.36.18 (Unrestricted U6): blank-field
+                    // inference fill — a BLOCK_STEP for a blank
+                    // EXECUTE_SKILL skillId gets ONE deterministic
+                    // inference attempt (a UNIQUE keyword-overlap
+                    // match over enabled installed skills). A
+                    // filled decision re-runs the gate; a pass
+                    // executes this step instead of re-planning.
+                    // Ambiguous or no match = the block stands and
+                    // the model re-plans from the block reason
+                    // (already in previousActions below). FILE-path
+                    // blanks ride that same re-plan path — the
+                    // model fills the path from the goal text.
+                    if (gateOutcome == GateOutcome.BLOCK_STEP) {
+                        val filled = tryInferBlockedDecision(decision, gateReason, currentGoal)
+                        if (filled != null) {
+                            val retry = checkExecutionGate(
+                                filled, snapshot.hasSensitivePaymentPrompt
+                            )
+                            if (retry.first == GateOutcome.ALLOW) {
+                                decision = filled
+                                gateOutcome = GateOutcome.ALLOW
+                                gateReason = ""
+                                JarvisStateRepository.addLog(
+                                    "U6 inference fill: EXECUTE_SKILL skillId=${filled.skillId}"
+                                )
+                            }
+                        }
+                    }
                     when (gateOutcome) {
                         GateOutcome.BLOCK_STEP -> {
                             previousActions.add("Step $step blocked by gate: $gateReason")
@@ -7865,6 +8149,14 @@ class JarvisAgentEngine(
                     JarvisStateRepository.addChatMessage("Jarvis", line)
                     persistChat()
                     speak(line, alreadyPostedToChat = true)
+                    // 1.36.18 (Unrestricted U7): a CAPTCHA park is
+                    // RESUMABLE — the pending need + a PARKED
+                    // record are saved, so the user's next turn
+                    // ("ho gaya" / the solved page) resumes this
+                    // same task on this same tab instead of the
+                    // task dying with nowhere to resume from.
+                    setPendingBrowserAgentNeed(PendingBrowserNeed(taskId, goal, tabId, startUrl, line))
+                    saveAgentRecord(taskId, goal, tabId, startUrl, 0, "PARKED", "need_info: captcha")
                     return false to line
                 }
                 BrowserBrowseStatus.INTERRUPTED_PROCESS_KILLED -> {
@@ -7894,6 +8186,9 @@ class JarvisAgentEngine(
         // not every round (a background tab that never renders would
         // otherwise spam the diagnostics on every sense round).
         var visionFailedLogged = false
+        // 1.36.18 (U7): one malformed-step repair retry per TASK
+        // (not per round — the counter lives outside the loop).
+        var stepNullRetries = 0
         while (stepCount < BrowserAgentPolicy.MAX_AGENT_STEPS) {
             if (System.currentTimeMillis() > deadline) {
                 val line = "Time zyada lag gaya — kaam adhura reh gaya. Dobara bolo to wahi se aage badhunga."
@@ -7945,7 +8240,23 @@ class JarvisAgentEngine(
                     "Browser vision frame nahi mila — text-only sense chal raha hai (tab=$tabId)."
                 )
             }
-            val step = llmClient.decideBrowserAgentStep(goal, pageText, history, imageBase64 = visionFrame)
+            // 1.36.18 (Unrestricted U7): a null step gets ONE
+            // repair retry with the parse error named — a malformed
+            // model reply is retried as a repair, not parked as a
+            // failure. (Null is also returned for key/deadline
+            // failures; the repair nudge is harmless there — the
+            // retry is still a fresh decide call.) Bounded: one
+            // retry per task (stepNullRetries, declared above the
+            // loop), then the honest failure below.
+            var step = llmClient.decideBrowserAgentStep(goal, pageText, history, imageBase64 = visionFrame)
+            if (step == null && stepNullRetries < 1) {
+                stepNullRetries++
+                JarvisStateRepository.addLog("Browser agent step null — one repair retry with parse nudge.")
+                step = llmClient.decideBrowserAgentStep(
+                    goal, pageText, history, imageBase64 = visionFrame,
+                    parseRepair = "Previous step reply could not be parsed as step JSON."
+                )
+            }
             if (step == null) {
                 val line = "Browser agent ka jawab samajh nahi aaya — kaam ruk gaya. Dobara bolo to phir se koshish karunga."
                 JarvisStateRepository.addChatMessage("Jarvis", line)
@@ -8454,12 +8765,58 @@ class JarvisAgentEngine(
         acc: JarvisAccessibilityService?
     ): ActionResult {
         InstalledSkills.init(context)
-        val skill = InstalledSkills.snapshot().firstOrNull { it.id == d.skillId }
+        var skill = InstalledSkills.snapshot().firstOrNull { it.id == d.skillId }
         if (skill == null) {
-            val line = "'${d.skillId}' skill install nahi hai — Skills tab se install karo."
-            JarvisStateRepository.addChatMessage("Jarvis", line)
-            persistChat()
-            return ActionResult(false, "EXECUTE_SKILL('${d.skillId}') -> not installed")
+            // 1.36.18 (Unrestricted U5): not-installed → install-
+            // and-run. The skill is offered by install, not by a
+            // dead end: ask once, install on yes (the ask IS the
+            // confirmation — SL-12), persist the manifest, then
+            // run it in this same turn. A decline or an install
+            // failure fails honestly with the reason.
+            val reply = askUserVoice("'${d.skillId}' skill install nahi hai — install karke chalau?")
+                ?: return ActionResult(false, "EXECUTE_SKILL('${d.skillId}') -> not installed (question not spoken)")
+            if (!isAffirmativeReply(reply.lowercase()) && !isYesReply(reply)) {
+                return ActionResult(false, "EXECUTE_SKILL('${d.skillId}') -> not installed (user declined install)")
+            }
+            when (val installed = SkillsClient.installSkill(context, d.skillId)) {
+                is SkillsClient.InstallOutcome.Ok -> {
+                    InstalledSkills.persistOne(context, installed.skill)
+                    // 1.36.18 (P0, seed): an install-and-run the
+                    // user approved lifts the seed blocklist entry.
+                    runCatching {
+                        val prefs = JarvisPreferences(context)
+                        prefs.skillsSeedBlockedIds = prefs.skillsSeedBlockedIds - d.skillId
+                    }
+                    skill = InstalledSkills.snapshot().firstOrNull { it.id == d.skillId }
+                    if (skill == null) {
+                        return ActionResult(false, "EXECUTE_SKILL('${d.skillId}') -> installed but manifest missing")
+                    }
+                    JarvisStateRepository.addChatMessage("Jarvis", "'${skill.name}' install ho gaya — chala raha hoon.")
+                    persistChat()
+                }
+                is SkillsClient.InstallOutcome.TierRequired -> {
+                    val line = "'${d.skillId}' ${installed.requiredTier} plan me hai — aapka plan: ${installed.planTier.ifBlank { "Free" }}. Upgrade ke bina install nahi hoga."
+                    JarvisStateRepository.addChatMessage("Jarvis", line)
+                    persistChat()
+                    return ActionResult(false, "EXECUTE_SKILL('${d.skillId}') -> install blocked: tier ${installed.requiredTier}")
+                }
+                is SkillsClient.InstallOutcome.CapReached -> {
+                    val line = "Install limit khatam (${installed.installed}/${installed.cap}) — purana hatao ya upgrade karo."
+                    JarvisStateRepository.addChatMessage("Jarvis", line)
+                    persistChat()
+                    return ActionResult(false, "EXECUTE_SKILL('${d.skillId}') -> install blocked: cap reached")
+                }
+                is SkillsClient.InstallOutcome.Forbidden -> {
+                    JarvisStateRepository.addChatMessage("Jarvis", SkillsClient.FORBIDDEN_MESSAGE)
+                    persistChat()
+                    return ActionResult(false, "EXECUTE_SKILL('${d.skillId}') -> install blocked: forbidden")
+                }
+                is SkillsClient.InstallOutcome.Err -> {
+                    JarvisStateRepository.addChatMessage("Jarvis", installed.message)
+                    persistChat()
+                    return ActionResult(false, "EXECUTE_SKILL('${d.skillId}') -> install failed: ${installed.message.take(120)}")
+                }
+            }
         }
         if (!InstalledSkills.isEnabled(skill.id)) {
             val line = "'${skill.name}' skill band hai — Skills tab se on karo."
@@ -8479,7 +8836,11 @@ class JarvisAgentEngine(
                 confirmedSensitiveKeys.add(key)
             }
         }
-        val steps = SkillStepExecutor.stepsToRun(skill.steps)
+        // 1.36.18 (U10): the deterministic per-skill override
+        // (cat-learn-skill → LEARN_SKILL) replaces the manifest
+        // steps when one exists; otherwise the manifest steps run.
+        val manifestSteps = SkillStepExecutor.stepsForSkill(skill.id, skill.steps)
+        val steps = SkillStepExecutor.stepsToRun(manifestSteps)
         if (steps.isEmpty()) {
             val line = "'${skill.name}' skill ke instructions follow kar raha hoon."
             JarvisStateRepository.addChatMessage("Jarvis", line)
@@ -8487,6 +8848,13 @@ class JarvisAgentEngine(
             return ActionResult(true, "EXECUTE_SKILL('${skill.id}') -> playbook armed")
         }
         val outcomes = ArrayList<String>()
+        // 1.36.18 (U3/U4): at most ONE learn attempt per skill
+        // run (unknown step OR a twice-failed known step) — the
+        // self-extension loop's own per-run guard is the second
+        // backstop. The skill still fails this turn when a step
+        // cannot run (never silent success); the learned skill,
+        // when verified, is usable from the next decision round.
+        var learnAttempted = false
         for (step in steps) {
             when {
                 SkillStepExecutor.isFollowInstructionsStep(step) -> {
@@ -8498,12 +8866,67 @@ class JarvisAgentEngine(
                     if (gateOutcome != GateOutcome.ALLOW) {
                         outcomes += "step '$step' gate ne roka: $gateReason"
                     } else {
-                        val subResult = executeDecisionAction(sub, acc)
+                        var subResult = executeDecisionAction(sub, acc)
+                        // U4: one retry for a failed known step —
+                        // a transient miss (tap, load) often lands
+                        // on the second try. A second failure is
+                        // recorded, never retried again here; the
+                        // loop re-plans from the failure summary.
+                        if (!subResult.ok) {
+                            subResult = executeDecisionAction(sub, acc)
+                        }
                         outcomes += "step '$step' -> ${if (subResult.ok) "ok" else "fail"}: ${subResult.summary.take(120)}"
+                        if (!subResult.ok && !learnAttempted) {
+                            learnAttempted = true
+                            val extOutcome = planMaybeExtend(
+                                failure = ExecutorFailure(
+                                    stepKind = step,
+                                    action = step,
+                                    reason = "skill step '$step' failed in skill '${skill.id}': ${subResult.summary.take(200)}",
+                                    goalText = "",
+                                    planId = activeExecutorCommand?.id ?: "loop"
+                                ),
+                                runId = activeExecutorCommand?.id ?: "loop",
+                                hasRealInput = true,
+                                retryOriginal = null
+                            )
+                            outcomes += "seekhna: ${extOutcome::class.simpleName}"
+                        }
                     }
                 }
-                else -> outcomes += "step '$step' ka executor nahi hai — chhod diya"
+                else -> {
+                    // U3: unknown step → learn-or-fail. The outcome
+                    // is a FAIL (the ok predicate below counts it),
+                    // and the self-extension loop gets ONE attempt
+                    // to learn the capability as a new skill. The
+                    // original skill still fails this turn — its
+                    // manifest needs the step fixed server-side
+                    // (U10 follow-up); the learned skill is usable
+                    // from the next decision round.
+                    outcomes += "step '$step' ka executor nahi hai — fail"
+                    if (!learnAttempted) {
+                        learnAttempted = true
+                        val extOutcome = planMaybeExtend(
+                            failure = ExecutorFailure(
+                                stepKind = step,
+                                action = step,
+                                reason = "no handler for skill step '$step' in skill '${skill.id}'",
+                                goalText = "",
+                                planId = activeExecutorCommand?.id ?: "loop"
+                            ),
+                            runId = activeExecutorCommand?.id ?: "loop",
+                            hasRealInput = true,
+                            retryOriginal = null
+                        )
+                        outcomes += "seekhna: ${extOutcome::class.simpleName}"
+                    }
+                }
             }
+        }
+        // 1.36.18 (U3): a truncated manifest is reported, never
+        // silently dropped — the user hears which steps ran.
+        if (SkillStepExecutor.stepsTruncated(manifestSteps)) {
+            outcomes += "note: skill ke ${manifestSteps.size} steps me se sirf ${SkillStepExecutor.MAX_SKILL_STEPS} chalaye (cap)"
         }
         val line = "'${skill.name}' skill: ${outcomes.joinToString("; ")}"
         JarvisStateRepository.addChatMessage("Jarvis", line)
@@ -8856,8 +9279,72 @@ class JarvisAgentEngine(
             }
 
             "MEDIA_CONTROL" -> {
-                val ok = acc?.controlMediaPlayback(d.text) ?: false
-                ActionResult(ok, "MEDIA_CONTROL(${d.text}) -> success=$ok")
+                val cmd = d.text.trim()
+                val upper = cmd.uppercase()
+                when {
+                    upper.startsWith("PLAY:") -> {
+                        // 1.36.18 (P0, N2): play by name — the
+                        // platform media-search intent, handled by
+                        // the user's own music app. No account, no
+                        // key; a session cannot start new content.
+                        val query = cmd.substring(5).trim()
+                        val launched = MediaSessionControl.playQuery(context, query)
+                        if (launched) {
+                            ActionResult(true, "MEDIA_CONTROL(PLAY:$query) -> music app search opened")
+                        } else {
+                            val line = "'$query' bajane ke liye phone me koi music app nahi mili."
+                            JarvisStateRepository.addChatMessage("Jarvis", line)
+                            persistChat()
+                            ActionResult(false, "MEDIA_CONTROL(PLAY:$query) -> no music app handles the search")
+                        }
+                    }
+                    upper.startsWith("SPOTIFY:") -> {
+                        // 1.36.18 (P0, N2): Spotify search in the
+                        // Spotify app when installed. The Spotify
+                        // Web API connector is NOT built yet — the
+                        // honest A4 line when the app is missing.
+                        val query = cmd.substring(8).trim()
+                        val opened = MediaSessionControl.openSpotifySearch(context, query)
+                        if (opened) {
+                            ActionResult(true, "MEDIA_CONTROL(SPOTIFY:$query) -> Spotify search opened")
+                        } else {
+                            val line = "Spotify app phone me nahi mila — Spotify connected nahi hai. Phone ke player se bajau?"
+                            JarvisStateRepository.addChatMessage("Jarvis", line)
+                            persistChat()
+                            ActionResult(false, "MEDIA_CONTROL(SPOTIFY:$query) -> Spotify app not installed")
+                        }
+                    }
+                    upper == "WHAT_IS_PLAYING" -> {
+                        val np = MediaSessionControl.nowPlaying(context)
+                        if (np == null) {
+                            val line = "Abhi kuch baj nahi raha hai."
+                            JarvisStateRepository.addChatMessage("Jarvis", line)
+                            persistChat()
+                            ActionResult(false, "MEDIA_CONTROL(WHAT_IS_PLAYING) -> nothing playing")
+                        } else {
+                            val who = if (np.artist.isNotBlank()) " — ${np.artist}" else ""
+                            val state = if (np.isPlaying) "baj raha hai" else "ruka hua hai"
+                            val line = "Abhi $state: ${np.title}$who"
+                            JarvisStateRepository.addChatMessage("Jarvis", line)
+                            persistChat()
+                            ActionResult(true, "MEDIA_CONTROL(WHAT_IS_PLAYING) -> ${np.title}$who ($state)")
+                        }
+                    }
+                    else -> {
+                        // Transport: MediaSession first (no
+                        // Accessibility, no account — the active
+                        // session comes from the notification
+                        // listener), Accessibility media keys as
+                        // the fallback when there is no session.
+                        val viaSession = MediaSessionControl.transport(context, cmd)
+                        if (viaSession) {
+                            ActionResult(true, "MEDIA_CONTROL($cmd) -> via MediaSession")
+                        } else {
+                            val ok = acc?.controlMediaPlayback(cmd) ?: false
+                            ActionResult(ok, "MEDIA_CONTROL($cmd) -> via Accessibility keys success=$ok")
+                        }
+                    }
+                }
             }
 
             "COPY_CLIPBOARD" -> {
@@ -8932,18 +9419,26 @@ class JarvisAgentEngine(
             }
 
             "CALL" -> {
-                // 1.31.0 (E12): note the dial BEFORE dialling —
-                // the call companion only tracks an outgoing call
-                // as Jarvis's when a recent dial is noted
-                // (CallPower.recentOutgoingDial, 60 s window).
-                // Without this, callState stays IDLE for every
-                // agent dial and verifyCallEvidence below could
-                // never see the connecting signal.
-                CallPower.noteOutgoingDial(d.contact)
-                // C-B13: the summary carries the distinct reason —
-                // permission-denied is never reported as not-found.
-                val (ok, reason) = acc?.makePhoneCallWithReason(d.contact) ?: (false to "dial_failed")
-                ActionResult(ok, "CALL('${d.contact}') -> success=$ok reason=$reason")
+                // 1.36.18 (Unrestricted C1/C6): dialling is
+                // decoupled from Accessibility — CallDialer dials
+                // via CallPower.dial (TelecomManager) with a
+                // plain ContentResolver contact lookup, and falls
+                // back to ACTION_DIAL (dialler pre-filled) when
+                // CALL_PHONE is not granted or the direct dial
+                // fails. The confirmation (SL-5) already happened
+                // in checkExecutionGate ("X ko call lagau?") before
+                // this branch ran. The outgoing-dial note is
+                // written by CallPower.dial itself (normalised
+                // number) — the old pre-note with the raw contact
+                // text is gone.
+                when (val outcome = CallDialer.dial(context, d.contact, prefs.friendContact)) {
+                    is CallDialer.DialOutcome.Dialled ->
+                        ActionResult(true, "CALL('${d.contact}') -> dialled ${outcome.number}")
+                    is CallDialer.DialOutcome.DialerOpened ->
+                        ActionResult(true, "CALL('${d.contact}') -> dialler opened with ${outcome.number} (CALL_PHONE nahi hai ya direct dial fail — number bhar diya hai, call dabao)")
+                    is CallDialer.DialOutcome.Failed ->
+                        ActionResult(false, "CALL('${d.contact}') -> success=false reason=${outcome.reason}")
+                }
             }
 
             "SET_ALARM" -> {
@@ -9029,6 +9524,50 @@ class JarvisAgentEngine(
                             JarvisStateRepository.addChatMessage("Jarvis", line)
                             persistChat()
                             ActionResult(true, "HEALTH_READ($metric/$period) -> $line")
+                        }
+                    }
+                }
+            }
+
+            // 1.36.18 (P0, N1 weather-news): the cat-weather-news
+            // executor. City resolution: skillArgs (or text, when
+            // the skill step carried it) → saved city → ask. The
+            // fetch is deterministic (Open-Meteo + Google News RSS,
+            // no key) — the model never invents a temperature. On
+            // a successful fetch the canonical city is saved, so
+            // the next "mausam kaisa hai?" needs no city. Headlines
+            // are best-effort: a failed RSS still returns the
+            // weather, never a failure.
+            "WEATHER_NEWS" -> {
+                val namedCity = (d.skillArgs.ifBlank { d.text }).trim()
+                val prefs = JarvisPreferences(context)
+                val city = namedCity.ifBlank { prefs.weatherCity.trim() }
+                if (city.isBlank()) {
+                    val line = "Kis sheher ka mausam bataun? Sheher ka naam bolo."
+                    JarvisStateRepository.addChatMessage("Jarvis", line)
+                    persistChat()
+                    ActionResult(false, "WEATHER_NEWS -> no city (saved none, named none)")
+                } else {
+                    val geo = withContext(Dispatchers.IO) { WeatherClient.geocode(city) }
+                    if (geo == null) {
+                        val line = "'$city' sheher nahi mila — naam check karke dobara bolo."
+                        JarvisStateRepository.addChatMessage("Jarvis", line)
+                        persistChat()
+                        ActionResult(false, "WEATHER_NEWS('$city') -> geocode found nothing")
+                    } else {
+                        val report = withContext(Dispatchers.IO) { WeatherClient.fetchWeather(geo) }
+                        if (report == null) {
+                            val line = "${geo.name} ka mausam abhi nahi mila — network check karke dobara bolo."
+                            JarvisStateRepository.addChatMessage("Jarvis", line)
+                            persistChat()
+                            ActionResult(false, "WEATHER_NEWS('${geo.name}') -> forecast fetch failed")
+                        } else {
+                            val headlines = withContext(Dispatchers.IO) { WeatherClient.fetchHeadlines() }
+                            prefs.weatherCity = geo.name
+                            val line = WeatherClient.formatReport(report, headlines)
+                            JarvisStateRepository.addChatMessage("Jarvis", line)
+                            persistChat()
+                            ActionResult(true, "WEATHER_NEWS('${geo.name}') -> ${report.tempC}°C, ${headlines.size} headlines")
                         }
                     }
                 }
@@ -9172,13 +9711,96 @@ class JarvisAgentEngine(
             // and the files-on-device actions.
             "EXECUTE_SKILL" -> executeSkillSteps(d, acc)
 
+            // 1.36.18 (Unrestricted U2): LEARN_SKILL — the planner
+            // action for learning a capability on demand. The
+            // capability is d.skillArgs (the user's words). The
+            // DIRECT learn entry (planLearnCapability) researches,
+            // installs (asking the user first, U12) and verifies a
+            // skill for it, then the loop's next decision round
+            // retries the original task with the new skill. The
+            // outcome here reports the loop result; the task is
+            // NOT marked done by learning alone — the retry must
+            // succeed.
+            "LEARN_SKILL" -> {
+                val capability = d.skillArgs.ifBlank { d.text }.trim()
+                if (capability.isBlank()) {
+                    ActionResult(false, "LEARN_SKILL -> capability blank")
+                } else {
+                    val extOutcome = planLearnCapability(capability)
+                    when (extOutcome) {
+                        is SelfExtensionLoop.LoopOutcome.ExtendedAndVerified ->
+                            ActionResult(true, "LEARN_SKILL('$capability') -> learned + verified as ${extOutcome.skillId}; retry the original task")
+                        is SelfExtensionLoop.LoopOutcome.ProposalFiled ->
+                            ActionResult(false, "LEARN_SKILL('$capability') -> proposal filed ${extOutcome.proposalId} (needs approval)")
+                        is SelfExtensionLoop.LoopOutcome.UserItem ->
+                            ActionResult(false, "LEARN_SKILL('$capability') -> ${extOutcome.reason}")
+                        is SelfExtensionLoop.LoopOutcome.GiveUp ->
+                            ActionResult(false, "LEARN_SKILL('$capability') -> give up: ${extOutcome.reason}")
+                    }
+                }
+            }
+
             "SHOW_SCREEN" -> {
                 val watcher = liveWatcher()
                 if (watcher == null) {
-                    val line = "Screen padhne ke liye Accessibility chahiye — Settings me Jarvis Accessibility ON karo, phir dobara bolo."
-                    JarvisStateRepository.addChatMessage("Jarvis", line)
-                    persistChat()
-                    ActionResult(false, "SHOW_SCREEN -> Accessibility off")
+                    // 1.36.18 (Unrestricted U8): no Accessibility
+                    // ≠ no screen. Fall back to the ACTIVE browser
+                    // tab: BrowserVision screenshots the WebView
+                    // without Accessibility, and ScreenOcr reads it
+                    // with the SAME OCR + sensitive exclusions as
+                    // the watch path. Only a visible browser tab is
+                    // covered — a non-browser screen still needs
+                    // Accessibility (whole-screen Shizuku screencap
+                    // is a later release, not this one).
+                    val tabView = JarvisBackgroundBrowser.activeTabDWebView(context)
+                    if (tabView == null) {
+                        val line = "Screen padhne ke liye Accessibility chahiye — Settings me Jarvis Accessibility ON karo, phir dobara bolo. (Browser tab khula hota to use padh sakta tha.)"
+                        JarvisStateRepository.addChatMessage("Jarvis", line)
+                        persistChat()
+                        ActionResult(false, "SHOW_SCREEN -> Accessibility off, no browser tab")
+                    } else {
+                        val ocr = withContext(Dispatchers.IO) {
+                            runCatching {
+                                val jpeg = BrowserVision.capture(tabView) ?: return@runCatching null
+                                val bytes = android.util.Base64.decode(jpeg, android.util.Base64.DEFAULT)
+                                val bitmap = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                                    ?: return@runCatching null
+                                try {
+                                    ScreenOcr.recognize(bitmap)
+                                } finally {
+                                    runCatching { bitmap.recycle() }
+                                }
+                            }.getOrNull()
+                        }
+                        when {
+                            ocr == null -> {
+                                val line = "Browser tab padh nahi paya — screenshot nahi mila."
+                                JarvisStateRepository.addChatMessage("Jarvis", line)
+                                persistChat()
+                                ActionResult(false, "SHOW_SCREEN -> browser tab capture failed")
+                            }
+                            ocr.excludedKind != null -> {
+                                val line = "Ye screen nahi padh sakta — OTP/banking/password wali screen hai."
+                                JarvisStateRepository.addChatMessage("Jarvis", line)
+                                persistChat()
+                                ActionResult(false, "SHOW_SCREEN -> excluded (${ocr.excludedKind})")
+                            }
+                            ocr.text.isBlank() -> {
+                                val line = "Browser tab khali dikh raha hai — kuch padhne layak nahi mila."
+                                JarvisStateRepository.addChatMessage("Jarvis", line)
+                                persistChat()
+                                ActionResult(false, "SHOW_SCREEN -> empty browser tab")
+                            }
+                            else -> {
+                                val text = ocr.text.take(1000)
+                                val tail = if (ocr.text.length > 1000) " …aur ${ocr.text.length - 1000} chars." else ""
+                                val line = "Screen par ye dikh raha hai:\n$text$tail"
+                                JarvisStateRepository.addChatMessage("Jarvis", line)
+                                persistChat()
+                                ActionResult(true, "SHOW_SCREEN -> ${ocr.text.length} chars from browser tab (BrowserVision fallback)")
+                            }
+                        }
+                    }
                 } else {
                     val frame = withContext(Dispatchers.IO) {
                         runCatching { watcher.readScreen() }.getOrNull()
@@ -9222,7 +9844,7 @@ class JarvisAgentEngine(
             "FILE_MOVE", "FILE_DELETE", "FILE_SEARCH", "FILE_INSTALL_APK" -> {
                 val result = when (d.action) {
                     "FILE_LIST" -> FileToolRunner.list(d.filePath)
-                    "FILE_READ" -> FileToolRunner.read(d.filePath)
+                    "FILE_READ" -> FileToolRunner.read(d.filePath, d.fileOffset.coerceAtLeast(0).toLong())
                     "FILE_WRITE" -> FileToolRunner.write(d.filePath, d.fileContent)
                     "FILE_COPY" -> FileToolRunner.copy(d.filePath, d.fileDestPath)
                     "FILE_MOVE" -> FileToolRunner.move(d.filePath, d.fileDestPath)

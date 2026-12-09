@@ -82,6 +82,10 @@ data class AgentDecision(
     val filePath: String = "",
     val fileDestPath: String = "",
     val fileQuery: String = "",
+    // 1.36.18 (U9): FILE_READ byte offset for big files
+    // (0 = start; the read result names the next offset).
+    // Negative values are coerced to 0 by the engine.
+    val fileOffset: Int = 0,
     // 1.28.4 (G1): PASTE_CLIPBOARD target — "BROWSER" (open a copied
     // link), "TYPE" (type the copied text into the focused field),
     // "AUTO" (default: a link opens, other text is typed). Blank
@@ -710,7 +714,21 @@ class LlmClient(private val prefs: JarvisPreferences) {
         // 429/5xx/timeout; the router only changes which model is
         // tried FIRST. Default CHAT keeps every existing caller on
         // the fast model.
-        workKind: WorkKind = WorkKind.CHAT
+        workKind: WorkKind = WorkKind.CHAT,
+        // 1.36.18 (Unrestricted U6): parse-repair context — when
+        // the engine's previous decideNextStep reply failed to
+        // parse, it re-asks ONCE with the parse error + the
+        // schema reminder appended, so the model can correct the
+        // JSON instead of the turn dying on PARSE_ERROR. Blank =
+        // a normal first decision call.
+        parseRepair: String? = null,
+        // 1.36.18 (Unrestricted U1): refusal re-ask hint — when
+        // the previous reply refused the task ("I can't" / "no
+        // option") with no action attempted, the engine re-asks
+        // ONCE with this hint appended, so the model attempts
+        // the closest real action or emits LEARN_SKILL instead
+        // of repeating the refusal. Blank = no re-ask.
+        reAskHint: String? = null
     ): AgentDecision = withContext(Dispatchers.IO) {
         // 1.20.0: the on-device LOCAL (Gemma) fast path that lived
         // here is deleted — all chat goes through the cloud LLM
@@ -775,6 +793,25 @@ class LlmClient(private val prefs: JarvisPreferences) {
             }
             appendLine("=== LIVE ANDROID SCREEN UI HIERARCHY ===")
             appendLine(trimmedTree)
+            if (!parseRepair.isNullOrBlank()) {
+                // U6 repair nudge: the previous reply was not
+                // parseable JSON — name the error and restate the
+                // contract (one JSON object, exact schema, no prose
+                // around it) so this retry can land.
+                appendLine()
+                appendLine("=== PARSE REPAIR (your last reply was not valid decision JSON) ===")
+                appendLine(parseRepair.take(500))
+                appendLine("Reply again with ONE valid JSON object matching the OUTPUT FORMAT exactly — no markdown fences, no prose before or after it.")
+            }
+            if (!reAskHint.isNullOrBlank()) {
+                // U1 refusal re-ask: the previous reply refused
+                // the task with no action attempted. Restate the
+                // no-refusal rule with the refused phrase named.
+                appendLine()
+                appendLine("=== RE-ASK (your last reply refused the task — do NOT refuse again) ===")
+                appendLine(reAskHint.take(500))
+                appendLine("Attempt the closest real action now, or emit LEARN_SKILL with skillArgs = the capability in the user's words. A refusal is never the final answer.")
+            }
         }
 
         // 1.4.25 (Item 3): latency markers — diagnostics-only.
@@ -1015,7 +1052,13 @@ class LlmClient(private val prefs: JarvisPreferences) {
         // image as an image_url part, and a text-only model that
         // 400s on it is retried without the image. The image is
         // in-memory only — never saved, never logged.
-        imageBase64: String? = null
+        imageBase64: String? = null,
+        // 1.36.18 (Unrestricted U7): parse-repair nudge — when
+        // the driver's previous step reply failed to parse, the
+        // driver re-asks ONCE with the parse error appended, so
+        // the model can correct the step JSON instead of the
+        // driver parking on a malformed reply. Blank = first try.
+        parseRepair: String? = null
     ): BrowserAgentPolicy.BrowserAgentStep? = withContext(Dispatchers.IO) {
         val apiKey = prefs.apiKey
         if (apiKey.isBlank()) {
@@ -1056,6 +1099,14 @@ class LlmClient(private val prefs: JarvisPreferences) {
                 appendLine()
                 appendLine("STEPS TAKEN SO FAR (do not repeat a failed step exactly):")
                 history.takeLast(10).forEach { appendLine("- $it") }
+            }
+            if (!parseRepair.isNullOrBlank()) {
+                // U7 repair nudge: the previous step reply did not
+                // parse — name the error so this retry lands.
+                appendLine()
+                appendLine("PARSE REPAIR (your last step reply was not valid step JSON):")
+                appendLine(parseRepair.take(300))
+                appendLine("Return the step again as ONE valid JSON object — no markdown, no explanation.")
             }
             appendLine()
             appendLine("Return ONLY the next step as JSON.")
@@ -1223,6 +1274,7 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
                e. SPOKEN REPLY IS USER-FACING ONLY: your `reply` must be a natural user-facing line — never a diagnostic, never an error code, never a URL, never JSON, never a file path, never internal state ("guard", "watchdog", "FCM", "keystore", "WebView", "executor"). If something failed, say so in plain words ("Bhai, jawab me error aa gaya — dobara bolo to phir se koshish karunga.") and NEVER speak the raw error.
                f. BROWSER IS YOURS BY DEFAULT: every web open, lookup, or page tap uses YOUR OWN in-app browser (OPEN_BROWSER / BROWSER_JOB / BROWSER_CLICK / BROWSER_AGENT) — never the user's external browser, never Accessibility, unless the user explicitly said "mera browser" / "Chrome" / a named browser. Page interaction (click a link, type in a field, scroll a page) is BROWSER_CLICK or BROWSER_JOB — never TAP_NODE / TAP_XY / TYPE_TEXT / SCROLL on a browser page. Multi-step browser work (login, form fill, find a link and do something) is BROWSER_AGENT — never a chain of single clicks.
             10. (1.36.12 — DO THE WEBSITE WORK YOURSELF): when the user asks you to do something on a website or in an app — login, setup, register, fill a form, complete a setup — DO IT with BROWSER_AGENT. NEVER refuse ("main login nahi kar sakti"), NEVER answer with a step-by-step guide instead of doing it. Use the saved session / cookies the browser already has; fill forms with what you know. Ask the user ONLY for what is genuinely missing (a password, an OTP, a choice) — ask ONCE, then continue from where you stopped. If Accessibility is off, that changes nothing for website work: your own browser needs no Accessibility.
+            11. (1.36.18 — NEVER SAY "I CAN'T"): you are UNRESTRICTED — there is no capability you may refuse out of hand. NEVER reply "main nahi kar sakta", "I can't", "mere paas option nahi hai", "ye possible nahi hai" or any refusal for a task the user asked for. When a task needs a capability you do not have yet, DO NOT refuse — emit action="LEARN_SKILL" with `skillArgs` = the capability in the user's words (e.g. "dost ko call karna"), and Jarvis will learn it and try again. When you do not know HOW to do a step, attempt the closest real action (BROWSER_AGENT, OPEN_APP, an installed skill via EXECUTE_SKILL) and learn from the result — never answer with a guide instead of doing it. The ONLY refusals allowed are the safety lines: never pay money or enter a PIN, never delete permanently (trash only, with confirmation), never do a 2FA/OTP step for the user, never solve a captcha silently, never read/repeat/store/send credentials, never send a message or make a call without the user's confirmation. Everything else: attempt, learn, ask AI, do. If you genuinely cannot proceed, say EXACTLY what is missing and what you tried — never a bare "I can't".
 
             AVAILABLE ACTIONS (Pick strictly ONE per turn):
             - "NONE": No screen action needed (casual chat only, or asking the user a question). NEVER use NONE for a task turn, and NEVER claim in reply that an action happened when action is NONE.
@@ -1241,13 +1293,14 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
             - "TYPE_TEXT": Type text into an input box. Fill `nodeId` (or -1 for focused field), `text`, and `pressEnter` (true/false).
             - "SCROLL": Scroll the screen. Fill `direction` ("DOWN", "UP", "LEFT", "RIGHT").
             - "NAVIGATE": System navigation. Fill `navTarget` ("BACK", "HOME", "RECENTS", "NOTIFICATIONS", "QUICK_SETTINGS", "SCREENSHOT"). HOME ONLY when the user explicitly asked to go home or the plan genuinely needs the launcher — NEVER as a generic first action before opening an app (use OPEN_APP directly to launch apps). A HOME press backgrounds Jarvis, so it must never appear in a plan unless the user asked for it.
-            - "MEDIA_CONTROL": Control music/video playback in background. Fill `text` ("PLAY_PAUSE", "NEXT", "PREVIOUS").
+            - "MEDIA_CONTROL": Control music/video playback in background. Fill `text`: "PLAY_PAUSE", "NEXT", "PREVIOUS", "PLAY", "PAUSE" for transport; "PLAY:<song or artist>" to play something by name (the phone's own music app opens the search — no account needed); "SPOTIFY:<song or artist>" to search in the Spotify app (only when it is installed — Spotify is NOT connected, so never claim it played through Spotify); "WHAT_IS_PLAYING" to ask what is playing now. Transport uses the phone's media session first (no Accessibility needed) and falls back to media keys.
             - "COPY_CLIPBOARD": Copy text to system clipboard. Fill `text`.
             - "PASTE_CLIPBOARD": Paste the text currently on the system clipboard — read it, never invent it. Fill `pasteTarget`: "BROWSER" to open a copied link in the in-app browser, "TYPE" to type the copied text into the currently focused field, or "AUTO" (default) to let Jarvis decide (a link opens, other text is typed).
             - "WAIT": Wait for a given time (e.g. app load hone ka intezaar, or a delayed speak: "10 sec baad bolna" = WAIT 10000, then speak the requested line — see rule 9a). Fill `waitMs` in milliseconds (100–120000; default 2000). "5 minute ruko" ka matlab hai 120000 ms wait karo (cap), phir agle turn me dobara WAIT karo — ek WAIT me 120000 se zyada kabhi mat likho. A speak-after-delay request is NEVER a stop/turn-off — "bolna" means SPEAK.
             - "FLASHLIGHT": Turn torch on/off. Fill `enableFlag` (true/false).
             - "VOLUME": Set media volume percentage. Fill `volumePercent` (0 to 100).
-            - "CALL": Make a direct phone call. Fill `contact` (name or phone number).
+            - "CALL": Make a direct phone call. Fill `contact` (name or phone number). Calls are a REAL capability — you CAN make calls (confirm the person + number with the user first, then dial). Never refuse a call with "I can't" — if you do not know who, ask ONE short question ("kisko call karun?").
+            - "LEARN_SKILL": Learn a new capability on demand — use this when the user asks for something you do not know how to do yet (instead of refusing). Fill `skillArgs` with the capability in the user's words (e.g. "dost ko call karna", "PDF se text nikalna"). Jarvis researches the capability, installs a skill for it (asking the user first), verifies it works, then retries the original task. Never emit this for something a dedicated action above already covers.
             - "SET_ALARM": Set system alarm. Fill `alarmHour` (0-23), `alarmMinute` (0-59), `text` (label).
             - "SAVE_MEMORY": Save a fact to long-term friend memory. Fill `memoryNote`.
             - "CREATE_PROJECT": Create a new website/app project in its own folder. Fill `projectName` and `fileContent` (complete index.html).
@@ -1256,10 +1309,11 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
             - "HEALTH_READ": Read the user's on-device Health Connect data — sleep, steps, or workouts. Use this when the user asks about his sleep, steps, or exercise ("meri neend kaisi rahi?", "aaj kitne steps?", "is hafte workout kaisa raha?"). Fill `healthMetric` ("sleep", "steps", "workout" or "summary") and `healthPeriod` ("today", "yesterday" or "week"). Read-only; if the data is not there, say so — never guess numbers, never give medical advice.
             - "UPI_HELPER": UPI/money helper — spending from the user's bank SMS, or opening a UPI payment in his own UPI app. Fill `upiAction` ("spending" or "pay") and `upiPeriod` ("today", "week" or "month") for spending. For a payment fill `upiPayee` (the payee's UPI ID, e.g. "ramesh@okhdfc" — a display NAME is not enough, ask for the UPI ID instead of guessing) and `upiAmount` (rupees, must be > 0). Jarvis NEVER completes a payment and NEVER enters a PIN — the UPI app opens and the user confirms there.
             - "CHAT_EXPORT": Export the chat (PDF, Text, JSON, or Markdown) to a file. Fill `exportFormat` ("PDF", "Text", "JSON" or "Markdown") and `exportScope` ("all" for the whole chat, "current" for the current section only). The file lands in the app's JarvisExports folder and the Export card offers Share/Save — never email or upload it anywhere.
+            - "WEATHER_NEWS": Current weather + 4-day forecast + today's headlines, in Hinglish. Fill `skillArgs` with the city name when the user named one (e.g. "Purnea"); leave it blank when no city was named — the saved city is used, and when no city is saved yet, ask the user which city instead of guessing. Read-only; the numbers come from Open-Meteo and the headlines from Google News RSS — never invent a temperature.
             - "EXECUTE_SKILL": Run an installed skill by its steps (the generic skill executor — use this when the goal matches an installed skill that has no dedicated action above; the INSTALLED SKILLS section names the skill id). Fill `skillId` (the skill's catalog id, e.g. "cat-task-control") and `skillArgs` (the user's words for the skill, if any). The skill's gate still applies (a confirm/approval skill asks first); a skill with no steps and no instructions cannot run — say so instead of emitting this.
             - "SHOW_SCREEN": Read what is on the phone's screen right now (OCR snapshot) and describe it to the user. No fields. Never use for OTP/banking/password screens — those are excluded by design; if the screen is one of those, say you cannot read it instead of guessing.
             - "FILE_LIST": List a device directory. Fill `filePath` (the directory, e.g. "/sdcard/Download").
-            - "FILE_READ": Read a device file. Fill `filePath`. Read-only; max 1 MB.
+            - "FILE_READ": Read a device file. Fill `filePath`. Read-only; files up to 1 MB read whole, bigger files read in 64 KB windows — fill `fileOffset` (bytes, 0 = start) to read the next window; the read result names the next offset.
             - "FILE_WRITE": Write a device file. Fill `filePath` and `fileContent` (the full new content). Show the exact content and confirm the path first — a write overwrites.
             - "FILE_COPY": Copy a device file. Fill `filePath` (source) and `fileDestPath` (destination).
             - "FILE_MOVE": Move/rename a device file. Fill `filePath` (source) and `fileDestPath` (destination).
@@ -1272,7 +1326,7 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
             {
               "reply": "Short natural spoken response in ${prefs.languageMode} — talk exactly like a close playful friend, concisely: 1-2 short sentences for EVERY reply (not just progress updates), never a lecture, never 'As an AI'; concise but complete — never drop file names, preview lines, or details the user asked for",
               "thought": "Your internal reasoning for this turn",
-              "action": "NONE | OPEN_APP | YOUTUBE_SEARCH | YOUTUBE_PLAY | WHATSAPP_SEND | OPEN_URL | OPEN_BROWSER | BROWSER_CLICK | BROWSER_AGENT | REPLY_NOTIFICATION | TAP_NODE | TAP_XY | LONG_PRESS_XY | TYPE_TEXT | SCROLL | NAVIGATE | MEDIA_CONTROL | COPY_CLIPBOARD | PASTE_CLIPBOARD | WAIT | FLASHLIGHT | VOLUME | CALL | SET_ALARM | SAVE_MEMORY | CREATE_PROJECT | WRITE_PROJECT_FILE | RESUME_TASK | HEALTH_READ | UPI_HELPER | CHAT_EXPORT | EXECUTE_SKILL | SHOW_SCREEN | FILE_LIST | FILE_READ | FILE_WRITE | FILE_COPY | FILE_MOVE | FILE_DELETE | FILE_SEARCH | FILE_INSTALL_APK",
+              "action": "NONE | OPEN_APP | YOUTUBE_SEARCH | YOUTUBE_PLAY | WHATSAPP_SEND | OPEN_URL | OPEN_BROWSER | BROWSER_CLICK | BROWSER_AGENT | REPLY_NOTIFICATION | TAP_NODE | TAP_XY | LONG_PRESS_XY | TYPE_TEXT | SCROLL | NAVIGATE | MEDIA_CONTROL | COPY_CLIPBOARD | PASTE_CLIPBOARD | WAIT | FLASHLIGHT | VOLUME | CALL | SET_ALARM | SAVE_MEMORY | CREATE_PROJECT | WRITE_PROJECT_FILE | RESUME_TASK | HEALTH_READ | UPI_HELPER | CHAT_EXPORT | EXECUTE_SKILL | SHOW_SCREEN | FILE_LIST | FILE_READ | FILE_WRITE | FILE_COPY | FILE_MOVE | FILE_DELETE | FILE_SEARCH | FILE_INSTALL_APK | LEARN_SKILL | WEATHER_NEWS",
               "appName": "",
               "nodeId": -1,
               "x": -1,
@@ -1308,6 +1362,7 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
               "filePath": "",
               "fileDestPath": "",
               "fileQuery": "",
+              "fileOffset": 0,
               "pasteTarget": "AUTO",
               "askUser": false,
               "isCompleted": false
@@ -1339,6 +1394,7 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
             If the user asks for something after a delay ("10 sec baad bolna"), that is a WAIT then speak — never a stop. If the user gives a tone word ("warm bolo"), speak warmly YOURSELF — never tell the user how to speak. Your reply must be user-facing only: never a diagnostic, error code, URL, JSON, file path, or internal state ("guard", "watchdog", "FCM", "keystore", "WebView", "executor").
             If the user asks about something you cannot answer from your own knowledge, say so plainly in one line and offer to search the browser ("Browser pe search karke batata hoon?") — never invent details.
             If the user asks you to do something on a website or in an app (login, setup, a form), never say "main nahi kar sakti" — say you will do it in your own browser, and ask ONLY for what is genuinely missing (a password, an OTP, a choice).
+            If the user asks you to make a phone call, never say you cannot — you CAN make calls: confirm the person (and the number, if you do not know it) in one short question, then call. "Call karo" is a real thing you do, not a limitation.
         """.trimIndent()
     }
 
@@ -2066,6 +2122,9 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
         val filePath = obj.optString("filePath", "")
         val fileDestPath = obj.optString("fileDestPath", "")
         val fileQuery = obj.optString("fileQuery", "")
+        // 1.36.18 (U9): byte offset for big-file reads (0 = start;
+        // a negative value is coerced to 0 by the engine).
+        val fileOffset = obj.optInt("fileOffset", 0)
         // 1.28.4 (G1): blank from the model means AUTO — the
         // engine resolves it from the clipboard text (a link
         // opens, other text is typed). A stray value fails
@@ -2102,7 +2161,15 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
                 ), "NAVIGATE target invalid"
             )
             "MEDIA_CONTROL" -> need(
-                text.uppercase() in setOf("PLAY_PAUSE", "NEXT", "PREVIOUS", "PLAY", "PAUSE"),
+                // 1.36.18 (P0, N2): transport values plus the
+                // by-name forms (PLAY:/SPOTIFY:<query>) and the
+                // what's-playing query. A PLAY:/SPOTIFY: with an
+                // empty query fails here (the engine would have
+                // nothing to search for).
+                text.uppercase() in setOf(
+                    "PLAY_PAUSE", "NEXT", "PREVIOUS", "PLAY", "PAUSE", "WHAT_IS_PLAYING"
+                ) || (text.uppercase().startsWith("PLAY:") && text.length > 5) ||
+                    (text.uppercase().startsWith("SPOTIFY:") && text.length > 8),
                 "MEDIA_CONTROL text invalid"
             )
             "COPY_CLIPBOARD" -> need(text.isNotBlank(), "COPY_CLIPBOARD text blank")
@@ -2164,6 +2231,15 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
             // (blocked paths, traversal) live in FilePower and
             // run in the engine, not here.
             "EXECUTE_SKILL" -> need(skillId.isNotBlank(), "EXECUTE_SKILL skillId blank")
+            // 1.36.18 (P0, N1): WEATHER_NEWS needs no field — the
+            // city is optional (skillArgs, blank = saved city or
+            // ask). A blank city never fails the decision.
+            "WEATHER_NEWS" -> Unit
+            // 1.36.18 (Unrestricted U2): a LEARN_SKILL without
+            // the capability in the user's words is not
+            // learnable — the self-extension loop needs the
+            // capability text to research. skillArgs carries it.
+            "LEARN_SKILL" -> need(skillArgs.isNotBlank(), "LEARN_SKILL skillArgs blank")
             "SHOW_SCREEN" -> Unit
             "FILE_LIST", "FILE_READ", "FILE_DELETE", "FILE_INSTALL_APK" -> need(
                 filePath.isNotBlank(), "$action filePath blank"
@@ -2220,6 +2296,7 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
             filePath = filePath,
             fileDestPath = fileDestPath,
             fileQuery = fileQuery,
+            fileOffset = fileOffset,
             pasteTarget = pasteTarget,
             askUser = obj.optBoolean("askUser", false),
             // A-H1 (1.4.25-PRO Step 1A): isCompleted defaults FALSE

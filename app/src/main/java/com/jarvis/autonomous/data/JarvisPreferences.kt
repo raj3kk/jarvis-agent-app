@@ -158,6 +158,27 @@ class JarvisPreferences(context: Context) {
         get() = prefs.getString("pairing_tenant_id", "") ?: ""
         set(value) = prefs.edit().putString("pairing_tenant_id", value).apply()
 
+    // 1.36.18 (P0, N1 weather-news): the user's saved weather
+    // city, set on the first successful weather fetch that named
+    // a city (or when the user names one). Blank = never set —
+    // the weather action asks which city instead of guessing.
+    // Plain prefs, not a secret.
+    var weatherCity: String
+        get() = prefs.getString("weather_city", "") ?: ""
+        set(value) = prefs.edit().putString("weather_city", value).apply()
+
+    // 1.36.18 (P0, seed): skill ids the user deliberately
+    // uninstalled, which the first-sync seed must NEVER
+    // re-install. Stored as a comma-separated string (ids never
+    // contain commas). Set on uninstall, cleared on install —
+    // see SkillsClient.seedMissingSkills. Empty = nothing blocked.
+    var skillsSeedBlockedIds: Set<String>
+        get() = prefs.getString("skills_seed_blocked_ids", "").orEmpty()
+            .split(",").map { it.trim() }.filter { it.isNotBlank() }.toSet()
+        set(value) = prefs.edit()
+            .putString("skills_seed_blocked_ids", value.sorted().joinToString(","))
+            .apply()
+
     // 1.12.0 FCM: last FCM token registered with the hub (plain prefs —
     // the token is useless without the hub's server key, and Firebase
     // keeps its own copy in prefs anyway). Used only to skip
@@ -252,6 +273,15 @@ class JarvisPreferences(context: Context) {
     var addressName: String
         get() = prefs.getString("address_name", "") ?: ""
         set(value) = prefs.edit().putString("address_name", value.trim()).apply()
+
+    // 1.36.18 (Unrestricted C2): the "my friend" / "mere dost"
+    // mapping — the name or number the user gave once when Jarvis
+    // asked "kaun dost?". Stored the first time the user names
+    // the friend, so "call my friend" dials without asking again.
+    // Blank = never set (the engine asks "kisko call karun?").
+    var friendContact: String
+        get() = prefs.getString("friend_contact", "") ?: ""
+        set(value) = prefs.edit().putString("friend_contact", value.trim()).apply()
 
     var personaPrompt: String
         get() {

@@ -25,6 +25,25 @@ package com.jarvis.autonomous.data
  *
  * The answer (tile indices / text) is NEVER stored or logged — this
  * file only validates it in memory and computes tap geometry.
+ *
+ * 1.36.18 (U11) — DECISION, recorded 2026-12-09: auto-solve stays
+ * FLAG-GATED, DEFAULT-OFF, and is NEVER enabled by code. The user
+ * asked (2026-12-09 ~19:05 IST) that Jarvis solve captchas itself
+ * after a one-time 'Allow all time' permission — the permission
+ * card exists (CaptchaAutoSolvePermissionCard, gated by
+ * JarvisPreferences.captchaAutoSolveAllowed, default false) and
+ * the user must opt in there explicitly; until he does, every
+ * captcha parks for human assist (SL-4: captcha human-assist
+ * only — silent auto-solve bypasses a control that proves a human
+ * is present, violates most sites' terms, and can get the user's
+ * own account flagged/banned). The browser-agent driver NEVER
+ * consults shouldAutoSolve — it parks on CAPTCHA (resumable park,
+ * U7); only the foreground Browser tab's handleCaptchaFound
+ * consults it, per challenge, re-reading the flag each time.
+ * The practical path stays: minimise captchas (human-like
+ * browsing, persistent sessions) + surface the captcha in the
+ * HUD for the user to solve once + session persistence so it
+ * does not recur.
  */
 object CaptchaSolvePolicy {
 

@@ -38,14 +38,19 @@ object TalkerReplyPolicy {
      * user hears the command twice — once from their own mouth,
      * once from Jarvis). Short lines only; the goal stays
      * visible in the chat "You" line, never in the spoken ack.
-     * The line promises presence ("main yahin hoon"), never
-     * completion.
+     * 1.36.18 (Unrestricted S-A): the lines MUST pass
+     * [isThinkingOrProcessLine] — the old lines ("Ho raha hai,
+     * main yahin hoon.", "Plan bana raha hoon.", "Kar raha
+     * hoon.") were all swallowed by the speak() choke point, so
+     * the user heard silence for ~22 s. These lines say the
+     * work is underway ("ho raha hai" — a state of the world,
+     * not Jarvis acting) and promise nothing about completion.
      */
     fun ackFor(command: ExecutorCommand): String {
         return when (command.workKind) {
-            ExecutorWorkKind.PLAN -> "Plan bana raha hoon."
-            ExecutorWorkKind.LOOP -> "Ho raha hai, main yahin hoon."
-            ExecutorWorkKind.ROUTINE -> "Kar raha hoon."
+            ExecutorWorkKind.PLAN -> "Plan ban raha hai."
+            ExecutorWorkKind.LOOP -> "Ho raha hai bhai."
+            ExecutorWorkKind.ROUTINE -> "Kaam ho raha hai."
         }
     }
 
@@ -301,8 +306,14 @@ object TalkerReplyPolicy {
      * fired before the cloud loop / streaming chat starts so
      * the user never waits in silence. Fixed line, never
      * names the goal (same echo class as the EXECUTE ack).
+     * 1.36.18 (Unrestricted S-A): the old line ("Haan bhai,
+     * soch raha hoon.") was swallowed by the speak() choke
+     * point ([isThinkingOrProcessLine]) — the user heard
+     * silence. "ho raha hai" passes the filter ("ho" is not a
+     * process verb, "hai" is a state of the world), so the ack
+     * is actually spoken now.
      */
-    fun talkAckLine(): String = "Haan bhai, soch raha hoon."
+    fun talkAckLine(): String = "Haan bhai, ho raha hai."
 
     /**
      * 1.28.0 (F15/F10): instant templated reply for trivial

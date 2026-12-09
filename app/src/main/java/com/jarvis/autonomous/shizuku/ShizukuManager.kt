@@ -234,6 +234,44 @@ object ShizukuManager {
         _state.value = computeState()
     }
 
+    /**
+     * 1.36.18 (Unrestricted U9): guided restart — opens the
+     * Shizuku app ONCE per process when a file call finds the
+     * server not running, so the user lands on the "Start"
+     * button instead of a bare "Shizuku app kholo" line. The
+     * server itself cannot be started by Jarvis (it needs the
+     * user's tap in the Shizuku app, or adb) — this only opens
+     * the app. Returns true when an intent was fired (app or
+     * Play Store fallback when not installed). Best-effort, never
+     * throws; the once-per-process guard stops repeated opens on
+     * every file call in the same session.
+     */
+    private val nudgeFired = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    fun nudgeShizukuApp(): Boolean {
+        if (!nudgeFired.compareAndSet(false, true)) return false
+        val ctx = appContext ?: return false
+        return runCatching {
+            val launch = ctx.packageManager.getLaunchIntentForPackage(SHIZUKU_PACKAGE)
+            if (launch != null) {
+                launch.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                ctx.startActivity(launch)
+                return@runCatching true
+            }
+            val market = android.content.Intent(
+                android.content.Intent.ACTION_VIEW,
+                android.net.Uri.parse("market://details?id=$SHIZUKU_PACKAGE")
+            ).apply { addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK) }
+            if (runCatching { ctx.startActivity(market) }.isSuccess) return@runCatching true
+            val web = android.content.Intent(
+                android.content.Intent.ACTION_VIEW,
+                android.net.Uri.parse(SHIZUKU_PLAY_STORE_URL)
+            ).apply { addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK) }
+            ctx.startActivity(web)
+            true
+        }.getOrDefault(false)
+    }
+
     private fun computeState(): ShizukuState = runCatching {
         val ctx = appContext ?: return ShizukuState.ServerNotRunning
         if (!isShizukuInstalled(ctx)) return ShizukuState.NotInstalled

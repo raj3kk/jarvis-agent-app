@@ -12,6 +12,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -144,6 +145,35 @@ object SwaraTtsClient {
     @Volatile
     var lastFailure: String? = null
         private set
+
+    /**
+     * 1.36.18 (S-C): whether the last failed speak had played
+     * ANY audio before it failed (null = last speak ok, not
+     * run, or cancelled). A synthesize failure is ambiguous
+     * from its code alone — it fires both before first audio
+     * (send/config failure, socket died idle) and mid-stream
+     * (decoder failed after first audio) — so the retry gate
+     * reads this flag, not the code. Set in [runSpeak] from
+     * the attempt result; cleared on success / cancel.
+     */
+    @Volatile
+    var lastFailureHadAudio: Boolean? = null
+        private set
+
+    /**
+     * 1.36.18 (S-C): pure retry gate — is this failed speak
+     * safe to retry + fall back on (nothing heard yet)? The
+     * connect / timeout / no-audio codes are pre-audio by
+     * construction; a synthesize failure is pre-audio only
+     * when no audio played ([lastFailureHadAudio]); a
+     * cancelled speak is never retried. Used by
+     * VoiceManager.speakLocked; unit-tested (pure JVM).
+     */
+    fun isPreAudioFailure(code: String?, hadAudio: Boolean?): Boolean = when (code) {
+        FAIL_CONNECT, FAIL_TIMEOUT, FAIL_NO_AUDIO -> true
+        FAIL_SYNTHESIZE -> hadAudio != true
+        else -> false
+    }
 
     const val FAIL_CONNECT = "SWARA_CONNECT_FAILED"
     const val FAIL_SYNTHESIZE = "SWARA_SYNTHESIZE_FAILED"
@@ -331,7 +361,92 @@ object SwaraTtsClient {
      */
     fun resetConnection() {
         runCatching { currentSocket?.close(1000, "reset") }
+        dropWarmSocket()
         clearLatch("settings-reset")
+    }
+
+    // ---- Warm socket (1.36.18 S-B) ----
+    // One pre-connected Edge socket per turn: warmUp() opens it
+    // while the LLM streams, runAttempt takes it over and skips
+    // the connect wait, so the first speak of the turn starts
+    // with audio instead of a fresh handshake. Edge closes idle
+    // sockets, so a warm socket is age-capped (60 s) and a
+    // pre-audio failure on it retries once on a fresh socket
+    // (runSpeak) instead of counting a phantom failure.
+    private const val WARM_SOCKET_MAX_AGE_MS = 60_000L
+    private const val WARM_CONNECT_TIMEOUT_MS = 10_000L
+
+    private data class WarmSocket(
+        val socket: WebSocket,
+        val events: LinkedBlockingQueue<WsEvent>,
+        val connectedAtMs: Long
+    )
+
+    private val warmGuard = Any()
+    private var warmSocket: WarmSocket? = null
+    private var warmInFlight = false
+
+    /**
+     * Pre-connects one Swara socket. Fire-and-forget: call from
+     * a background thread (blocks up to [WARM_CONNECT_TIMEOUT_MS]
+     * on the connect wait), never throws, no-op when a warm
+     * socket is already ready or warming, or when Swara is
+     * latched (no point warming a socket that will not speak).
+     */
+    fun warmUp() {
+        synchronized(warmGuard) {
+            if (warmSocket != null || warmInFlight) return
+            if (isSwaraLatched()) return
+            warmInFlight = true
+        }
+        try {
+            val events = LinkedBlockingQueue<WsEvent>()
+            val latch = CountDownLatch(1)
+            val socket = httpClient.newWebSocket(
+                buildSpeechRequest(),
+                newListener(events) { latch.countDown() }
+            )
+            val connected = latch.await(WARM_CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            synchronized(warmGuard) {
+                warmInFlight = false
+                if (connected) {
+                    warmSocket = WarmSocket(socket, events, System.currentTimeMillis())
+                    JarvisStateRepository.addDiagnostic(
+                        "tts", "SWARA_WARM_READY",
+                        "Swara warm socket ready (turn ke liye pehle se connected)."
+                    )
+                } else {
+                    runCatching { socket.close(1000, "warmup-timeout") }
+                }
+            }
+        } catch (t: Throwable) {
+            synchronized(warmGuard) { warmInFlight = false }
+            JarvisStateRepository.addLog(
+                "Swara warm-up failed: ${t.javaClass.simpleName} — next speak uses a fresh socket."
+            )
+        }
+    }
+
+    /** Takes the warm socket for this speak (null = none ready or stale). */
+    private fun takeWarmSocket(): WarmSocket? {
+        synchronized(warmGuard) {
+            val warm = warmSocket ?: return null
+            warmSocket = null
+            if (System.currentTimeMillis() - warm.connectedAtMs > WARM_SOCKET_MAX_AGE_MS) {
+                runCatching { warm.socket.close(1000, "warm-stale") }
+                return null
+            }
+            return warm
+        }
+    }
+
+    /** Drops a held warm socket (settings-reconnect path). */
+    private fun dropWarmSocket() {
+        synchronized(warmGuard) {
+            val warm = warmSocket ?: return
+            warmSocket = null
+            runCatching { warm.socket.close(1000, "warm-dropped") }
+        }
     }
 
     /**
@@ -508,7 +623,9 @@ object SwaraTtsClient {
             val cause: String,
             val code: String,
             val retryable403: Boolean,
-            val anyAudio: Boolean
+            val anyAudio: Boolean,
+            /** 1.36.18 (S-B): a warm socket failed before any audio — runSpeak retries once on a fresh socket. */
+            val warmFailedPreAudio: Boolean = false
         ) : AttemptResult()
     }
 
@@ -533,6 +650,7 @@ object SwaraTtsClient {
                 is AttemptResult.Success -> {
                     recordSuccess()
                     lastFailure = null
+                    lastFailureHadAudio = null
                     JarvisStateRepository.addDiagnostic(
                         "tts", "SWARA_END",
                         "Swara speak finished (chars=${text.length})."
@@ -541,6 +659,7 @@ object SwaraTtsClient {
                 }
                 is AttemptResult.Cancelled -> {
                     lastFailure = FAIL_CANCELLED
+                    lastFailureHadAudio = null
                     JarvisStateRepository.addDiagnostic(
                         "tts", "SWARA_FAILED",
                         "Swara failed (cause=cancelled, chars=${text.length})."
@@ -548,6 +667,17 @@ object SwaraTtsClient {
                     return false
                 }
                 is AttemptResult.Failure -> {
+                    if (result.warmFailedPreAudio && attempt == 0 && !result.anyAudio) {
+                        // 1.36.18 (S-B): the warm socket died idle
+                        // before any audio — ONE fresh-socket
+                        // retry (same single-retry budget as the
+                        // 403 path; attempt == 0 guards it).
+                        JarvisStateRepository.addLog(
+                            "Swara warm socket failed before audio — one fresh-socket retry."
+                        )
+                        attempt++
+                        continue
+                    }
                     if (result.retryable403 && attempt == 0 && !result.anyAudio) {
                         // ONE token-regen retry + reconnect: the
                         // retry builds a fresh GEC inside
@@ -562,6 +692,7 @@ object SwaraTtsClient {
                         continue
                     }
                     lastFailure = result.code
+                    lastFailureHadAudio = result.anyAudio
                     JarvisStateRepository.addDiagnostic(
                         "tts", "SWARA_FAILED",
                         "Swara failed (cause=${result.cause}, chars=${text.length})."
@@ -572,6 +703,133 @@ object SwaraTtsClient {
             }
         }
     }
+
+    /**
+     * 1.36.18 (S-B): the single WebSocket listener factory —
+     * the listener only enqueues events into [events]; the
+     * consumer (runAttempt) owns the poll loop. Both the fresh
+     * socket (built per attempt) and the warm socket (built in
+     * warmUp) share it, so the frame parsing exists exactly
+     * once. [onConnected] fires on open in addition to the
+     * Connected event — warmUp uses it as its connect latch
+     * without consuming the event itself.
+     */
+    private fun newListener(
+        events: LinkedBlockingQueue<WsEvent>,
+        onConnected: (() -> Unit)? = null
+    ): WebSocketListener = object : WebSocketListener() {
+        override fun onOpen(webSocket: WebSocket, response: Response) {
+            events.offer(WsEvent.Connected)
+            onConnected?.invoke()
+        }
+
+        override fun onMessage(webSocket: WebSocket, text: String) {
+            val bytes = text.toByteArray(Charsets.UTF_8)
+            val idx = indexOfDoubleCrlf(bytes)
+            if (idx < 0) return // Unknown text frame: ignore, never fail.
+            val path = headerValue(bytes, 0, idx, "Path")
+            when (path) {
+                "turn.end" -> events.offer(WsEvent.TurnEnd)
+                // audio.metadata / response / turn.start:
+                // ignored (no boundary metadata is consumed).
+                // Unknown text paths: ignored per spec.
+                else -> Unit
+            }
+        }
+
+        override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+            val data = bytes.toByteArray()
+            if (data.size < 2) {
+                events.offer(WsEvent.Failure("synthesize", null))
+                return
+            }
+            // edge-tts slicing, exactly: header length is the
+            // first 2 bytes big-endian; headers are
+            // data[:header_length]; audio is
+            // data[header_length + 2:].
+            val headerLength = ((data[0].toInt() and 0xFF) shl 8) or
+                (data[1].toInt() and 0xFF)
+            if (headerLength > data.size) {
+                events.offer(WsEvent.Failure("synthesize", null))
+                return
+            }
+            val headers = parseHeaders(data, 0, headerLength)
+            val path = headers["Path"]
+            if (path != "audio") {
+                events.offer(WsEvent.Failure("synthesize", null))
+                return
+            }
+            val contentType = headers["Content-Type"]
+            val audio = if (headerLength + 2 <= data.size) {
+                data.copyOfRange(headerLength + 2, data.size)
+            } else {
+                ByteArray(0)
+            }
+            when {
+                contentType != null && contentType != "audio/mpeg" -> {
+                    events.offer(WsEvent.Failure("synthesize", null))
+                }
+                contentType == null && audio.isEmpty() -> {
+                    // Expected at stream termination: skip.
+                    Unit
+                }
+                contentType == null -> {
+                    events.offer(WsEvent.Failure("synthesize", null))
+                }
+                audio.isEmpty() -> {
+                    events.offer(WsEvent.Failure("synthesize", null))
+                }
+                else -> events.offer(WsEvent.Audio(audio))
+            }
+        }
+
+        override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+            events.offer(WsEvent.Closed)
+        }
+
+        override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+            val code = response?.code
+            val is403 = code == 403 || (t.message?.contains("403") == true)
+            // Phase (pre-connect vs mid-stream) is decided by
+            // the caller from `connected`; only the 403 flag
+            // matters here (one regen retry, audio-free only).
+            events.offer(WsEvent.Failure("connect", if (is403) 403 else code))
+        }
+    }
+
+    /** The Edge speech WebSocket request (fresh GEC per socket — a retry builds a new one). */
+    private fun buildSpeechRequest(): Request {
+        val url = SwaraDrm.buildSpeechUrl(
+            SwaraDrm.connectId(),
+            SwaraDrm.generateSecMsGec()
+        )
+        return Request.Builder()
+            .url(url)
+            .header("User-Agent", EDGE_UA)
+            .header("Accept-Encoding", "gzip, deflate, br, zstd")
+            .header("Accept-Language", "en-US,en;q=0.9")
+            .header("Pragma", "no-cache")
+            .header("Cache-Control", "no-cache")
+            .header("Origin", EDGE_ORIGIN)
+            .header("Cookie", "muid=${SwaraDrm.generateMuid()};")
+            .build()
+    }
+
+    /** Sends speech.config + every SSML chunk on [socket]. False when any send fails (dead socket). */
+    private fun sendConfigAndSsml(socket: WebSocket?, chunks: List<String>): Boolean =
+        runCatching {
+            var allSent = socket?.send(speechConfigMessage()) == true
+            if (allSent) {
+                for (chunk in chunks) {
+                    val sentOne = socket?.send(ssmlMessage(xmlEscape(chunk))) == true
+                    if (!sentOne) {
+                        allSent = false
+                        break
+                    }
+                }
+            }
+            allSent
+        }.getOrDefault(false)
 
     /**
      * One socket attempt: connect, speech.config, all SSMLs,
@@ -586,113 +844,28 @@ object SwaraTtsClient {
         speakStartMs: Long,
         overallTimeoutMs: Long
     ): AttemptResult {
-        val events = LinkedBlockingQueue<WsEvent>()
-        val listener = object : WebSocketListener() {
-            override fun onOpen(webSocket: WebSocket, response: Response) {
-                events.offer(WsEvent.Connected)
-            }
-
-            override fun onMessage(webSocket: WebSocket, text: String) {
-                val bytes = text.toByteArray(Charsets.UTF_8)
-                val idx = indexOfDoubleCrlf(bytes)
-                if (idx < 0) return // Unknown text frame: ignore, never fail.
-                val path = headerValue(bytes, 0, idx, "Path")
-                when (path) {
-                    "turn.end" -> events.offer(WsEvent.TurnEnd)
-                    // audio.metadata / response / turn.start:
-                    // ignored (no boundary metadata is consumed).
-                    // Unknown text paths: ignored per spec.
-                    else -> Unit
-                }
-            }
-
-            override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-                val data = bytes.toByteArray()
-                if (data.size < 2) {
-                    events.offer(WsEvent.Failure("synthesize", null))
-                    return
-                }
-                // edge-tts slicing, exactly: header length is the
-                // first 2 bytes big-endian; headers are
-                // data[:header_length]; audio is
-                // data[header_length + 2:].
-                val headerLength = ((data[0].toInt() and 0xFF) shl 8) or
-                    (data[1].toInt() and 0xFF)
-                if (headerLength > data.size) {
-                    events.offer(WsEvent.Failure("synthesize", null))
-                    return
-                }
-                val headers = parseHeaders(data, 0, headerLength)
-                val path = headers["Path"]
-                if (path != "audio") {
-                    events.offer(WsEvent.Failure("synthesize", null))
-                    return
-                }
-                val contentType = headers["Content-Type"]
-                val audio = if (headerLength + 2 <= data.size) {
-                    data.copyOfRange(headerLength + 2, data.size)
-                } else {
-                    ByteArray(0)
-                }
-                when {
-                    contentType != null && contentType != "audio/mpeg" -> {
-                        events.offer(WsEvent.Failure("synthesize", null))
-                    }
-                    contentType == null && audio.isEmpty() -> {
-                        // Expected at stream termination: skip.
-                        Unit
-                    }
-                    contentType == null -> {
-                        events.offer(WsEvent.Failure("synthesize", null))
-                    }
-                    audio.isEmpty() -> {
-                        events.offer(WsEvent.Failure("synthesize", null))
-                    }
-                    else -> events.offer(WsEvent.Audio(audio))
-                }
-            }
-
-            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                events.offer(WsEvent.Closed)
-            }
-
-            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                val code = response?.code
-                val is403 = code == 403 || (t.message?.contains("403") == true)
-                // Phase (pre-connect vs mid-stream) is decided by
-                // the caller from `connected`; only the 403 flag
-                // matters here (one regen retry, audio-free only).
-                events.offer(WsEvent.Failure("connect", if (is403) 403 else code))
-            }
-        }
-
-        var socket: WebSocket? = null
+        // 1.36.18 (S-B): take the warm socket when one is
+        // ready (pre-connected while the LLM streamed) — its
+        // listener is already attached and its event queue is
+        // reused, so the connect wait is skipped. Otherwise a
+        // fresh socket with a fresh listener, as before.
+        val warm = takeWarmSocket()
+        val events = warm?.events ?: LinkedBlockingQueue<WsEvent>()
+        var socket: WebSocket? = warm?.socket
         val playback = Playback(
             myGen, cancelled, generation,
             { currentDecoder = it }, { currentTrack = it }
         )
         currentPlayback = playback
         try {
-            val url = SwaraDrm.buildSpeechUrl(
-                SwaraDrm.connectId(),
-                SwaraDrm.generateSecMsGec()
-            )
-            val request = Request.Builder()
-                .url(url)
-                .header("User-Agent", EDGE_UA)
-                .header("Accept-Encoding", "gzip, deflate, br, zstd")
-                .header("Accept-Language", "en-US,en;q=0.9")
-                .header("Pragma", "no-cache")
-                .header("Cache-Control", "no-cache")
-                .header("Origin", EDGE_ORIGIN)
-                .header("Cookie", "muid=${SwaraDrm.generateMuid()};")
-                .build()
-            socket = httpClient.newWebSocket(request, listener)
+            if (socket == null) {
+                socket = httpClient.newWebSocket(buildSpeechRequest(), newListener(events))
+            }
             currentSocket = socket
 
             val overallDeadlineMs = speakStartMs + overallTimeoutMs
             val firstAudioDeadlineMs = speakStartMs + FIRST_AUDIO_TIMEOUT_MS
-            var connected = false
+            var connected = warm != null
             var turnEnds = 0
             var anyAudio = false
             var firstAudioMs = -1L
@@ -700,13 +873,32 @@ object SwaraTtsClient {
             var tailCancelled = false
             var done = false
 
+            // 1.36.18 (S-B): the warm socket is already
+            // connected — send speech.config + all SSMLs now,
+            // exactly like the Connected branch below. A failed
+            // send means the socket died idle: fail pre-audio so
+            // runSpeak retries once on a fresh socket.
+            if (warm != null) {
+                JarvisStateRepository.addDiagnostic(
+                    "tts", "SWARA_CONNECT",
+                    "Swara warm socket reused (chars=$charCount)."
+                )
+                if (!sendConfigAndSsml(socket, chunks)) {
+                    failure = AttemptResult.Failure(
+                        "synthesize", FAIL_SYNTHESIZE, false, false,
+                        warmFailedPreAudio = true
+                    )
+                    done = true
+                }
+            }
+
             while (!done) {
                 if (cancelled.get() || generation.get() != myGen) {
                     return AttemptResult.Cancelled
                 }
                 val now = System.currentTimeMillis()
                 if (!anyAudio && now > firstAudioDeadlineMs) {
-                    failure = AttemptResult.Failure("timeout", FAIL_TIMEOUT, false, false)
+                    failure = AttemptResult.Failure("timeout", FAIL_TIMEOUT, false, false, warmFailedPreAudio = warm != null)
                     break
                 }
                 if (now > overallDeadlineMs) {
@@ -721,31 +913,21 @@ object SwaraTtsClient {
                 }
                 when (ev) {
                     is WsEvent.Connected -> {
-                        connected = true
-                        JarvisStateRepository.addDiagnostic(
-                            "tts", "SWARA_CONNECT",
-                            "Swara connected (chars=$charCount)."
-                        )
-                        val ok = runCatching {
-                            var allSent = socket?.send(speechConfigMessage()) == true
-                            if (allSent) {
-                                for (chunk in chunks) {
-                                    val sentOne = socket?.send(
-                                        ssmlMessage(xmlEscape(chunk))
-                                    ) == true
-                                    if (!sentOne) {
-                                        allSent = false
-                                        break
-                                    }
-                                }
-                            }
-                            allSent
-                        }.getOrDefault(false)
-                        if (!ok) {
-                            failure = AttemptResult.Failure(
-                                "synthesize", FAIL_SYNTHESIZE, false, anyAudio
+                        // Warm socket: config + SSML were already
+                        // sent at take-over — the queued Connected
+                        // event is expected and ignored here.
+                        if (warm == null) {
+                            connected = true
+                            JarvisStateRepository.addDiagnostic(
+                                "tts", "SWARA_CONNECT",
+                                "Swara connected (chars=$charCount)."
                             )
-                            done = true
+                            if (!sendConfigAndSsml(socket, chunks)) {
+                                failure = AttemptResult.Failure(
+                                    "synthesize", FAIL_SYNTHESIZE, false, anyAudio
+                                )
+                                done = true
+                            }
                         }
                     }
                     is WsEvent.Audio -> {
@@ -813,14 +995,14 @@ object SwaraTtsClient {
                             !connected -> FAIL_CONNECT
                             else -> FAIL_SYNTHESIZE
                         }
-                        failure = AttemptResult.Failure(cause, code, retryable, anyAudio)
+                        failure = AttemptResult.Failure(cause, code, retryable, anyAudio, warmFailedPreAudio = warm != null && !anyAudio)
                         done = true
                     }
                     is WsEvent.Closed -> {
                         if (turnEnds < chunks.size) {
                             val cause = if (!connected) "connect" else "synthesize"
                             val code = if (!connected) FAIL_CONNECT else FAIL_SYNTHESIZE
-                            failure = AttemptResult.Failure(cause, code, false, anyAudio)
+                            failure = AttemptResult.Failure(cause, code, false, anyAudio, warmFailedPreAudio = warm != null && !anyAudio)
                             done = true
                         }
                     }

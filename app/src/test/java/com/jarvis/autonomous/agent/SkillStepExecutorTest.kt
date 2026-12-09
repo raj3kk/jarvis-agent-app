@@ -106,16 +106,42 @@ class SkillStepExecutorTest {
     // ---- stepsToRun ----
 
     @Test
-    fun `steps are capped at five`() {
-        val steps = listOf("A", "B", "C", "D", "E", "F", "G")
-        assertEquals(listOf("A", "B", "C", "D", "E"), SkillStepExecutor.stepsToRun(steps))
+    fun `steps are capped at twenty`() {
+        val steps = (1..25).map { "S$it" }
+        assertEquals((1..20).map { "S$it" }, SkillStepExecutor.stepsToRun(steps))
         assertEquals(listOf("A", "B"), SkillStepExecutor.stepsToRun(listOf("A", "B")))
         assertTrue(SkillStepExecutor.stepsToRun(emptyList()).isEmpty())
+        assertTrue(SkillStepExecutor.stepsTruncated(steps))
+        assertFalse(SkillStepExecutor.stepsTruncated((1..20).map { "S$it" }))
     }
 
     @Test
-    fun `max steps constant is five`() {
-        assertEquals(5, SkillStepExecutor.MAX_SKILL_STEPS)
+    fun `max steps constant is twenty`() {
+        assertEquals(20, SkillStepExecutor.MAX_SKILL_STEPS)
+    }
+
+    // ---- 1.36.18 (U10): per-skill manifest steps -> real actions ----
+
+    @Test
+    fun `override replaces manifest steps for learn and weather and music`() {
+        assertEquals(
+            listOf("LEARN_SKILL"),
+            SkillStepExecutor.stepsForSkill("cat-learn-skill", listOf("follow-skill-instructions"))
+        )
+        assertEquals(
+            listOf("WEATHER_NEWS"),
+            SkillStepExecutor.stepsForSkill("cat-weather-news", listOf("follow-skill-instructions"))
+        )
+        assertEquals(
+            listOf("MEDIA_CONTROL"),
+            SkillStepExecutor.stepsForSkill("cat-music-media", listOf("follow-skill-instructions"))
+        )
+    }
+
+    @Test
+    fun `no override means manifest steps run as-is`() {
+        val manifest = listOf("RESUME_TASK", "SHOW_SCREEN")
+        assertEquals(manifest, SkillStepExecutor.stepsForSkill("cat-unknown", manifest))
     }
 
     // ---- isFollowInstructionsStep ----

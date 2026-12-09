@@ -59,12 +59,19 @@ object FileToolRunner {
     private fun shizukuReady(): Boolean =
         ShizukuManager.state.value is ShizukuManager.ShizukuState.Ready
 
-    private fun notReady(): Result<String> =
-        Result.failure(
-            IllegalStateException(
-                "Shizuku ready nahi hai — Shizuku app kholo aur server start karo, phir dobara bolo."
-            )
-        )
+    private fun notReady(): Result<String> {
+        // 1.36.18 (U9): guided restart — open the Shizuku app
+        // once (best-effort) so the user lands on its Start
+        // button, and say so. The server still needs the user's
+        // tap; Jarvis cannot start it.
+        val nudged = runCatching { ShizukuManager.nudgeShizukuApp() }.getOrDefault(false)
+        val line = if (nudged) {
+            "Shizuku ready nahi hai — Shizuku app khol diya hai, usme server start karo, phir dobara bolo."
+        } else {
+            "Shizuku ready nahi hai — Shizuku app kholo aur server start karo, phir dobara bolo."
+        }
+        return Result.failure(IllegalStateException(line))
+    }
 
     private suspend fun exec(cmd: String, timeoutMs: Int = DEFAULT_EXEC_TIMEOUT_MS): Result<String> =
         ShizukuManager.exec(cmd, timeoutMs)
@@ -88,8 +95,13 @@ object FileToolRunner {
         return Result.success("'$p' me ${entries.size} entries:\n$lines$more")
     }
 
-    /** Read a text file (read-only, capped). */
-    suspend fun read(path: String): Result<String> {
+    /**
+     * Read a text file (read-only, capped). Files up to 1 MB read
+     * whole (as before). Bigger files read in 64 KB windows from
+     * [offset] (bytes) — the result names the next offset, so the
+     * model/user can read on ("aage padho"). 1.36.18 (U9).
+     */
+    suspend fun read(path: String, offset: Long = 0L): Result<String> {
         if (!shizukuReady()) return notReady()
         val p = FilePower.normalizePath(path)
         if (p.isBlank()) return Result.failure(IllegalStateException("FILE_READ path khali hai"))
@@ -98,20 +110,28 @@ object FileToolRunner {
         }
         val stat = exec(FilePower.statCommand(p)).getOrNull()?.let { FilePower.parseStat(it) }
             ?: return Result.failure(IllegalStateException("File nahi mili: '$p'"))
-        if (stat.sizeBytes > FilePower.MAX_EDIT_BYTES) {
-            return Result.failure(
-                IllegalStateException("File bahut badi hai (${formatSize(stat.sizeBytes)}) — 1 MB se zyada nahi padhta.")
-            )
+        val from = offset.coerceIn(0L, stat.sizeBytes)
+        if (from >= stat.sizeBytes) {
+            return Result.success("'$p' (${formatSize(stat.sizeBytes)}) — end pe pahunch gaye, aage kuch nahi hai.")
         }
-        val out = exec(FilePower.readTextCommand(p)).getOrElse {
+        if (stat.sizeBytes <= FilePower.MAX_EDIT_BYTES && from == 0L) {
+            val out = exec(FilePower.readTextCommand(p)).getOrElse {
+                return Result.failure(IllegalStateException("File padhi nahi gayi: ${it.message ?: "shell error"}"))
+            }
+            if (out.length > READ_PREVIEW_CHARS) {
+                return Result.success(
+                    "'$p' (${formatSize(stat.sizeBytes)}):\n${out.take(READ_PREVIEW_CHARS)}\n…aur ${out.length - READ_PREVIEW_CHARS} chars."
+                )
+            }
+            return Result.success("'$p' (${formatSize(stat.sizeBytes)}):\n$out")
+        }
+        val window = FilePower.READ_WINDOW_BYTES
+        val out = exec(FilePower.readRangeCommand(p, from, window)).getOrElse {
             return Result.failure(IllegalStateException("File padhi nahi gayi: ${it.message ?: "shell error"}"))
         }
-        if (out.length > READ_PREVIEW_CHARS) {
-            return Result.success(
-                "'$p' (${formatSize(stat.sizeBytes)}):\n${out.take(READ_PREVIEW_CHARS)}\n…aur ${out.length - READ_PREVIEW_CHARS} chars."
-            )
-        }
-        return Result.success("'$p' (${formatSize(stat.sizeBytes)}):\n$out")
+        val next = (from + out.toByteArray(Charsets.UTF_8).size).coerceAtMost(stat.sizeBytes)
+        val more = if (next < stat.sizeBytes) "\n…aur ${formatSize(stat.sizeBytes - next)} baaki — fileOffset $next se aage padho." else ""
+        return Result.success("'$p' (${formatSize(stat.sizeBytes)}, bytes $from–$next):\n${out.take(READ_PREVIEW_CHARS)}$more")
     }
 
     /** Write a file (gated by the caller). Verifies by stat afterwards. */
@@ -125,9 +145,9 @@ object FileToolRunner {
             )
         }
         val bytes = content.toByteArray(Charsets.UTF_8)
-        if (bytes.size > FilePower.MAX_EDIT_BYTES) {
+        if (bytes.size > FilePower.MAX_WRITE_BYTES) {
             return Result.failure(
-                IllegalStateException("Content bahut bada hai (${formatSize(bytes.size.toLong())}) — 1 MB se zyada nahi likhta.")
+                IllegalStateException("Content bahut bada hai (${formatSize(bytes.size.toLong())}) — 10 MB se zyada nahi likhta.")
             )
         }
         // Existing mode is kept; a new file gets 644.
