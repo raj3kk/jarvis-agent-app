@@ -43,6 +43,12 @@ enum class WorkKind {
     SEARCH_RANK,
     /** Multi-step browser plan. */
     BROWSER_PLAN,
+    /** 1.36.19 (S-E/E3): one per-round browser-agent step — a
+     *  small decision (which button to tap, what the page says),
+     *  so the FAST model goes first and the strong model is only
+     *  the failure fallback (via the candidate chain). The
+     *  multi-step PLAN itself stays BROWSER_PLAN (strong). */
+    BROWSER_STEP,
     /** DOM extraction / filtering. */
     DOM_EXTRACT,
     /** Next-step inference on resume. */
@@ -57,6 +63,37 @@ object ModelRouter {
 
     /** Extraction re-tries per step (§4.3 rule 5) — matches TaskBudget FIX_ATTEMPTS_PER_UNIT. */
     const val EXTRACTION_RETRIES_PER_STEP = 2
+
+    /**
+     * 1.36.19 (S-D/D1): per-model attempt timeout for a NON-final
+     * candidate in the chain. A non-final model that has not
+     * answered in 8 s is abandoned for the next candidate — the
+     * measured 21.8 s chain was the TAIL model's own 15.8 s
+     * generation, so the tail is never cut by this timeout (see
+     * [perModelTimeoutMs]).
+     */
+    const val PER_MODEL_TIMEOUT_MS = 8_000L
+
+    /**
+     * 1.36.19 (S-D/D2): delayed-hedge delay for the first
+     * candidate in decideNextStep. If candidate[0] has not
+     * answered within this, candidate[1] is also started and the
+     * first success wins. In the common fast case no second call
+     * is launched at all (zero extra quota).
+     */
+    const val HEDGE_DELAY_MS = 2_500L
+
+    /**
+     * 1.36.19 (S-D/D1): the timeout for one candidate attempt.
+     * Non-final candidates get [PER_MODEL_TIMEOUT_MS] (capped by
+     * the remaining chain deadline); the LAST candidate may use
+     * the whole remaining chain deadline — a slow-but-working
+     * tail must still be able to answer.
+     */
+    fun perModelTimeoutMs(candidateIndex: Int, candidateCount: Int, remainingChainMs: Long): Long {
+        val remaining = remainingChainMs.coerceAtLeast(0L)
+        return if (candidateIndex < candidateCount - 1) minOf(PER_MODEL_TIMEOUT_MS, remaining) else remaining
+    }
 
     /** Fast model per provider (§4.2). */
     fun fastModel(provider: AiProvider): String = when (provider) {
@@ -76,7 +113,7 @@ object ModelRouter {
 
     /** True when [kind] needs the strong model (§4.2). */
     fun needsStrongModel(kind: WorkKind): Boolean = when (kind) {
-        WorkKind.CHAT, WorkKind.SEARCH_RANK -> false
+        WorkKind.CHAT, WorkKind.SEARCH_RANK, WorkKind.BROWSER_STEP -> false
         WorkKind.BROWSER_PLAN, WorkKind.DOM_EXTRACT,
         WorkKind.NEXT_STEP, WorkKind.PATTERN_MATCH -> true
     }

@@ -2324,6 +2324,27 @@ class JarvisForegroundService : Service() {
         }
     }
 
+    /**
+     * 1.36.19 (L7): the user swiped the app away from recents.
+     * A foreground service survives that by design, but on some
+     * OEMs (Vivo) the swipe also kills the service — so this
+     * handler writes a diagnostic and re-enqueues the backstop
+     * (the 15-min tick restarts the FGS if it died). It does NOT
+     * cancel the running task and does NOT touch the durable
+     * record (loop_task / journal) — the task stays resumable via
+     * the journal. A Force Stop is different: it kills the app
+     * entirely (no callback runs) and no app-side code can revive
+     * it — see APP_NOTES.
+     */
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        JarvisStateRepository.addDiagnostic(
+            "fgs", "FGS_TASK_REMOVED",
+            "App recents se hataya gaya — backstop re-enqueue kiya; running task ka durable record untouched (journal se resumable)."
+        )
+        runCatching { JarvisBackstop.enqueue(applicationContext) }
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
         // 1.4.3 home-redirect gate: a clean service destroy
         // writes this marker; a battery/process kill writes

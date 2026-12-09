@@ -340,10 +340,19 @@ object BrowserTaskStore {
      */
     fun resumeStepIndex(record: BrowserTaskRecord): Int = record.stepIndex + 1
 
-    /** Unfinished tasks for the Force-Stop resume card (§3.2): RUNNING / QUEUED / PARKED, oldest first. */
+    /** Unfinished tasks for the Force-Stop resume card (§3.2): RUNNING / QUEUED / PARKED, oldest first.
+     *  1.36.19 (J3): FAILED with progress (stepIndex > 0 — steps
+     *  ran, the tab + current URL are saved) also appears — a
+     *  browser task that died at a ceiling is resumable from the
+     *  step it reached, not lost. A FAILED task with no progress
+     *  (stepIndex <= 0) stays off the card. */
     fun unfinishedForResumeCard(tasks: List<BrowserTaskRecord>): List<BrowserTaskRecord> =
-        tasks.filter { !it.discarded && it.status in setOf("RUNNING", "QUEUED", "PARKED") }
-            .sortedBy { it.createdAtMs }
+        tasks.filter {
+            !it.discarded && (
+                it.status in setOf("RUNNING", "QUEUED", "PARKED") ||
+                    (it.status == "FAILED" && it.stepIndex > 0)
+            )
+        }.sortedBy { it.createdAtMs }
 
     /** The "adhure kaam" card line (§3.2): "3 kaam adhure hain". */
     fun resumeCardLine(tasks: List<BrowserTaskRecord>): String? {

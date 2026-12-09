@@ -28,18 +28,26 @@ object BrowserTaskAutoResumePolicy {
     /** A task older than this is never auto-resumed (24 h). */
     const val AUTO_RESUME_MAX_AGE_MS = 24L * 60L * 60L * 1000L
 
+    /** 1.36.19 (L4/A2): a task with a continuation marker (it
+     *  continued past a ceiling — a journal entry with chunkIndex
+     *  > 0) gets a longer window (72 h). A long task that continued
+     *  is not stale just because it is a day old. */
+    const val AUTO_RESUME_MAX_AGE_WITH_CONTINUATION_MS = 72L * 60L * 60L * 1000L
+
     fun shouldAutoResume(
         status: String,
         discarded: Boolean,
         goal: String,
         updatedAtMs: Long,
-        nowMs: Long
+        nowMs: Long,
+        hasContinuation: Boolean = false
     ): Boolean {
         if (discarded) return false
         if (status != "RUNNING" && status != "QUEUED") return false
         if (goal.isBlank()) return false
         if (updatedAtMs <= 0L) return false
         if (nowMs < updatedAtMs) return false // clock moved backwards — don't guess
-        return nowMs - updatedAtMs <= AUTO_RESUME_MAX_AGE_MS
+        val maxAgeMs = if (hasContinuation) AUTO_RESUME_MAX_AGE_WITH_CONTINUATION_MS else AUTO_RESUME_MAX_AGE_MS
+        return nowMs - updatedAtMs <= maxAgeMs
     }
 }

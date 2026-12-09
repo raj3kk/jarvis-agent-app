@@ -56,7 +56,11 @@ object SkillStepExecutor {
      * 1.36.18 (Unrestricted U3): raised 5 → 20 to match
      * CapabilityClassifier.MAX_STEPS — a skill with more steps
      * than the cap is TRUNCATED and the truncation is reported
-     * (see [stepsTruncated]), never silently dropped. */
+     * (see [stepsTruncated]), never silently dropped.
+     * 1.36.19 (L5): beyond the cap the remaining steps are
+     * persisted in the durable task journal by the engine and
+     * continued as a resumable skill task — never silently
+     * dropped, never a silent success. */
     const val MAX_SKILL_STEPS = 20
 
     /**
@@ -135,6 +139,15 @@ object SkillStepExecutor {
 
     /** The executable steps for one run, capped at [MAX_SKILL_STEPS]. */
     fun stepsToRun(steps: List<String>): List<String> = steps.take(MAX_SKILL_STEPS)
+
+    /**
+     * 1.36.19 (L5): the manifest steps this turn does NOT run —
+     * the engine persists them in the durable task journal as a
+     * resumable skill task (skillId + remaining steps + index),
+     * so a long skill continues instead of being truncated.
+     * Empty for every skill with ≤ [MAX_SKILL_STEPS] steps.
+     */
+    fun remainingSteps(steps: List<String>): List<String> = steps.drop(MAX_SKILL_STEPS)
 
     /** True when a step is the follow-instructions playbook step. */
     fun isFollowInstructionsStep(step: String): Boolean = step == FOLLOW_INSTRUCTIONS
