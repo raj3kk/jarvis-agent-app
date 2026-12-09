@@ -1162,6 +1162,11 @@ class JarvisJobEngine(private val ctx: Context) {
             // care — so the diff stays reviewable.)
             val finished = withTimeoutOrNull(JOB_TIMEOUT_MS) {
             try {
+                // 1.44.0 (Browser agent P1 — captcha minimisation):
+                // human pacing runs BETWEEN executed steps, never
+                // before the first one of this run. Skipped
+                // (resumed) steps do not flip the flag.
+                var firstStepExecuted = false
                 for (i in 0 until steps.length()) {
                     val s = steps.getJSONObject(i)
                     val action = s.optString("action")
@@ -1186,6 +1191,22 @@ class JarvisJobEngine(private val ctx: Context) {
                     if (i in completed && !replaysOnResume(action)) {
                         onStep?.invoke(i, "$action:skipped")
                         continue
+                    }
+                    // 1.44.0 (Browser agent P1 — captcha
+                    // minimisation, SL-4 stands): human pacing
+                    // BETWEEN steps — a bot fires steps
+                    // back-to-back; a human pauses (longer before a
+                    // navigation or a submit, a beat before a click,
+                    // nothing before a read). Never before the first
+                    // executed step: the LLM call + the sense round
+                    // already spaced the rounds seconds apart.
+                    if (!firstStepExecuted) {
+                        firstStepExecuted = true
+                    } else {
+                        val paceMs = BrowserPacingPolicy.delayForMs(
+                            action, submit = s.optBoolean("submit", false)
+                        )
+                        if (paceMs > 0) delay(paceMs)
                     }
                     onStep?.invoke(i, action)
                     when (action) {

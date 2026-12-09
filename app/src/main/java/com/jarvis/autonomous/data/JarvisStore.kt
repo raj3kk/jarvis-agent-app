@@ -117,6 +117,17 @@ object JarvisStore {
     // Replaces the per-process loopRelaunchCounts map (which forgot
     // every relaunch on a process kill).
     const val SEC_LOOP_RELAUNCH = "loop_relaunch"
+    // 1.44.0 (Browser agent P1 — Screen Map): persisted element
+    // maps per site + screen kind, see browser/BrowserScreenMap.kt
+    // (BrowserScreenMapStore). JSONObject {entries:[{site,url,title,
+    // kind,updated,uses,els:[{s,r,l,x,y,x2,y2,n}]}]} — LRU cap 30.
+    const val SEC_BROWSER_SCREEN_MAP = "browser_screen_map"
+    // 1.44.0 (Browser agent P1 — task→skill): filed browser-flow
+    // skills (the full playbook survives filing — the hub submit
+    // is template-only), see browser/BrowserFlowSkillPolicy.kt.
+    // JSONObject {skills:[{id,name,description,steps,instructions,
+    // stepsJson,params,proposalId,filedAt}]} — cap 20.
+    const val SEC_BROWSER_FLOW_SKILLS = "browser_flow_skills"
 
     private val lock = Any()
     private var filesDir: File? = null

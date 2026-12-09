@@ -1,6 +1,7 @@
 package com.jarvis.autonomous.agent
 
 import android.content.Context
+import com.jarvis.autonomous.browser.BrowserFlowSkillPolicy
 import com.jarvis.autonomous.data.BlockRecord
 import com.jarvis.autonomous.data.JarvisStateRepository
 import com.jarvis.autonomous.data.LearnedRoutineStore
@@ -155,6 +156,70 @@ class SelfExtensionLoop(
             stepRunner = stepRunner,
             askConfirm = askConfirm
         )
+    }
+
+    /**
+     * 1.44.0 (Browser agent P1 — task→skill): the DIRECT entry for
+     * a finished browser flow. The engine calls this after a
+     * `done` flow whose steps are all replayable DOM actions (see
+     * BrowserFlowSkillPolicy.isEligible). The flow skill is a
+     * PLAYBOOK skill (manifest ["BROWSER_AGENT"] + instructions),
+     * never a literal replay and never a silent install:
+     * - the candidate is classified with the REAL classifier
+     *   (expected: APPROVAL — BROWSER_AGENT is not in the frozen
+     *   KNOWN_ACTIONS, so the kind is CODE; C6 network fires).
+     * - APPROVAL (and AUTO, defensively) files the proposal via
+     *   the existing CODE path — proposal filed, never installed.
+     *   The AUTO install path is closed here by construction: a
+     *   flow skill's manifest step cannot run as a literal
+     *   executor step. REJECT gives up honestly.
+     * - No chat line is posted here (unlike fileProposal): the
+     *   engine posts the ONE line naming the skill id + proposal
+     *   id. The full playbook is persisted by the engine in the
+     *   Store (SEC_BROWSER_FLOW_SKILLS) — the hub submit is
+     *   template-only, so the proposal record itself holds no
+     *   playbook.
+     */
+    suspend fun fileBrowserFlowProposal(
+        skill: BrowserFlowSkillPolicy.FlowSkill,
+        siteUrl: String
+    ): LoopOutcome {
+        val candidate = BrowserFlowSkillPolicy.candidateFor(skill, siteUrl)
+        val capability = "browser-flow-${skill.skillId}".take(64).trimEnd('-')
+        val signature = SelfExtensionDetector.sha256Hex("$capability|BROWSER_FLOW|${skill.skillId}")
+        val nowMs = System.currentTimeMillis()
+        // Anti-loop gate (E8) — same gate as the loop entries.
+        when (val gate = store.canAttempt(signature, nowMs, false)) {
+            is com.jarvis.autonomous.data.AttemptGate.Denied -> {
+                recordBlock(signature, capability, "give_up", gate.reason, nowMs)
+                return LoopOutcome.GiveUp(gate.reason, gate.userLine)
+            }
+            is com.jarvis.autonomous.data.AttemptGate.Allowed -> Unit
+        }
+        attemptedSignatures.add(signature)
+        val steps = candidate.suggestedSteps
+        val scanHit = SelfExtensionScanner.firstHit(steps, candidate.evidence.joinToString("\n"))
+        val classification = CapabilityClassifier.classify(candidate, steps, scanHit)
+        if (classification.value == ClassificationValue.REJECT) {
+            recordBlock(signature, capability, "give_up", "rejected:${classification.reason}", nowMs)
+            return LoopOutcome.GiveUp(
+                "rejected:${classification.reason}",
+                "Browser flow skill ka proposal reject ho gaya — install nahi hua."
+            )
+        }
+        return when (val filed = installer.fileCodeProposal(candidate, classification, capability, signature)) {
+            is SelfExtensionInstaller.ProposalResult.Failed -> {
+                recordBlock(signature, capability, "give_up", "proposal_failed:${filed.reason}", System.currentTimeMillis())
+                LoopOutcome.GiveUp(
+                    "proposal_failed:${filed.reason}",
+                    "Browser flow skill ka proposal file nahi ho paya."
+                )
+            }
+            is SelfExtensionInstaller.ProposalResult.Filed -> {
+                recordBlock(signature, capability, "proposal_filed", classification.reason, System.currentTimeMillis())
+                LoopOutcome.ProposalFiled(filed.proposalId, capability, "Browser flow skill proposal file ho gaya.")
+            }
+        }
     }
 
     /**

@@ -107,9 +107,19 @@ import com.jarvis.autonomous.ui.LICENCE_SERVER_URL
 import com.jarvis.autonomous.ui.LicencePrefs
 import com.jarvis.autonomous.ui.browserTargetForInput
 import com.jarvis.autonomous.ui.normalizeBrowserUrl
+// 1.44.0 (Browser agent P1): Screen Map + task→skill + batched
+// steps + parallel tabs + captcha minimisation.
+import com.jarvis.autonomous.browser.BrowserBatchPolicy
+import com.jarvis.autonomous.browser.BrowserFlowSkillPolicy
+import com.jarvis.autonomous.browser.BrowserPacingPolicy
+import com.jarvis.autonomous.browser.BrowserScreenMap
+import com.jarvis.autonomous.browser.BrowserScreenMapStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -9070,7 +9080,17 @@ class JarvisAgentEngine(
         // intact) — Step 0 must NOT reload the page (a browse would
         // wipe the half-filled form); startUrl is the saved current
         // URL and the sense round reads the live page from there.
-        resume: Boolean = false
+        resume: Boolean = false,
+        // 1.44.0 (Browser agent P1 — parallel tabs): a fan_out
+        // sub-task runs the SAME loop as a child — it never speaks,
+        // posts to chat, or parks a pending need of its own (the
+        // parent merges and speaks once). Sub-tasks also never file
+        // flow skills (the parent owns the flow).
+        subTask: Boolean = false,
+        // 1.44.0 (Browser agent P1 — parallel tabs): a sub-task
+        // shares the parent's deadline (remaining ms) instead of
+        // starting its own 12-minute clock.
+        deadlineOverrideMs: Long? = null
     ): Pair<Boolean, String> {
         // 1.36.19 (C2): the ceiling is per-CHUNK, not per-task.
         // chunkSteps / chunkDeadline bound one chunk (MAX_AGENT_STEPS
@@ -9086,11 +9106,49 @@ class JarvisAgentEngine(
                 .firstOrNull { it.kind == TaskKind.BROWSER && it.browserTaskId == taskId }
                 ?.chunkIndex ?: 0
         }.getOrDefault(0)
+        val deadline = System.currentTimeMillis() +
+            (deadlineOverrideMs ?: BrowserAgentPolicy.AGENT_DEADLINE_MS)
         val history = mutableListOf<String>()
         val jobEngine = JarvisJobEngine(context)
         val webView = JarvisBackgroundBrowser.tabDWebView(tabId)
         if (webView == null) {
             return false to "Browser tab band ho gaya — dobara bolo to phir se kholunga."
+        }
+        // 1.44.0 (Browser agent P1) — per-task state (declared
+        // before Step 0: the local postAgentLine below is used by
+        // the Step-0 exits too, and locals must be declared before
+        // use):
+        // - actionsExecuted: the per-task action budget (single
+        //   steps count 1, a batch counts each sub-step, a fan_out
+        //   counts 1 — sub-tasks carry their own counters).
+        // - fanOutUsed: ONE fan_out per parent task (a sub-task
+        //   that emits fan_out is a failed step, never fanned).
+        // - pendingFanOutText: merged sub-task results, appended
+        //   to the NEXT sense round's page text for synthesis.
+        // - executedFlowSteps / hadGatedStep / hadCaptcha: the
+        //   flow→skill record (a flow with a gated step or a
+        //   captcha never becomes a skill).
+        // - screenMap: the persisted Screen Map (reused when the
+        //   live screen matches, refreshed every sense round).
+        var actionsExecuted = 0
+        var fanOutUsed = false
+        var pendingFanOutText: String? = null
+        val executedFlowSteps = mutableListOf<BrowserFlowSkillPolicy.FlowStepRecord>()
+        var hadGatedStep = false
+        var hadCaptcha = false
+        var screenMap = loadScreenMap()
+        var minimiseLogged = false
+        // 1.44.0 (P1): sub-task silence — a fan_out sub-task never
+        // speaks, posts to chat, or parks a pending need of its
+        // own; the parent merges and speaks once. Every exit below
+        // posts through postAgentLine so the gate lives in one
+        // place (saveAgentRecord still runs for sub-tasks — the
+        // Work tab shows their progress).
+        suspend fun postAgentLine(line: String, speakIt: Boolean = true) {
+            if (subTask) return
+            JarvisStateRepository.addChatMessage("Jarvis", line)
+            persistChat()
+            if (speakIt) speak(line, alreadyPostedToChat = true)
         }
         // Step 0: load the start URL in the task's OWN tab.
         // Skipped on resume — the tab already holds the page.
@@ -9099,31 +9157,31 @@ class JarvisAgentEngine(
             when (first.status) {
                 BrowserBrowseStatus.CAPTCHA -> {
                     val line = "Captcha aaya hai — Browser tab me solve karo, phir main aage badhunga."
-                    JarvisStateRepository.addChatMessage("Jarvis", line)
-                    persistChat()
-                    speak(line, alreadyPostedToChat = true)
+                    hadCaptcha = true
+                    postAgentLine(line)
                     // 1.36.18 (Unrestricted U7): a CAPTCHA park is
                     // RESUMABLE — the pending need + a PARKED
                     // record are saved, so the user's next turn
                     // ("ho gaya" / the solved page) resumes this
                     // same task on this same tab instead of the
                     // task dying with nowhere to resume from.
-                    setPendingBrowserAgentNeed(PendingBrowserNeed(taskId, goal, tabId, startUrl, line))
+                    // 1.44.0: a sub-task never parks the parent's
+                    // need — it returns its question as its result
+                    // and the parent synthesises from it.
+                    if (!subTask) {
+                        setPendingBrowserAgentNeed(PendingBrowserNeed(taskId, goal, tabId, startUrl, line))
+                    }
                     saveAgentRecord(taskId, goal, tabId, startUrl, 0, "PARKED", "need_info: captcha")
                     return false to line
                 }
                 BrowserBrowseStatus.INTERRUPTED_PROCESS_KILLED -> {
                     val line = "Browsing ruk gaya, dobara koshish karun?"
-                    JarvisStateRepository.addChatMessage("Jarvis", line)
-                    persistChat()
-                    speak(line, alreadyPostedToChat = true)
+                    postAgentLine(line)
                     return false to line
                 }
                 BrowserBrowseStatus.FAILED -> {
                     val line = "Page nahi khul paya: ${first.errorMessage}. Dobara koshish karun?"
-                    JarvisStateRepository.addChatMessage("Jarvis", line)
-                    persistChat()
-                    speak(line, alreadyPostedToChat = true)
+                    postAgentLine(line)
                     return false to line
                 }
                 BrowserBrowseStatus.COMPLETED -> Unit
@@ -9153,7 +9211,7 @@ class JarvisAgentEngine(
         while (true) {
             if (chunkSteps >= BrowserAgentPolicy.MAX_AGENT_STEPS || System.currentTimeMillis() > chunkDeadline) {
                 val reason = if (chunkSteps >= BrowserAgentPolicy.MAX_AGENT_STEPS) "max steps" else "deadline"
-                if (stepCount > 0 && continuationCount < TaskJournal.MAX_BROWSER_CONTINUATIONS) {
+                if (!subTask && stepCount > 0 && continuationCount < TaskJournal.MAX_BROWSER_CONTINUATIONS) {
                     continuationCount++
                     chunkSteps = 0
                     chunkDeadline = System.currentTimeMillis() + BrowserAgentPolicy.AGENT_DEADLINE_MS
@@ -9198,9 +9256,7 @@ class JarvisAgentEngine(
                 } else {
                     "Time zyada lag gaya — kaam adhura reh gaya. Dobara bolo to wahi se aage badhunga."
                 }
-                JarvisStateRepository.addChatMessage("Jarvis", line)
-                persistChat()
-                speak(line, alreadyPostedToChat = true)
+                postAgentLine(line)
                 saveAgentRecord(taskId, goal, tabId, currentUrl, stepCount, "FAILED", "failed: $reason")
                 runCatching {
                     val dayKey = TaskJournal.dayKeyFor(System.currentTimeMillis())
@@ -9209,6 +9265,12 @@ class JarvisAgentEngine(
                         id, if (stepCount > 0) JournalStatus.PARKED else JournalStatus.FAILED
                     )
                 }
+                return false to line
+            }
+            if (System.currentTimeMillis() > deadline) {
+                val line = "Time zyada lag gaya — kaam adhura reh gaya. Dobara bolo to wahi se aage badhunga."
+                postAgentLine(line)
+                saveAgentRecord(taskId, goal, tabId, currentUrl, stepCount, "FAILED", "failed: deadline")
                 return false to line
             }
             val inventory = JarvisBackgroundBrowser.readPageInventory(tabId)
@@ -9220,7 +9282,7 @@ class JarvisAgentEngine(
             // never the authority — the engine re-collects it at act
             // time (see JarvisJobEngine.tap_element).
             val somElements = JarvisBackgroundBrowser.readSomElements(tabId)
-            val pageText = buildString {
+            var pageText = buildString {
                 if (inventory != null) append(BrowserPageInventory.toContextText(inventory))
                 if (somElements.isNotEmpty()) appendLine(BrowserVision.somContextText(somElements))
                 if (dom != null) {
@@ -9228,25 +9290,70 @@ class JarvisAgentEngine(
                     appendLine(dom.text.take(1500))
                 }
             }
+            // 1.44.0 (P1 — parallel tabs): merged sub-task results
+            // ride into the NEXT sense round as page context, so
+            // the model can synthesise the combined answer with
+            // `done` instead of re-doing the sub-tasks' work.
+            pendingFanOutText?.let { merged ->
+                pageText += "\n--- Parallel sub-tasks ka result ---\n$merged"
+                pendingFanOutText = null
+            }
             if (pageText.isBlank()) {
                 val line = "Page ka content padh nahi paya — dobara koshish karun?"
-                JarvisStateRepository.addChatMessage("Jarvis", line)
-                persistChat()
-                speak(line, alreadyPostedToChat = true)
+                postAgentLine(line)
                 saveAgentRecord(taskId, goal, tabId, currentUrl, stepCount, "FAILED", "failed: page unreadable")
                 return false to line
             }
             // OTP gate: the page asks for a one-time code — never fill it.
             if (inventory != null && BrowserAgentPolicy.requiresUserForPage(inventory)) {
                 val line = "Is page pe OTP maang raha hai — OTP batao, tabhi aage badhunga."
-                JarvisStateRepository.addChatMessage("Jarvis", line)
-                persistChat()
-                speak(line, alreadyPostedToChat = true)
+                postAgentLine(line)
                 // 1.36.12 (A2): the next TALK turn is the OTP answer —
                 // resume the agent on this same tab.
-                setPendingBrowserAgentNeed(PendingBrowserNeed(taskId, goal, tabId, currentUrl, line))
+                // 1.44.0: a sub-task never parks the parent's need.
+                if (!subTask) {
+                    setPendingBrowserAgentNeed(PendingBrowserNeed(taskId, goal, tabId, currentUrl, line))
+                }
                 saveAgentRecord(taskId, goal, tabId, currentUrl, stepCount, "PARKED", "need_info: otp")
                 return false to line
+            }
+            // 1.44.0 (P1 — Screen Map): read the live elements,
+            // reuse the stored map when the screen matches, and
+            // refresh the stored map every sense round (a changed
+            // screen re-maps, never reuses a stale map). Best
+            // effort: a Store failure never fails the task.
+            var screenMapText: String? = null
+            if (inventory != null) {
+                val liveElements = JarvisBackgroundBrowser.readScreenMapElements(tabId)
+                val site = BrowserScreenMap.siteOf(inventory.url)
+                val kind = BrowserScreenMap.screenKindFor(inventory)
+                if (site.isNotBlank() && !liveElements.isNullOrEmpty()) {
+                    val matched = BrowserScreenMap.matchEntry(screenMap, site, kind, liveElements)
+                    if (matched != null) {
+                        screenMapText = BrowserScreenMap.toContextText(matched)
+                        if (!subTask) {
+                            JarvisStateRepository.addDiagnostic(
+                                "browser", "SCREEN_MAP_REUSE",
+                                "Screen Map reuse — $site ($kind), ${matched.useCount} baar use hua."
+                            )
+                        }
+                        screenMap = BrowserScreenMapStore.upsert(
+                            screenMap,
+                            matched.copy(
+                                useCount = matched.useCount + 1,
+                                updatedAtMs = System.currentTimeMillis()
+                            )
+                        )
+                        persistScreenMap(screenMap)
+                    } else {
+                        val entry = BrowserScreenMap.ScreenMapEntry(
+                            site = site, url = inventory.url, title = inventory.title,
+                            screenKind = kind, elements = liveElements
+                        )
+                        screenMap = BrowserScreenMapStore.upsert(screenMap, entry)
+                        persistScreenMap(screenMap)
+                    }
+                }
             }
             // 1.36.13 (vc 95): VISION — the agent SEES the tab.
             // A null frame means text-only this round (the tab never
@@ -9272,76 +9379,176 @@ class JarvisAgentEngine(
             // retry is still a fresh decide call.) Bounded: one
             // retry per task (stepNullRetries, declared above the
             // loop), then the honest failure below.
-            var step = llmClient.decideBrowserAgentStep(goal, pageText, history, imageBase64 = visionFrame, elementsNumbered = somElements.isNotEmpty())
+            // 1.44.0 (P1 — captcha minimisation): log the three
+            // legs once per task (diagnostics, not chat): a
+            // persistent session, no challenged-URL reload, human
+            // pacing between steps (SL-4 stands — minimisation
+            // means fewer captchas appear, never silent auto-solve).
+            if (!minimiseLogged) {
+                minimiseLogged = true
+                if (!subTask) {
+                    JarvisStateRepository.addDiagnostic(
+                        "browser", "CAPTCHA_MINIMISE", BrowserPacingPolicy.minimiseChecklist()
+                    )
+                }
+            }
+            var step = llmClient.decideBrowserAgentStep(
+                goal, pageText, history, imageBase64 = visionFrame,
+                elementsNumbered = somElements.isNotEmpty(),
+                screenMapText = screenMapText
+            )
             if (step == null && stepNullRetries < 1) {
                 stepNullRetries++
                 JarvisStateRepository.addLog("Browser agent step null — one repair retry with parse nudge.")
                 step = llmClient.decideBrowserAgentStep(
                     goal, pageText, history, imageBase64 = visionFrame,
                     elementsNumbered = somElements.isNotEmpty(),
+                    screenMapText = screenMapText,
                     parseRepair = "Previous step reply could not be parsed as step JSON."
                 )
             }
             if (step == null) {
                 val line = "Browser agent ka jawab samajh nahi aaya — kaam ruk gaya. Dobara bolo to phir se koshish karunga."
-                JarvisStateRepository.addChatMessage("Jarvis", line)
-                persistChat()
-                speak(line, alreadyPostedToChat = true)
+                postAgentLine(line)
                 saveAgentRecord(taskId, goal, tabId, currentUrl, stepCount, "FAILED", "failed: llm step null")
                 return false to line
             }
             when (step.action) {
                 "done" -> {
                     val result = step.result
-                    JarvisStateRepository.addChatMessage("Jarvis", result)
-                    persistChat()
                     // A result naming a link/URL is shown in chat
                     // but never spoken (the choke point enforces
                     // the same rule — this is the agent's half).
-                    if (!BrowserAgentPolicy.isMechanicLine(result)) {
-                        speak(result, alreadyPostedToChat = true)
-                    }
+                    postAgentLine(result, speakIt = !BrowserAgentPolicy.isMechanicLine(result))
                     saveAgentRecord(taskId, goal, tabId, currentUrl, stepCount, "DONE", "done: $result")
+                    // 1.44.0 (P1 — task→skill): a clean finished
+                    // flow becomes a reusable skill proposal
+                    // (best-effort, never fails the task; the
+                    // parent owns the flow — a sub-task never
+                    // files).
+                    if (!subTask) {
+                        fileBrowserFlowSkill(
+                            goal = goal, site = BrowserScreenMap.siteOf(currentUrl),
+                            startUrl = startUrl, doneResult = result,
+                            steps = executedFlowSteps,
+                            hadGatedStep = hadGatedStep, hadCaptcha = hadCaptcha
+                        )
+                    }
                     return true to result
                 }
                 "need_info" -> {
-                    JarvisStateRepository.addChatMessage("Jarvis", step.question)
-                    persistChat()
-                    speak(step.question, alreadyPostedToChat = true)
+                    postAgentLine(step.question)
                     // 1.36.12 (A2): the next TALK turn is the answer —
                     // resume the agent on this same tab.
-                    setPendingBrowserAgentNeed(PendingBrowserNeed(taskId, goal, tabId, currentUrl, step.question))
+                    // 1.44.0: a sub-task never parks the parent's
+                    // need — it returns its question as its result.
+                    if (!subTask) {
+                        setPendingBrowserAgentNeed(PendingBrowserNeed(taskId, goal, tabId, currentUrl, step.question))
+                    }
                     saveAgentRecord(taskId, goal, tabId, currentUrl, stepCount, "PARKED", "need_info: ${step.question}")
                     return false to step.question
                 }
             }
             if (BrowserAgentPolicy.requiresUserForStep(step, goal)) {
                 val line = "Ye kaam aage badhane ke liye tumhari permission chahiye — aage badhun?"
-                JarvisStateRepository.addChatMessage("Jarvis", line)
-                persistChat()
-                speak(line, alreadyPostedToChat = true)
+                hadGatedStep = true
+                postAgentLine(line)
                 // 1.36.12 (A2): the next TALK turn is the answer —
                 // resume the agent on this same tab.
-                setPendingBrowserAgentNeed(PendingBrowserNeed(taskId, goal, tabId, currentUrl, line))
+                // 1.44.0: a sub-task never parks the parent's need.
+                if (!subTask) {
+                    setPendingBrowserAgentNeed(PendingBrowserNeed(taskId, goal, tabId, currentUrl, line))
+                }
                 saveAgentRecord(taskId, goal, tabId, currentUrl, stepCount, "PARKED", "need_info: gated ${step.action}")
                 return false to line
+            }
+            // 1.44.0 (P1 — parallel tabs): a `fan_out` step fans
+            // out to parallel sub-tasks on their OWN background
+            // tabs, then merges. ONE fan_out per parent task; a
+            // sub-task that emits fan_out is a failed step, never
+            // fanned again (no nested fan-out). Sub-tasks share the
+            // parent's deadline and never speak/post/park — the
+            // merged results ride into the next sense round.
+            if (step.action == "fan_out") {
+                if (subTask || fanOutUsed) {
+                    val line = "Parallel sub-tasks ek hi baar chala sakta hoon — dobara fan-out nahi hoga."
+                    postAgentLine(line)
+                    saveAgentRecord(taskId, goal, tabId, currentUrl, stepCount, "FAILED", "failed: nested fan_out")
+                    return false to line
+                }
+                if (actionsExecuted + 1 > BrowserBatchPolicy.MAX_TOTAL_ACTIONS) {
+                    val line = "Action budget khatam ho gaya — kaam adhura reh gaya."
+                    postAgentLine(line)
+                    saveAgentRecord(taskId, goal, tabId, currentUrl, stepCount, "FAILED", "failed: action budget")
+                    return false to line
+                }
+                fanOutUsed = true
+                actionsExecuted++
+                val remainingMs = (deadline - System.currentTimeMillis()).coerceAtLeast(0L)
+                val results = runParallelBrowserTasks(taskId, step.fanOutTasks, remainingMs)
+                pendingFanOutText = BrowserParallelPolicy.mergeResults(results)
+                history.add("fan_out: ${step.fanOutTasks.size} parallel sub-tasks")
+                val progress = "Step ${stepCount + 1}: ${step.fanOutTasks.size} parallel sub-tasks chalaye"
+                if (!subTask) {
+                    JarvisStateRepository.addChatMessage("Jarvis", progress)
+                    persistChat()
+                }
+                saveAgentRecord(taskId, goal, tabId, currentUrl, stepCount + 1, "RUNNING", progress)
+                stepCount++
+                delay(500)
+                continue
             }
             // Execute the step on the task's tab — already loaded,
             // so no goto (a reload would wipe form state) and no
             // assertion step (the next sense round verifies the
             // state changed instead).
-            val jobStep = BrowserAgentPolicy.stepToJobJson(step)
-            if (jobStep == null) {
-                val line = "Browser agent ka step samajh nahi aaya — kaam ruk gaya."
-                JarvisStateRepository.addChatMessage("Jarvis", line)
-                persistChat()
-                speak(line, alreadyPostedToChat = true)
-                saveAgentRecord(taskId, goal, tabId, currentUrl, stepCount, "FAILED", "failed: bad step ${step.action}")
+            // 1.44.0 (P1 — batched steps): a `batch` step runs its
+            // sub-steps in ONE JobEngine run. ANY gated sub-step
+            // parks the WHOLE batch (no partial execution with a
+            // half-filled form). The per-task action budget bounds
+            // single steps + batch sub-steps together (30).
+            val jobSteps: JSONArray
+            val batchSubSteps: List<BrowserAgentPolicy.BrowserAgentStep>
+            if (step.action == "batch") {
+                if (BrowserBatchPolicy.batchNeedsUser(step.batchSteps, goal)) {
+                    hadGatedStep = true
+                    val line = "Ye kaam aage badhane ke liye tumhari permission chahiye — aage badhun?"
+                    postAgentLine(line)
+                    if (!subTask) {
+                        setPendingBrowserAgentNeed(PendingBrowserNeed(taskId, goal, tabId, currentUrl, line))
+                    }
+                    saveAgentRecord(taskId, goal, tabId, currentUrl, stepCount, "PARKED", "need_info: gated batch")
+                    return false to line
+                }
+                val converted = BrowserBatchPolicy.batchToJobSteps(step.batchSteps)
+                if (converted == null) {
+                    val line = "Browser agent ka step samajh nahi aaya — kaam ruk gaya."
+                    postAgentLine(line)
+                    saveAgentRecord(taskId, goal, tabId, currentUrl, stepCount, "FAILED", "failed: bad step batch")
+                    return false to line
+                }
+                jobSteps = converted
+                batchSubSteps = step.batchSteps
+            } else {
+                val jobStep = BrowserAgentPolicy.stepToJobJson(step)
+                if (jobStep == null) {
+                    val line = "Browser agent ka step samajh nahi aaya — kaam ruk gaya."
+                    postAgentLine(line)
+                    saveAgentRecord(taskId, goal, tabId, currentUrl, stepCount, "FAILED", "failed: bad step ${step.action}")
+                    return false to line
+                }
+                jobSteps = JSONArray().apply { put(jobStep) }
+                batchSubSteps = emptyList()
+            }
+            if (actionsExecuted + jobSteps.length() > BrowserBatchPolicy.MAX_TOTAL_ACTIONS) {
+                val line = "Action budget khatam ho gaya — kaam adhura reh gaya."
+                postAgentLine(line)
+                saveAgentRecord(taskId, goal, tabId, currentUrl, stepCount, "FAILED", "failed: action budget")
                 return false to line
             }
             val job = JSONObject().apply {
                 put("id", "$taskId-s$stepCount")
-                put("steps", JSONArray().apply { put(jobStep) })
+                put("steps", jobSteps)
             }
             val jobResult = runCatching {
                 jobEngine.run(
@@ -9357,19 +9564,46 @@ class JarvisAgentEngine(
                 // step — the HUD stop did not stop the task.
                 if (e is CancellationException) throw e
                 val line = "Browser step fail ho gaya: ${(e.message ?: "unknown").take(200)}"
-                JarvisStateRepository.addChatMessage("Jarvis", line)
-                persistChat()
-                speak(line, alreadyPostedToChat = true)
+                postAgentLine(line)
                 saveAgentRecord(taskId, goal, tabId, currentUrl, stepCount, "FAILED", "failed: ${e.message}")
                 return false to line
             }
             val extract = jobResult.optJSONObject("extract")
             currentUrl = jobResult.optString("finalUrl", currentUrl).ifBlank { currentUrl }
+            // 1.44.0 (P1 — task→skill): record the executed job
+            // steps for the flow skill (job JSON strings; values
+            // are parameterised at filing time, never stored raw
+            // in the skill). A batch records each sub-step; the
+            // history gets one line per executed action either way.
+            if (batchSubSteps.isNotEmpty()) {
+                for (sub in batchSubSteps) {
+                    BrowserAgentPolicy.stepToJobJson(sub)?.let { subJob ->
+                        executedFlowSteps.add(
+                            BrowserFlowSkillPolicy.FlowStepRecord(sub.action, subJob.toString())
+                        )
+                    }
+                    history.add("${sub.action}: ${describeAgentStep(sub, extract)}")
+                }
+                actionsExecuted += batchSubSteps.size
+            } else {
+                BrowserAgentPolicy.stepToJobJson(step)?.let { jobJson ->
+                    executedFlowSteps.add(
+                        BrowserFlowSkillPolicy.FlowStepRecord(step.action, jobJson.toString())
+                    )
+                }
+                history.add("${step.action}: ${describeAgentStep(step, extract)}")
+                actionsExecuted++
+            }
             // Progress to chat only — NEVER spoken.
-            val progress = "Step ${stepCount + 1}: ${describeAgentStep(step, extract)}"
-            JarvisStateRepository.addChatMessage("Jarvis", progress)
-            persistChat()
-            history.add("${step.action}: ${describeAgentStep(step, extract)}")
+            val progress = if (batchSubSteps.isNotEmpty()) {
+                "Step ${stepCount + 1}: ${BrowserBatchPolicy.describeBatch(batchSubSteps)}"
+            } else {
+                "Step ${stepCount + 1}: ${describeAgentStep(step, extract)}"
+            }
+            if (!subTask) {
+                JarvisStateRepository.addChatMessage("Jarvis", progress)
+                persistChat()
+            }
             saveAgentRecord(taskId, goal, tabId, currentUrl, stepCount + 1, "RUNNING", progress)
             stepCount++
             chunkSteps++
@@ -9420,8 +9654,118 @@ class JarvisAgentEngine(
             "swipe" -> "swipe kiya"
             "copy" -> "copy kiya (${extract?.optInt("copied_chars", 0) ?: 0} chars)"
             "paste" -> "paste kiya (${extract?.optInt("pasted_chars", 0) ?: 0} chars)"
+            // 1.44.0 (Browser agent P1): batch + fan_out labels
+            // (no URLs — progress is mechanics).
+            "batch" -> BrowserBatchPolicy.describeBatch(step.batchSteps)
+            "fan_out" -> "parallel (${step.fanOutTasks.size} sub-tasks)"
             else -> step.action
         }
+    }
+
+    // ---- 1.44.0 (Browser agent P1) helpers ----------------------
+
+    /** Load the persisted Screen Map (empty map when absent — never throws). */
+    private fun loadScreenMap(): BrowserScreenMap.ScreenMap {
+        return runCatching {
+            BrowserScreenMapStore.fromJson(
+                JarvisStore.getSection(JarvisStore.SEC_BROWSER_SCREEN_MAP) as? String
+            )
+        }.getOrDefault(BrowserScreenMap.ScreenMap())
+    }
+
+    /** Persist the Screen Map (best-effort — a Store failure never fails a browser task). */
+    private fun persistScreenMap(map: BrowserScreenMap.ScreenMap) {
+        runCatching {
+            JarvisStore.setSection(
+                JarvisStore.SEC_BROWSER_SCREEN_MAP,
+                BrowserScreenMapStore.toJson(map)
+            )
+        }
+    }
+
+    /**
+     * 1.44.0 (P1 — task→skill): file a finished browser flow as
+     * a reusable skill proposal. Best-effort, never fails the
+     * task: an ineligible flow (too few steps, a gated step, a
+     * captcha, a vision-coordinate step) files nothing; a filing
+     * failure files nothing; only a filed proposal posts the ONE
+     * chat line naming the skill id + proposal id. The full
+     * playbook is persisted locally (SEC_BROWSER_FLOW_SKILLS) —
+     * the hub submit is template-only, so the proposal record
+     * itself holds no playbook. A filed flow skill is usable only
+     * after hub approval + catalogue publish + install (the
+     * normal catalogue path — no silent local install, InstallGate
+     * E1 untouched).
+     */
+    private suspend fun fileBrowserFlowSkill(
+        goal: String,
+        site: String,
+        startUrl: String,
+        doneResult: String,
+        steps: List<BrowserFlowSkillPolicy.FlowStepRecord>,
+        hadGatedStep: Boolean,
+        hadCaptcha: Boolean
+    ) {
+        if (!BrowserFlowSkillPolicy.isEligible(
+                done = true, steps = steps,
+                hadGatedStep = hadGatedStep, hadCaptcha = hadCaptcha
+            )
+        ) return
+        val skill = BrowserFlowSkillPolicy.toSkill(goal, site, startUrl, doneResult, steps) ?: return
+        val outcome = runCatching {
+            selfExtensionLoop.fileBrowserFlowProposal(skill, startUrl)
+        }.getOrNull() ?: return
+        val proposalId = (outcome as? SelfExtensionLoop.LoopOutcome.ProposalFiled)?.proposalId ?: return
+        runCatching {
+            val stored = BrowserFlowSkillPolicy.storedFlowSkillsFromJson(
+                JarvisStore.getSection(JarvisStore.SEC_BROWSER_FLOW_SKILLS) as? String
+            ).toMutableList()
+            stored.add(0, BrowserFlowSkillPolicy.StoredFlowSkill(skill, proposalId))
+            JarvisStore.setSection(
+                JarvisStore.SEC_BROWSER_FLOW_SKILLS,
+                BrowserFlowSkillPolicy.storedFlowSkillsToJson(
+                    stored.take(BrowserFlowSkillPolicy.MAX_STORED_FLOW_SKILLS)
+                )
+            )
+        }
+        val line = "Is browser kaam ka skill bana diya (${skill.name}) — approval ke liye proposal bhej diya hai."
+        JarvisStateRepository.addChatMessage("Jarvis", line)
+        persistChat()
+    }
+
+    /**
+     * 1.44.0 (P1 — parallel tabs): run fan_out sub-tasks
+     * concurrently, each on its OWN background tab, sharing the
+     * parent's remaining deadline. Returns one (done, result)
+     * pair per sub-task, in fan_out order. A sub-task that cannot
+     * get a tab fails honestly (no tab slot is ever faked); a
+     * CancellationException (STOP) propagates and cancels the
+     * siblings — a stop stops the whole fan-out.
+     */
+    private suspend fun runParallelBrowserTasks(
+        parentTaskId: String,
+        tasks: List<BrowserParallelPolicy.FanOutTask>,
+        deadlineMs: Long
+    ): List<Pair<BrowserParallelPolicy.FanOutTask, Pair<Boolean, String>>> = coroutineScope {
+        tasks.mapIndexed { i, task ->
+            async {
+                val subTaskId = "$parentTaskId-fan$i"
+                val tab = JarvisBackgroundBrowser.acquireBackgroundTab(context, subTaskId)
+                if (tab == null) {
+                    return@async task to (false to "Background tab nahi mila — saare tab band hain.")
+                }
+                val outcome = runCatching {
+                    runAutonomousBrowserTaskInner(
+                        subTaskId, task.goal, task.url, tab.id,
+                        subTask = true, deadlineOverrideMs = deadlineMs
+                    )
+                }.getOrElse { e ->
+                    if (e is CancellationException) throw e
+                    false to "Sub-task fail ho gaya: ${(e.message ?: "unknown").take(200)}"
+                }
+                task to outcome
+            }
+        }.awaitAll()
     }
 
     private suspend fun executeBrowserLoad(url: String, speakSummary: Boolean, question: String = ""): String {

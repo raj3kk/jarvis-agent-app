@@ -368,4 +368,92 @@ class BrowserAgentPolicyTest {
         // apply to what the page IS, not to the input method.
         assertFalse(BrowserAgentPolicy.requiresUserForStep(BrowserAgentPolicy.BrowserAgentStep(action = "tap_element", element = 3)))
     }
+
+    // ---- 1.44.0 (Browser agent P1): batch + fan_out ------------
+
+    @Test
+    fun parseStep_batchParsesWithSubSteps() {
+        val step = BrowserAgentPolicy.parseStep(
+            """{"action":"batch","steps":[
+                {"action":"type","selector":"#q","text":"x"},
+                {"action":"click_link","text":"Search"}
+            ]}"""
+        )
+        assertNotNull(step)
+        assertEquals("batch", step!!.action)
+        assertEquals(2, step.batchSteps.size)
+        assertEquals("type", step.batchSteps[0].action)
+        assertEquals("click_link", step.batchSteps[1].action)
+        assertTrue(step.fanOutTasks.isEmpty())
+    }
+
+    @Test
+    fun parseStep_fanOutParsesWithTasks() {
+        val step = BrowserAgentPolicy.parseStep(
+            """{"action":"fan_out","tasks":[
+                {"goal":"price on A","url":"https://a.example.com/item"},
+                {"goal":"price on B","url":"https://b.example.com/item"}
+            ]}"""
+        )
+        assertNotNull(step)
+        assertEquals("fan_out", step!!.action)
+        assertEquals(2, step.fanOutTasks.size)
+        assertEquals("https://a.example.com/item", step.fanOutTasks[0].url)
+        assertTrue(step.batchSteps.isEmpty())
+    }
+
+    @Test
+    fun parseStep_batchRejectsBadSubStep() {
+        // A malformed sub-step rejects the whole batch (fail-closed).
+        assertNull(
+            BrowserAgentPolicy.parseStep(
+                """{"action":"batch","steps":[
+                    {"action":"type","selector":"#q","text":"x"},
+                    {"action":"type","selector":""}
+                ]}"""
+            )
+        )
+        // A goto that is not last rejects the whole batch.
+        assertNull(
+            BrowserAgentPolicy.parseStep(
+                """{"action":"batch","steps":[
+                    {"action":"goto","url":"https://example.com/"},
+                    {"action":"click_link","text":"x"}
+                ]}"""
+            )
+        )
+    }
+
+    @Test
+    fun parseStep_fanOutRejectsOneTask() {
+        // One task is not a fan-out (2..3 required).
+        assertNull(
+            BrowserAgentPolicy.parseStep(
+                """{"action":"fan_out","tasks":[
+                    {"goal":"only","url":"https://a.example.com/1"}
+                ]}"""
+            )
+        )
+    }
+
+    @Test
+    fun stepToJobJson_batchAndFanOutAreDriverHandled() {
+        // Neither has a single job step — the driver runs a batch
+        // in one JobEngine run and fans a fan_out out to sub-tasks.
+        val batch = BrowserAgentPolicy.parseStep(
+            """{"action":"batch","steps":[{"action":"type","selector":"#q","text":"x"}]}"""
+        )!!
+        assertNull(BrowserAgentPolicy.stepToJobJson(batch))
+        val fanOut = BrowserAgentPolicy.parseStep(
+            """{"action":"fan_out","tasks":[
+                {"goal":"a","url":"https://a.example.com/1"},
+                {"goal":"b","url":"https://b.example.com/1"}
+            ]}"""
+        )!!
+        assertNull(BrowserAgentPolicy.stepToJobJson(fanOut))
+        // And neither is gated by itself (the batch gate parks
+        // on its sub-steps; fan_out has no user-facing action).
+        assertFalse(BrowserAgentPolicy.requiresUserForStep(batch))
+        assertFalse(BrowserAgentPolicy.requiresUserForStep(fanOut))
+    }
 }
