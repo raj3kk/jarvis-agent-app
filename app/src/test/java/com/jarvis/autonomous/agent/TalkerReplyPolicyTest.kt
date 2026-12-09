@@ -27,7 +27,13 @@ class TalkerReplyPolicyTest {
             // 1.27.0 (R1): the spoken ack NEVER repeats the goal —
             // hearing your own words back is the repeat bug.
             assertFalse("spoken ack must never repeat the goal: $ack", ack.contains("website banao"))
-            assertTrue("ack must say it is happening", ack.contains("Ho raha hai") || ack.contains("Kar raha hoon") || ack.contains("bana raha hoon"))
+            // 1.36.18 (S-A): the acks are speakable lines that
+            // pass the F2 filter — "Plan ban raha hai." /
+            // "Ho raha hai bhai." / "Kaam ho raha hai."
+            assertTrue(
+                "ack must say it is happening: $ack",
+                ack.lowercase().contains("ho raha hai") || ack.contains("ban raha hai")
+            )
             assertFalse("ack must never say ho gaya: $ack", ack.contains("Ho gaya"))
         }
     }
@@ -35,7 +41,7 @@ class TalkerReplyPolicyTest {
     @Test
     fun ackDiffersByWorkKind() {
         assertTrue(TalkerReplyPolicy.ackFor(command(ExecutorWorkKind.PLAN)).contains("Plan"))
-        assertTrue(TalkerReplyPolicy.ackFor(command(ExecutorWorkKind.LOOP)).contains("yahin hoon"))
+        assertTrue(TalkerReplyPolicy.ackFor(command(ExecutorWorkKind.LOOP)).contains("Ho raha hai"))
     }
 
     @Test
@@ -256,7 +262,11 @@ class TalkerReplyPolicyTest {
     @Test
     fun talkAckIsFixedAndNeverNamesGoal() {
         val ack = TalkerReplyPolicy.talkAckLine()
-        assertTrue(ack.contains("soch raha hoon"))
+        // 1.36.18 (S-A): the ack is speakable — "ho raha hai"
+        // passes the F2 process-line filter ("soch raha hoon"
+        // was blocked as thinking filler, so the ack stayed
+        // chat-only and the user heard silence).
+        assertTrue(ack.contains("ho raha hai"))
         assertFalse("talk ack must never name a goal", ack.contains("website banao"))
         assertFalse("talk ack must never claim completion", ack.contains("Ho gaya"))
     }

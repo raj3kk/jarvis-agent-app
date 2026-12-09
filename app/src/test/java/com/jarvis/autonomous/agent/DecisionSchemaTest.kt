@@ -44,7 +44,10 @@ class DecisionSchemaTest {
             "upiPayee", "upiAmount", "exportFormat", "exportScope",
             // 1.36.16: EXECUTE_SKILL / FILE_* fields (SHOW_SCREEN
             // needs no extra field).
-            "skillId", "skillArgs", "filePath", "fileDestPath", "fileQuery"
+            "skillId", "skillArgs", "filePath", "fileDestPath", "fileQuery",
+            // 1.36.18 (U9): FILE_READ chunked windows — the byte
+            // offset of the next 64 KB window.
+            "fileOffset"
         )
         assertEquals(expected.size, props.length())
         for (field in expected) {
@@ -87,9 +90,9 @@ class DecisionSchemaTest {
     }
 
     @Test
-    fun actionEnumHasAll41ParserActions() {
-        assertEquals(41, DecisionSchema.ACTIONS.size)
-        assertEquals(41, DecisionSchema.ACTIONS.toSet().size) // no duplicates
+    fun actionEnumHasAll43ParserActions() {
+        assertEquals(43, DecisionSchema.ACTIONS.size)
+        assertEquals(43, DecisionSchema.ACTIONS.toSet().size) // no duplicates
         val expected = listOf(
             "NONE", "OPEN_APP", "YOUTUBE_SEARCH", "YOUTUBE_PLAY",
             "WHATSAPP_SEND", "OPEN_URL", "OPEN_BROWSER", "BROWSER_CLICK",
@@ -105,12 +108,14 @@ class DecisionSchemaTest {
             // the files-on-device actions.
             "EXECUTE_SKILL", "SHOW_SCREEN",
             "FILE_LIST", "FILE_READ", "FILE_WRITE", "FILE_COPY",
-            "FILE_MOVE", "FILE_DELETE", "FILE_SEARCH", "FILE_INSTALL_APK"
+            "FILE_MOVE", "FILE_DELETE", "FILE_SEARCH", "FILE_INSTALL_APK",
+            // 1.36.18 (U2): LEARN_SKILL + (P0 N1) WEATHER_NEWS.
+            "LEARN_SKILL", "WEATHER_NEWS"
         )
         assertEquals(expected, DecisionSchema.ACTIONS)
         val enumJson = schema().getJSONObject("properties")
             .getJSONObject("action").getJSONArray("enum")
-        assertEquals(41, enumJson.length())
+        assertEquals(43, enumJson.length())
         for (i in expected.indices) {
             assertEquals(expected[i], enumJson.getString(i))
         }

@@ -617,7 +617,9 @@ object SkillsClient {
             val installed: List<CatalogSkill>,
             val syncedAtMs: Long,
             /** Ids whose catalog version is newer than the persisted one (S6). */
-            val updatesAvailable: List<String> = emptyList()
+            val updatesAvailable: List<String> = emptyList(),
+            /** 1.36.18 (P0, seed): ids the seed installed on this sync (empty when nothing was missing). */
+            val seeded: List<String> = emptyList()
         ) : SyncOutcome
         data class Err(val message: String) : SyncOutcome
     }
@@ -660,7 +662,16 @@ object SkillsClient {
                             installed.firstOrNull { it.id == id }?.version ?: ""
                         }
                     )
-                    SyncOutcome.Ok(installed, nowMs, updates.keys.sorted())
+                    // 1.36.18 (P0, seed): after the persist, install
+                    // every tier-allowed skill that is still missing
+                    // (fresh install, tier upgrade, or a skill the
+                    // hub listed later). Best-effort — a stopped
+                    // seed leaves the rest for the next sync; the
+                    // outcome still reports the sync itself as Ok.
+                    val seed = runCatching {
+                        seedMissingSkills(context, result.result.skills, result.result.planTier)
+                    }.getOrNull()
+                    SyncOutcome.Ok(installed, nowMs, updates.keys.sorted(), seeded = seed?.installed.orEmpty())
                 }
                 is CatalogOutcome.Err -> SyncOutcome.Err(result.message)
             }
@@ -706,6 +717,20 @@ object SkillsClient {
 
     /** Max prompt chars the skills section may add. */
     const val PROMPT_CONTEXT_MAX_CHARS = 2000
+
+    /**
+     * 1.36.18 (P0, relevance pre-filter): max SKILLS in the
+     * planner prompt per turn. The keyword ranking already
+     * existed (rankSkillsForGoal) and was already wired per-turn
+     * (planSkillsContext) — but the 2000-char cap alone could
+     * admit 9+ short skill lines once all 52 skills are
+     * pre-installed, bloating every turn and worsening the
+     * 21.8s chain. Top ~5 (plan §4.1.7) is the bound; the char
+     * cap stays as the second bound. Embedding relevance is a
+     * later release (M1, 1.40.0) — no on-device embedder exists
+     * yet, so the P0 filter is keyword-only.
+     */
+    const val PROMPT_CONTEXT_MAX_SKILLS = 5
 
     /** One installed skill as one prompt line:
      *  `- <name>: <when-to-use>. Instructions: <playbook>.
@@ -806,12 +831,93 @@ object SkillsClient {
         if (skills.isEmpty()) return ""
         val lines = ArrayList<String>()
         var used = 0
-        for (skill in skills) {
+        // 1.36.18 (P0): top-N cap (see PROMPT_CONTEXT_MAX_SKILLS)
+        // — the char cap alone is not a skill count.
+        for (skill in skills.take(PROMPT_CONTEXT_MAX_SKILLS)) {
             val line = promptLineForSkill(skill)
             if (used + line.length + 1 > PROMPT_CONTEXT_MAX_CHARS) break
             lines.add(line)
             used += line.length + 1
         }
         return lines.joinToString("\n")
+    }
+
+    // ---- 1.36.18 (P0): pre-installed skills — the seed ----
+
+    /**
+     * The tier rule for the seed (pure, JVM test seam): which
+     * catalog skills a plan tier may seed. Free seeds the free
+     * skills only; Pro/Business seed everything; a blank or
+     * unknown plan tier seeds free only (fail-closed — a Free
+     * tenant must never burn a hub slot on a pro skill).
+     */
+    fun eligibleForTier(planTier: String, skills: List<CatalogSkill>): List<CatalogSkill> {
+        val full = planTier.trim().lowercase() in setOf("pro", "business")
+        return if (full) skills else skills.filter { it.tier.trim().lowercase() == "free" }
+    }
+
+    data class SeedResult(
+        /** Skill ids the seed installed this run. */
+        val installed: List<String>,
+        /** Skill ids the hub refused for tier reasons (skipped, the rest still tried). */
+        val refused: List<String>,
+        /** Non-null when the loop stopped early (transport error / forbidden / cap) — the rest retries on the next sync. */
+        val stoppedEarly: String?
+    )
+
+    /**
+     * 1.36.18 (P0, seed mechanism — plan §4.1): install every
+     * tier-allowed catalog skill that is missing locally, via
+     * the existing install route + [InstalledSkills.persistOne]
+     * (same path as a manual install, so gates, versions and
+     * the S6 update flow are identical). Runs on every
+     * successful catalogue sync ([syncInstalled]): a fresh
+     * install seeds on first sync, a tier upgrade backfills
+     * the new tier's skills on the next sync, and a skill the
+     * hub lists later (N1/N2 after hub v47) seeds without an
+     * app update. A skill the user deliberately uninstalled
+     * ([JarvisPreferences.skillsSeedBlockedIds]) is NEVER
+     * re-seeded. A transport error, Forbidden, or a reached
+     * cap stops the loop early — the rest retries on the next
+     * sync, never a tight loop here. Never throws.
+     */
+    suspend fun seedMissingSkills(
+        context: Context,
+        catalog: List<CatalogSkill>,
+        planTier: String
+    ): SeedResult {
+        InstalledSkills.init(context)
+        val installedIds = InstalledSkills.snapshot().map { it.id }.toSet()
+        val blocked = runCatching {
+            JarvisPreferences(context).skillsSeedBlockedIds
+        }.getOrDefault(emptySet())
+        val missing = eligibleForTier(planTier, catalog)
+            .filter { it.id !in installedIds && it.id !in blocked }
+        if (missing.isEmpty()) return SeedResult(emptyList(), emptyList(), null)
+        val done = ArrayList<String>()
+        val refused = ArrayList<String>()
+        for (skill in missing) {
+            when (val result = installSkill(context, skill.id)) {
+                is InstallOutcome.Ok -> {
+                    InstalledSkills.persistOne(context, result.skill)
+                    done += skill.id
+                    runCatching {
+                        val prefs = JarvisPreferences(context)
+                        prefs.skillsSeedBlockedIds = prefs.skillsSeedBlockedIds - skill.id
+                    }
+                }
+                // The hub disagrees about the tier — skip this
+                // one and try the rest (the seed must not die
+                // on a single row).
+                is InstallOutcome.TierRequired -> refused += skill.id
+                is InstallOutcome.CapReached ->
+                    return SeedResult(done, refused, "cap reached (${result.installed}/${result.cap})")
+                is InstallOutcome.Forbidden ->
+                    return SeedResult(done, refused, "forbidden (tenant mismatch)")
+                is InstallOutcome.Err ->
+                    return SeedResult(done, refused, result.message.take(80))
+            }
+        }
+        return SeedResult(done, refused, null)
     }
 }

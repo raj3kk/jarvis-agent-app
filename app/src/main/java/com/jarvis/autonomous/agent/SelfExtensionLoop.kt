@@ -69,7 +69,15 @@ class SelfExtensionLoop(
         runId: String,
         hasRealInput: Boolean,
         retryOriginal: (suspend () -> Boolean)? = null,
-        stepRunner: suspend (SkillStep) -> Boolean
+        stepRunner: suspend (SkillStep) -> Boolean,
+        // 1.36.18 (Unrestricted U12): the learn-skill manifest
+        // says learning needs the user's confirmation — the AUTO
+        // path used to install silently, contradicting it. The
+        // caller supplies a voice-ask callback (engine:
+        // askUserVoice + yes/decline); null or a decline = give
+        // up honestly, never install. The manifest is now
+        // accurate with no manifest change needed.
+        askConfirm: (suspend (String) -> Boolean)? = null
     ): LoopOutcome {
         val nowMs = System.currentTimeMillis()
         if (runId != lastRunId) {
@@ -91,6 +99,79 @@ class SelfExtensionLoop(
         }
         val capability = detection.capability
         val signature = detection.signature
+
+        return extendForCapability(
+            capability = capability,
+            signature = signature,
+            alreadyAttempted = alreadyAttempted,
+            hasRealInput = hasRealInput,
+            retryOriginal = retryOriginal,
+            stepRunner = stepRunner,
+            askConfirm = askConfirm
+        )
+    }
+
+    /**
+     * 1.36.18 (Unrestricted U2): the DIRECT learn entry — the
+     * planner's LEARN_SKILL action calls this instead of
+     * [maybeExtend]. The planner already decided learning is
+     * needed, so no failure detection runs here: the capability
+     * is the planner's words (normalised like
+     * [SelfExtensionDetector.capabilityFor]), and the same
+     * anti-loop gates, research, classify, confirm-before-
+     * install (U12) and verify-then-install flow applies. This
+     * is the broadened entry the old loop lacked — the only
+     * entry used to be a failure whose summary contained
+     * UNKNOWN_ACTION, which the parser already rejects, so the
+     * loop was nearly unreachable.
+     */
+    suspend fun learnCapability(
+        capabilityWords: String,
+        runId: String,
+        hasRealInput: Boolean,
+        retryOriginal: (suspend () -> Boolean)? = null,
+        stepRunner: suspend (SkillStep) -> Boolean,
+        askConfirm: (suspend (String) -> Boolean)? = null
+    ): LoopOutcome {
+        val capability = capabilityWords.lowercase()
+            .replace(Regex("[^a-z0-9]+"), "-")
+            .trim('-')
+            .take(64)
+            .trimEnd('-')
+            .ifBlank { "unknown-capability" }
+        val nowMs = System.currentTimeMillis()
+        if (runId != lastRunId) {
+            lastRunId = runId
+            attemptedSignatures = mutableSetOf()
+        }
+        val signature = SelfExtensionDetector.sha256Hex("$capability|LEARN_SKILL|LEARN_SKILL")
+        val alreadyAttempted = attemptedSignatures.contains(signature)
+        return extendForCapability(
+            capability = capability,
+            signature = signature,
+            alreadyAttempted = alreadyAttempted,
+            hasRealInput = hasRealInput,
+            retryOriginal = retryOriginal,
+            stepRunner = stepRunner,
+            askConfirm = askConfirm
+        )
+    }
+
+    /**
+     * Shared research → classify → install/proposal flow for both
+     * entries ([maybeExtend] after detection, [learnCapability]
+     * direct). Step numbers follow the loop design (§2–§4).
+     */
+    private suspend fun extendForCapability(
+        capability: String,
+        signature: String,
+        alreadyAttempted: Boolean,
+        hasRealInput: Boolean,
+        retryOriginal: (suspend () -> Boolean)?,
+        stepRunner: suspend (SkillStep) -> Boolean,
+        askConfirm: (suspend (String) -> Boolean)?
+    ): LoopOutcome {
+        val nowMs = System.currentTimeMillis()
 
         // 2. Anti-loop gates (E8) — before ANY network call.
         when (val gate = store.canAttempt(signature, nowMs, alreadyAttempted)) {
@@ -145,6 +226,19 @@ class SelfExtensionLoop(
                     return fileProposal(candidate, classification, capability, signature)
                 }
                 ClassificationValue.AUTO -> {
+                    // U12 (see maybeExtend's askConfirm): ask the
+                    // user BEFORE installing — never silent. A
+                    // decline, a no-reply, or a missing callback
+                    // gives up honestly with nothing installed.
+                    val confirmed = askConfirm?.invoke(
+                        "Ye kaam seekhne ke liye ek free/open-source skill install karun — $capability? Install se pehle test karke verify karunga."
+                    ) ?: false
+                    if (!confirmed) {
+                        recordBlock(signature, capability, "give_up", "user_declined_install", System.currentTimeMillis())
+                        val line = "Theek hai — naya skill install nahi kar raha. Bolo to baad me kar dunga."
+                        postLine(line)
+                        return LoopOutcome.GiveUp("user_declined_install", line)
+                    }
                     return installAndVerify(candidate, classification, steps, capability, signature, hasRealInput, retryOriginal, stepRunner)
                 }
             }

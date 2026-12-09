@@ -31,9 +31,10 @@ package com.jarvis.autonomous.agent
  *      as the goal context and the progress line shows
  *      "Skill: <name>") — the loop does the work under the
  *      playbook, bounded by its own TaskBudget;
- *    - an unknown step action is reported honestly ("step '<x>'
- *      ka executor nahi hai") and skipped — never a silent
- *      success, never a crash.
+ *    - an unknown step action fails the skill honestly and
+ *      triggers ONE learn attempt (the self-extension loop,
+ *      1.36.18 U3 learn-or-fail) — never a silent success,
+ *      never a crash, never skipped-quietly.
  *  - [executionAction] is the F4 routing answer for a skill:
  *    its dedicated action when one exists (SkillAttribution),
  *    else EXECUTE_SKILL when it can run at all, else null
@@ -51,8 +52,57 @@ package com.jarvis.autonomous.agent
  */
 object SkillStepExecutor {
 
-    /** Max manifest steps executed for one EXECUTE_SKILL turn. */
-    const val MAX_SKILL_STEPS = 5
+    /** Max manifest steps executed for one EXECUTE_SKILL turn.
+     * 1.36.18 (Unrestricted U3): raised 5 → 20 to match
+     * CapabilityClassifier.MAX_STEPS — a skill with more steps
+     * than the cap is TRUNCATED and the truncation is reported
+     * (see [stepsTruncated]), never silently dropped. */
+    const val MAX_SKILL_STEPS = 20
+
+    /**
+     * 1.36.18 (Unrestricted U10): deterministic per-skill step
+     * overrides. The server catalog is the source of truth for
+     * manifest steps, but a manifest that still says only
+     * "follow-skill-instructions" for a skill whose work maps to
+     * a REAL planner action wastes the executor: the engine runs
+     * the override instead. The override is client-side and
+     * deterministic — it never invents a step the planner
+     * cannot run ([isKnownActionStep] still gates it).
+     *
+     * - cat-learn-skill → LEARN_SKILL (the 1.36.18 planner
+     *   action): a LEARN_SKILL emitted for the skill runs the
+     *   self-extension loop instead of arming a playbook.
+     * - cat-weather-news → WEATHER_NEWS (1.36.18 P0, N1): the
+     *   weather + headlines action — deterministic Open-Meteo
+     *   fetch, never a playbook improvisation (the model has no
+     *   HTTP tool, so a playbook-only weather skill could only
+     *   hallucinate temperatures).
+     * - cat-music-media → MEDIA_CONTROL (1.36.18 P0, N2): the
+     *   existing media action — MediaSession first, Accessibility
+     *   keys as fallback; PLAY:/SPOTIFY:/WHAT_IS_PLAYING ride
+     *   the same action via the skillArgs → text handoff.
+     *
+     * Every other skill keeps its manifest steps. Skills whose
+     * work maps to NO planner action (email, scheduling, cron,
+     * documents, supabase, terminal — plan tools only, no
+     * planner action exists) have no deterministic override:
+     * they run via EXECUTE_SKILL's playbook as before. The
+     * server-catalog follow-up (manifest steps should name the
+     * real action server-side) is tracked in BUILD_NOTES.
+     */
+    val STEP_OVERRIDES: Map<String, List<String>> = mapOf(
+        "cat-learn-skill" to listOf("LEARN_SKILL"),
+        "cat-weather-news" to listOf("WEATHER_NEWS"),
+        "cat-music-media" to listOf("MEDIA_CONTROL")
+    )
+
+    /** The manifest steps for [skillId], or its deterministic
+     * override when one exists (U10). */
+    fun stepsForSkill(skillId: String, manifestSteps: List<String>): List<String> =
+        STEP_OVERRIDES[skillId] ?: manifestSteps
+
+    /** True when [steps] exceeds the cap (the run is truncated). */
+    fun stepsTruncated(steps: List<String>): Boolean = steps.size > MAX_SKILL_STEPS
 
     /** The step action that means "run the skill's instruction playbook". */
     const val FOLLOW_INSTRUCTIONS = "follow-skill-instructions"

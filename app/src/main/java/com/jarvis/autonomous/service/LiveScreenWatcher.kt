@@ -1,16 +1,10 @@
 package com.jarvis.autonomous.service
 
-import com.google.mlkit.vision.common.InputImage
-import com.google.mlkit.vision.text.TextRecognition
-import com.google.mlkit.vision.text.devanagari.DevanagariTextRecognizerOptions
-import com.google.mlkit.vision.text.latin.TextRecognizerOptions
-import com.jarvis.autonomous.data.TrainedIngestion
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.tasks.await
 
 /**
  * R3.1 — Live screen v1 (U22): the phone's own eyes for tap-to-operate.
@@ -80,24 +74,9 @@ class LiveScreenWatcher(
 
         /** Boxes kept per frame (hub payload bound). */
         const val MAX_BOXES = 60
+    }
 
-        private val BANKING_PACKAGE_HINTS = listOf(
-            "bank", "paytm", "phonepe", "gpay", "bhim", "upi",
-            "wallet", "finance", "payzapp", "amazonpay"
-        )
-
-        private val OTP_KEYWORDS = listOf(
-            "otp", "one-time password", "verification code", "verify code"
-        )
-
-        private val PASSWORD_KEYWORDS = listOf(
-            "password", "passcode", "pin", "cvv", "card number", "card no"
-        )
-
-        private val PAYMENT_KEYWORDS = listOf(
-            "confirm payment", "proceed to pay", "pay ₹", "send money",
-            "upi pin", "enter pin", "payment"
-        )
+    private var watchJob: Job? = null
     }
 
     private var watchJob: Job? = null
@@ -142,41 +121,23 @@ class LiveScreenWatcher(
 
         val bitmap = service.captureScreenshotBitmap() ?: return null
         return try {
-            val image = InputImage.fromBitmap(bitmap, 0)
-            val latin = runCatching {
-                TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
-                    .process(image).await()
-            }.getOrNull()
-            val devanagari = runCatching {
-                TextRecognition.getClient(DevanagariTextRecognizerOptions.Builder().build())
-                    .process(image).await()
-            }.getOrNull()
-            val merged = TrainedIngestion.mergeOcrTexts(
-                latin?.text ?: "", devanagari?.text ?: ""
+            // 1.36.18 (U8): OCR lives in ScreenOcr now (shared
+            // with the SHOW_SCREEN browser-tab fallback) — same
+            // Latin + Devanagari pass, same sensitive exclusion.
+            val ocr = ScreenOcr.recognize(
+                bitmap,
+                maxTextChars = MAX_TEXT_CHARS,
+                maxBoxes = MAX_BOXES
             )
-            // --- Sensitive check 2: OCR text (AFTER OCR, BEFORE use) ---
-            val kindFromOcr = classifyOcrText(merged)
-            if (kindFromOcr != null) {
+            if (ocr.excludedKind != null) {
                 return LiveScreenFrame(
                     text = "", boxes = emptyList(), packageName = pkg,
-                    screenKind = kindFromOcr, excluded = true, atMs = atMs
+                    screenKind = ocr.excludedKind, excluded = true, atMs = atMs
                 )
             }
-            val boxes = buildList {
-                for (block in (latin?.textBlocks.orEmpty() + devanagari?.textBlocks.orEmpty())) {
-                    for (line in block.lines) {
-                        val label = line.text.trim()
-                        val rect = line.boundingBox ?: continue
-                        if (label.isEmpty()) continue
-                        add(OcrBox(rect.left, rect.top, rect.width(), rect.height(), label))
-                        if (size >= MAX_BOXES) break
-                    }
-                    if (size >= MAX_BOXES) break
-                }
-            }
             LiveScreenFrame(
-                text = merged.take(MAX_TEXT_CHARS),
-                boxes = boxes, packageName = pkg,
+                text = ocr.text,
+                boxes = ocr.boxes, packageName = pkg,
                 screenKind = "normal", excluded = false, atMs = atMs
             )
         } finally {
@@ -236,21 +197,13 @@ class LiveScreenWatcher(
         if (snapshot == null) return null
         if (snapshot.hasSensitivePaymentPrompt) return "payment"
         val pkgLower = pkg.lowercase()
-        if (BANKING_PACKAGE_HINTS.any { pkgLower.contains(it) }) return "banking"
+        if (ScreenOcr.BANKING_PACKAGE_HINTS.any { pkgLower.contains(it) }) return "banking"
         if (snapshot.elements.any { it.isPassword }) return "password"
         val combined = snapshot.elements
             .joinToString(" ") { "${it.text} ${it.contentDesc}" }.lowercase()
-        if (OTP_KEYWORDS.any { combined.contains(it) }) return "otp"
-        if (PASSWORD_KEYWORDS.any { combined.contains(it) }) return "password"
-        if (PAYMENT_KEYWORDS.any { combined.contains(it) }) return "payment"
-        return null
-    }
-
-    private fun classifyOcrText(text: String): String? {
-        val lower = text.lowercase()
-        if (OTP_KEYWORDS.any { lower.contains(it) }) return "otp"
-        if (PASSWORD_KEYWORDS.any { lower.contains(it) }) return "password"
-        if (PAYMENT_KEYWORDS.any { lower.contains(it) }) return "payment"
+        if (ScreenOcr.OTP_KEYWORDS.any { combined.contains(it) }) return "otp"
+        if (ScreenOcr.PASSWORD_KEYWORDS.any { combined.contains(it) }) return "password"
+        if (ScreenOcr.PAYMENT_KEYWORDS.any { combined.contains(it) }) return "payment"
         return null
     }
 }

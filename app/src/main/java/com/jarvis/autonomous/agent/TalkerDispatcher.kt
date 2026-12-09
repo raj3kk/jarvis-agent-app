@@ -78,6 +78,14 @@ object TalkerDispatcher {
         "dhoondho", "dhoondh", "search karo", "likho", "likh do",
         "save karo", "set karo", "lagao", "laga do", "band karo",
         "call karo", "message karo", "book karo", "order karo",
+        // 1.36.18 (Unrestricted C2): English call phrasings —
+        // "call rahul", "call my friend", "phone karo" — the
+        // user speaks English for calls ("call my friend" was
+        // the 2026-12-09 refusal). "call lagao"/"phone lagao"
+        // are the Hinglish lagao forms; "dial karo" is the
+        // same intent.
+        "call lagao", "call kar do", "call kar", "phone karo",
+        "phone lagao", "dial karo",
         "download karo", "upload karo", "share karo", "edit karo",
         "delete karo", "hatao", "hata do", "change karo", "badlo",
         "play karo", "pause karo", "bajao", "sunao", "dikhao",
@@ -134,6 +142,16 @@ object TalkerDispatcher {
             return TalkerDecision.EXECUTE_LOOP
         }
         if (QUESTION_MARKERS.any { lower.contains(it) }) return TalkerDecision.TALK
+        // 1.36.18 (Unrestricted C2): a "call <name>" / "phone
+        // <name>" turn is work even without "karo/lagao" —
+        // "call rahul", "call my friend". Placed AFTER the
+        // question-marker check so "call kaise karte hain" stays
+        // TALK, and before the WORK_VERBS check (which needs the
+        // verb). The engine resolves "my friend"/"mere dost" to
+        // the stored friend contact (prefs.friendContact).
+        if (lower.startsWith("call ") || lower.startsWith("phone ")) {
+            return TalkerDecision.EXECUTE_LOOP
+        }
         if (WORK_VERBS.any { lower.contains(it) }) return TalkerDecision.EXECUTE_LOOP
 
         // 5. Everything else is talk.
@@ -144,6 +162,45 @@ object TalkerDispatcher {
     fun isStatusQuestion(text: String): Boolean {
         val lower = text.lowercase().trim()
         return STATUS_PATTERNS.any { lower.contains(it) }
+    }
+
+    /**
+     * 1.36.18 (Unrestricted C2): extract the contact from a
+     * call turn ("<name> ko call karo/lagao", "call <name>",
+     * "call karo <name>", "phone karo <name>", "dial <name>").
+     * Returns the contact (name, number, or a generic word like
+     * "my friend"), "" when the turn is a call with NO one named
+     * ("call karo" — the engine asks "kisko?"), or null when the
+     * turn is not a call turn at all. Pure — unit-tested in
+     * TalkerDispatcherTest.
+     */
+    fun extractCallContact(text: String): String? {
+        val lower = text.lowercase().trim()
+        // 1.36.18 (C2): a question about calling ("call kaise
+        // karte hain") names no contact — the classifier routes
+        // questions to TALK, but the extractor itself must not
+        // misread one as a contact through the catch-all
+        // ^call pattern below. Same markers as classify().
+        if (QUESTION_MARKERS.any { lower.contains(it) } || lower.contains("?")) return null
+        val patterns = listOf(
+            Regex("(.+?)\\s+ko\\s+call\\s+(?:karo|lagao)\\s*$"),
+            Regex("(.+?)\\s+ko\\s+phone\\s+(?:karo|lagao)\\s*$"),
+            Regex("^call\\s+karo\\s+(.+?)\\s*$"),
+            Regex("^call\\s+lagao\\s+(.+?)\\s*$"),
+            Regex("^phone\\s+(?:karo|lagao)\\s+(.+?)\\s*$"),
+            Regex("^dial\\s+(.+?)\\s*$"),
+            Regex("^call\\s+(.+?)\\s*$")
+        )
+        for (pattern in patterns) {
+            val match = pattern.find(lower) ?: continue
+            val contact = match.groupValues[1].trim()
+            // "call karo" alone names nobody — a bare verb is not
+            // a contact; the engine asks "kisko call karun?".
+            if (contact in setOf("karo", "lagao", "kar", "kar do", "kro")) return ""
+            return contact
+        }
+        if (lower == "call" || lower == "phone") return ""
+        return null
     }
 
     // ---- 1.9.0 (v2) explain-once / forget / list turns ----

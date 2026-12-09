@@ -37,6 +37,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
@@ -50,6 +51,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -74,12 +76,19 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import java.io.ByteArrayOutputStream
 import java.net.URLEncoder
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import com.jarvis.autonomous.agent.BrowserSearchAnswer
+import com.jarvis.autonomous.browser.BrowserFlowTrace
+import com.jarvis.autonomous.browser.BrowserFlowTracer
 import com.jarvis.autonomous.browser.BrowserPageInventory
 import com.jarvis.autonomous.browser.BrowserVision
 import com.jarvis.autonomous.browser.BrowserSignInPolicy
+import com.jarvis.autonomous.browser.FlowStepStatus
 import com.jarvis.autonomous.browser.GoogleSignInGuard
 import com.jarvis.autonomous.browser.JarvisBrowserFileHost
 import com.jarvis.autonomous.browser.JarvisCookieLogin
@@ -1776,7 +1785,7 @@ object JarvisBackgroundBrowser {
             // desktop UA/metadata win.
             JarvisBrowserSetup.applyDesktopMode(this)
             webViewClient = SharedWebViewClient(tabId, isPopup)
-            webChromeClient = SharedWebChromeClient()
+            webChromeClient = SharedWebChromeClient(tabId)
             // R3.5: downloads are handled by JarvisBrowserFileHost
             // (DownloadManager → Downloads/Jarvis/). The listener is
             // set per tab here so every tab downloads the same way.
@@ -2274,6 +2283,12 @@ object JarvisBackgroundBrowser {
         // main-frame URL starts.
         private var lastGoogleOfferUrl: String? = null
 
+        // 1.36.18 (bug catcher): the URL the renderer-crash
+        // auto-reload already reloaded once — a second crash on
+        // the same URL must not reload again (crash loop). Reset
+        // in onPageStarted when a different URL starts.
+        private var rendererReloadedUrl: String? = null
+
         override fun shouldOverrideUrlLoading(
             view: WebView?,
             request: WebResourceRequest?
@@ -2294,7 +2309,26 @@ object JarvisBackgroundBrowser {
                 // switch is per-WebView. Any other main-frame URL
                 // restores the desktop UA.
                 if (request?.isForMainFrame == true) {
+                    // 1.36.18 (bug catcher): record the navigation
+                    // step for the ACTIVE tab only (background tabs
+                    // are not watched). ensureSession starts a new
+                    // session for a fresh navigation; a URL change
+                    // inside an open session is a redirect hop of
+                    // the same flow. The UA mode is read AFTER
+                    // ensureSignInMode — it is the mode the page
+                    // actually loads with.
+                    val previousMainFrameUrl = mainFrameUrl
                     view?.let { JarvisBrowserSetup.ensureSignInMode(it, target) }
+                    if (tabId == JarvisBackgroundBrowser.activeTabId()) {
+                        val uaMode = if (view != null && JarvisBrowserSetup.isWhopClipMode(view)) "WhopClip (mobile, '; wv' stripped)" else "Desktop"
+                        val startedNew = BrowserFlowTracer.ensureSession(target, uaMode)
+                        if (startedNew) {
+                            BrowserFlowTracer.addStep("Navigation", target, FlowStepStatus.OK)
+                            BrowserFlowTracer.addStep("UA mode", uaMode, FlowStepStatus.OK)
+                        } else if (previousMainFrameUrl != null && target != previousMainFrameUrl) {
+                            BrowserFlowTracer.addStep("Redirect", "$previousMainFrameUrl -> $target", FlowStepStatus.INFO)
+                        }
+                    }
                     mainFrameUrl = target
                 }
                 return false
@@ -2370,6 +2404,10 @@ object JarvisBackgroundBrowser {
         // the onPageFinished gate below.
         override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
             if (url != null) {
+                // 1.36.18 (bug catcher): the URL before this load,
+                // for the Redirect step (mainFrameUrl is overwritten
+                // on the next line).
+                val previousMainFrameUrl = mainFrameUrl
                 mainFrameUrl = url
                 // 1.36.17 — WhopClip sign-in mode (replaces the
                 // 1.36.2 F6a Custom Tabs catch): a redirect can land
@@ -2387,11 +2425,35 @@ object JarvisBackgroundBrowser {
                     JarvisBrowserSetup.ensureSignInMode(view, url)
                     if (!wasWhopClip && url != lastGoogleOfferUrl) {
                         lastGoogleOfferUrl = url
+                        // 1.36.18 (bug catcher): the UA reload is a
+                        // step of the flow — the re-fire of
+                        // onPageStarted with the same URL adds no
+                        // step of its own.
+                        if (tabId == JarvisBackgroundBrowser.activeTabId()) {
+                            BrowserFlowTracer.addStep("UA reload", "Google sign-in — WhopClip UA se dobara load: $url", FlowStepStatus.INFO)
+                        }
                         view.loadUrl(url)
                     }
                 } else {
                     lastGoogleOfferUrl = null
                     view?.let { JarvisBrowserSetup.ensureSignInMode(it, url) }
+                }
+                // 1.36.18 (bug catcher): the load-start step. This
+                // fires for navigations that bypass
+                // shouldOverrideUrlLoading (JS / meta redirects,
+                // popup initial loads) — the redirect hop is
+                // recorded here; a fresh navigation starts a new
+                // session. The UA mode is read AFTER
+                // ensureSignInMode above.
+                if (tabId == JarvisBackgroundBrowser.activeTabId()) {
+                    val uaMode = if (view != null && JarvisBrowserSetup.isWhopClipMode(view)) "WhopClip (mobile, '; wv' stripped)" else "Desktop"
+                    val startedNew = BrowserFlowTracer.ensureSession(url, uaMode)
+                    if (startedNew) {
+                        BrowserFlowTracer.addStep("Load started", url, FlowStepStatus.OK)
+                    } else if (previousMainFrameUrl != null && url != previousMainFrameUrl) {
+                        BrowserFlowTracer.addStep("Redirect", "$previousMainFrameUrl -> $url", FlowStepStatus.INFO)
+                    }
+                    if (url != rendererReloadedUrl) rendererReloadedUrl = null
                 }
             }
         }
@@ -2435,6 +2497,41 @@ object JarvisBackgroundBrowser {
                     foregroundCallbacks?.onError("Login save ho gaya — cookies permanent hain.")
                 }
                 lastFinishedMainFrameUrl = finishedUrl
+                // 1.36.18 (bug catcher): the load-finished step
+                // plus the render check 1.2 s later — the exact
+                // diagnostic for the vc 99 blank sign-in page.
+                // The check reads ONLY a visible-text LENGTH and
+                // whether the sign-in input exists in the DOM —
+                // never page content, never a cookie value. The
+                // delayed check verifies the URL has not moved on
+                // (a redirect hop's finish is skipped that way)
+                // and the tab is still the active one.
+                if (tabId == JarvisBackgroundBrowser.activeTabId()) {
+                    BrowserFlowTracer.addStep("Load finished", (webView.title?.takeIf { it.isNotBlank() } ?: "(no title)") + " — " + finishedUrl, FlowStepStatus.OK)
+                    webView.postDelayed({
+                        if (webView.url != finishedUrl) return@postDelayed
+                        if (tabId != JarvisBackgroundBrowser.activeTabId()) return@postDelayed
+                        webView.evaluateJavascript(
+                            "(function(){try{var t=(document.documentElement.innerText||'').trim().length;var f=!!document.getElementById('identifierId');return t+'|'+(f?'1':'0');}catch(e){return 'ERR';}})()",
+                            { raw ->
+                                val value = raw?.trim()?.removeSurrounding("\"") ?: return@evaluateJavascript
+                                if (value == "ERR") return@evaluateJavascript
+                                val parts = value.split("|")
+                                val textLen = parts.getOrNull(0)?.toIntOrNull() ?: return@evaluateJavascript
+                                val hasForm = parts.getOrNull(1) == "1"
+                                val isSignIn = GoogleSignInGuard.isGoogleSignInUrl(finishedUrl)
+                                if (textLen == 0) {
+                                    BrowserFlowTracer.addStep("Render check", "Blank page — visible text 0 chars" + if (isSignIn) ", sign-in form " + if (hasForm) "DOM me hai" else "DOM me nahi mila" else "", FlowStepStatus.FAIL)
+                                } else if (isSignIn && !hasForm) {
+                                    BrowserFlowTracer.addStep("Render check", "Sign-in form nahi mila — page text $textLen chars, form DOM me nahi hai", FlowStepStatus.FAIL)
+                                } else {
+                                    BrowserFlowTracer.addStep("Render check", "Page render hua — visible text $textLen chars" + if (isSignIn) ", sign-in form dikh raha hai" else "", FlowStepStatus.OK)
+                                }
+                                BrowserFlowTracer.finishSession()
+                            }
+                        )
+                    }, 1200L)
+                }
                 // 1.34.0 (multitask §2.2): scroll restore — JS
                 // scrollTo after the load settles, one retry if
                 // the page lazy-loads and the first attempt lands
@@ -2503,6 +2600,15 @@ object JarvisBackgroundBrowser {
             }
             foregroundCallbacks?.onError(message)
             failPending(pending, message)
+            // 1.36.18 (bug catcher): the load error IS the failure
+            // point — record it with its error code (the most
+            // useful diagnostic bit; the old code only kept the
+            // description) and close the session.
+            if (tabId == JarvisBackgroundBrowser.activeTabId()) {
+                val code = error?.errorCode ?: 0
+                BrowserFlowTracer.addStep("Load error", "$message (code $code) — ${request?.url}", FlowStepStatus.FAIL)
+                BrowserFlowTracer.finishSession()
+            }
         }
 
         // B-M4: an HTTP error status (404/500/...) is a FAILED browse
@@ -2519,6 +2625,12 @@ object JarvisBackgroundBrowser {
             val message = "Page HTTP error ke saath fail hui (status $code) — content load nahi hua."
             foregroundCallbacks?.onError(message)
             failPending(pendingExtractions[tabId], message)
+            // 1.36.18 (bug catcher): the HTTP status is the failure
+            // point — record it and close the session.
+            if (tabId == JarvisBackgroundBrowser.activeTabId()) {
+                BrowserFlowTracer.addStep("HTTP status", "HTTP $code — ${request?.url}", FlowStepStatus.FAIL)
+                BrowserFlowTracer.finishSession()
+            }
         }
 
         // B-M4: an SSL failure is FAILED with a clear message, and the
@@ -2532,6 +2644,13 @@ object JarvisBackgroundBrowser {
             val message = "SSL certificate error — ye page secure nahi hai, isliye load cancel kar diya gaya."
             foregroundCallbacks?.onError(message)
             failPending(pendingExtractions[tabId], message)
+            // 1.36.18 (bug catcher): the SSL error is the failure
+            // point — record it with its primary error code and
+            // close the session.
+            if (tabId == JarvisBackgroundBrowser.activeTabId()) {
+                BrowserFlowTracer.addStep("SSL error", "Certificate error (primary error ${error?.primaryError ?: -1}) — load cancel kar diya gaya — ${view?.url}", FlowStepStatus.FAIL)
+                BrowserFlowTracer.finishSession()
+            }
         }
 
         // B-M4: a dead renderer is FAILED, not a silent blank page.
@@ -2540,14 +2659,31 @@ object JarvisBackgroundBrowser {
             view: WebView?,
             detail: RenderProcessGoneDetail?
         ): Boolean {
-            val message = "Browser ka renderer crash ho gaya — page dobara load karo."
+            // 1.36.18: a dead renderer is a KNOWN blank-page cause
+            // (the vc 99 sign-in blank is one candidate) — the old
+            // code only reported it and left the blank page until
+            // the user reloaded manually. Reload the tab ONCE per
+            // URL (rendererReloadedUrl guards a crash loop) and
+            // record both the crash and the recovery in the flow
+            // trace. The session stays open — the reload is part
+            // of the same flow, and its render check finishes it.
+            val crashedUrl = view?.url ?: mainFrameUrl ?: ""
+            val message = "Browser ka renderer crash ho gaya — page dobara load ho raha hai."
             foregroundCallbacks?.onError(message)
             failPending(pendingExtractions[tabId], message)
+            if (tabId == JarvisBackgroundBrowser.activeTabId()) {
+                BrowserFlowTracer.addStep("Renderer crash", "Renderer ${if (detail?.didCrash() == true) "crash ho gaya" else "kill ho gaya"} — $crashedUrl", FlowStepStatus.FAIL)
+                if (crashedUrl.isNotBlank() && rendererReloadedUrl != crashedUrl) {
+                    rendererReloadedUrl = crashedUrl
+                    BrowserFlowTracer.addStep("Auto-reload", "Renderer crash ke baad tab dobara load ho raha hai — $crashedUrl", FlowStepStatus.INFO)
+                    view?.loadUrl(crashedUrl)
+                }
+            }
             return true
         }
     }
 
-    private class SharedWebChromeClient : WebChromeClient() {
+    private class SharedWebChromeClient(private val tabId: String = "") : WebChromeClient() {
         override fun onProgressChanged(view: WebView?, newProgress: Int) {
             foregroundCallbacks?.onProgress(newProgress)
         }
@@ -2606,6 +2742,16 @@ object JarvisBackgroundBrowser {
             val text = message?.message() ?: return super.onConsoleMessage(message)
             if (message.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
                 foregroundCallbacks?.onConsoleError("Page console error: $text")
+                // 1.36.18 (bug catcher): the console error is the
+                // exact reason a page renders blank — record it
+                // with its source + line (INFO, never a session
+                // failure by itself; it becomes the reason when
+                // the render check fails). Active tab only.
+                if (tabId.isNotBlank() && tabId == JarvisBackgroundBrowser.activeTabId()) {
+                    val source = message.sourceId()?.takeIf { it.isNotBlank() } ?: ""
+                    val where = if (source.isNotBlank()) " ($source:${message.lineNumber()})" else ""
+                    BrowserFlowTracer.addStep("Console error", text.take(300) + where, FlowStepStatus.INFO)
+                }
             }
             return true
         }
@@ -4140,6 +4286,78 @@ private fun WebViewBrowserScreen(
                     consoleErrorMessage, fontSize = 12.sp, color = Color(0xFF8D4A2B),
                     modifier = Modifier.fillMaxWidth()
                 )
+            }
+            // 1.36.18 (bug catcher): the browser flow trace card —
+            // shows when the current navigation FAILED: the exact
+            // reason + the FULL WORKFLOW (every step, numbered) +
+            // COPY (the whole trace, version + time + URL + UA) +
+            // DISMISS + RETRY. The user copies it and sends it to
+            // the parent for debugging — phone-first diagnostics,
+            // no log pull needed.
+            val flowSession by BrowserFlowTracer.currentSession.collectAsState()
+            val flowSessionNow = flowSession
+            val flowReason = flowSessionNow?.let { BrowserFlowTrace.failureReason(it) }
+            if (flowSessionNow != null && flowReason != null) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color(0xFFFDECEA))
+                        .padding(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        "Browser flow — yahin fail hua",
+                        fontSize = 13.sp, fontWeight = FontWeight.Bold,
+                        color = Color(0xFFB3261E)
+                    )
+                    Text(
+                        flowReason, fontSize = 13.sp, color = Color(0xFFB3261E),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 220.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        flowSessionNow.steps.forEachIndexed { i, step ->
+                            val mark = when (step.status) {
+                                FlowStepStatus.OK -> "✓"
+                                FlowStepStatus.FAIL -> "✗"
+                                FlowStepStatus.INFO -> "ℹ"
+                            }
+                            Text(
+                                "${i + 1}. $mark ${step.name} — ${step.detail}",
+                                fontSize = 12.sp,
+                                color = if (step.status == FlowStepStatus.FAIL) Color(0xFFB3261E) else Color(0xFF3B2F2A),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        OutlinedButton(onClick = {
+                            val timeText = SimpleDateFormat("yyyy-MM-dd HH:mm z", Locale.ENGLISH).apply {
+                                timeZone = TimeZone.getDefault()
+                            }.format(Date(flowSessionNow.startedAtMs))
+                            val copyText = BrowserFlowTrace.toCopyText(flowSessionNow, timeText)
+                            val clipboard = LocalContext.current.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            clipboard.setPrimaryClip(ClipData.newPlainText("Jarvis browser flow", copyText))
+                            statusMessage = "Flow copy ho gaya — paste karke bhej sakte ho."
+                        }) {
+                            Text("Copy", fontSize = 12.sp)
+                        }
+                        OutlinedButton(onClick = { BrowserFlowTracer.clear() }) {
+                            Text("Dismiss", fontSize = 12.sp)
+                        }
+                        OutlinedButton(onClick = { retryBrowser() }) {
+                            Text("Retry", fontSize = 12.sp)
+                        }
+                    }
+                }
             }
             if (statusMessage.isNotBlank()) {
                 Text(

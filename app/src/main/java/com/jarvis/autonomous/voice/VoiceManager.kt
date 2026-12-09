@@ -138,6 +138,19 @@ class VoiceManager(
     private var lastAbortMs: Long = 0L
 
     /**
+     * 1.36.18 (S-B): pre-connects one Swara socket while the
+     * LLM streams, so the first speak of the turn skips the
+     * connect wait. Fire-and-forget — delegates to
+     * [SwaraTtsClient.warmUp], which never throws. Call only
+     * from a background thread: the warm-up blocks up to 10 s
+     * on the connect wait.
+     */
+    fun warmUp() {
+        if (SwaraTtsClient.isSwaraLatched()) return
+        SwaraTtsClient.warmUp()
+    }
+
+    /**
      * Speaks [text] with Swara primary + system-TTS fallback
      * (1.4.12 hybrid). Returns true if the full text was spoken
      * (by either voice), false if nothing (or only part) was
@@ -149,6 +162,19 @@ class VoiceManager(
      * TTS_FALLBACK_USED say which voice spoke.
      */
     suspend fun speakAndWait(text: String): Boolean {
+        return speakAndWait(text, priority = false)
+    }
+
+    /**
+     * 1.36.18 (S-C): [priority] is the TTS priority lane — the
+     * engine's early ack + per-step replies speak here. A
+     * priority speak bypasses the queue CAPACITY (it still
+     * waits for the speech slot — the mutex serialises, so it
+     * never cuts a playing utterance) with a shorter 30 s
+     * acquisition timeout. Identical-text coalescing still
+     * applies.
+     */
+    suspend fun speakAndWait(text: String, priority: Boolean): Boolean {
         if (text.isBlank()) return false
         // 1.4.10 (Step 3): BOUNDED single-consumer queue. The old
         // speakMutex queue was unbounded: rapid taps / repeated
@@ -163,7 +189,7 @@ class VoiceManager(
         // is still marked (TTS_SPEAK_QUEUED, 1.4.9). The slot
         // holder runs speakLocked(); the slot is released in
         // finally so a throw can never wedge the queue.
-        when (acquireSpeakSlot(text)) {
+        when (acquireSpeakSlot(text, priority)) {
             SpeakSlot.ACQUIRED -> { /* fall through to speakLocked */ }
             SpeakSlot.COALESCED -> {
                 JarvisStateRepository.addDiagnostic(
@@ -182,7 +208,7 @@ class VoiceManager(
             SpeakSlot.TIMEOUT -> {
                 JarvisStateRepository.addDiagnostic(
                     "tts", "TTS_QUEUE_TIMEOUT",
-                    "Speak dropped: waited ${QUEUE_WAIT_TIMEOUT_MS}ms for the speech slot — caller degrades visibly."
+                    "Speak dropped: waited ${if (priority) PRIORITY_QUEUE_WAIT_TIMEOUT_MS else QUEUE_WAIT_TIMEOUT_MS}ms for the speech slot — caller degrades visibly."
                 )
                 return false
             }
@@ -209,13 +235,17 @@ class VoiceManager(
      * Polling is not strictly FIFO — the 120 s timeout bounds
      * any barging cost to a visible drop. Cancellation of the
      * waiter itself undoes its bookkeeping and rethrows. */
-    private suspend fun acquireSpeakSlot(text: String): SpeakSlot {
+    private suspend fun acquireSpeakSlot(text: String, priority: Boolean = false): SpeakSlot {
+        // 1.36.18 (S-C): a priority speak bypasses the queue
+        // CAPACITY (it still waits for the mutex — never cuts a
+        // playing utterance) with a shorter timeout.
+        val waitTimeoutMs = if (priority) PRIORITY_QUEUE_WAIT_TIMEOUT_MS else QUEUE_WAIT_TIMEOUT_MS
         val epochAtEntry: Long
         synchronized(queueGuard) {
             if (queuedTexts.contains(text) || currentSpeakText == text) {
                 return SpeakSlot.COALESCED
             }
-            if (queueWaiters >= QUEUE_CAPACITY) return SpeakSlot.FULL
+            if (!priority && queueWaiters >= QUEUE_CAPACITY) return SpeakSlot.FULL
             queueWaiters++
             queuedTexts.add(text)
             epochAtEntry = queueEpoch
@@ -239,7 +269,7 @@ class VoiceManager(
                     }
                     return SpeakSlot.DRAINED
                 }
-                if (waitedMs >= QUEUE_WAIT_TIMEOUT_MS) {
+                if (waitedMs >= waitTimeoutMs) {
                     synchronized(queueGuard) {
                         queueWaiters--
                         queuedTexts.remove(text)
@@ -310,14 +340,7 @@ class VoiceManager(
         // isolated speech process any more. A Swara failure
         // returns false (with SWARA_* markers recorded) instead
         // of the app vanishing; see SwaraTtsClient.
-        val focus = requestTransientFocus()
-        speakInProgress = true
-        val ok = try {
-            SwaraTtsClient.speak(context, text)
-        } finally {
-            speakInProgress = false
-            abandonFocus(focus)
-        }
+        val ok = speakViaSwaraOnce(text)
         if (ok) {
             restartWakeIfNeeded()
             return true
@@ -334,15 +357,62 @@ class VoiceManager(
             )
             return speakViaFallback(text)
         }
-        JarvisStateRepository.addLog(
-            "Swara unavailable — nothing spoken " +
-                "(latch not tripped: fallback runs only when Swara is latched or OFF)."
+        // 1.36.18 (S-C): first failure in this turn, nothing
+        // heard — ONE Swara retry, then the system voice (never
+        // silent on a first failure). The gate is whether ANY
+        // audio played, not the failure code: a synthesize
+        // failure before first audio (the 2026-12-09 20:21
+        // report: cause=synthesize, SPK_END ok=false, nothing
+        // heard) is safe to retry + fall back, while a
+        // mid-stream failure already played partial audio and
+        // a retry would replay the whole text from the start.
+        // See SwaraTtsClient.isPreAudioFailure.
+        val preAudioFailure = SwaraTtsClient.isPreAudioFailure(
+            SwaraTtsClient.lastFailure, SwaraTtsClient.lastFailureHadAudio
         )
-        // 1.4.19: restart wake on EVERY speak exit, not only on
-        // ok — a failed speak used to strand wake (no restart,
-        // no listening) until the next successful speak.
-        restartWakeIfNeeded()
-        return false
+        if (!preAudioFailure) {
+            JarvisStateRepository.addLog(
+                "Swara unavailable — nothing spoken " +
+                    "(latch not tripped: fallback runs only when Swara is latched or OFF)."
+            )
+            // 1.4.19: restart wake on EVERY speak exit, not only on
+            // ok — a failed speak used to strand wake (no restart,
+            // no listening) until the next successful speak.
+            restartWakeIfNeeded()
+            return false
+        }
+        JarvisStateRepository.addDiagnostic(
+            "tts", "SWARA_FIRST_RETRY",
+            "Swara first failure (${SwaraTtsClient.lastFailure}) — one retry in this turn."
+        )
+        if (speakViaSwaraOnce(text)) {
+            restartWakeIfNeeded()
+            return true
+        }
+        if (SwaraTtsClient.isSwaraLatched()) {
+            JarvisStateRepository.addDiagnostic(
+                "tts", "TTS_FALLBACK_USED",
+                "Swara speak failed twice and latch tripped (lastFailure=${SwaraTtsClient.lastFailure}) — system-voice fallback."
+            )
+            return speakViaFallback(text)
+        }
+        JarvisStateRepository.addDiagnostic(
+            "tts", "TTS_FALLBACK_USED",
+            "Swara speak failed twice in this turn (first failure, lastFailure=${SwaraTtsClient.lastFailure}) — system-voice fallback."
+        )
+        return speakViaFallback(text)
+    }
+
+    /** One Swara attempt with the focus + speakInProgress discipline. True only if the full text played. */
+    private suspend fun speakViaSwaraOnce(text: String): Boolean {
+        val focus = requestTransientFocus()
+        speakInProgress = true
+        return try {
+            SwaraTtsClient.speak(context, text)
+        } finally {
+            speakInProgress = false
+            abandonFocus(focus)
+        }
     }
 
     /** System-voice fallback speak. Same focus + wake-restart
@@ -708,5 +778,7 @@ class VoiceManager(
          * without hanging behind a stuck holder forever. */
         const val QUEUE_CAPACITY = 5
         const val QUEUE_WAIT_TIMEOUT_MS = 120_000L
+        /** 1.36.18 (S-C): priority-lane acquisition timeout — the ack must not wait behind a long queue. */
+        const val PRIORITY_QUEUE_WAIT_TIMEOUT_MS = 30_000L
     }
 }

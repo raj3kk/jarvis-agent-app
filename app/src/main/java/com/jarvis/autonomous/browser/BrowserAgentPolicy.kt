@@ -96,18 +96,31 @@ object BrowserAgentPolicy {
 
     // ---- 2. Safety gates ---------------------------------------
 
-    private val PAYMENT_WORDS = listOf(
-        "pay", "payment", "card", "cvv", "upi", "buy", "purchase",
-        "checkout", "order", "paisa", "paise", "price", "amount", "bill"
+    /**
+     * 1.36.18 (Unrestricted U7): narrowed payment words. The old
+     * list matched SUBSTRINGS ("price", "amount", "order") — a
+     * goal like "order track karo" or a form field "max price"
+     * parked the agent as a payment. "price" / "amount" / "order"
+     * describe DATA, not a payment action, so they are gone.
+     * What remains are payment COMMIT words, matched on WORD
+     * boundaries (so "pay" no longer fires on "payal", "card"
+     * no longer fires on "cardamom"): pay/payment, card number,
+     * CVV, UPI, buy/purchase, checkout, bill/billing, paisa.
+     * The gate still only applies to fill_form + submit (see
+     * [requiresUserForStep]) — reading a price never parks.
+     */
+    private val PAYMENT_WORDS_REGEX = Regex(
+        "\\b(pay|payment|card|cvv|upi|buy|purchase|checkout|paisa|paise|bill|billing)\\b",
+        RegexOption.IGNORE_CASE
     )
+
     private val DESTRUCTIVE_WORDS = listOf(
         "delete", "remove", "hatana", "hatao", "cancel order", "close account"
     )
     private val OTP_WORDS = listOf("otp", "one-time", "verification code", "verify code")
 
     fun isPaymentText(text: String): Boolean {
-        val lower = text.lowercase()
-        return PAYMENT_WORDS.any { lower.contains(it) }
+        return PAYMENT_WORDS_REGEX.containsMatchIn(text.lowercase())
     }
 
     fun isDestructiveText(text: String): Boolean {

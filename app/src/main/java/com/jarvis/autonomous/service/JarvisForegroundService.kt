@@ -247,7 +247,7 @@ class JarvisForegroundService : Service() {
      * true/false around playback), except the barge-in keywords
      * "ruk"/"bas" which still stop speech via the callback below.
      */
-    private suspend fun speakWrapped(text: String, origin: String = "reply"): Boolean {
+    private suspend fun speakWrapped(text: String, origin: String = "reply", priority: Boolean = false): Boolean {
         // 1.4.3 SPEAKING->HOME shield + decisive speak window:
         // EVERY speak logs SPK_START then SPK_END (unconditional
         // — no throttle, so a first-step repro is decidable).
@@ -323,7 +323,7 @@ class JarvisForegroundService : Service() {
             if (::micManager.isInitialized) {
                 micManager.setSpeaking(true, text)
                 try {
-                    runCatching { voiceManager.speakAndWait(text) }.getOrElse { t ->
+                    runCatching { voiceManager.speakAndWait(text, priority) }.getOrElse { t ->
                         JarvisStateRepository.addDiagnostic(
                             "tts", "SPK_START",
                             "Speak failed at start: ${t.javaClass.simpleName}: ${t.message ?: ""}"
@@ -341,7 +341,7 @@ class JarvisForegroundService : Service() {
                     )
                 }
             } else {
-                val result = runCatching { voiceManager.speakAndWait(text) }.getOrElse { t ->
+                val result = runCatching { voiceManager.speakAndWait(text, priority) }.getOrElse { t ->
                     JarvisStateRepository.addDiagnostic(
                         "tts", "SPK_START",
                         "Speak failed at start: ${t.javaClass.simpleName}: ${t.message ?: ""}"
@@ -632,6 +632,19 @@ class JarvisForegroundService : Service() {
             context = this,
             prefs = prefs,
             onSpeakAndAwait = { text, origin -> speakWrapped(text, origin) },
+            // 1.36.18 (S-C): the TTS priority lane — the engine's
+            // early ack + per-step replies speak here (bypasses
+            // the queue capacity, 30 s acquisition timeout).
+            onSpeakPriority = { text, origin -> speakWrapped(text, origin, priority = true) },
+            // 1.36.18 (S-B): one warm Swara socket per turn —
+            // pre-connected while the LLM streams, so the first
+            // speak skips the connect wait. Fire-and-forget on
+            // IO (warmUp blocks up to 10 s on the connect wait).
+            onWarmTts = {
+                serviceScope.launch(Dispatchers.IO) {
+                    runCatching { voiceManager.warmUp() }
+                }
+            },
             onRequestUserVoiceReply = { awaitMicReply() },
             // 1.4.5 (item 5): voice "stop" commands actually stop
             // speech now (the engine branch previously only
@@ -1057,7 +1070,8 @@ class JarvisForegroundService : Service() {
                     is SkillsClient.SyncOutcome.Ok ->
                         JarvisStateRepository.addDiagnostic(
                             "skills", "SKILLS_SYNC",
-                            "installed=${result.installed.size}"
+                            "installed=${result.installed.size}" +
+                                if (result.seeded.isNotEmpty()) " seeded=${result.seeded.size}" else ""
                         )
                     is SkillsClient.SyncOutcome.Err ->
                         JarvisStateRepository.addDiagnostic(
