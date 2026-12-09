@@ -384,6 +384,26 @@ class JarvisPreferences(context: Context) {
     var browserDesktopMode: Boolean
         get() = prefs.getBoolean("browser_desktop_mode", true)
         set(value) = prefs.edit().putBoolean("browser_desktop_mode", value).apply()
+    // 1.42.0 (N4 smart-home): the Home Assistant base URL
+    // (e.g. "http://192.168.1.50:8123"). A URL, not a secret —
+    // plain prefs. The long-lived token lives encrypted in
+    // AgentSecrets (KEY_HOME_ASSISTANT_TOKEN), never here.
+    var homeAssistantUrl: String
+        get() = prefs.getString("home_assistant_url", "") ?: ""
+        set(value) = prefs.edit().putString("home_assistant_url", value.trim()).apply()
+
+    // 1.42.0 (N3 navigation): the default travel mode when the
+    // user does not name one ("driving", "walking", "transit",
+    // "bicycling" — NavigationPolicy normalises anything else).
+    var navigationDefaultMode: String
+        get() = prefs.getString("navigation_default_mode", "driving") ?: "driving"
+        set(value) = prefs.edit().putString("navigation_default_mode", value.trim().lowercase()).apply()
+
+    // 1.42.0 (N7 translation): the default target language tag
+    // ("hi", "en", ... — TranslatePolicy normalises it).
+    var translateDefaultTarget: String
+        get() = prefs.getString("translate_default_target", "hi") ?: "hi"
+        set(value) = prefs.edit().putString("translate_default_target", value.trim().lowercase()).apply()
 
     var autoAnnounceNotifications: Boolean
         get() = prefs.getBoolean("auto_announce_notifications", false)

@@ -50,6 +50,20 @@ class SkillAttribution13614Test {
         assertEquals("cat-files-on-device", SkillAttribution.skillForAction("FILE_INSTALL_APK")?.id)
         assertEquals("cat-live-screen", SkillAttribution.skillForAction("SHOW_SCREEN")?.id)
         assertEquals("Live Screen", SkillAttribution.skillForAction("SHOW_SCREEN")?.name)
+        // 1.42.0 (Skills P1 — N5/N3/N6/N7/N4): the five new
+        // dedicated actions. ROUTINE upgrades cat-saved-routines
+        // in place (same catalog id); the other four are new
+        // catalog skills (server migration 0037).
+        assertEquals("cat-saved-routines", SkillAttribution.skillForAction("ROUTINE")?.id)
+        assertEquals("Saved Routines", SkillAttribution.skillForAction("ROUTINE")?.name)
+        assertEquals("cat-navigation", SkillAttribution.skillForAction("NAVIGATE_MAPS")?.id)
+        assertEquals("Navigation", SkillAttribution.skillForAction("NAVIGATE_MAPS")?.name)
+        assertEquals("cat-image-generation", SkillAttribution.skillForAction("GENERATE_IMAGE")?.id)
+        assertEquals("Image Generation", SkillAttribution.skillForAction("GENERATE_IMAGE")?.name)
+        assertEquals("cat-translation", SkillAttribution.skillForAction("TRANSLATE")?.id)
+        assertEquals("Translation", SkillAttribution.skillForAction("TRANSLATE")?.name)
+        assertEquals("cat-smart-home", SkillAttribution.skillForAction("SMART_HOME")?.id)
+        assertEquals("Smart Home", SkillAttribution.skillForAction("SMART_HOME")?.name)
         // EXECUTE_SKILL is generic (1.36.16 D1/S3-2): it belongs
         // to no single skill, so it maps to nothing here — the
         // progress line for it uses the decision's skillId.
@@ -81,6 +95,14 @@ class SkillAttribution13614Test {
         // primary file action — list first, then decide).
         assertEquals("FILE_LIST", SkillAttribution.actionForSkill("cat-files-on-device"))
         assertEquals("SHOW_SCREEN", SkillAttribution.actionForSkill("cat-live-screen"))
+        // 1.42.0 (Skills P1 — N5/N3/N6/N7/N4): each new skill
+        // maps back to its dedicated action (the planner names
+        // the action for a matched skill — F4).
+        assertEquals("ROUTINE", SkillAttribution.actionForSkill("cat-saved-routines"))
+        assertEquals("NAVIGATE_MAPS", SkillAttribution.actionForSkill("cat-navigation"))
+        assertEquals("GENERATE_IMAGE", SkillAttribution.actionForSkill("cat-image-generation"))
+        assertEquals("TRANSLATE", SkillAttribution.actionForSkill("cat-translation"))
+        assertEquals("SMART_HOME", SkillAttribution.actionForSkill("cat-smart-home"))
     }
 
     @Test

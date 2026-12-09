@@ -19,7 +19,7 @@ import org.json.JSONObject
  *
  * The schema MIRRORS the prompt's OUTPUT FORMAT field-for-field
  * (same names, same types, same action enum as
- * [LlmClient.parseDecisionJson]'s knownActions allowlist — 31
+ * [LlmClient.parseDecisionJson]'s knownActions allowlist — 46
  * values). If a field is ever added to the prompt or the
  * parser, it MUST be added here too, or the model will be
  * forbidden from emitting it and the parser's optString/optInt
@@ -41,7 +41,7 @@ import org.json.JSONObject
  */
 object DecisionSchema {
 
-    /** The 43 actions parseDecisionJson accepts (exact strings). */
+    /** The 48 actions parseDecisionJson accepts (exact strings). */
     val ACTIONS: List<String> = listOf(
         "NONE", "OPEN_APP", "YOUTUBE_SEARCH", "YOUTUBE_PLAY",
         "WHATSAPP_SEND", "OPEN_URL", "OPEN_BROWSER", "BROWSER_CLICK",
@@ -84,7 +84,21 @@ object DecisionSchema {
         // the engine fetches Open-Meteo + news RSS determin-
         // istically — the model has no HTTP tool, so a playbook-
         // only weather skill could only hallucinate.
-        "WEATHER_NEWS"
+        "WEATHER_NEWS",
+        // 1.42.0 (Skills P1 — N5/N3/N6/N7/N4): the five new
+        // dedicated skill actions. ROUTINE (cat-saved-routines,
+        // upgraded in place) creates/lists/runs/stops/deletes a
+        // user routine; NAVIGATE_MAPS (cat-navigation) opens
+        // Google Maps directions; GENERATE_IMAGE
+        // (cat-image-generation) makes an image from a prompt via
+        // the tenant's own Gemini key; TRANSLATE (cat-translation)
+        // translates on-device via ML Kit; SMART_HOME
+        // (cat-smart-home) drives a connected Home Assistant
+        // instance (dormant until connected). The planner-action
+        // half — the catalogue manifests name these same actions
+        // as their steps, so the generic executor runs them too.
+        "ROUTINE", "NAVIGATE_MAPS", "GENERATE_IMAGE", "TRANSLATE",
+        "SMART_HOME"
     )
 
     private fun stringProp(): JSONObject = JSONObject().put("type", "STRING")
@@ -170,6 +184,29 @@ object DecisionSchema {
             // (files over 1 MB read in 64 KB windows — the read
             // result names the next offset).
             put("fileOffset", intProp())
+            // 1.42.0 (Skills P1 — N5/N3/N6/N7/N4): ROUTINE op
+            // (create|list|run|stop|delete) + the routine's name +
+            // its trigger in the user's words ("07:00 daily",
+            // "location 25.6,85.1 200 enter", "battery-low"); the
+            // command the routine runs reuses `text`. NAVIGATE_MAPS
+            // destination + mode (driving|walking|transit|
+            // bicycling). GENERATE_IMAGE prompt. TRANSLATE text +
+            // source/target language tags ("auto"|"hi"|"en"|...).
+            // SMART_HOME entity (e.g. "light.living_room") +
+            // service (turn_on|turn_off|toggle|set_temperature)
+            // + value (temperature/brightness, free text).
+            put("routineOp", stringProp())
+            put("routineName", stringProp())
+            put("routineTrigger", stringProp())
+            put("navDestination", stringProp())
+            put("navMode", stringProp())
+            put("imagePrompt", stringProp())
+            put("translateText", stringProp())
+            put("translateSource", stringProp())
+            put("translateTarget", stringProp())
+            put("smartHomeEntity", stringProp())
+            put("smartHomeService", stringProp())
+            put("smartHomeValue", stringProp())
         }
         return JSONObject().apply {
             put("type", "OBJECT")

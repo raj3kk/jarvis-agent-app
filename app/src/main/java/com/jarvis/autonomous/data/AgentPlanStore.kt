@@ -704,6 +704,10 @@ object AgentSecrets {
     // encrypted store from 1.14.0 is simply never read.
     const val KEY_SUPABASE_PAT = "supabase_pat"
     const val KEY_SUPABASE_PROJECT_REF = "supabase_project_ref"
+    // 1.42.0 (N4 smart-home): the Home Assistant long-lived
+    // token (pasted once by the user). Encrypted storage ONLY —
+    // same rule as every token here (no plain-text fallback).
+    const val KEY_HOME_ASSISTANT_TOKEN = "home_assistant_token"
     const val KEY_VERCEL_TOKEN = "vercel_token"
 
     private val httpClient = OkHttpClient.Builder()

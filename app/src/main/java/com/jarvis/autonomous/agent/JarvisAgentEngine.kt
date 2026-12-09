@@ -46,6 +46,15 @@ import com.jarvis.autonomous.data.ResumeCardCommand
 import com.jarvis.autonomous.data.JarvisStorePatternStorage
 import com.jarvis.autonomous.data.LicenceKeyStore
 import com.jarvis.autonomous.data.LocalScheduler
+import com.jarvis.autonomous.data.RoutineScheduler
+import com.jarvis.autonomous.data.RoutineStore
+import com.jarvis.autonomous.data.AgentSecrets
+import com.jarvis.autonomous.skills.imagegen.ImageGenClient
+import com.jarvis.autonomous.skills.navigation.NavigationPolicy
+import com.jarvis.autonomous.skills.smarthome.HomeAssistantClient
+import com.jarvis.autonomous.skills.smarthome.SmartHomePolicy
+import com.jarvis.autonomous.skills.translate.TranslateClient
+import com.jarvis.autonomous.skills.translate.TranslatePolicy
 import com.jarvis.autonomous.data.SkillsClient
 import com.jarvis.autonomous.data.MediaSessionControl
 import com.jarvis.autonomous.data.SemanticMemoryCoordinator
@@ -1678,6 +1687,29 @@ class JarvisAgentEngine(
             "FILE_SEARCH" -> if (d.filePath.isBlank() || d.fileQuery.isBlank()) {
                 return GateOutcome.BLOCK_STEP to "FILE_SEARCH filePath/fileQuery blank"
             }
+            // 1.42.0 (Skills P1 — N5/N3/N6/N7/N4): the new
+            // actions' validation. The prompt/ text fallbacks
+            // (GENERATE_IMAGE + TRANSLATE read `text` when their
+            // own field is blank — the generic executor fills it
+            // from skillArgs) are allowed here; the branch itself
+            // refuses a fully blank prompt.
+            "ROUTINE" -> if (
+                d.routineOp.uppercase() !in setOf("CREATE", "LIST", "RUN", "STOP", "DELETE") ||
+                (d.routineOp.uppercase() != "LIST" && d.routineName.isBlank())
+            ) return GateOutcome.BLOCK_STEP to "ROUTINE op/name invalid"
+            "NAVIGATE_MAPS" -> if (
+                d.navDestination.isBlank() ||
+                (d.navMode.isNotBlank() && d.navMode.uppercase() !in setOf("DRIVING", "WALKING", "TRANSIT", "BICYCLING"))
+            ) return GateOutcome.BLOCK_STEP to "NAVIGATE_MAPS destination/mode invalid"
+            "GENERATE_IMAGE" -> if (d.imagePrompt.isBlank() && d.text.isBlank()) {
+                return GateOutcome.BLOCK_STEP to "GENERATE_IMAGE prompt blank"
+            }
+            "TRANSLATE" -> if (d.translateText.isBlank() && d.text.isBlank()) {
+                return GateOutcome.BLOCK_STEP to "TRANSLATE text blank"
+            }
+            "SMART_HOME" -> if (
+                d.smartHomeEntity.isBlank() || d.smartHomeService.isBlank()
+            ) return GateOutcome.BLOCK_STEP to "SMART_HOME entity/service blank"
         }
         // Sensitive-action confirmation (OPEN_URL excluded here: its
         // branch runs the same browser-approval gate, A-C4).
@@ -1695,7 +1727,12 @@ class JarvisAgentEngine(
             // — it always asks first (the skill's own instructions
             // demand the same: show the content, confirm the path).
             // Reads (LIST/READ/SEARCH) never ask.
-            d.action in setOf("FILE_WRITE", "FILE_COPY", "FILE_MOVE", "FILE_DELETE", "FILE_INSTALL_APK")
+            d.action in setOf("FILE_WRITE", "FILE_COPY", "FILE_MOVE", "FILE_DELETE", "FILE_INSTALL_APK") ||
+            // 1.42.0 (N4 smart-home): a physical state change
+            // always asks first (matches the catalogue gate
+            // "approval" for cat-smart-home). A routine firing a
+            // SMART_HOME step pauses here and waits for the user.
+            d.action == "SMART_HOME"
         if (!isSensitive) return GateOutcome.ALLOW to ""
         // 1.36.10: the confirmation key is payee + amount for a
         // UPI pay — a confirmed ₹250 to ramesh@okhdfc must never
@@ -1707,6 +1744,11 @@ class JarvisAgentEngine(
             // copy/move) — a confirmed write to one file must never
             // also confirm a write to another.
             "${d.action}:${d.filePath}:${d.fileDestPath}"
+        } else if (d.action == "SMART_HOME") {
+            // 1.42.0: the key is action + entity + service — a
+            // confirmed light-on must never also confirm a
+            // thermostat change.
+            "SMART_HOME:${d.smartHomeEntity}:${d.smartHomeService}"
         } else {
             "${d.action}:${d.contact.ifBlank { d.text.take(40) }}"
         }
@@ -1736,6 +1778,10 @@ class JarvisAgentEngine(
             "FILE_MOVE" -> "Is file ko move kar dun: ${d.filePath} se ${d.fileDestPath} tak?"
             "FILE_DELETE" -> "Is file ko trash me daal dun: ${d.filePath}? 24 ghante tak undo ho jayega."
             "FILE_INSTALL_APK" -> "Is APK ko install kar dun: ${d.filePath}?"
+            // 1.42.0: the smart-home question names the exact
+            // device + service — a confirmed light-on never
+            // confirms another device.
+            "SMART_HOME" -> "${d.smartHomeEntity} par ${d.smartHomeService.lowercase()} chala dun? Device ki haalat badlegi."
             else -> "Ye payment/send wala kaam hai, kar dun?"
         }
         val reply = askUserVoice(question) ?: return GateOutcome.PAUSE_TASK to "question not spoken"
@@ -2824,6 +2870,12 @@ class JarvisAgentEngine(
         "FILE_DELETE" -> "File delete karna"
         "FILE_SEARCH" -> "File dhoondhna"
         "FILE_INSTALL_APK" -> "APK install karna"
+        // 1.42.0 (Skills P1 — N5/N3/N6/N7/N4).
+        "ROUTINE" -> "Routine ${d.routineOp.lowercase().ifBlank { "chalana" }}"
+        "NAVIGATE_MAPS" -> "Rasta dikhana"
+        "GENERATE_IMAGE" -> "Image banana"
+        "TRANSLATE" -> "Translate karna"
+        "SMART_HOME" -> "Smart home chalana"
         else -> d.action.lowercase().replace("_", " ")
     }.take(80)
 
@@ -5292,6 +5344,20 @@ class JarvisAgentEngine(
     fun handleUserCommand(rawCommand: String) {
         val trimmed = rawCommand.trim()
         if (trimmed.isEmpty()) return
+        // 1.42.0 (N5 routines): a scheduled / geofence / event
+        // firing arrives as a marker command from the FGS
+        // (LocalScheduler alarm, GeofenceReceiver,
+        // BatteryLowReceiver). It is NOT a user turn and NOT user
+        // language — run the routine's stored command through the
+        // planner chain directly, and never let the marker reach
+        // the LLM. The marker check is first, before the stop
+        // command and every other parse, so a routine can never
+        // be misread as a user instruction.
+        if (trimmed.startsWith(RoutineStore.ROUTINE_RUN_MARKER)) {
+            val routineId = trimmed.removePrefix(RoutineStore.ROUTINE_RUN_MARKER).trim()
+            if (routineId.isNotEmpty()) runRoutine(routineId)
+            return
+        }
         // 1.36.12 (C1): a fresh user command ends the stop window —
         // parked-turn replay is allowed again from here on.
         stopRequested = false
@@ -9845,6 +9911,142 @@ class JarvisAgentEngine(
         return sub
     }
 
+    /**
+     * 1.42.0 (N5 routines): run one routine by id. Loads the
+     * routine, posts the visible trigger line, records the
+     * firing, then replays the stored command through the normal
+     * chain (handleUserCommand) — every gate, the multi-step loop
+     * and skill attribution apply unchanged, so a routine is
+     * never a second execution path. A one-shot routine is
+     * disabled after firing (it is done — re-arming it on boot
+     * would fire it late). A missing or disabled routine is a
+     * diagnostic, never a crash. Called from the routine-run
+     * marker intercept in handleUserCommand.
+     */
+    private fun runRoutine(routineId: String) {
+        val routine = RoutineStore.load(context).firstOrNull { it.id == routineId }
+        if (routine == null) {
+            JarvisStateRepository.addDiagnostic(
+                "routine", "ROUTINE_NOT_FOUND",
+                "routine=$routineId — firing skipped (routine deleted?)"
+            )
+            return
+        }
+        if (!routine.enabled) return
+        RoutineStore.markRun(context, routineId, System.currentTimeMillis())
+        if (routine.triggerKind == RoutineStore.TriggerKind.TIME && routine.oneShotAtMs != null) {
+            val routines = RoutineStore.load(context).map {
+                if (it.id == routineId) it.copy(enabled = false) else it
+            }
+            RoutineStore.save(context, routines)
+        }
+        JarvisStateRepository.addChatMessage("Jarvis", "Routine '${routine.name}' chali — ${routine.command}")
+        persistChat()
+        handleUserCommand(routine.command)
+    }
+
+    /** Find a routine by name (exact case-insensitive first, then a unique contains-match). Null when none / ambiguous. */
+    private fun findRoutineByName(name: String): RoutineStore.Routine? {
+        val routines = RoutineStore.load(context)
+        val clean = name.trim().lowercase()
+        if (clean.isEmpty()) return null
+        routines.firstOrNull { it.name.trim().lowercase() == clean }?.let { return it }
+        val contains = routines.filter { it.name.trim().lowercase().contains(clean) }
+        return contains.singleOrNull()
+    }
+
+    /** Geocode a saved address to lat/lng (blocking Geocoder on IO — deprecated in API 33 but functional; empty when no backend). */
+    @Suppress("DEPRECATION")
+    private suspend fun geocodeAddress(address: String): Pair<Double, Double>? = withContext(Dispatchers.IO) {
+        runCatching {
+            val results = android.location.Geocoder(context).getFromLocationName(address, 1)
+            val first = results?.firstOrNull() ?: return@runCatching null
+            first.latitude to first.longitude
+        }.getOrNull()
+    }
+
+    /**
+     * 1.42.0 (N5 routines): the CREATE tail — permission check,
+     * user confirmation, then save + arm. Shared by the direct
+     * path and the "home" geocode path in the ROUTINE branch.
+     * A LOCATION routine without the location permission is
+     * refused cleanly (the permission is requested and the user
+     * re-says the routine after granting — the turn cannot wait
+     * for the async permission dialog). Returns the branch's
+     * ActionResult.
+     */
+    private suspend fun createRoutineAfterConfirm(
+        d: AgentDecision,
+        parsed: RoutineStore.ParsedTrigger,
+        lat: Double?,
+        lng: Double?,
+        command: String,
+        nowMs: Long
+    ): ActionResult {
+        if (parsed.kind == RoutineStore.TriggerKind.LOCATION && !RoutineScheduler.hasLocationPermission(context)) {
+            JarvisStateRepository.requestPermission(JarvisStateRepository.PermissionKind.LOCATION)
+            val line = "Location routine ke liye location permission chahiye — upar permission maangi hai, allow karo to routine dobara banao."
+            JarvisStateRepository.addChatMessage("Jarvis", line)
+            persistChat()
+            return ActionResult(false, "ROUTINE(create) -> location permission not granted, asked once")
+        }
+        val question = "Routine '${d.routineName.trim()}' banao? ${d.routineTrigger.trim()} par ye chalega: $command. Theek hai?"
+        val reply = askUserVoice(question)
+        if (reply == null) {
+            val line = "Routine banane se pehle confirm chahiye — sawaal suna nahi gaya, dobara bolo to bana dunga."
+            JarvisStateRepository.addChatMessage("Jarvis", line)
+            persistChat()
+            return ActionResult(false, "ROUTINE(create) -> question not spoken")
+        }
+        if (!isAffirmativeReply(reply.lowercase()) && !isYesReply(reply)) {
+            val line = "Theek hai, routine nahi banayi."
+            JarvisStateRepository.addChatMessage("Jarvis", line)
+            persistChat()
+            return ActionResult(false, "ROUTINE(create) -> user declined")
+        }
+        val routine = RoutineStore.Routine(
+            id = RoutineStore.newId(),
+            name = d.routineName.trim(),
+            triggerKind = parsed.kind,
+            triggerRaw = d.routineTrigger.trim(),
+            cronExpr = parsed.time?.cronExpr,
+            oneShotAtMs = parsed.time?.oneShotAtMs,
+            latitude = lat,
+            longitude = lng,
+            radiusM = parsed.location?.radiusM ?: 200,
+            transitionEnter = parsed.location?.enter ?: true,
+            eventKind = parsed.eventKind,
+            command = command,
+            schedulerJobId = null,
+            geofenceRequestId = null,
+            enabled = true,
+            createdAtMs = nowMs,
+            lastRunMs = null,
+            runCount = 0
+        )
+        return when (val armed = RoutineScheduler.arm(context, routine)) {
+            is RoutineScheduler.ArmResult.Armed -> {
+                val saved = RoutineStore.load(context) + armed.routine
+                RoutineStore.save(context, saved)
+                val line = "Routine '${routine.name}' ban gayi — ${routine.triggerRaw} par ye chalega: $command."
+                JarvisStateRepository.addChatMessage("Jarvis", line)
+                persistChat()
+                ActionResult(true, "ROUTINE(create '${routine.name}') -> armed")
+            }
+            is RoutineScheduler.ArmResult.NeedsPermission -> {
+                JarvisStateRepository.requestPermission(JarvisStateRepository.PermissionKind.LOCATION)
+                JarvisStateRepository.addChatMessage("Jarvis", armed.message)
+                persistChat()
+                ActionResult(false, "ROUTINE(create) -> ${armed.message.take(100)}")
+            }
+            is RoutineScheduler.ArmResult.Error -> {
+                JarvisStateRepository.addChatMessage("Jarvis", armed.message)
+                persistChat()
+                ActionResult(false, "ROUTINE(create) -> ${armed.message.take(100)}")
+            }
+        }
+    }
+
     private suspend fun executeDecisionAction(
         d: AgentDecision,
         acc: JarvisAccessibilityService?
@@ -10686,6 +10888,304 @@ class JarvisAgentEngine(
                     JarvisStateRepository.addChatMessage("Jarvis", line)
                     persistChat()
                     ActionResult(true, "CHAT_EXPORT($fmt/$scope) -> ${file.name}")
+                }
+            }
+
+            // 1.42.0 (Skills P1 — N5 routines): create / list /
+            // run / stop / delete a user routine. A create
+            // confirms the name, trigger and command with the
+            // user first (askUserVoice), then arms the trigger
+            // via RoutineScheduler. A routine stores the user's
+            // own words; firing replays them through the normal
+            // chain (runRoutine) — every gate applies at run
+            // time, so a payment / OTP / captcha step asks then
+            // instead of completing silently.
+            "ROUTINE" -> {
+                val now = System.currentTimeMillis()
+                val op = d.routineOp.uppercase()
+                when (op) {
+                    "LIST" -> {
+                        val routines = RoutineStore.load(context)
+                        val line = if (routines.isEmpty()) {
+                            "Koi routine nahi bani hai — 'roz subah 7 baje weather batao' jaise routine banao to main yaad rakhunga."
+                        } else {
+                            "Routines:\n" + routines.joinToString("\n") { RoutineStore.listLine(it) }
+                        }
+                        JarvisStateRepository.addChatMessage("Jarvis", line)
+                        persistChat()
+                        ActionResult(true, "ROUTINE(list) -> ${routines.size} routines")
+                    }
+                    "RUN" -> {
+                        val routine = findRoutineByName(d.routineName)
+                        if (routine == null) {
+                            val line = "'${d.routineName.take(60)}' naam ki koi routine nahi mili."
+                            JarvisStateRepository.addChatMessage("Jarvis", line)
+                            persistChat()
+                            ActionResult(false, "ROUTINE(run) -> not found")
+                        } else {
+                            runRoutine(routine.id)
+                            ActionResult(true, "ROUTINE(run '${routine.name}') -> fired")
+                        }
+                    }
+                    "STOP" -> {
+                        val routine = findRoutineByName(d.routineName)
+                        if (routine == null) {
+                            val line = "'${d.routineName.take(60)}' naam ki koi routine nahi mili."
+                            JarvisStateRepository.addChatMessage("Jarvis", line)
+                            persistChat()
+                            ActionResult(false, "ROUTINE(stop) -> not found")
+                        } else {
+                            RoutineScheduler.disarm(context, routine)
+                            val routines = RoutineStore.load(context).map {
+                                if (it.id == routine.id) it.copy(enabled = false) else it
+                            }
+                            RoutineStore.save(context, routines)
+                            val line = "Routine '${routine.name}' band kar di — ab nahi chalegi. Dobara chalani ho to 'run karo' bolo."
+                            JarvisStateRepository.addChatMessage("Jarvis", line)
+                            persistChat()
+                            ActionResult(true, "ROUTINE(stop '${routine.name}') -> disabled")
+                        }
+                    }
+                    "DELETE" -> {
+                        val routine = findRoutineByName(d.routineName)
+                        if (routine == null) {
+                            val line = "'${d.routineName.take(60)}' naam ki koi routine nahi mili."
+                            JarvisStateRepository.addChatMessage("Jarvis", line)
+                            persistChat()
+                            ActionResult(false, "ROUTINE(delete) -> not found")
+                        } else {
+                            RoutineScheduler.disarm(context, routine)
+                            RoutineStore.save(context, RoutineStore.load(context).filterNot { it.id == routine.id })
+                            val line = "Routine '${routine.name}' delete kar di."
+                            JarvisStateRepository.addChatMessage("Jarvis", line)
+                            persistChat()
+                            ActionResult(true, "ROUTINE(delete '${routine.name}') -> deleted")
+                        }
+                    }
+                    else -> { // CREATE
+                        val command = d.text.trim()
+                        val offset = RoutineStore.deviceTzOffsetMinutes(now)
+                        val error = RoutineStore.validateCreate(d.routineName, d.routineTrigger, command, now, offset)
+                        if (error != null) {
+                            JarvisStateRepository.addChatMessage("Jarvis", error)
+                            persistChat()
+                            ActionResult(false, "ROUTINE(create) -> $error")
+                        } else {
+                            val parsed = RoutineStore.parseTrigger(d.routineTrigger, now, offset)!!
+                            // LOCATION "home": resolve the saved
+                            // address now (creation fails honestly
+                            // when there is no address or the
+                            // geocoder finds nothing).
+                            var lat = parsed.location?.latitude
+                            var lng = parsed.location?.longitude
+                            if (parsed.kind == RoutineStore.TriggerKind.LOCATION && parsed.location?.isHome == true) {
+                                val address = prefs.addressName
+                                if (address.isBlank()) {
+                                    val line = "Ghar ki location ke liye pehle apna address save karo (Settings me), ya coordinates do — jaise 'location 25.6,85.1 200 enter'."
+                                    JarvisStateRepository.addChatMessage("Jarvis", line)
+                                    persistChat()
+                                    ActionResult(false, "ROUTINE(create) -> home address not saved")
+                                } else {
+                                    val resolved = geocodeAddress(address)
+                                    if (resolved == null) {
+                                        val line = "'$address' map par nahi mila — address dobara do ya coordinates do."
+                                        JarvisStateRepository.addChatMessage("Jarvis", line)
+                                        persistChat()
+                                        ActionResult(false, "ROUTINE(create) -> home geocode failed")
+                                    } else {
+                                        lat = resolved.first
+                                        lng = resolved.second
+                                        createRoutineAfterConfirm(d, parsed, lat, lng, command, now)
+                                    }
+                                }
+                            } else {
+                                createRoutineAfterConfirm(d, parsed, lat, lng, command, now)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 1.42.0 (Skills P1 — N3 navigation): open Google
+            // Maps with the route to a place. Maps app when it is
+            // installed (the google.navigation intent, or the Maps
+            // dir URL for transit); else the OpenStreetMap
+            // directions page in the system browser. Jarvis never
+            // invents an ETA — Maps shows it.
+            "NAVIGATE_MAPS" -> {
+                val destination = d.navDestination.trim()
+                val mode = NavigationPolicy.normalizeMode(
+                    d.navMode.ifBlank { prefs.navigationDefaultMode }
+                )
+                if (!NavigationPolicy.isValidDestination(destination)) {
+                    val line = "Kahan ka rasta chahiye? Jagah ka naam do — jaise 'Patna Junction'."
+                    JarvisStateRepository.addChatMessage("Jarvis", line)
+                    persistChat()
+                    ActionResult(false, "NAVIGATE_MAPS -> destination blank/invalid")
+                } else {
+                    val mapsInstalled = runCatching {
+                        context.packageManager.getLaunchIntentForPackage("com.google.android.apps.maps") != null
+                    }.getOrDefault(false)
+                    val target = NavigationPolicy.openTarget(destination, mode, mapsInstalled)
+                    val launched = runCatching {
+                        val intent = when (target) {
+                            is NavigationPolicy.OpenTarget.MapsNavigation ->
+                                Intent(Intent.ACTION_VIEW, Uri.parse(target.uri))
+                            is NavigationPolicy.OpenTarget.MapsDirections ->
+                                Intent(Intent.ACTION_VIEW, Uri.parse(target.url))
+                            is NavigationPolicy.OpenTarget.OsmFallback ->
+                                Intent(Intent.ACTION_VIEW, Uri.parse(target.url))
+                        }.apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                        context.startActivity(intent)
+                        true
+                    }.getOrDefault(false)
+                    if (!launched) {
+                        val line = "Maps khol nahi paya — '$destination' ka rasta dikhane me fail hua."
+                        JarvisStateRepository.addChatMessage("Jarvis", line)
+                        persistChat()
+                        ActionResult(false, "NAVIGATE_MAPS($destination/$mode) -> launch failed")
+                    } else {
+                        val line = NavigationPolicy.launchedLine(destination, mode, mapsInstalled)
+                        JarvisStateRepository.addChatMessage("Jarvis", line)
+                        persistChat()
+                        ActionResult(true, "NAVIGATE_MAPS($destination/$mode) -> launched")
+                    }
+                }
+            }
+
+            // 1.42.0 (Skills P1 — N6 image-generation): make an
+            // image from a prompt via the tenant's own Gemini key
+            // (no new key), save it to the Gallery
+            // (Pictures/Jarvis) and name the file in chat.
+            // ChatEntry is text-only — there is no inline image
+            // bubble in this release (BUILD_NOTES L1).
+            "GENERATE_IMAGE" -> {
+                val prompt = d.imagePrompt.ifBlank { d.text }.trim()
+                val result = ImageGenClient(prefs.apiKey).generate(prompt)
+                when (result) {
+                    is ImageGenClient.Result.Error -> {
+                        JarvisStateRepository.addChatMessage("Jarvis", result.message)
+                        persistChat()
+                        ActionResult(false, "GENERATE_IMAGE -> ${result.message.take(100)}")
+                    }
+                    is ImageGenClient.Result.Success -> {
+                        val saved = ImageGenClient.saveToGallery(
+                            context, result.bytes, result.mimeType, result.fileName
+                        )
+                        val line = if (saved != null) {
+                            "Image ban gayi — Gallery me dekh lo: $saved"
+                        } else {
+                            "Image ban gayi par Gallery me save nahi ho payi — dobara poochho."
+                        }
+                        JarvisStateRepository.addChatMessage("Jarvis", line)
+                        persistChat()
+                        ActionResult(
+                            saved != null,
+                            "GENERATE_IMAGE -> ${saved ?: "save failed"}"
+                        )
+                    }
+                }
+            }
+
+            // 1.42.0 (Skills P1 — N7 translation): on-device
+            // translation via ML Kit (offline, free). The target
+            // falls back to the saved default ("hi") and the text
+            // to the decision's text (the generic executor fills
+            // it from skillArgs) when the planner left them blank.
+            // A missing language pack is offered as a download,
+            // never a guessed translation.
+            "TRANSLATE" -> {
+                val text = d.translateText.ifBlank { d.text }.trim()
+                val source = TranslatePolicy.normalizeTag(d.translateSource.ifBlank { TranslatePolicy.AUTO })
+                val target = TranslatePolicy.normalizeTag(
+                    d.translateTarget.ifBlank { prefs.translateDefaultTarget }
+                )
+                if (!TranslatePolicy.isValidText(text)) {
+                    val line = "Translate karne wala text do — 500 akshar se kam, jaise 'good morning'."
+                    JarvisStateRepository.addChatMessage("Jarvis", line)
+                    persistChat()
+                    ActionResult(false, "TRANSLATE -> text blank/too long")
+                } else if (!TranslatePolicy.isValidPair(source, target)) {
+                    val line = "Translation samajh nahi aaya — source aur target language sahi do (jaise 'hi' se 'en')."
+                    JarvisStateRepository.addChatMessage("Jarvis", line)
+                    persistChat()
+                    ActionResult(false, "TRANSLATE($source->$target) -> invalid pair")
+                } else {
+                    when (val result = TranslateClient(context).translate(text, source, target)) {
+                        is TranslateClient.Result.Ok -> {
+                            val line = TranslatePolicy.translatedLine(result.sourceUsed, target, result.translated)
+                            JarvisStateRepository.addChatMessage("Jarvis", line)
+                            persistChat()
+                            ActionResult(true, "TRANSLATE(${result.sourceUsed}->$target) -> ok")
+                        }
+                        is TranslateClient.Result.ModelMissing -> {
+                            val line = TranslatePolicy.modelMissingLine(result.target)
+                            JarvisStateRepository.addChatMessage("Jarvis", line)
+                            persistChat()
+                            ActionResult(false, "TRANSLATE -> model missing: ${result.target}")
+                        }
+                        is TranslateClient.Result.Error -> {
+                            JarvisStateRepository.addChatMessage("Jarvis", result.message)
+                            persistChat()
+                            ActionResult(false, "TRANSLATE -> ${result.message.take(100)}")
+                        }
+                    }
+                }
+            }
+
+            // 1.42.0 (Skills P1 — N4 smart-home): drive one Home
+            // Assistant entity (the thin REST client). DORMANT
+            // until the user connects an instance (URL + token) —
+            // unconfigured, it says so honestly and never invents
+            // a device or a state. A physical change always asks
+            // first (the gate's SMART_HOME confirm). Google Home
+            // has no REST path here — it goes through the browser
+            // ("Google Home kholo" bolo).
+            "SMART_HOME" -> {
+                val url = prefs.homeAssistantUrl
+                val token = AgentSecrets.get(context, AgentSecrets.KEY_HOME_ASSISTANT_TOKEN)
+                if (!SmartHomePolicy.isConfigured(url, token)) {
+                    val line = SmartHomePolicy.notConfiguredLine()
+                    JarvisStateRepository.addChatMessage("Jarvis", line)
+                    persistChat()
+                    ActionResult(false, "SMART_HOME -> not configured")
+                } else {
+                    val entityQuery = d.smartHomeEntity.trim()
+                    val service = SmartHomePolicy.normalizeService(d.smartHomeService)
+                    val client = HomeAssistantClient(url, token)
+                    val fetched = client.fetchStates()
+                    if (fetched is HomeAssistantClient.StatesResult.Error) {
+                        JarvisStateRepository.addChatMessage("Jarvis", fetched.message)
+                        persistChat()
+                        ActionResult(false, "SMART_HOME -> ${fetched.message.take(100)}")
+                    } else {
+                        val stateList = (fetched as HomeAssistantClient.StatesResult.Ok).states
+                        val entityId = SmartHomePolicy.resolveEntity(
+                            entityQuery,
+                            stateList.map { it.entityId to it.friendlyName }
+                        )
+                        if (entityId == null) {
+                            val line = SmartHomePolicy.unknownDeviceLine(entityQuery)
+                            JarvisStateRepository.addChatMessage("Jarvis", line)
+                            persistChat()
+                            ActionResult(false, "SMART_HOME -> unknown device: $entityQuery")
+                        } else {
+                            val domain = SmartHomePolicy.domainOf(entityId) ?: ""
+                            when (val called = client.callService(domain, service, entityId, d.smartHomeValue)) {
+                                is HomeAssistantClient.ServiceResult.Ok -> {
+                                    val line = SmartHomePolicy.doneLine(entityId, service, called.state)
+                                    JarvisStateRepository.addChatMessage("Jarvis", line)
+                                    persistChat()
+                                    ActionResult(true, "SMART_HOME($entityId/$service) -> ${called.state}")
+                                }
+                                is HomeAssistantClient.ServiceResult.Error -> {
+                                    JarvisStateRepository.addChatMessage("Jarvis", called.message)
+                                    persistChat()
+                                    ActionResult(false, "SMART_HOME -> ${called.message.take(100)}")
+                                }
+                            }
+                        }
+                    }
                 }
             }
 

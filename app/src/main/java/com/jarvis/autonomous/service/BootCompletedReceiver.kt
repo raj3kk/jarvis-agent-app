@@ -61,6 +61,15 @@ class BootCompletedReceiver : BroadcastReceiver() {
             // at-most-once. Never throws; a 0 return just means no
             // scheduled jobs existed.
             LocalScheduler.rearmAlarms(context)
+            // 1.42.0 (N5 routines): re-derive routine triggers
+            // from their stored words (travel updates the UTC
+            // cron) and re-add geofences (Android clears them on
+            // reboot). TIME alarms themselves are LocalScheduler
+            // jobs, so rearmAlarms above already re-set them —
+            // this only fixes the timezone derivation + geofences.
+            // Never throws; a 0-change run just means no enabled
+            // routines existed.
+            com.jarvis.autonomous.data.RoutineScheduler.rearmAll(context)
             // 1.25.0 (Shizuku): silent re-apply of the shell-level
             // protections (accessibility + Doze whitelist + standby
             // bucket + appops). ONLY when the Shizuku server is

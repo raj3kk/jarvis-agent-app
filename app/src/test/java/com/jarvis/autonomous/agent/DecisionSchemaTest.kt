@@ -47,7 +47,12 @@ class DecisionSchemaTest {
             "skillId", "skillArgs", "filePath", "fileDestPath", "fileQuery",
             // 1.36.18 (U9): FILE_READ chunked windows — the byte
             // offset of the next 64 KB window.
-            "fileOffset"
+            "fileOffset",
+            // 1.42.0: the five Skills P1 actions' fields.
+            "routineOp", "routineName", "routineTrigger",
+            "navDestination", "navMode", "imagePrompt",
+            "translateText", "translateSource", "translateTarget",
+            "smartHomeEntity", "smartHomeService", "smartHomeValue"
         )
         assertEquals(expected.size, props.length())
         for (field in expected) {
@@ -87,12 +92,25 @@ class DecisionSchemaTest {
         assertEquals("STRING", props.getJSONObject("filePath").getString("type"))
         assertEquals("STRING", props.getJSONObject("fileDestPath").getString("type"))
         assertEquals("STRING", props.getJSONObject("fileQuery").getString("type"))
+        // 1.42.0: the five Skills P1 actions' fields are strings.
+        assertEquals("STRING", props.getJSONObject("routineOp").getString("type"))
+        assertEquals("STRING", props.getJSONObject("routineName").getString("type"))
+        assertEquals("STRING", props.getJSONObject("routineTrigger").getString("type"))
+        assertEquals("STRING", props.getJSONObject("navDestination").getString("type"))
+        assertEquals("STRING", props.getJSONObject("navMode").getString("type"))
+        assertEquals("STRING", props.getJSONObject("imagePrompt").getString("type"))
+        assertEquals("STRING", props.getJSONObject("translateText").getString("type"))
+        assertEquals("STRING", props.getJSONObject("translateSource").getString("type"))
+        assertEquals("STRING", props.getJSONObject("translateTarget").getString("type"))
+        assertEquals("STRING", props.getJSONObject("smartHomeEntity").getString("type"))
+        assertEquals("STRING", props.getJSONObject("smartHomeService").getString("type"))
+        assertEquals("STRING", props.getJSONObject("smartHomeValue").getString("type"))
     }
 
     @Test
-    fun actionEnumHasAll43ParserActions() {
-        assertEquals(43, DecisionSchema.ACTIONS.size)
-        assertEquals(43, DecisionSchema.ACTIONS.toSet().size) // no duplicates
+    fun actionEnumHasAll48ParserActions() {
+        assertEquals(48, DecisionSchema.ACTIONS.size)
+        assertEquals(48, DecisionSchema.ACTIONS.toSet().size) // no duplicates
         val expected = listOf(
             "NONE", "OPEN_APP", "YOUTUBE_SEARCH", "YOUTUBE_PLAY",
             "WHATSAPP_SEND", "OPEN_URL", "OPEN_BROWSER", "BROWSER_CLICK",
@@ -110,12 +128,15 @@ class DecisionSchemaTest {
             "FILE_LIST", "FILE_READ", "FILE_WRITE", "FILE_COPY",
             "FILE_MOVE", "FILE_DELETE", "FILE_SEARCH", "FILE_INSTALL_APK",
             // 1.36.18 (U2): LEARN_SKILL + (P0 N1) WEATHER_NEWS.
-            "LEARN_SKILL", "WEATHER_NEWS"
+            "LEARN_SKILL", "WEATHER_NEWS",
+            // 1.42.0: the five Skills P1 dedicated actions.
+            "ROUTINE", "NAVIGATE_MAPS", "GENERATE_IMAGE", "TRANSLATE",
+            "SMART_HOME"
         )
         assertEquals(expected, DecisionSchema.ACTIONS)
         val enumJson = schema().getJSONObject("properties")
             .getJSONObject("action").getJSONArray("enum")
-        assertEquals(43, enumJson.length())
+        assertEquals(48, enumJson.length())
         for (i in expected.indices) {
             assertEquals(expected[i], enumJson.getString(i))
         }

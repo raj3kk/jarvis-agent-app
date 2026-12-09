@@ -882,6 +882,20 @@ fun JarvisMainApp(
             )
         }
     }
+    // 1.42.0 (N5 routines, location triggers): fine + coarse
+    // location, asked only when the user creates a location
+    // routine. A deny just means that routine cannot be created
+    // (the engine says so honestly) — nothing else breaks.
+    val locationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { result ->
+        if (!result.values.all { it }) {
+            JarvisStateRepository.addChatMessage(
+                "Jarvis",
+                "Location permission nahi mili — Settings se Location allow karo, phir routine dobara banao."
+            )
+        }
+    }
     val pendingPermissionRequest by JarvisStateRepository.pendingPermissionRequest.collectAsState()
     LaunchedEffect(pendingPermissionRequest) {
         val kind = pendingPermissionRequest ?: return@LaunchedEffect
@@ -898,6 +912,14 @@ fun JarvisMainApp(
             }
             JarvisStateRepository.PermissionKind.SMS -> {
                 smsPermissionLauncher.launch(Manifest.permission.READ_SMS)
+            }
+            JarvisStateRepository.PermissionKind.LOCATION -> {
+                locationPermissionLauncher.launch(
+                    arrayOf(
+                        Manifest.permission.ACCESS_FINE_LOCATION,
+                        Manifest.permission.ACCESS_COARSE_LOCATION
+                    )
+                )
             }
         }
     }

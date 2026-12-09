@@ -647,7 +647,7 @@ object JarvisStateRepository {
     // one-shot, MainActivity consumes + clears. The engine asks
     // ONCE per turn and stops — it never loops the request, never
     // opens Settings itself, and never proceeds without the grant.
-    enum class PermissionKind { HEALTH, SMS }
+    enum class PermissionKind { HEALTH, SMS, LOCATION }
 
     private val _pendingPermissionRequest = MutableStateFlow<PermissionKind?>(null)
     val pendingPermissionRequest: StateFlow<PermissionKind?> = _pendingPermissionRequest.asStateFlow()
