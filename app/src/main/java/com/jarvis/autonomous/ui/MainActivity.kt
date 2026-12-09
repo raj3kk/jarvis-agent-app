@@ -6,6 +6,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -67,6 +68,7 @@ import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.Work
 import androidx.compose.material3.Button
@@ -145,6 +147,7 @@ import com.jarvis.autonomous.data.JarvisStore
 import com.jarvis.autonomous.data.LicenceKeyStore
 import com.jarvis.autonomous.data.PlanState
 import com.jarvis.autonomous.data.PlanView
+import com.jarvis.autonomous.live.LiveStreamCoordinator
 import com.jarvis.autonomous.voice.SwaraTtsClient
 import com.jarvis.autonomous.data.AiProvider
 import com.jarvis.autonomous.data.ChatEntry
@@ -288,6 +291,31 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    // 1.37.0 (YouTube Live v1): screen-capture consent for the
+    // live stream. Android 14 rule — the capture intent MUST be
+    // launched BEFORE the mediaProjection foreground service
+    // starts, so the Activity owns the launcher and hands the
+    // result to LiveStreamCoordinator, which starts the service.
+    // A denied result returns the Live tab to IDLE honestly
+    // (no service, no stream).
+    private val requestLiveProjection = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        LiveStreamCoordinator.onProjectionResult(this, result.resultCode, result.data)
+    }
+
+    private fun launchLiveProjection() {
+        val manager =
+            getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        runCatching {
+            requestLiveProjection.launch(manager.createScreenCaptureIntent())
+        }.onFailure {
+            JarvisStateRepository.addLog(
+                "Screen capture ki permission nahi khuli: ${it.message?.take(100)}"
+            )
+        }
+    }
+
     /** 1.31.0 (G7): TakePicture with a FileProvider cache URI. */
     private fun launchBrowserCamera() {
         val file = File(cacheDir, "browser-photo-${System.currentTimeMillis()}.jpg")
@@ -428,6 +456,9 @@ class MainActivity : ComponentActivity() {
         // 1.4.4 per-launch guard window: reset HOME/BACK blocking
         // for THIS launch (see LaunchSession.onActivityLaunch).
         LaunchSession.onActivityLaunch()
+        // 1.37.0 (YouTube Live v1): bind the screen-capture consent
+        // launcher so the Live tab's Go Live can request it.
+        LiveStreamCoordinator.launchProjectionIntent = { launchLiveProjection() }
         // F24 (1.30.0): the Jarvis Store load is OFF the main
         // thread now — the old code loaded it synchronously here
         // (first-launch-after-upgrade ANR risk on a large history).
@@ -938,7 +969,11 @@ fun JarvisMainApp(
                     // 1.36.7-PRO: Work — ACTIVE + DONE tasks with
                     // remarks/reports, Resume / Restart / Discard
                     // and per-task instructions (WorkScreen.kt).
-                    Triple(13, Icons.Default.Work, "Work")
+                    Triple(13, Icons.Default.Work, "Work"),
+                    // 1.37.0-PRO: Live — YouTube live stream control
+                    // panel (LiveScreen.kt). NOT the "liveTab" in
+                    // BrowserScreen.kt (a live *browser* tab).
+                    Triple(14, Icons.Default.Videocam, "Live")
                 )
                 val tabListState = rememberLazyListState()
                 LaunchedEffect(selectedTab) {
@@ -1061,6 +1096,10 @@ fun JarvisMainApp(
                     onDiscardTask = onDiscardWorkTask,
                     onSendTextCommand = onSendTextCommand
                 )
+
+                // 1.37.0-PRO: Live tab — YouTube live stream control
+                // panel (LiveScreen.kt).
+                14 -> LiveScreen()
             }
         }
         }

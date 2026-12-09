@@ -49,8 +49,8 @@ android {
         applicationId = "com.jarvis.autonomous"
         minSdk = 26
         targetSdk = 34
-        versionCode = 101
-        versionName = "1.36.19-PRO"
+        versionCode = 102
+        versionName = "1.37.0-PRO"
 
         // 1.19.0 (R4.4 AppAuth plumbing): AppAuth's
         // RedirectUriReceiverActivity needs a redirect scheme at
@@ -189,6 +189,21 @@ dependencies {
     // kotlinx-coroutines-play-services dep already in the tree.
     implementation("com.google.mlkit:text-recognition:16.0.1")
     implementation("com.google.mlkit:text-recognition-devanagari:16.0.1")
+
+    // 1.37.0 (YouTube Live v1): RootEncoder (pedroSG94, Apache-2.0)
+    // — the on-device RTMP/RTMPS publisher (MediaCodec hardware
+    // H.264/AAC). Verified live 2026-12-09 from GitHub tag 2.8.2:
+    // coordinate com.github.pedroSG94.RootEncoder:library:2.8.2 via
+    // JitPack (already configured in settings.gradle.kts); the
+    // JitPack POM resolves and lists the transitive encoder/rtmp/
+    // rtsp/srt/udp/whip/common 2.8.2 modules. Only the library
+    // module is used (GenericStream + ScreenSource +
+    // BufferAudioSource) — no sample app, no RTSP/SRT server.
+    // NOTE: its POM pulls kotlinx-coroutines-android 1.11.0, newer
+    // than the app's 1.8.1 — Gradle resolves to the newest (1.11.0),
+    // which is backward-compatible for the app's coroutines use;
+    // CI is the proof (see BUILD_NOTES §6).
+    implementation("com.github.pedroSG94.RootEncoder:library:2.8.2")
 
     // 1.15.0 (R0 Whop browser): androidx.webkit for
     // WebSettingsCompat.setUserAgentMetadata — desktop Client Hints
