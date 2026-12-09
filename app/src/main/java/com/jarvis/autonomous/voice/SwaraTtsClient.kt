@@ -317,6 +317,38 @@ object SwaraTtsClient {
         }
     }
 
+    /**
+     * 1.37.0 — live-stream tap: a SECOND, independent listener
+     * slot for the YouTube Live audio track (LiveStreamService).
+     * The AEC far-end tap above is untouched (same owner-matched
+     * pattern). The live listener receives the same decoded PCM
+     * (24 kHz mono) that reaches the speaker, so Jarvis's voice
+     * goes into the RTMP stream directly — never via speaker
+     * re-capture (echo/feedback). The listener runs on the TTS
+     * drain thread and must never block (the service copies the
+     * bytes and returns). Live-mode TTS (FGS createLiveTrack) and
+     * the SystemTtsFallbackSpeaker do NOT flow through writePcm,
+     * so they are not in the stream (honest limit, v1).
+     */
+    @Volatile
+    private var liveStreamListener: FarEndListener? = null
+
+    @Volatile
+    private var liveStreamListenerOwner: Any? = null
+
+    fun setLiveStreamListener(listener: FarEndListener?, owner: Any?) {
+        liveStreamListener = listener
+        liveStreamListenerOwner = owner
+    }
+
+    /** Clears the listener only if [owner] is the current owner. */
+    fun clearLiveStreamListener(owner: Any?) {
+        if (liveStreamListenerOwner === owner) {
+            liveStreamListener = null
+            liveStreamListenerOwner = null
+        }
+    }
+
     @Volatile
     private var currentSocket: WebSocket? = null
 
@@ -1277,6 +1309,9 @@ object SwaraTtsClient {
             // Best-effort and non-blocking: a throwing listener
             // must never kill playback.
             runCatching { farEndListener?.onFarEndPcm(pcm, trackRate, trackChannels) }
+            // 1.37.0: live-stream tap — the same PCM goes to the
+            // RTMP audio track (same non-blocking rule).
+            runCatching { liveStreamListener?.onFarEndPcm(pcm, trackRate, trackChannels) }
         }
 
         /** Queues decoder EOS and drains until EOS output (bounded by the overall deadline). */

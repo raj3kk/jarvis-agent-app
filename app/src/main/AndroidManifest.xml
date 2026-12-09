@@ -29,6 +29,13 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <!-- 1.37.0 (YouTube Live v1): the live-stream publisher runs
+         as its own mediaProjection foreground service (separate
+         from JarvisForegroundService's microphone|specialUse, so
+         the live service and the voice service never share a
+         type). Android 14+ requires this permission for
+         startForeground(FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
@@ -193,6 +200,20 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Autonomous voice assistant and multi-step agent (microphone FGS type only while listening)" />
         </service>
+
+        <!-- 1.37.0 (YouTube Live v1): the live-stream publisher.
+             Its own mediaProjection foreground service — the
+             MediaProjection capture + RootEncoder RTMP push live
+             here, separate from JarvisForegroundService, so the
+             voice service never carries the projection type and
+             the live service never carries the microphone type.
+             The service is started only from the Live tab's
+             confirm gate, after the user's screen-capture consent. -->
+        <service
+            android:name=".live.LiveStreamService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
 
         <!-- 1.26.0 (power features): the Telecom call companion.
              BIND_INCALL_SERVICE + the CALL_COMPANION_APP manifest
