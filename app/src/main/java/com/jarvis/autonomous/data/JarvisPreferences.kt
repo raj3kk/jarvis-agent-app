@@ -530,14 +530,14 @@ class JarvisPreferences(context: Context) {
     // is reworded ("Kaam ke beech rukawat").
     var stepDelayMs: Long
         get() {
-            val v = prefs.getLong("step_delay_ms", 650L)
+            val v = prefs.getLong("step_delay_ms", 150L)
             if (v == 1400L) {
-                prefs.edit().putLong("step_delay_ms", 650L).apply()
-                return 650L
+                prefs.edit().putLong("step_delay_ms", 150L).apply()
+                return 150L
             }
             return v
         }
-        set(value) = prefs.edit().putLong("step_delay_ms", value.coerceIn(300L, 5000L)).apply()
+        set(value) = prefs.edit().putLong("step_delay_ms", value.coerceIn(150L, 5000L)).apply()
 
     // Persistent chat memory: the last 80 turns survive app restarts, so
     // Jarvis does not forget the conversation (or the user) on relaunch.

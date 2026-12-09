@@ -135,7 +135,7 @@ class ModelRouterTest {
     }
 
     @Test
-    fun `hedge delay is 2_5s`() {
+    fun `streaming hedge delay is 2_5 seconds (shared with the decideNextStep hedge)`() {
         assertEquals(2_500L, ModelRouter.HEDGE_DELAY_MS)
     }
 }

@@ -543,20 +543,18 @@ class JarvisJobEngine(private val ctx: Context) {
         if (source.isBlank()) throw JobFailed("dsbridge.js asset missing — bridge cannot start")
         val wrapped = "(function(){var module={exports:{}};\n$source\n})();"
         mainHandler.post { wv.evaluateJavascript(wrapped) {} }
-        // 1.36.19 (S-E/E1): the fixed 300 ms settle is a poll
-        // now — the bridge is usually present on the first check
-        // (~0 ms), and a slow page gets up to 3 s instead of
-        // failing after one 300 ms check.
-        val t0 = System.currentTimeMillis()
-        while (System.currentTimeMillis() - t0 < 3000) {
-            val check = evalJsRaw(wv, "typeof dsBridge!=='undefined'")
-            if (decodeJsResult(check) == "true") {
-                dsBridgeInjected = true
-                return
-            }
-            delay(100)
+        // 1.43.0 (F-7): the fixed 300 ms sleep is a poll of the
+        // injection check instead (same 300 ms ceiling).
+        val dsBridgeT0 = System.currentTimeMillis()
+        var check = ""
+        while (System.currentTimeMillis() - dsBridgeT0 < 300) {
+            check = evalJsRaw(wv, "typeof dsBridge!=='undefined'") ?: ""
+            if (decodeJsResult(check) == "true") break
+            delay(50)
         }
-        throw JobFailed("dsbridge.js injection failed — page JS bridge unavailable")
+        if (decodeJsResult(check) != "true")
+            throw JobFailed("dsbridge.js injection failed — page JS bridge unavailable")
+        dsBridgeInjected = true
     }
 
     /** Captcha DOM markers (same markers as the Browser tab's check — D3: detect only, never solve). */
@@ -626,92 +624,73 @@ class JarvisJobEngine(private val ctx: Context) {
         while (System.currentTimeMillis() - t0 < timeoutMs) {
             val r = evalJs(wv, jsCondition, 8000)
             if (r == "true") return
-            // 1.36.19 (S-E/E1): 700 ms → 250 ms poll — the
-            // condition is usually true on the first check, so
-            // the old cadence paid up to 700 ms for nothing.
+            // 1.43.0 (F-7): poll 700 -> 250 ms.
             delay(250)
         }
         throw JobFailed("wait timeout: $label")
     }
 
     /**
-     * 1.36.19 (S-E/E1): event-driven post-action settle — the
-     * replacement for the fixed delay(N) after goto / click /
-     * type / select / check / fill_form / upload / download /
-     * paste / copy. The old fixed sleep paid the FULL cap even
-     * when the page was already settled; this returns as soon as
-     * document.readyState is 'complete' (immediate for in-place
-     * updates) and only waits up to [capMs] when a navigation is
-     * actually in flight. The 100 ms grace lets a navigation
-     * triggered by the step start before the first check (a
-     * click handler runs synchronously inside the eval, so the
-     * navigation has started by the time evalJs returns). Never
-     * throws — a page that never settles just costs the cap,
-     * exactly like the old fixed sleep.
+     * 1.43.0 (F-7): readiness probes replacing the fixed post-action
+     * sleeps (300–2000 ms after every browser action). Every probe is
+     * best-effort and capped at 300 ms — a probe that cannot read the
+     * page (navigation in flight, renderer busy) just returns at the
+     * cap, never fails the step. The cap is the ceiling, not the
+     * wait: a settled page returns in ~50 ms.
      */
-    private suspend fun waitForSettled(wv: WebView, capMs: Long) {
+    private suspend fun waitForSettled(wv: WebView, capMs: Long = 300L) {
         val t0 = System.currentTimeMillis()
-        delay(100)
-        while (System.currentTimeMillis() - t0 < capMs) {
-            val ready = runCatching { evalJs(wv, "document.readyState==='complete'", 8000) }.getOrNull()
-            if (ready == "true") return
-            delay(250)
+        while (true) {
+            val ready = runCatching {
+                decodeJsResult(evalJsRaw(wv, "document.readyState", 300))
+            }.getOrDefault("")
+            if (ready == "complete") return
+            if (System.currentTimeMillis() - t0 >= capMs) return
+            delay(50)
         }
     }
 
-    /**
-     * 1.36.19 (S-E/E1): a cheap page fingerprint for the vision
-     * actions (tap / swipe / pinch / long-press) — title +
-     * scroll position + element count + readyState. A tap that
-     * changes the page in place (a toast, a modal, a toggle)
-     * changes one of these; a tap that navigates changes the
-     * title/readyState. No DOM serialisation (no innerHTML),
-     * so the read itself is cheap.
-     */
-    private suspend fun pageFingerprint(wv: WebView): String =
-        runCatching {
-            decodeJsResult(
-                evalJs(
-                    wv,
-                    "(document.title+'|'+window.scrollY+'|'+document.querySelectorAll('*').length+'|'+document.readyState)",
-                    8000
-                )
+    /** Cheap DOM fingerprint (title + body length + URL) for change detection. */
+    private suspend fun pageFingerprint(wv: WebView): String {
+        val raw = runCatching {
+            evalJsRaw(
+                wv,
+                "(function(){try{return document.title+'|'+(document.body?document.body.innerText.length:0)+'|'+location.href;}catch(e){return '';}})()",
+                300
             )
-        }.getOrDefault("")
+        }.getOrNull()
+        return decodeJsResult(raw)
+    }
 
-    /**
-     * 1.36.19 (S-E/E1): event-driven settle for the vision
-     * actions — returns as soon as the page fingerprint differs
-     * from [before] (the page reacted) or the cap elapses (the
-     * tap changed nothing visible — same end state as the old
-     * fixed sleep, without paying for it).
-     */
-    private suspend fun waitForPageChange(wv: WebView, before: String, capMs: Long) {
+    /** Return when the page fingerprint changes (navigation / re-render), or at the cap. */
+    private suspend fun waitForPageChange(wv: WebView, before: String, capMs: Long = 300L) {
+        if (before.isEmpty()) {
+            waitForSettled(wv, capMs)
+            return
+        }
         val t0 = System.currentTimeMillis()
-        delay(100)
-        while (System.currentTimeMillis() - t0 < capMs) {
-            val now = pageFingerprint(wv)
-            if (now.isNotBlank() && now != before) return
-            delay(100)
+        while (true) {
+            if (pageFingerprint(wv) != before) return
+            if (System.currentTimeMillis() - t0 >= capMs) return
+            delay(50)
         }
     }
 
-    /**
-     * 1.36.19 (S-E/E1): event-driven settle for a scroll —
-     * returns when the scroll position stops changing (two
-     * consecutive equal reads). An instant scroll settles in
-     * ~200 ms; a smooth scroll waits for the animation to end;
-     * a no-op scroll returns after the second equal read. The
-     * cap is the old fixed sleep, never more.
-     */
-    private suspend fun waitForScrollSettled(wv: WebView, capMs: Long) {
+    /** Return when window.scrollY is stable across two reads, or at the cap. */
+    private suspend fun waitForScrollSettled(wv: WebView, capMs: Long = 300L) {
         val t0 = System.currentTimeMillis()
-        var last: String? = null
-        while (System.currentTimeMillis() - t0 < capMs) {
-            val y = runCatching { evalJs(wv, "String(window.scrollY)", 8000) }.getOrNull()
-            if (y != null && y == last) return
-            last = y
-            delay(100)
+        var lastY: String? = null
+        var stableSinceMs = t0
+        while (true) {
+            val y = runCatching { decodeJsResult(evalJsRaw(wv, "window.scrollY", 300)) }.getOrDefault("")
+            val now = System.currentTimeMillis()
+            if (y != lastY) {
+                lastY = y
+                stableSinceMs = now
+            }
+            if (now - stableSinceMs >= 50) return
+            if (now - t0 >= capMs) return
+            delay(50)
         }
     }
 
@@ -1301,19 +1280,13 @@ class JarvisJobEngine(private val ctx: Context) {
                                     if (!now.isNullOrBlank() && now != "about:blank" &&
                                         (now == url || (targetHost != null && nowHost == targetHost))
                                     ) { arrived = true; break }
-                                    // 1.36.19 (S-E/E1): 500 ms → 200 ms
-                                    // poll — arrival is usually detected
-                                    // on the first or second check.
-                                    delay(200)
+                                    // 1.43.0 (F-7): arrival poll 500 -> 250 ms.
+                                    delay(250)
                                 }
                                 if (!arrived) throw JobFailed("goto timeout: $url")
                             }
-                            // 1.36.19 (S-E/E1): the fixed 1,500 ms
-                            // post-load sleep is an event-driven
-                            // settle now (readyState, same 1,500 ms
-                            // cap) — a page that is already complete
-                            // costs ~100 ms instead of 1,500 ms.
-                            waitForSettled(wv, 1500)
+                            // 1.43.0 (F-7): fixed 1500 ms -> readiness probe, 300 ms ceiling.
+                            waitForSettled(wv)
                             // Captcha is a first-class failure (D3: never auto-solve).
                             val captcha = checkCaptcha(wv)
                             if (captcha != "none") {
@@ -1345,6 +1318,8 @@ class JarvisJobEngine(private val ctx: Context) {
                         "click_text" -> {
                             val t = s.getString("text").replace("'", "\\'")
                             val timeout = s.optLong("timeout_ms", 15000)
+                            // 1.43.0 (F-7): baseline for the post-click change probe.
+                            val beforeClick = pageFingerprint(wv)
                             val clicked = withTimeoutOrNull(timeout) {
                                 while (true) {
                                     val r = evalJs(
@@ -1357,12 +1332,14 @@ class JarvisJobEngine(private val ctx: Context) {
                                         """.trimIndent(), 8000
                                     )
                                     if (r == "true") return@withTimeoutOrNull true
+                                    // 1.43.0 (F-7): element poll 800 -> 250 ms.
                                     delay(250)
                                 }
                                 @Suppress("UNREACHABLE_CODE") false
                             } ?: throw JobFailed("click_text not found: $t")
                             if (!clicked) throw JobFailed("click_text failed: $t")
-                            waitForSettled(wv, 1500)
+                            // 1.43.0 (F-7): fixed 1500 ms -> page-change probe, 300 ms ceiling.
+                            waitForPageChange(wv, beforeClick)
                         }
                         "type" -> {
                             val sel = s.getString("selector").replace("'", "\\'")
@@ -1386,7 +1363,8 @@ class JarvisJobEngine(private val ctx: Context) {
                             if (typeResult != "ok") {
                                 throw JobFailed("type failed: field nahi mila ($sel)")
                             }
-                            waitForSettled(wv, 1000)
+                            // 1.43.0 (F-7): fixed 1000 ms -> readiness probe, 300 ms ceiling.
+                            waitForSettled(wv)
                         }
                         "js" -> {
                             // 1.30.0 (E3): the result used to be
@@ -1450,7 +1428,8 @@ class JarvisJobEngine(private val ctx: Context) {
                                 throw JobFailed("upload: file input not found ($sel)")
                             if (!JarvisUploadBridge.awaitFile(90000))
                                 throw JobFailed("needs_foreground: upload needs the app open (file picker)")
-                            waitForSettled(wv, 2000)
+                            // 1.43.0 (F-7): fixed 2000 ms -> readiness probe, 300 ms ceiling.
+                            waitForSettled(wv)
                         }
                         // ---- 1.30.0 Batch 2 (G3/G5) ----
                         "download" -> {
@@ -1512,7 +1491,8 @@ class JarvisJobEngine(private val ctx: Context) {
                                 if (fileName.isNotBlank()) "Downloads/Jarvis/$fileName"
                                 else "Downloads/Jarvis/"
                             )
-                            waitForSettled(wv, 500)
+                            // 1.43.0 (F-7): fixed 500 ms -> readiness probe, 300 ms ceiling.
+                            waitForSettled(wv)
                         }
                         "scroll" -> {
                             // One target only (validateSteps enforces
@@ -1539,11 +1519,8 @@ class JarvisJobEngine(private val ctx: Context) {
                                 throw JobFailed("scroll failed: element nahi mila (${s.optString("selector")})")
                             if (r.startsWith("{\"__err\""))
                                 throw JobFailed("scroll failed: $r")
-                            // 1.36.19 (S-E/E1): the fixed 500 ms
-                            // settle is a scroll-settle now — returns
-                            // when the scroll position stops changing
-                            // (same 500 ms cap).
-                            waitForScrollSettled(wv, 500)
+                            // 1.43.0 (F-7): fixed 500 ms -> scroll-settle probe, 300 ms ceiling.
+                            waitForScrollSettled(wv)
                         }
                         "select" -> {
                             // Set the value, verify it stuck (a
@@ -1571,7 +1548,8 @@ class JarvisJobEngine(private val ctx: Context) {
                                     else "value '${s.optString("value")}' option me nahi hai ($sel)"
                                 )
                             }
-                            waitForSettled(wv, 500)
+                            // 1.43.0 (F-7): fixed 500 ms -> readiness probe, 300 ms ceiling.
+                            waitForSettled(wv)
                         }
                         "click_selector" -> {
                             // click_text's escape hatch: icon-only
@@ -1580,6 +1558,8 @@ class JarvisJobEngine(private val ctx: Context) {
                             // click_text (the element may render late).
                             val sel = s.getString("selector").replace("'", "\\'")
                             val timeout = s.optLong("timeout_ms", 15000)
+                            // 1.43.0 (F-7): baseline for the post-click change probe.
+                            val beforeClick = pageFingerprint(wv)
                             val clicked = withTimeoutOrNull(timeout) {
                                 while (true) {
                                     val r = evalJs(
@@ -1588,12 +1568,14 @@ class JarvisJobEngine(private val ctx: Context) {
                                         8000
                                     )
                                     if (r == "true") return@withTimeoutOrNull true
+                                    // 1.43.0 (F-7): element poll 800 -> 250 ms.
                                     delay(250)
                                 }
                                 @Suppress("UNREACHABLE_CODE") false
                             } ?: throw JobFailed("click_selector not found: $sel")
                             if (!clicked) throw JobFailed("click_selector failed: $sel")
-                            waitForSettled(wv, 1500)
+                            // 1.43.0 (F-7): fixed 1500 ms -> page-change probe, 300 ms ceiling.
+                            waitForPageChange(wv, beforeClick)
                         }
                         "check" -> {
                             // Checkbox/radio: click only when the
@@ -1619,7 +1601,8 @@ class JarvisJobEngine(private val ctx: Context) {
                                     else "checkbox state set nahi hui ($sel)"
                                 )
                             }
-                            waitForSettled(wv, 500)
+                            // 1.43.0 (F-7): fixed 500 ms -> readiness probe, 300 ms ceiling.
+                            waitForSettled(wv)
                         }
                         // ---- 1.36.8 (vc 90): autonomous browser agent ----
                         "list_links" -> {
@@ -1656,6 +1639,8 @@ class JarvisJobEngine(private val ctx: Context) {
                             val index = s.optInt("index", -1)
                             val text = s.optString("text", "").replace("'", "\\'")
                             val timeout = s.optLong("timeout_ms", 15000)
+                            // 1.43.0 (F-7): baseline for the post-click change probe.
+                            val beforeClick = pageFingerprint(wv)
                             val clicked = withTimeoutOrNull(timeout) {
                                 while (true) {
                                     val code = if (index >= 0) {
@@ -1671,6 +1656,7 @@ class JarvisJobEngine(private val ctx: Context) {
                                     }
                                     val r = evalJs(wv, code, 8000)
                                     if (r == "true") return@withTimeoutOrNull true
+                                    // 1.43.0 (F-7): element poll 800 -> 250 ms.
                                     delay(250)
                                 }
                                 @Suppress("UNREACHABLE_CODE") false
@@ -1680,7 +1666,8 @@ class JarvisJobEngine(private val ctx: Context) {
                             if (!clicked) throw JobFailed(
                                 "click_link failed: ${if (index >= 0) "index $index" else text}"
                             )
-                            waitForSettled(wv, 1500)
+                            // 1.43.0 (F-7): fixed 1500 ms -> page-change probe, 300 ms ceiling.
+                            waitForPageChange(wv, beforeClick)
                         }
                         "fill_form" -> {
                             // Fill a whole form in ONE step: the
@@ -1698,6 +1685,8 @@ class JarvisJobEngine(private val ctx: Context) {
                             // insertText like the `type` step.
                             val fieldsJson = s.getJSONArray("fields").toString()
                             val submit = s.optBoolean("submit", false)
+                            // 1.43.0 (F-7): baseline for the post-submit change probe.
+                            val beforeFill = pageFingerprint(wv)
                             val r = decodeJsResult(
                                 evalJs(
                                     wv, """
@@ -1760,9 +1749,11 @@ class JarvisJobEngine(private val ctx: Context) {
                                     )
                                 )
                                 if (sub != "ok") throw JobFailed("fill_form submit failed: submit button nahi mila")
-                                waitForSettled(wv, 1500)
+                                // 1.43.0 (F-7): fixed 1500 ms -> page-change probe, 300 ms ceiling.
+                                waitForPageChange(wv, beforeFill)
                             }
-                            waitForSettled(wv, 500)
+                            // 1.43.0 (F-7): fixed 500 ms -> readiness probe, 300 ms ceiling.
+                            waitForSettled(wv)
                         }
                         // Cookie steps (audit 0031 §3.1): the same
                         // JarvisCookieLogin functions the Cookies
@@ -1791,15 +1782,12 @@ class JarvisJobEngine(private val ctx: Context) {
                             verifyPointTarget(wv, nx, ny, strict = true)
                             val (vw, vh) = viewSizeOnMain(wv)
                             val (px, py) = BrowserVision.toViewPoint(nx, ny, vw, vh)
-                            // 1.36.19 (S-E/E1): the fixed 800 ms
-                            // settle is a page-change wait now — the
-                            // fingerprint is taken BEFORE the tap so
-                            // the wait returns as soon as the page
-                            // reacts (same 800 ms cap).
-                            val tapBefore = pageFingerprint(wv)
+                            // 1.43.0 (F-7): baseline for the post-tap change probe.
+                            val beforeTap = pageFingerprint(wv)
                             dispatchTap(wv, px, py)
                             extracted.put("tap_xy", "$nx,$ny")
-                            waitForPageChange(wv, tapBefore, 800)
+                            // 1.43.0 (F-7): fixed 800 ms -> page-change probe, 300 ms ceiling.
+                            waitForPageChange(wv, beforeTap)
                         }
                         "swipe" -> {
                             // A REAL touch drag. Direction form uses
@@ -1828,15 +1816,10 @@ class JarvisJobEngine(private val ctx: Context) {
                             val (vw, vh) = viewSizeOnMain(wv)
                             val (px1, py1) = BrowserVision.toViewPoint(sx, sy, vw, vh)
                             val (px2, py2) = BrowserVision.toViewPoint(ex, ey, vw, vh)
-                            // 1.36.19 (S-E/E1): fixed 800 ms settle
-                            // → page-change wait (same 800 ms cap);
-                            // the fingerprint is taken before the
-                            // drag so the wait returns as soon as
-                            // the page reacts.
-                            val swipeBefore = pageFingerprint(wv)
                             dispatchSwipe(wv, px1, py1, px2, py2)
                             extracted.put("swipe", "$sx,$sy->$ex,$ey")
-                            waitForPageChange(wv, swipeBefore, 800)
+                            // 1.43.0 (F-7): fixed 800 ms -> scroll-settle probe, 300 ms ceiling.
+                            waitForScrollSettled(wv)
                         }
                         // ---- 1.36.16 (Audit 1 L4): pinch + long press ----
                         "pinch" -> {
@@ -1847,12 +1830,10 @@ class JarvisJobEngine(private val ctx: Context) {
                             verifyPointTarget(wv, nx, ny, strict = true)
                             val (vw, vh) = viewSizeOnMain(wv)
                             val (px, py) = BrowserVision.toViewPoint(nx, ny, vw, vh)
-                            // 1.36.19 (S-E/E1): fixed 800 ms settle
-                            // → page-change wait (same 800 ms cap).
-                            val pinchBefore = pageFingerprint(wv)
                             dispatchPinch(wv, px, py, scale)
                             extracted.put("pinch", "$nx,$ny x$scale")
-                            waitForPageChange(wv, pinchBefore, 800)
+                            // 1.43.0 (F-7): fixed 800 ms -> readiness probe, 300 ms ceiling.
+                            waitForSettled(wv)
                         }
                         "long_press" -> {
                             val nx = s.optInt("x")
@@ -1861,12 +1842,10 @@ class JarvisJobEngine(private val ctx: Context) {
                             verifyPointTarget(wv, nx, ny, strict = true)
                             val (vw, vh) = viewSizeOnMain(wv)
                             val (px, py) = BrowserVision.toViewPoint(nx, ny, vw, vh)
-                            // 1.36.19 (S-E/E1): fixed 800 ms settle
-                            // → page-change wait (same 800 ms cap).
-                            val pressBefore = pageFingerprint(wv)
                             dispatchLongPress(wv, px, py)
                             extracted.put("long_press", "$nx,$ny")
-                            waitForPageChange(wv, pressBefore, 800)
+                            // 1.43.0 (F-7): fixed 800 ms -> readiness probe, 300 ms ceiling.
+                            waitForSettled(wv)
                         }
                         // ---- 1.41.0 (vc 106): SoM actions ----
                         "tap_element" -> {
@@ -1931,7 +1910,8 @@ class JarvisJobEngine(private val ctx: Context) {
                             val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                             cm.setPrimaryClip(ClipData.newPlainText("JarvisCopy", text))
                             extracted.put("copied_chars", text.length)
-                            waitForSettled(wv, 300)
+                            // 1.43.0 (F-7): fixed 300 ms -> readiness probe, 300 ms ceiling.
+                            waitForSettled(wv)
                         }
                         "paste" -> {
                             // Clipboard → field. The clipboard READ
@@ -1988,7 +1968,8 @@ class JarvisJobEngine(private val ctx: Context) {
                                 )
                             }
                             extracted.put("pasted_chars", text.length)
-                            waitForSettled(wv, 500)
+                            // 1.43.0 (F-7): fixed 500 ms -> readiness probe, 300 ms ceiling.
+                            waitForSettled(wv)
                         }
                         else -> throw JobFailed("unknown action: $action")
                     }

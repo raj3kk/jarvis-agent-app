@@ -135,7 +135,7 @@ object DocConfirmClient {
                 confidence = json.optDouble("confidence", 0.0)
             )
         }
-        return ExtractResult.Err("Extract fail: ${json.optString("error", "unknown")}")
+        return ExtractResult.Err(DocsErrorPolicy.extractErrorLine(json.optString("error", "unknown")))
     }
 
     /** Confirm the merged record (one-shot, 3b /confirm contract).
@@ -168,6 +168,9 @@ object DocConfirmClient {
                 .associateWith { fieldsObj.opt(it)?.toString() ?: "" }
             return ConfirmResult.Missing(missing = missing, fields = out)
         }
-        return ConfirmResult.Err("Confirm fail: ${json.optString("error", "unknown")}")
+        // 1.43.0 (HUB-12): the hub returns a distinct
+        // `stale_timestamp` error — mapped to the phone-clock line
+        // by DocsErrorPolicy (app-side only, no hub change).
+        return ConfirmResult.Err(DocsErrorPolicy.confirmErrorLine(json.optString("error", "unknown")))
     }
 }

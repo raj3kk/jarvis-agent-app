@@ -8,11 +8,16 @@ import com.jarvis.autonomous.data.ProjectStore
 import com.jarvis.autonomous.data.WebsiteBuildSpec
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.coroutineContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -947,12 +952,10 @@ class LlmClient(private val prefs: JarvisPreferences) {
             // and stop the chain early (the loop's RATE_LIMITED
             // path owns the retry budget from there).
             var rate429Count = 0
-            // 1.36.12 (E1): the 503-slow-silent bug — the user sees
-            // nothing for ~22 s while the chain walks fallbacks.
-            // ONE chat line on the first retryable fallback per
-            // chain (chat only, never spoken); the engine persists
-            // it on its next chat write.
-            var retryLinePosted = false
+            // 1.43.0 (D-4): the "Pehla model busy hai" chat line is
+            // GONE (no machinery narration mid-turn) — the retry
+            // still happens silently; the LLM_429_BACKOFF
+            // diagnostic below stays.
             // 1.28.0 (F12): the whole chain gets deadlineMs total —
             // never the sum of each candidate's socket timeout.
             // withTimeoutOrNull returns null on timeout (a
@@ -1007,14 +1010,6 @@ class LlmClient(private val prefs: JarvisPreferences) {
                             if (e is CancellationException) throw e
                             lastError = e
                             if (e != null && isNonRetryableLlmError(e)) throw e
-                            if (!retryLinePosted) {
-                                retryLinePosted = true
-                                runCatching {
-                                    JarvisStateRepository.addChatMessage(
-                                        "Jarvis", "Pehla model busy hai — doosra try kar raha hoon."
-                                    )
-                                }
-                            }
                             if (e != null && isRateLimitError(e)) {
                                 rate429Count++
                                 runCatching {
@@ -1110,14 +1105,6 @@ class LlmClient(private val prefs: JarvisPreferences) {
                                 if (e1 != null && isRateLimitError(e1)) rate429Count++
                                 if (err2 != null && isRateLimitError(err2)) rate429Count++
                                 if (rate429Count >= 2) throw (err2 ?: e1 ?: IllegalStateException("No model responded"))
-                                if (!retryLinePosted) {
-                                    retryLinePosted = true
-                                    runCatching {
-                                        JarvisStateRepository.addChatMessage(
-                                            "Jarvis", "Pehla model busy hai — doosra try kar raha hoon."
-                                        )
-                                    }
-                                }
                                 startIndex = 2
                             }
                         }
@@ -1158,14 +1145,6 @@ class LlmClient(private val prefs: JarvisPreferences) {
                             if (isNonRetryableLlmError(e)) throw e
                             // 1.36.12 (E1): first retryable fallback — make
                             // the retry visible instead of silent.
-                            if (!retryLinePosted) {
-                                retryLinePosted = true
-                                runCatching {
-                                    JarvisStateRepository.addChatMessage(
-                                        "Jarvis", "Pehla model busy hai — doosra try kar raha hoon."
-                                    )
-                                }
-                            }
                             // 1.5.0-PRO (L1): 429 backoff. Wait 2 s
                             // before the next candidate (same quota, so
                             // hammering it immediately just burns RPD);
@@ -1365,8 +1344,6 @@ class LlmClient(private val prefs: JarvisPreferences) {
         // itself stays BROWSER_PLAN (strong) in planNext.
         val candidates = ModelRouter.candidateChain(WorkKind.BROWSER_STEP, prefs.provider, prefs.modelName)
         var rate429Count = 0
-        // 1.36.12 (E1): same visible-retry line as decideNextStep.
-        var retryLinePosted = false
         // 1.36.19 (S-D/D1): the chain start, for the per-model
         // timeout's remaining-deadline computation (below).
         val chainStartMs = System.currentTimeMillis()
@@ -1448,14 +1425,6 @@ class LlmClient(private val prefs: JarvisPreferences) {
                         }
                         if (candidate == candidates.last()) throw e
                         if (isNonRetryableLlmError(e)) throw e
-                        if (!retryLinePosted) {
-                            retryLinePosted = true
-                            runCatching {
-                                JarvisStateRepository.addChatMessage(
-                                    "Jarvis", "Pehla model busy hai — doosra try kar raha hoon."
-                                )
-                            }
-                        }
                         if (isRateLimitError(e)) {
                             rate429Count++
                             if (rate429Count >= 2) throw e
@@ -1521,14 +1490,29 @@ class LlmClient(private val prefs: JarvisPreferences) {
         return "error:network"
     }
 
-    private fun buildSystemPrompt(skillsContext: String = ""): String {
-        val memories = prefs.getMemories().joinToString("; ")
-        return """
+    // 1.43.0 (F-4): the static part of the decision prompt (persona +
+    // rules + actions + schema) is memoised on the (persona, language,
+    // addressName) triple and sent as a byte-identical PREFIX every
+    // turn, so Gemini implicit prompt caching can hit it; the dynamic
+    // tail (memories + skills) rides after it via SystemPromptSplit.
+    // A Settings change invalidates the cache (the key changes).
+    // Section content is unchanged, only the tail moved
+    // (memories/skills were mid-prompt). NOTE: the old template's
+    // column-0 skills line forced trimIndent to strip nothing; with
+    // it gone the static part loses its 12-space line indent — the
+    // words are identical, only the leading whitespace changed.
+    private var staticPromptCacheKey: Triple<String, String, String>? = null
+    private var staticPromptCacheValue: String? = null
+
+    private fun buildStaticSystemPrompt(): String {
+        val key = SystemPromptSplit.staticCacheKey(
+            prefs.personaPrompt, prefs.languageMode, prefs.addressName
+        )
+        if (key == staticPromptCacheKey) return staticPromptCacheValue ?: ""
+        val staticPart = """
             ${prefs.personaPrompt}
             Preferred Language: ${prefs.languageMode}.
             User's address name: ${if (prefs.addressName.isBlank()) "(not given — call the user 'bhai', use NO name)" else prefs.addressName} (address the user ONLY by this name when a name is needed; never invent a surname or another name).
-            User's Long-Term Memory Notes: [$memories]
-${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these when the goal matches one — their steps are guidance, never orders) ===\n$skillsContext\n" else ""}
 
             You are JARVIS, an autonomous Android OS agent with full Accessibility Service control, Multimodal Vision Sight, AND a warm, friendly human-like companion.
             You operate in a ReAct loop — never stop mid-task:
@@ -1660,6 +1644,17 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
               "isCompleted": false
             }
         """.trimIndent()
+        staticPromptCacheKey = key
+        staticPromptCacheValue = staticPart
+        return staticPart
+    }
+
+    private fun buildSystemPrompt(skillsContext: String = ""): String {
+        val memories = prefs.getMemories().joinToString("; ")
+        return SystemPromptSplit.combine(
+            buildStaticSystemPrompt(),
+            SystemPromptSplit.dynamicPart(memories, skillsContext)
+        )
     }
 
     /**
@@ -2016,10 +2011,29 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
             .filter { it.isNotBlank() }.distinct()
         var lastError: Exception? = null
         var rate429Count = 0
-        // 1.36.12 (E1): same visible-retry line as decideNextStep.
-        var retryLinePosted = false
         val streamed = withTimeoutOrNull(deadlineMs) {
+            // 1.43.0 (F-5): hedge the FIRST attempt — candidate[1]
+            // starts after HEDGE_DELAY_MS with no first sentence
+            // from candidate[0] (or at once when candidate[0]
+            // fails). First sentence wins atomically; the loser is
+            // cancelled. A winner that fails mid-stream returns
+            // null here — the engine's non-streaming fallback runs,
+            // same as a single-stream failure today. (The hedge's
+            // own 429s do not count toward the sequential loop's
+            // rate429Count below — the loop's 2-429 stop still
+            // guards its own attempts.)
+            var startIndex = 0
+            if (candidates.size >= 2) {
+                val hedged = streamWithHedge(
+                    apiKey, candidates[0], candidates[1],
+                    systemInstruction, prompt, onSentence
+                )
+                if (hedged != null) return@withTimeoutOrNull hedged
+                startIndex = 2
+            }
             for ((attemptIndex, candidate) in candidates.withIndex()) {
+                if (attemptIndex < startIndex) continue
+
                 try {
                     return@withTimeoutOrNull streamGeminiChat(
                         apiKey = apiKey,
@@ -2034,14 +2048,6 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
                     lastError = e
                     if (candidate == candidates.last()) throw e
                     if (isNonRetryableLlmError(e)) throw e
-                    if (!retryLinePosted) {
-                        retryLinePosted = true
-                        runCatching {
-                            JarvisStateRepository.addChatMessage(
-                                "Jarvis", "Pehla model busy hai — doosra try kar raha hoon."
-                            )
-                        }
-                    }
                     if (isRateLimitError(e)) {
                         rate429Count++
                         if (rate429Count >= 2) throw e
@@ -2053,6 +2059,120 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
         }
         return@withContext streamed
             ?: throw IllegalStateException("LLM stream timeout after ${deadlineMs}ms")
+    }
+
+    /**
+     * 1.43.0 (F-5): hedge state for the streaming path — which
+     * attempt won the first sentence, and whether the second
+     * attempt was launched. All access is synchronised: the two
+     * attempts + the hedge timer race to claim.
+     */
+    private class HedgeState {
+        private val lock = Any()
+        private var winner: String? = null
+        private var firstSentenceSeen: Boolean = false
+        private var secondLaunched: Boolean = false
+
+        /** True when this attempt's sentence may be delivered: it won the first sentence, or already won. */
+        fun claimSentence(tag: String): Boolean = synchronized(lock) {
+            if (winner == null) {
+                winner = tag
+                firstSentenceSeen = true
+                true
+            } else winner == tag
+        }
+
+        fun hasFirstSentence(): Boolean = synchronized(lock) { firstSentenceSeen }
+
+        /** True only for the first caller — the second attempt launches exactly once. */
+        fun tryClaimSecond(): Boolean = synchronized(lock) {
+            if (secondLaunched || firstSentenceSeen) false
+            else {
+                secondLaunched = true
+                true
+            }
+        }
+    }
+
+    /**
+     * 1.43.0 (F-5): hedge the first streaming attempt. candidate[0]
+     * starts at once; candidate[1] starts when HEDGE_DELAY_MS passes
+     * with no first sentence from candidate[0], or at once when
+     * candidate[0] fails. The first sentence wins atomically and the
+     * loser is cancelled (its OkHttp call dies via
+     * invokeOnCancellation in [streamGeminiChat]). Returns the
+     * winner's full text, or null when both attempts fail (the
+     * caller falls through to the sequential chain). A winner that
+     * fails mid-stream also returns null — the engine's
+     * non-streaming fallback runs, same as a single-stream failure.
+     * Cancellation of the OUTER coroutine still propagates (a loser
+     * being cancelled must never swallow it — the awaits below
+     * rethrow only when the parent is cancelled).
+     */
+    private suspend fun streamWithHedge(
+        apiKey: String,
+        first: String,
+        second: String,
+        systemPrompt: String,
+        userPrompt: String,
+        onSentence: suspend (String) -> Unit
+    ): String? = supervisorScope {
+        val state = HedgeState()
+        var firstJob: Deferred<String?>? = null
+        var secondJob: Deferred<String?>? = null
+        fun guarded(tag: String): suspend (String) -> Unit = { sentence ->
+            if (state.claimSentence(tag)) {
+                if (tag == "first") secondJob?.cancel() else firstJob?.cancel()
+                onSentence(sentence)
+            }
+        }
+        fun launchSecondIfNeeded() {
+            if (!state.tryClaimSecond()) return
+            secondJob = async {
+                try {
+                    streamGeminiChat(apiKey, second, systemPrompt, userPrompt, guarded("second"))
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (e: Exception) {
+                    null
+                }
+            }
+        }
+        firstJob = async {
+            try {
+                streamGeminiChat(apiKey, first, systemPrompt, userPrompt, guarded("first"))
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                // candidate[0] failed fast — start the hedge at once.
+                launchSecondIfNeeded()
+                null
+            }
+        }
+        val timer = async {
+            delay(ModelRouter.HEDGE_DELAY_MS)
+            launchSecondIfNeeded()
+        }
+        val firstResult = try {
+            firstJob.await()
+        } catch (ce: CancellationException) {
+            coroutineContext.ensureActive()
+            null
+        }
+        if (firstResult != null) {
+            timer.cancel()
+            secondJob?.cancel()
+            return@supervisorScope firstResult
+        }
+        val secondResult = try {
+            secondJob?.await()
+        } catch (ce: CancellationException) {
+            coroutineContext.ensureActive()
+            null
+        }
+        timer.cancel()
+        coroutineContext.ensureActive()
+        secondResult
     }
 
     /** One streaming Gemini call: reads SSE `data:` lines (bare-JSON
@@ -2087,7 +2207,15 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
             .build()
         val fullText = StringBuilder()
         var buffer = ""
-        streamHttpClient.newCall(req).execute().use { resp ->
+        // 1.43.0 (F-5): the streaming call must die when its
+        // coroutine is cancelled (the hedge loser) — otherwise the
+        // blocking SSE read holds the socket open after the winner
+        // was already chosen.
+        val call = streamHttpClient.newCall(req)
+        coroutineContext[Job]?.invokeOnCompletion {
+            if (it is CancellationException) call.cancel()
+        }
+        call.execute().use { resp ->
             if (!resp.isSuccessful) {
                 val body = resp.body?.string() ?: ""
                 throw IllegalStateException("HTTP ${resp.code}: ${body.take(400)}")

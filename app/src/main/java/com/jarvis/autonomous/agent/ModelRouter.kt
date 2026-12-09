@@ -61,6 +61,12 @@ object ModelRouter {
     /** Existing streaming-chat fallback model — hardcoded path, keep (§4.2). */
     const val STREAMING_FALLBACK_MODEL = "gemini-3.1-flash-lite"
 
+    /** 1.43.0 (F-5): hedge delay for the streaming path (shared
+     *  with 1.36.19 S-D's decideNextStep hedge) — candidate[1]
+     *  starts when this long passes with no first sentence from
+     *  candidate[0]. */
+    const val HEDGE_DELAY_MS = 2_500L
+
     /** Extraction re-tries per step (§4.3 rule 5) — matches TaskBudget FIX_ATTEMPTS_PER_UNIT. */
     const val EXTRACTION_RETRIES_PER_STEP = 2
 
@@ -74,14 +80,6 @@ object ModelRouter {
      */
     const val PER_MODEL_TIMEOUT_MS = 8_000L
 
-    /**
-     * 1.36.19 (S-D/D2): delayed-hedge delay for the first
-     * candidate in decideNextStep. If candidate[0] has not
-     * answered within this, candidate[1] is also started and the
-     * first success wins. In the common fast case no second call
-     * is launched at all (zero extra quota).
-     */
-    const val HEDGE_DELAY_MS = 2_500L
 
     /**
      * 1.36.19 (S-D/D1): the timeout for one candidate attempt.
