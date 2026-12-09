@@ -29,6 +29,7 @@ import com.jarvis.autonomous.data.CronJobClient
 import com.jarvis.autonomous.data.FilePatternStorage
 import com.jarvis.autonomous.data.GoogleClient
 import com.jarvis.autonomous.data.HubWsClient
+import com.jarvis.autonomous.data.InstalledSkills
 import com.jarvis.autonomous.data.JarvisEventLog
 import com.jarvis.autonomous.data.JarvisPreferences
 import com.jarvis.autonomous.data.JarvisStateRepository

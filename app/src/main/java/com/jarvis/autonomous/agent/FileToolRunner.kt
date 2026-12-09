@@ -51,6 +51,11 @@ object FileToolRunner {
     /** Max entries in a listing / search result. */
     const val LIST_MAX_ENTRIES = 50
 
+    // Default exec timeout (ms). Mirrors
+    // ShizukuManager.EXEC_TIMEOUT_MS — that const is private, so
+    // this runner keeps its own copy at the same value (15 s).
+    private const val DEFAULT_EXEC_TIMEOUT_MS = 15_000
+
     private fun shizukuReady(): Boolean =
         ShizukuManager.state.value is ShizukuManager.ShizukuState.Ready
 
@@ -61,7 +66,7 @@ object FileToolRunner {
             )
         )
 
-    private suspend fun exec(cmd: String, timeoutMs: Int = ShizukuManager.EXEC_TIMEOUT_MS): Result<String> =
+    private suspend fun exec(cmd: String, timeoutMs: Int = DEFAULT_EXEC_TIMEOUT_MS): Result<String> =
         ShizukuManager.exec(cmd, timeoutMs)
 
     /** List a directory (read-only). */
