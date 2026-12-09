@@ -43,9 +43,6 @@ object TalkerExecutorProgress {
     /** A ref that comes back UNCHECKABLE is retried once after this delay. */
     const val VERIFICATION_RETRY_DELAY_MS = 5_000L
 
-    /** Chat-only line while verification exceeds this long (DESIGN §4.3). */
-    const val VERIFICATION_SLOW_CHAT_MS = 10_000L
-
     /** Max evidence refs per DONE (DESIGN §2.3). */
     const val MAX_EVIDENCE_REFS = 8
 }

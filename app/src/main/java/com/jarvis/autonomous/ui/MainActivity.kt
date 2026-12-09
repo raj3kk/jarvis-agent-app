@@ -1942,7 +1942,10 @@ fun CommandCenterScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "STATUS: ${agentState.name}",
+                        // 1.43.0 (D-1): one calm state while working —
+                        // THINKING / EXECUTING_STEP show WORKING, never
+                        // the churning step names.
+                        text = "STATUS: ${if (agentState == AgentRunState.THINKING || agentState == AgentRunState.EXECUTING_STEP) "WORKING" else agentState.name}",
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         color = Color(0xFFB85C38)
@@ -1973,11 +1976,16 @@ fun CommandCenterScreen(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                Text(
-                    text = stepInfo,
-                    fontSize = 13.sp,
-                    color = Color(0xFF3B2F2A)
-                )
+                // 1.43.0 (D-1/D-2): during work the card shows only
+                // STATUS + goal — no stepInfo churn. When the result
+                // lands, stepInfo carries the one-line trail.
+                if (agentState != AgentRunState.THINKING && agentState != AgentRunState.EXECUTING_STEP) {
+                    Text(
+                        text = stepInfo,
+                        fontSize = 13.sp,
+                        color = Color(0xFF3B2F2A)
+                    )
+                }
             }
         }
 
@@ -1987,7 +1995,10 @@ fun CommandCenterScreen(
         // telemetry card — title + numbered steps with states and
         // one-line evidence. Reads the repository plan flow; null
         // = no plan, no card.
-        if (planState != null) {
+        // 1.43.0 (D-2): the plan card renders only when the engine
+        // is IDLE — the trail is shown AFTER the result, never as
+        // a live feed during the work.
+        if (planState != null && agentState == AgentRunState.IDLE) {
             PlanCard(plan = planState!!)
             Spacer(modifier = Modifier.height(8.dp))
         }
@@ -3441,7 +3452,10 @@ fun AiBrainSettingsScreen(
         Slider(
             value = stepDelay,
             onValueChange = { stepDelay = it },
-            valueRange = 300f..2500f
+            // 1.43.0 (F-7): the range floor moves 300 -> 150 ms so
+            // the new 150 ms default stays reachable (a Save must
+            // never silently bump a fresh 150 up to 300).
+            valueRange = 150f..2500f
         )
 
         // B-L12: the old Voice Speech Speed slider is REMOVED —

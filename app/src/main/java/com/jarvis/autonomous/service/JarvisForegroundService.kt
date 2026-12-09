@@ -771,10 +771,22 @@ class JarvisForegroundService : Service() {
                 // !promptSent branch stalls to the 5 s long-silence
                 // path instead of the proper continuation window.
                 micManager.continueAfterIncompletePrompt()
+                // 1.43.0 (F-2): run the read-only prefix early while
+                // the user is still speaking (snapshot + one
+                // decideNextStep). Skipped while a voice reply is
+                // awaited — the partial is an answer to a question,
+                // not a new command — and inside the engine while a
+                // task is already running.
+                val pending = pendingVoiceReply
+                if (pending == null || pending.isCompleted) {
+                    runCatching { agentEngine.prefetchPartialTurn(text) }
+                }
             }
 
             override fun onMicStoppedByUser() {
                 JarvisStateRepository.addLog("Mic stopped by user (mic band karo) — task untouched.")
+                // 1.43.0 (F-2): a mic stop cancels any pending prefetch.
+                runCatching { agentEngine.cancelPartialPrefetch() }
                 // 1.4.2: a user stop clears any fatal banner too.
                 JarvisStateRepository.setMicFatal(null)
                 JarvisStateRepository.setMicLoopEnabled(false)

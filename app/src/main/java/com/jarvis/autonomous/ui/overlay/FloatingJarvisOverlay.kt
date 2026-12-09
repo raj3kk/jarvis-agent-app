@@ -1125,12 +1125,18 @@ class FloatingJarvisOverlay(
         // for speaking — agentState SPEAKING is set at speak
         // REQUEST time, so without this the HUD shows
         // "Bol raha hoon" through the whole connect gap.
-        // PREPARING is its own label, never hidden.
+        // 1.43.0 (D-1): ONE calm state while working — PREPARING /
+        // THINKING / EXECUTING_STEP all show the same steady pill
+        // ("Kaam chal raha hai", no step text). Speaking is the
+        // result, not the process, so true playback SPEAKING above
+        // and the agentState SPEAKING branch below stay.
         val (icon, label, borderColor, showStop) = when {
             playback == com.jarvis.autonomous.data.PlaybackState.SPEAKING ->
                 Quad("🔊", step.ifBlank { "Bol raha hoon" }, "#00B0FF", true)
-            playback == com.jarvis.autonomous.data.PlaybackState.PREPARING ->
-                Quad("⏳", "Bolne ki tayyari…", "#78909C", true)
+            playback == com.jarvis.autonomous.data.PlaybackState.PREPARING ||
+                state == AgentRunState.THINKING ||
+                state == AgentRunState.EXECUTING_STEP ->
+                Quad("⚡", "Kaam chal raha hai", "#FFAB00", true)
             // 1.4.24-PRO step 3 (RC-D): task state stays truthful
             // during a task — THINKING / EXECUTING / SPEAKING
             // outrank the reconnecting pill. But a stale LISTENING
@@ -1140,8 +1146,6 @@ class FloatingJarvisOverlay(
             // "Dobara jud raha hoon…" even if agent state is
             // stale-LISTENING; when listening is truly live it
             // still shows green via `loopOn && listening`.
-            state == AgentRunState.THINKING -> Quad("🧠", step.ifBlank { "Soch raha hoon" }, "#D500F9", true)
-            state == AgentRunState.EXECUTING_STEP -> Quad("⚡", step.ifBlank { "Kaam kar raha hoon" }, "#FFAB00", true)
             state == AgentRunState.SPEAKING -> Quad("🔊", step.ifBlank { "Bol raha hoon" }, "#00B0FF", true)
             loopOn && reconnecting != null -> Quad("🟡", "Dobara jud raha hoon…", "#FFAB00", false)
             state == AgentRunState.LISTENING -> Quad("🟢", step.ifBlank { "Sun raha hoon" }, "#00E676", false)
