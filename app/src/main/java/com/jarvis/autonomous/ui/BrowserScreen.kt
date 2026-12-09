@@ -4344,7 +4344,7 @@ private fun WebViewBrowserScreen(
                                 timeZone = TimeZone.getDefault()
                             }.format(Date(flowSessionNow.startedAtMs))
                             val copyText = BrowserFlowTrace.toCopyText(flowSessionNow, timeText)
-                            val clipboard = LocalContext.current.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                             clipboard.setPrimaryClip(ClipData.newPlainText("Jarvis browser flow", copyText))
                             statusMessage = "Flow copy ho gaya — paste karke bhej sakte ho."
                         }) {

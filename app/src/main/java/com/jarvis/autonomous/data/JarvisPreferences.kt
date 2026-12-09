@@ -173,9 +173,8 @@ class JarvisPreferences(context: Context) {
     // contain commas). Set on uninstall, cleared on install —
     // see SkillsClient.seedMissingSkills. Empty = nothing blocked.
     var skillsSeedBlockedIds: Set<String>
-        get() = prefs.getString("skills_seed_blocked_ids", "")
-            ?.split(",").map { it.trim() }.filter { it.isNotBlank() }.toSet()
-            ?: emptySet()
+        get() = prefs.getString("skills_seed_blocked_ids", "").orEmpty()
+            .split(",").map { it.trim() }.filter { it.isNotBlank() }.toSet()
         set(value) = prefs.edit()
             .putString("skills_seed_blocked_ids", value.sorted().joinToString(","))
             .apply()

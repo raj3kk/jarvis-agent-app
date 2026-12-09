@@ -77,9 +77,6 @@ class LiveScreenWatcher(
     }
 
     private var watchJob: Job? = null
-    }
-
-    private var watchJob: Job? = null
     private var watchStartedMs: Long = 0L
     private var lastTapActivityMs: Long = 0L
     private var lastEmittedHash: Int = 0
