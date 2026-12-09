@@ -4,7 +4,7 @@ package com.jarvis.autonomous.agent
  * 1.36.14 (F1/F4): which hub skill a planner action belongs to.
  * Pure Kotlin — zero Android imports — so it unit-tests on a plain JVM.
  *
- * The catalog has 50 skills but the planner can emit only 41 actions
+ * The catalog has 50 skills but the planner can emit only 46 actions
  * (DecisionSchema.kt); most skills have no dedicated action and reach
  * the agent only as prompt guidance — 1.36.16 (D1/S3-2) adds the
  * generic EXECUTE_SKILL action for those (it is deliberately NOT in
@@ -73,7 +73,17 @@ object SkillAttribution {
         // action — the planner emits WEATHER_NEWS (with skillArgs
         // = city) instead of improvising, and the weather-news
         // catalog skill runs it via the SkillStepExecutor override.
-        "WEATHER_NEWS" to SkillRef("cat-weather-news", "Weather News")
+        "WEATHER_NEWS" to SkillRef("cat-weather-news", "Weather News"),
+        // 1.42.0 (Skills P1 — N5/N3/N6/N7/N4): the five new
+        // dedicated actions. ROUTINE upgrades cat-saved-routines
+        // in place (same catalog id — the old playbook skill
+        // becomes the real trigger system); the other four are
+        // new catalog skills (server migration 0037).
+        "ROUTINE" to SkillRef("cat-saved-routines", "Saved Routines"),
+        "NAVIGATE_MAPS" to SkillRef("cat-navigation", "Navigation"),
+        "GENERATE_IMAGE" to SkillRef("cat-image-generation", "Image Generation"),
+        "TRANSLATE" to SkillRef("cat-translation", "Translation"),
+        "SMART_HOME" to SkillRef("cat-smart-home", "Smart Home")
     )
 
     /** The skill behind a planner action, or null when it has none. */

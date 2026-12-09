@@ -88,6 +88,26 @@ data class AgentDecision(
     // (0 = start; the read result names the next offset).
     // Negative values are coerced to 0 by the engine.
     val fileOffset: Int = 0,
+    // 1.42.0 (Skills P1 — N5/N3/N6/N7/N4): ROUTINE op (create|
+    // list|run|stop|delete) + name + trigger in the user's words;
+    // the command a routine runs reuses `text`. NAVIGATE_MAPS
+    // destination + mode. GENERATE_IMAGE prompt. TRANSLATE text +
+    // source/target language tags. SMART_HOME entity + service +
+    // value. Normalised in parseDecisionJson like the 1.36.10
+    // fields (op/service/mode uppercased, language tags
+    // lowercased).
+    val routineOp: String = "",
+    val routineName: String = "",
+    val routineTrigger: String = "",
+    val navDestination: String = "",
+    val navMode: String = "",
+    val imagePrompt: String = "",
+    val translateText: String = "",
+    val translateSource: String = "",
+    val translateTarget: String = "",
+    val smartHomeEntity: String = "",
+    val smartHomeService: String = "",
+    val smartHomeValue: String = "",
     // 1.28.4 (G1): PASTE_CLIPBOARD target — "BROWSER" (open a copied
     // link), "TYPE" (type the copied text into the focused field),
     // "AUTO" (default: a link opens, other text is typed). Blank
@@ -1575,6 +1595,11 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
             - "FILE_DELETE": Delete a device file — it goes to the trash (24-hour undo), never permanently. Fill `filePath`. Confirm the exact file first.
             - "FILE_SEARCH": Find files by name on the device. Fill `filePath` (the directory to search in) and `fileQuery` (the name or part of it).
             - "FILE_INSTALL_APK": Install an APK from the device. Fill `filePath` (the APK). Confirm the exact APK first.
+            - "ROUTINE": Routines — a task the user sets once and Jarvis runs on its own (time, location, or event trigger). Fill `routineOp` ("create", "list", "run", "stop" or "delete"), `routineName` (the routine's name, e.g. "Subah 7 baje"), `routineTrigger` (when it fires, in the user's words — "07:00 daily", "07:00 weekdays", "location 25.6,85.1 200 enter", "battery-low"), and `text` (the command to run, the user's own words, e.g. "weather batao aur headlines padho"). A create always confirms the name, trigger and command with the user first. A routine step that needs the user (a payment, an OTP, a captcha) ASKS at run time through the normal gate — the routine pauses and waits; it never pays, never enters a PIN/OTP, never solves a captcha silently.
+            - "NAVIGATE_MAPS": Directions — open Google Maps with the route to a place. Fill `navDestination` (the place, e.g. "Patna Junction") and `navMode` ("driving", "walking", "transit" or "bicycling"; default "driving"). If Maps is not on the phone, the browser opens OpenStreetMap instead. Jarvis never invents an ETA — Maps shows it.
+            - "GENERATE_IMAGE": Make an image from a text prompt, using the tenant's own Gemini key (no new key). Fill `imagePrompt` (the full prompt, e.g. "a royal golden Jarvis emblem on dark blue"). The image is saved to the phone's Gallery (Pictures/Jarvis) and the chat names the file — Jarvis never claims a gallery file it did not save.
+            - "TRANSLATE": Translate text on-device via ML Kit (offline, free). Fill `translateText` (the text), `translateSource` ("auto" to detect, or a language tag like "hi"/"en"), and `translateTarget` (the language to translate into, e.g. "en" or "hi"). Language packs download on first use (Wi-Fi only); if the pack is missing, say so and offer to download it — never guess a translation.
+            - "SMART_HOME": Control a smart-home device — ONLY when the user has connected Home Assistant (or Google Home via the browser). Fill `smartHomeEntity` (the device, e.g. "light.living_room" or "living room light"), `smartHomeService` ("turn_on", "turn_off", "toggle" or "set_temperature") and `smartHomeValue` (temperature/brightness, when the service needs one). If nothing is connected, say so honestly and stop — never invent a device or a state. A physical change always asks first.
 
             OUTPUT FORMAT:
             Respond ONLY with a valid JSON object matching this exact schema (no markdown fences):
@@ -1618,6 +1643,18 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
               "fileDestPath": "",
               "fileQuery": "",
               "fileOffset": 0,
+              "routineOp": "",
+              "routineName": "",
+              "routineTrigger": "",
+              "navDestination": "",
+              "navMode": "driving",
+              "imagePrompt": "",
+              "translateText": "",
+              "translateSource": "auto",
+              "translateTarget": "",
+              "smartHomeEntity": "",
+              "smartHomeService": "",
+              "smartHomeValue": "",
               "pasteTarget": "AUTO",
               "askUser": false,
               "isCompleted": false
@@ -2417,6 +2454,23 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
         // 1.36.18 (U9): byte offset for big-file reads (0 = start;
         // a negative value is coerced to 0 by the engine).
         val fileOffset = obj.optInt("fileOffset", 0)
+        // 1.42.0 (Skills P1 — N5/N3/N6/N7/N4): the five new
+        // actions' fields. routineOp / smartHomeService / navMode
+        // are uppercased (the engine compares uppercase);
+        // translate language tags are lowercased BCP-47
+        // ("auto"|"hi"|"en"|...).
+        val routineOp = obj.optString("routineOp", "").uppercase()
+        val routineName = obj.optString("routineName", "")
+        val routineTrigger = obj.optString("routineTrigger", "")
+        val navDestination = obj.optString("navDestination", "")
+        val navMode = obj.optString("navMode", "driving").uppercase()
+        val imagePrompt = obj.optString("imagePrompt", "")
+        val translateText = obj.optString("translateText", "")
+        val translateSource = obj.optString("translateSource", "auto").lowercase()
+        val translateTarget = obj.optString("translateTarget", "").lowercase()
+        val smartHomeEntity = obj.optString("smartHomeEntity", "")
+        val smartHomeService = obj.optString("smartHomeService", "").uppercase()
+        val smartHomeValue = obj.optString("smartHomeValue", "")
         // 1.28.4 (G1): blank from the model means AUTO — the
         // engine resolves it from the clipboard text (a link
         // opens, other text is typed). A stray value fails
@@ -2548,6 +2602,36 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
                 filePath.isNotBlank() && fileQuery.isNotBlank(),
                 "FILE_SEARCH filePath/fileQuery blank"
             )
+            // 1.42.0 (Skills P1 — N5/N3/N6/N7/N4): a ROUTINE
+            // without an op is not executable; create/run/stop/
+            // delete need the routine's name, list does not.
+            // NAVIGATE_MAPS needs a destination (mode defaults to
+            // driving). GENERATE_IMAGE needs a prompt. TRANSLATE
+            // needs text + a target language. SMART_HOME needs an
+            // entity + a service (the engine refuses unknown
+            // services and unconfigured instances — never a
+            // guessed device).
+            "ROUTINE" -> need(
+                routineOp in setOf("CREATE", "LIST", "RUN", "STOP", "DELETE") &&
+                    (routineOp == "LIST" || routineName.isNotBlank()),
+                "ROUTINE op/name invalid"
+            )
+            "NAVIGATE_MAPS" -> need(
+                navDestination.isNotBlank() &&
+                    navMode in setOf("DRIVING", "WALKING", "TRANSIT", "BICYCLING"),
+                "NAVIGATE_MAPS destination/mode invalid"
+            )
+            "GENERATE_IMAGE" -> need(
+                imagePrompt.isNotBlank(), "GENERATE_IMAGE imagePrompt blank"
+            )
+            "TRANSLATE" -> need(
+                translateText.isNotBlank() && translateTarget.isNotBlank(),
+                "TRANSLATE text/target blank"
+            )
+            "SMART_HOME" -> need(
+                smartHomeEntity.isNotBlank() && smartHomeService.isNotBlank(),
+                "SMART_HOME entity/service blank"
+            )
         }
         return AgentDecision(
             reply = obj.optString("reply", ""),
@@ -2589,6 +2673,18 @@ ${if (skillsContext.isNotBlank()) "\n            === INSTALLED SKILLS (use these
             fileDestPath = fileDestPath,
             fileQuery = fileQuery,
             fileOffset = fileOffset,
+            routineOp = routineOp,
+            routineName = routineName,
+            routineTrigger = routineTrigger,
+            navDestination = navDestination,
+            navMode = navMode,
+            imagePrompt = imagePrompt,
+            translateText = translateText,
+            translateSource = translateSource,
+            translateTarget = translateTarget,
+            smartHomeEntity = smartHomeEntity,
+            smartHomeService = smartHomeService,
+            smartHomeValue = smartHomeValue,
             pasteTarget = pasteTarget,
             askUser = obj.optBoolean("askUser", false),
             // A-H1 (1.4.25-PRO Step 1A): isCompleted defaults FALSE

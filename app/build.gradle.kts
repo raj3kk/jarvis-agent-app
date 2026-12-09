@@ -49,8 +49,8 @@ android {
         applicationId = "com.jarvis.autonomous"
         minSdk = 26
         targetSdk = 34
-        versionCode = 106
-        versionName = "1.41.0-PRO"
+        versionCode = 107
+        versionName = "1.42.0-PRO"
 
         // 1.19.0 (R4.4 AppAuth plumbing): AppAuth's
         // RedirectUriReceiverActivity needs a redirect scheme at
@@ -204,6 +204,24 @@ dependencies {
     // which is backward-compatible for the app's coroutines use;
     // CI is the proof (see BUILD_NOTES §6).
     implementation("com.github.pedroSG94.RootEncoder:library:2.8.2")
+    // 1.42.0 (N7 translation): ML Kit Translate (offline, free,
+    // proprietary-but-free on-device — same standing as the OCR
+    // above; LibreTranslate is AGPL and needs a server, so it is
+    // reference-only). Language packs download on first use
+    // (Wi-Fi-only, one tap) — the app never bundles them. Language
+    // Identification is the auto-detect path ("auto" source).
+    // Versions are the latest stable on Google Maven, verified
+    // live 2026-12-09 (translate 17.0.3, language-id 17.0.6).
+    implementation("com.google.mlkit:translate:17.0.3")
+    implementation("com.google.mlkit:language-id:17.0.6")
+
+    // 1.42.0 (N5 routines, location triggers): Play Services
+    // Location — GeofencingClient only (hardware geofence, no
+    // polling; no FusedLocationProviderClient, no continuous
+    // tracking — a routine fires on enter/exit, nothing is ever
+    // logged). Latest stable on Google Maven, verified live
+    // 2026-12-09 (21.4.0).
+    implementation("com.google.android.gms:play-services-location:21.4.0")
 
     // 1.15.0 (R0 Whop browser): androidx.webkit for
     // WebSettingsCompat.setUserAgentMetadata — desktop Client Hints

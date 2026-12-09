@@ -25,6 +25,17 @@
     <uses-permission android:name="android.permission.health.READ_STEPS" />
     <uses-permission android:name="android.permission.health.READ_EXERCISE" />
 
+    <!-- 1.42.0 (N5 routines, location triggers): fine + coarse
+         location, ONLY for a routine the user explicitly creates
+         with a location trigger ("jab main ghar pahuncho to ...").
+         Asked at routine-creation time, never at install and never
+         at startup; without the grant a location routine cannot be
+         created and the app says so honestly. Geofencing is
+         battery-efficient (hardware geofence, no polling). Source
+         permissions 21 -> 23. -->
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+
     <!-- Background Execution & WakeLocks -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
@@ -320,6 +331,31 @@
             android:name=".data.LocalScheduler$AlarmReceiver"
             android:enabled="true"
             android:exported="false" />
+
+        <!-- 1.42.0 (N5 routines): the location-trigger and
+             event-trigger receivers, nested in RoutineScheduler
+             (same shape as LocalScheduler$AlarmReceiver above).
+             GeofenceReceiver is NOT exported — only this app's own
+             GeofencingClient PendingIntents target it.
+             BatteryLowReceiver is exported=false with an
+             intent-filter for the system ACTION_BATTERY_LOW
+             broadcast (a protected broadcast only the system can
+             send); it fires only enabled battery-low routines and
+             never starts work on its own. Both re-enter the engine
+             through the routine-run marker, exactly like the alarm
+             path above. -->
+        <receiver
+            android:name=".data.RoutineScheduler$GeofenceReceiver"
+            android:enabled="true"
+            android:exported="false" />
+        <receiver
+            android:name=".data.RoutineScheduler$BatteryLowReceiver"
+            android:enabled="true"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BATTERY_LOW" />
+            </intent-filter>
+        </receiver>
 
         <!-- FCM push receiver (1.12.0): data-only messages from the
              hub. No new permission — POST_NOTIFICATIONS is already
