@@ -61,6 +61,7 @@ import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.List
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Security
@@ -75,6 +76,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.TextButton
@@ -82,6 +85,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -89,7 +93,9 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.lightColorScheme
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -144,6 +150,7 @@ import com.jarvis.autonomous.data.HubWsClient
 import com.jarvis.autonomous.data.JarvisDiagnosticsFile
 import com.jarvis.autonomous.data.JarvisEventLog
 import com.jarvis.autonomous.data.JarvisStore
+import com.jarvis.autonomous.data.GoogleClient
 import com.jarvis.autonomous.data.LicenceKeyStore
 import com.jarvis.autonomous.data.PlanState
 import com.jarvis.autonomous.data.PlanView
@@ -775,6 +782,10 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
+// 1.39.0: TopAppBar is @ExperimentalMaterial3Api in this Material3
+// version (no other file in the app uses it yet, so there was no
+// existing opt-in to follow).
+@OptIn(ExperimentalMaterial3Api::class)
 fun JarvisMainApp(
     onStartVoice: () -> Unit,
     onStopTask: () -> Unit,
@@ -793,6 +804,31 @@ fun JarvisMainApp(
     val context = LocalContext.current
     val prefs = remember { JarvisPreferences(context) }
     var selectedTab by remember { mutableIntStateOf(0) }
+
+    // 1.39.0: hamburger drawer + full screen. drawerState/scope open
+    // and close the drawer; browserFullscreen is reported by the
+    // Browser tab (its Exit/Fullscreen toggle) and hides the
+    // TopAppBar while the browser is fullscreen, so the page fills
+    // the whole app window. The drawer header (Google email +
+    // licence) refreshes every time the drawer opens, so an
+    // activation done in the Licence screen is never stale here.
+    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+    val drawerScope = rememberCoroutineScope()
+    var browserFullscreen by remember { mutableStateOf(false) }
+    val hideTopBar = selectedTab == 5 && browserFullscreen
+    var drawerGoogleEmail by remember { mutableStateOf<String?>(null) }
+    var drawerLicenceActive by remember { mutableStateOf(false) }
+    LaunchedEffect(drawerState.isOpen) {
+        if (!drawerState.isOpen) return@LaunchedEffect
+        drawerLicenceActive = context.getSharedPreferences(
+            LicencePrefs.PREFS_NAME, Context.MODE_PRIVATE
+        ).getBoolean(LicencePrefs.KEY_ACTIVATED, false)
+        val status = withContext(Dispatchers.IO) { GoogleClient.getStatus(context) }
+        drawerGoogleEmail = when (status) {
+            is GoogleClient.StatusResult.Ok -> status.email
+            is GoogleClient.StatusResult.Err -> null
+        }
+    }
 
     // 1.4.4 launch-bounce catcher: first composition = first UI.
     // Written ONCE per process (guarded by LaunchSession) — a
@@ -926,109 +962,48 @@ fun JarvisMainApp(
         runtimePermissionLauncher.launch(perms.toTypedArray())
     }
 
+    // 1.39.0: hamburger drawer + full screen. The bottom tab bar is
+    // GONE — every section lives in the drawer (AppNavigation.kt),
+    // and the content takes the whole screen. The TopAppBar holds
+    // the hamburger (top left) + the current section name; the
+    // Browser tab hides it in fullscreen (hideTopBar) so the page
+    // fills the whole app window.
+    ModalNavigationDrawer(
+        drawerState = drawerState,
+        drawerContent = {
+            AppDrawer(
+                selectedTab = selectedTab,
+                googleEmail = drawerGoogleEmail,
+                licenceActivated = drawerLicenceActive,
+                onSelectTab = { index ->
+                    selectedTab = index
+                    drawerScope.launch { drawerState.close() }
+                }
+            )
+        }
+    ) {
     Box(modifier = Modifier.fillMaxSize()) {
     Scaffold(
-        bottomBar = {
-            // 1.4.3: 8 tabs in a stock NavigationBar squeeze every
-            // label on small screens ("Memory & Logs" truncated to
-            // unreadable). A horizontally scrollable row keeps ALL
-            // tabs with their FULL labels at readable size and a
-            // clear selected pill — no tab or function removed.
-            Surface(color = Color(0xFFFFFFFF)) {
-                // 1.4.5 (item 6): LazyRow + scroll-to-selected. The
-                // old Row + horizontalScroll never scrolled to the
-                // selected tab, so a selected tab could sit
-                // off-screen with no visible indicator. Now the bar
-                // animates to the selected item, keeps the pill, and
-                // adds a 2 dp underline under the selected tab.
-                val tabs = listOf(
-                    Triple(0, Icons.Default.Home, "Command"),
-                    Triple(1, Icons.Default.Security, "Permissions"),
-                    Triple(2, Icons.Default.Settings, "AI Brain"),
-                    Triple(3, Icons.Default.List, "Memory & Logs"),
-                    Triple(4, Icons.Default.Build, "Projects"),
-                    Triple(5, Icons.Default.Send, "Browser"),
-                    Triple(6, Icons.Default.Security, "Licence"),
-                    Triple(7, Icons.Default.Edit, "Whiteboard"),
-                    // R1 (TERMINAL_SUBAGENT_BROWSER_PARITY §4 #2):
-                    // in-app terminal — xterm.js UI + ProcessBuilder
-                    // "sh" backend (TerminalScreen.kt).
-                    Triple(8, Icons.Default.Terminal, "Terminal"),
-                    // R2.1 (1.17.0-PRO): Trained Jarvis — document /
-                    // PDF / photo / link / voice ingestion + memory.
-                    Triple(9, Icons.Default.School, "Trained"),
-                    // 1.21.0-PRO: Skills — browse + install the hub's
-                    // skills library (catalog + install routes).
-                    Triple(10, Icons.Default.Extension, "Skills"),
-                    // 1.26.0-PRO: Files — browse /sdcard, Android/
-                    // data, obb via the Shizuku shell.
-                    Triple(11, Icons.Default.Folder, "Files"),
-                    // 1.26.0-PRO: Calls — dial pad + in-call controls
-                    // via the Telecom companion service.
-                    Triple(12, Icons.Default.Call, "Calls"),
-                    // 1.36.7-PRO: Work — ACTIVE + DONE tasks with
-                    // remarks/reports, Resume / Restart / Discard
-                    // and per-task instructions (WorkScreen.kt).
-                    Triple(13, Icons.Default.Work, "Work"),
-                    // 1.37.0-PRO: Live — YouTube live stream control
-                    // panel (LiveScreen.kt). NOT the "liveTab" in
-                    // BrowserScreen.kt (a live *browser* tab).
-                    Triple(14, Icons.Default.Videocam, "Live")
-                )
-                val tabListState = rememberLazyListState()
-                LaunchedEffect(selectedTab) {
-                    runCatching { tabListState.animateScrollToItem(selectedTab) }
-                }
-                LazyRow(
-                    state = tabListState,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 4.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    items(tabs) { (index, icon, label) ->
-                        val selected = selectedTab == index
-                        Column(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(
-                                    if (selected) Color(0xFFFFF1DC)
-                                    else Color.Transparent
-                                )
-                                .clickable { selectedTab = index }
-                                .padding(horizontal = 14.dp, vertical = 6.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
+        topBar = {
+            if (!hideTopBar) {
+                TopAppBar(
+                    title = {
+                        Text(
+                            sectionLabel(selectedTab),
+                            fontWeight = FontWeight.Bold
+                        )
+                    },
+                    navigationIcon = {
+                        IconButton(
+                            onClick = { drawerScope.launch { drawerState.open() } }
                         ) {
                             Icon(
-                                icon,
-                                contentDescription = null,
-                                tint = if (selected) Color(0xFFB85C38)
-                                else Color(0xFF8A7A70),
-                                modifier = Modifier.size(24.dp)
-                            )
-                            Text(
-                                label,
-                                fontSize = 11.sp,
-                                fontWeight = if (selected) FontWeight.Bold
-                                else FontWeight.Normal,
-                                color = if (selected) Color(0xFFB85C38)
-                                else Color(0xFF8A7A70),
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .height(2.dp)
-                                    .width(24.dp)
-                                    .background(
-                                        if (selected) Color(0xFFB85C38)
-                                        else Color.Transparent
-                                    )
+                                Icons.Default.Menu,
+                                contentDescription = "Menu kholo"
                             )
                         }
                     }
-                }
+                )
             }
         }
     ) { innerPadding ->
@@ -1073,7 +1048,10 @@ fun JarvisMainApp(
 
                 4 -> ProjectsScreen(browserHost)
 
-                5 -> BrowserScreen(browserHost)
+                5 -> BrowserScreen(
+                    browserHost,
+                    onBrowserFullscreenChanged = { browserFullscreen = it }
+                )
 
                 6 -> LicenceScreen()
 
@@ -1135,6 +1113,7 @@ fun JarvisMainApp(
                 }
             }
         }
+    }
     }
 }
 

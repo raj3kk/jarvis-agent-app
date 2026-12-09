@@ -39,6 +39,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -87,6 +88,7 @@ import com.jarvis.autonomous.browser.BrowserFlowTrace
 import com.jarvis.autonomous.browser.BrowserFlowTracer
 import com.jarvis.autonomous.browser.BrowserPageInventory
 import com.jarvis.autonomous.browser.BrowserVision
+import com.jarvis.autonomous.browser.BrowserModePolicy
 import com.jarvis.autonomous.browser.BrowserSignInPolicy
 import com.jarvis.autonomous.browser.FlowStepStatus
 import com.jarvis.autonomous.browser.GoogleSignInGuard
@@ -1782,8 +1784,13 @@ object JarvisBackgroundBrowser {
             // + Client Hints (Sec-CH-UA-Mobile: ?0) so sites serve the
             // desktop bundle, not the mobile one (Whop LoginActivity
             // pattern). Applied AFTER the generic settings so the
-            // desktop UA/metadata win.
-            JarvisBrowserSetup.applyDesktopMode(this)
+            // desktop UA/metadata win. 1.39.0: the USER'S mode now —
+            // desktop (default) or mobile (stock UA) from the persisted
+            // pref, so a new tab opens in the mode the toggle chose.
+            JarvisBrowserSetup.applyBrowserMode(
+                this,
+                JarvisPreferences(appContext).browserDesktopMode
+            )
             webViewClient = SharedWebViewClient(tabId, isPopup)
             webChromeClient = SharedWebChromeClient(tabId)
             // R3.5: downloads are handled by JarvisBrowserFileHost
@@ -3007,8 +3014,17 @@ fun JarvisWebView(
  * MainActivity calls this function unchanged.
  */
 @Composable
-fun BrowserScreen(browserHost: BrowserHostState? = null) {
-    WebViewBrowserScreen(browserHost)
+/**
+ * 1.39.0: [onBrowserFullscreenChanged] reports the Browser tab's
+ * fullscreen state to MainActivity — when the browser is fullscreen
+ * the activity hides its TopAppBar too, so the page fills the whole
+ * app window (no app chrome at all). Defaults to a no-op.
+ */
+fun BrowserScreen(
+    browserHost: BrowserHostState? = null,
+    onBrowserFullscreenChanged: (Boolean) -> Unit = {}
+) {
+    WebViewBrowserScreen(browserHost, onBrowserFullscreenChanged)
 }
 
 /**
@@ -3024,7 +3040,8 @@ fun BrowserScreen(browserHost: BrowserHostState? = null) {
  */
 @Composable
 private fun WebViewBrowserScreen(
-    browserHost: BrowserHostState? = null
+    browserHost: BrowserHostState? = null,
+    onBrowserFullscreenChanged: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
 
@@ -3042,6 +3059,7 @@ private fun WebViewBrowserScreen(
     // created in the LaunchedEffect below, AFTER the first
     // composition commits, so the chrome always renders first.
     val host = browserHost ?: remember { BrowserHostState() }
+    val prefs = remember { JarvisPreferences(context) }
     val hostUrl = host.foregroundUrl
     var urlInput by remember { mutableStateOf(hostUrl ?: "") }
     // 1.28.2: has the user typed a URL / tapped Go / navigated away
@@ -3077,9 +3095,17 @@ private fun WebViewBrowserScreen(
     // tab opens fullscreen. Per-tab remember state, NOT a persisted
     // pref, so a bad state can never trap the user on a blank
     // fullscreen after a restart. Exit returns to the chrome layout
-    // below; the bottom nav and the floating "Sun raha hoon" pill
-    // are untouched (the pill is a separate system overlay window).
+    // below. 1.39.0: in fullscreen the activity TopAppBar hides too
+    // (reported via onBrowserFullscreenChanged), so the page fills
+    // the whole app window; the floating "Sun raha hoon" pill is
+    // untouched (a separate system overlay window). The bottom tab
+    // bar is gone in 1.39.0 — it moved into the hamburger drawer.
     var isFullscreen by remember { mutableStateOf(true) }
+    // 1.39.0: Desktop/Mobile mode — persisted pref (default desktop,
+    // the 1.15.0 behaviour). The toggle in the button row flips this,
+    // applies the mode to the active WebView, and reloads the page
+    // (a UA change only takes effect on reload).
+    var desktopMode by remember { mutableStateOf(prefs.browserDesktopMode) }
     // Tab strip overlay in fullscreen, behind the tabs button.
     var showTabStripOverlay by remember { mutableStateOf(false) }
     // 1.28.0 (step 1): while the first tab is being created the
@@ -3099,6 +3125,13 @@ private fun WebViewBrowserScreen(
     var showFindBar by remember { mutableStateOf(false) }
     var findQuery by remember { mutableStateOf("") }
     var findMatchText by remember { mutableStateOf("") }
+
+    // 1.39.0: report fullscreen to MainActivity (TopAppBar hide).
+    // Fires on first composition too (isFullscreen defaults true),
+    // so the browser opens with no app chrome.
+    LaunchedEffect(isFullscreen) {
+        onBrowserFullscreenChanged(isFullscreen)
+    }
 
     // 1.27.0 (B1/B3): one place that resets the watchdog clock
     // on a new load event — a fresh navigation, a tab switch,
@@ -3154,10 +3187,30 @@ private fun WebViewBrowserScreen(
         val existing = webViewHolder[0]
         if (existing != null && !urlsEqualIgnoringPreviewNonce(existing.url, normalized)) {
             // 1.36.17: WhopClip sign-in UA for a Google sign-in
-            // URL; a non-sign-in URL restores the desktop UA.
+            // URL; a non-sign-in URL restores the USER'S mode
+            // (desktop by default — 1.39.0).
             JarvisBrowserSetup.ensureSignInMode(existing, normalized)
             existing.loadUrl(normalized)
         }
+    }
+
+    // 1.39.0: Desktop/Mobile toggle — flips the persisted pref,
+    // applies the mode to the active WebView, and reloads the page
+    // (a UA change only takes effect on reload). A Google sign-in
+    // page keeps the WhopClip UA via ensureSignInMode on reload —
+    // the toggle never breaks a sign-in. Declared AFTER navigateTo
+    // and BEFORE the layout that calls it (declaration order).
+    fun toggleDesktopMode() {
+        val newMode = !desktopMode
+        desktopMode = newMode
+        prefs.browserDesktopMode = newMode
+        val webView = webViewHolder[0]
+        if (webView != null) {
+            JarvisBrowserSetup.applyBrowserMode(webView, newMode)
+            webView.reload()
+        }
+        statusMessage = if (newMode) "Desktop mode ON — page reload ho raha hai."
+        else "Mobile mode ON — page reload ho raha hai."
     }
 
     // 1.28.0 (step 2): one retry path for both failure shapes.
@@ -4066,8 +4119,11 @@ private fun WebViewBrowserScreen(
     // padding + a tall header (title + hint + tab strip + URL bar +
     // 6-button row), so the page never reached the screen edges.
     // The bar is identical in both modes except the toggle button
-    // (Exit in fullscreen, Fullscreen in chrome mode). The bottom
-    // tab bar stays visible by design (APP_NOTES B2).
+    // (Exit in fullscreen, Fullscreen in chrome mode). 1.39.0: the
+    // bottom tab bar is gone (hamburger drawer now) and in fullscreen
+    // the activity TopAppBar hides too, so the page fills the whole
+    // app window. The button row is horizontally scrollable (7 buttons
+    // with the Desktop toggle added).
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -4099,7 +4155,9 @@ private fun WebViewBrowserScreen(
             }
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
             ) {
                 OutlinedButton(
                     enabled = canGoBack,
@@ -4128,6 +4186,12 @@ private fun WebViewBrowserScreen(
                 OutlinedButton(
                     onClick = { showFindBar = !showFindBar }
                 ) { Text("Find", fontSize = 12.sp) }
+                // 1.39.0: Desktop/Mobile toggle — the label shows the
+                // CURRENT mode; tap switches it (persisted, reloads
+                // the page). Desktop is the default (1.15.0).
+                OutlinedButton(
+                    onClick = { toggleDesktopMode() }
+                ) { Text(BrowserModePolicy.toggleLabel(desktopMode), fontSize = 12.sp) }
                 if (isFullscreen) {
                     OutlinedButton(
                         onClick = {

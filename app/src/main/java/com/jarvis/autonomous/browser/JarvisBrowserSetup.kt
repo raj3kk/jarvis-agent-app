@@ -10,6 +10,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.webkit.UserAgentMetadata
 import androidx.webkit.WebSettingsCompat
+import com.jarvis.autonomous.data.JarvisPreferences
 
 /**
  * 1.15.0-PRO (redesign R0) — shared WebView setup for the Whop/AutoClip-style
@@ -19,9 +20,13 @@ import androidx.webkit.WebSettingsCompat
  * hack (AutoClip Client Hints supersede it).
  *
  * Two uses:
- * - [applyDesktopMode] — the shared Browser-tab WebView
+ * - [applyDesktopMode] / [applyMobileMode] / [applyBrowserMode] —
+ *   the shared Browser-tab WebView
  *   ([com.jarvis.autonomous.ui.JarvisBackgroundBrowser.obtainWebView])
- *   and the JobEngine's own WebView both run desktop pages.
+ *   and the JobEngine's own WebView. Desktop is the default; the
+ *   Browser tab's Desktop toggle (1.39.0) switches to the stock
+ *   mobile UA via [applyBrowserMode], persisted in
+ *   JarvisPreferences.browserDesktopMode.
  * - [renderGoneClient] / [consumeRenderGone] — renderer death is a
  *   signal the engine can fail honestly on, never a silent blank page
  *   and never an app crash (returning true keeps the process alive).
@@ -84,6 +89,57 @@ object JarvisBrowserSetup {
                 // Old WebView without Client Hints support: the UA
                 // string still applies; desktop metadata is best-effort.
             }
+        }
+    }
+
+    /**
+     * 1.39.0 — mobile page mode: the STOCK WebView UA as-is (a mobile
+     * Chrome UA, "; wv" intact) + mobile Client Hints (Sec-CH-UA-Mobile:
+     * ?1, platform Android). This is the same UA the 1.36.17 WhopClip
+     * sign-in mode starts from, before stripping "; wv" — here the
+     * strip is NOT applied, so the page sees an ordinary mobile
+     * browser. Third-party cookies stay on (same as applyDesktopMode).
+     * The Browser tab's Desktop toggle calls this via
+     * [applyBrowserMode] when the user switches Desktop OFF; a UA
+     * change needs a page reload to take effect (the toggle reloads).
+     */
+    fun applyMobileMode(webView: WebView) {
+        val cm = CookieManager.getInstance()
+        cm.setAcceptCookie(true)
+        cm.setAcceptThirdPartyCookies(webView, true)
+        val stock = runCatching {
+            android.webkit.WebSettings.getDefaultUserAgent(webView.context)
+        }.getOrNull().orEmpty()
+        if (stock.isNotBlank()) webView.settings.userAgentString = stock
+        try {
+            WebSettingsCompat.setUserAgentMetadata(
+                webView.settings,
+                UserAgentMetadata.Builder()
+                    .setMobile(true)
+                    .setPlatform("Android")
+                    .setModel("")
+                    .build()
+            )
+        } catch (_: Exception) {
+            // Old WebView without Client Hints support: the UA
+            // string still applies; mobile metadata is best-effort.
+        }
+    }
+
+    /** True when [webView] is currently in desktop mode (UA == DESKTOP_UA). */
+    fun isDesktopMode(webView: WebView): Boolean =
+        BrowserModePolicy.isDesktopUa(webView.settings.userAgentString, DESKTOP_UA)
+
+    /**
+     * 1.39.0 — apply the user's chosen mode: desktop (the default,
+     * 1.15.0 R0) or mobile (stock UA). The toggle in the Browser tab
+     * and tab creation both go through here so the mode is applied
+     * in exactly one place.
+     */
+    fun applyBrowserMode(webView: WebView, desktop: Boolean) {
+        when (BrowserModePolicy.restoreMode(desktop)) {
+            BrowserMode.DESKTOP -> applyDesktopMode(webView)
+            BrowserMode.MOBILE -> applyMobileMode(webView)
         }
     }
 
@@ -158,17 +214,29 @@ object JarvisBrowserSetup {
      * 1.36.17 — per-navigation UA switch (idempotent, safe to call
      * on every main-frame navigation): a Google sign-in URL gets
      * the WhopClip UA so the sign-in stays inside the WebView; any
-     * other main-frame URL restores the desktop UA so normal
-     * browsing keeps serving desktop pages. A no-op when the mode
+     * other main-frame URL restores the USER'S mode (desktop by
+     * default) so normal browsing keeps serving the pages the user
+     * chose. 1.39.0: the restore used to be always-desktop, which
+     * would silently undo the Browser tab's Desktop toggle on the
+     * next navigation — now it restores the persisted
+     * browserDesktopMode (default true = desktop, unchanged
+     * behaviour unless the user toggled). A no-op when the mode
      * already matches the URL. Must run on the UI thread (WebView
      * settings) — all call sites are WebViewClient callbacks,
      * navigateTo, loadAndExtract, or a mainHandler.post.
+     * [desktopMode] overrides the persisted pref when given (null
+     * = read the pref); no call site passes it today.
      */
-    fun ensureSignInMode(webView: WebView, url: String) {
+    fun ensureSignInMode(webView: WebView, url: String, desktopMode: Boolean? = null) {
         if (GoogleSignInGuard.isGoogleSignInUrl(url)) {
             if (!isWhopClipMode(webView)) applyWhopClipMode(webView)
         } else {
-            if (isWhopClipMode(webView)) applyDesktopMode(webView)
+            if (isWhopClipMode(webView)) {
+                val desktop = desktopMode ?: runCatching {
+                    JarvisPreferences(webView.context.applicationContext).browserDesktopMode
+                }.getOrDefault(true)
+                if (desktop) applyDesktopMode(webView) else applyMobileMode(webView)
+            }
         }
     }
 

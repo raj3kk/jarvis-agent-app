@@ -364,6 +364,14 @@ class JarvisPreferences(context: Context) {
         get() = prefs.getBoolean("vision_mode_enabled", true)
         set(value) = prefs.edit().putBoolean("vision_mode_enabled", value).apply()
 
+    // 1.39.0: Browser tab Desktop toggle — true = desktop Chrome UA
+    // (the 1.15.0 default), false = stock mobile WebView UA. The
+    // toggle writes this; tab creation + ensureSignInMode read it, so
+    // the mode survives restarts and is never undone by a navigation.
+    var browserDesktopMode: Boolean
+        get() = prefs.getBoolean("browser_desktop_mode", true)
+        set(value) = prefs.edit().putBoolean("browser_desktop_mode", value).apply()
+
     var autoAnnounceNotifications: Boolean
         get() = prefs.getBoolean("auto_announce_notifications", false)
         set(value) = prefs.edit().putBoolean("auto_announce_notifications", value).apply()

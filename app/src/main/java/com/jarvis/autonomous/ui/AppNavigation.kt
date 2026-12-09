@@ -1,0 +1,159 @@
+package com.jarvis.autonomous.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Extension
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.List
+import androidx.compose.material.icons.filled.School
+import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Send
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.filled.Work
+import androidx.compose.material3.Icon
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.NavigationDrawerItem
+import androidx.compose.material3.NavigationDrawerItemDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.jarvis.autonomous.BuildConfig
+
+/**
+ * 1.39.0 — the app's navigation, in ONE place.
+ *
+ * The old layout was a bottom tab bar (a horizontally scrollable
+ * LazyRow in MainActivity's Scaffold bottomBar). 1.39.0 removes it:
+ * every section lives in the hamburger drawer (top left), and the
+ * content takes the whole screen. This list is the single source of
+ * truth — the drawer reads it, the TopAppBar title reads it, and
+ * MainActivity's `when (selectedTab)` covers exactly these indices.
+ * No section is removed, renamed, or reordered here.
+ *
+ * Future tab (1.37.0, PR #44, merges AFTER 1.36.18/1.36.19):
+ * Live (index 14, Icons.Default.Videocam, "Live") was ONE line in
+ * APP_SECTIONS + one `when` branch in MainActivity at rebase time.
+ * ADDED at the 1.39.0 rebase onto 2cd6dca5 (1.38.0 tip, which already
+ * has LiveScreen from 1.37.0): the drawer now lists 15 sections.
+ */
+data class AppSection(
+    val index: Int,
+    val icon: ImageVector,
+    val label: String
+)
+
+val APP_SECTIONS: List<AppSection> = listOf(
+    AppSection(0, Icons.Default.Home, "Command"),
+    AppSection(1, Icons.Default.Security, "Permissions"),
+    AppSection(2, Icons.Default.Settings, "AI Brain"),
+    AppSection(3, Icons.Default.List, "Memory & Logs"),
+    AppSection(4, Icons.Default.Build, "Projects"),
+    AppSection(5, Icons.Default.Send, "Browser"),
+    AppSection(6, Icons.Default.Security, "Licence"),
+    AppSection(7, Icons.Default.Edit, "Whiteboard"),
+    AppSection(8, Icons.Default.Terminal, "Terminal"),
+    AppSection(9, Icons.Default.School, "Trained"),
+    AppSection(10, Icons.Default.Extension, "Skills"),
+    AppSection(11, Icons.Default.Folder, "Files"),
+    AppSection(12, Icons.Default.Call, "Calls"),
+    AppSection(13, Icons.Default.Work, "Work"),
+    // 1.37.0-PRO: Live — YouTube live stream control panel (LiveScreen).
+    // Added at the 1.39.0 rebase onto 2cd6dca5; the `when` branch
+    // (14 -> LiveScreen()) already came in with the new base.
+    AppSection(14, Icons.Default.Videocam, "Live")
+)
+
+/** The TopAppBar title for a tab index; "Jarvis" for an unknown index. */
+fun sectionLabel(index: Int): String =
+    APP_SECTIONS.firstOrNull { it.index == index }?.label ?: "Jarvis"
+
+/**
+ * The hamburger drawer: profile header + every section + version.
+ *
+ * Header: profile icon + Google account email (or "Google connect
+ * nahi hai") + licence state. Tapping the header opens the Licence
+ * section (index 6) — the profile icon is a real destination, not
+ * decoration. [googleEmail] / [licenceActivated] are refreshed every
+ * time the drawer opens (MainActivity), so an activation done in the
+ * Licence screen is never stale here.
+ */
+@Composable
+fun AppDrawer(
+    selectedTab: Int,
+    googleEmail: String?,
+    licenceActivated: Boolean,
+    onSelectTab: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    ModalDrawerSheet(modifier = modifier) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(Color(0xFFFFF1DC))
+                .clickable { onSelectTab(6) }
+                .padding(16.dp)
+        ) {
+            Icon(
+                Icons.Default.AccountCircle,
+                contentDescription = "Profile",
+                tint = Color(0xFFB85C38),
+                modifier = Modifier.size(56.dp)
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                "Jarvis",
+                fontSize = 20.sp,
+                fontWeight = FontWeight.Bold,
+                color = Color(0xFF3B2F2A)
+            )
+            Text(
+                googleEmail ?: "Google connect nahi hai",
+                fontSize = 13.sp,
+                color = Color(0xFF8A7A70)
+            )
+            Text(
+                if (licenceActivated) "PRO • Licence active"
+                else "Licence inactive — kholne ke liye tap karo",
+                fontSize = 13.sp,
+                color = if (licenceActivated) Color(0xFF2E7D5B)
+                else Color(0xFFB85C38)
+            )
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        APP_SECTIONS.forEach { section ->
+            NavigationDrawerItem(
+                label = { Text(section.label) },
+                icon = { Icon(section.icon, contentDescription = null) },
+                selected = selectedTab == section.index,
+                onClick = { onSelectTab(section.index) },
+                modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
+            )
+        }
+        Spacer(modifier = Modifier.weight(1f))
+        Text(
+            "Jarvis ${BuildConfig.VERSION_NAME} (vc ${BuildConfig.VERSION_CODE})",
+            fontSize = 12.sp,
+            color = Color(0xFF8A7A70),
+            modifier = Modifier.padding(16.dp)
+        )
+    }
+}
