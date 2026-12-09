@@ -8512,7 +8512,7 @@ class JarvisAgentEngine(
                         outcomes += "step '$step' gate ne roka: $gateReason"
                     } else {
                         val subResult = executeDecisionAction(sub, acc)
-                        outcomes += "step '$step' -> ${if (subResult.ok) "ok" else "fail"}: ${subResult.detail.take(120)}"
+                        outcomes += "step '$step' -> ${if (subResult.ok) "ok" else "fail"}: ${subResult.summary.take(120)}"
                     }
                 }
                 else -> outcomes += "step '$step' ka executor nahi hai — chhod diya"
