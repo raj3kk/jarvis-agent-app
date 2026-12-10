@@ -43,6 +43,16 @@ object TaskBudgetDefaults {
     const val LLM_CALLS_DEFAULT = 20
     /** LLM calls per task (hard — never exceeded). */
     const val LLM_CALLS_HARD = 40
+    /** 1.65.0 (OPU loop — DelegateSubLoop): max LLM calls a
+     *  delegated sub-loop may draw from the parent task's
+     *  budget. Drawn FROM the parent's 20/40, never extra — a
+     *  delegation never grows the task's total budget. */
+    const val DELEGATE_MAX_CALLS = 10
+    /** 1.65.0 (OPU loop — §3.6 speculation): max times the
+     *  loop may cancel + resend a decide call on a changed
+     *  screen in one step (ScreenSettle.MAX_SPECULATION_RESTARTS
+     *  is the same number — one source, kept in sync here). */
+    const val SPECULATION_MAX_RESTARTS = 2
 }
 
 /** Persisted budget snapshot — lives in agent_plan.json (§9.3:

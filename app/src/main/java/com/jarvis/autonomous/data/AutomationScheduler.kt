@@ -98,6 +98,57 @@ object AutomationScheduler {
     }
 
     /**
+     * 1.65.0: run an automation NOW. Returns the run-marker
+     * command the caller sends through the FGS text-command
+     * path (the same path an alarm firing takes — the engine
+     * intercepts the marker in `handleUserCommand` and replays
+     * the automation from there). A disabled automation refuses;
+     * an automation at MAX_FAILURE_STREAK refuses with the
+     * streak named (the user re-enables it deliberately after
+     * fixing the cause — a stuck automation never spins).
+     */
+    fun runNowMarker(context: Context, id: String): ScheduleResult {
+        val automation = AutomationStore.get(context, id)
+            ?: return ScheduleResult.Err("Automation nahi mili.")
+        if (!automation.enabled) {
+            return ScheduleResult.Err("Automation band hai — pehle enable karo.")
+        }
+        if (automation.failureStreak >= AutomationStore.MAX_FAILURE_STREAK) {
+            return ScheduleResult.Err(
+                "Automation ${automation.failureStreak} baar lagatar fail hui — pehle wajah theek karo, " +
+                    "phir enable karke dobara chalao."
+            )
+        }
+        return ScheduleResult.Ok(automation)
+    }
+
+    /** The marker command for [automation] (what runNow sends to the engine). */
+    fun runMarkerFor(automation: AutomationStore.Automation): String =
+        AutomationStore.AUTOMATION_RUN_MARKER + automation.id
+
+    /**
+     * 1.65.0: re-schedule an automation (new schedule words).
+     * Cancels the old firing job, re-parses the schedule, and
+     * schedules the new firing. The failure streak is kept —
+     * a re-schedule is not a fix, so it does not reset it.
+     */
+    fun reschedule(context: Context, id: String, scheduleRaw: String): ScheduleResult {
+        val automation = AutomationStore.get(context, id)
+            ?: return ScheduleResult.Err("Automation nahi mili.")
+        val nowMs = System.currentTimeMillis()
+        val reparsed = AutomationStore.applyReschedule(
+            AutomationStore.list(context), id, scheduleRaw, nowMs, deviceTzOffsetMinutes()
+        )
+        val updated = reparsed.firstOrNull { it.id == id }
+            ?: return ScheduleResult.Err("Schedule samajh nahi aaya — \"08:00 daily\" jaisi line do.")
+        automation.schedulerJobId?.let { LocalScheduler.cancelScheduled(context, it) }
+        AutomationStore.update(context, updated)
+        val scheduled = scheduleFiring(context, updated)
+            ?: return ScheduleResult.Err("Alarm nahi laga — dobara koshish karo.")
+        return ScheduleResult.Ok(scheduled)
+    }
+
+    /**
      * Schedule (or re-schedule) the firing job for [automation]
      * and persist the job id on it. Returns the updated
      * automation, or null when LocalScheduler refused (bad cron

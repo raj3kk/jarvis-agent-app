@@ -64,6 +64,14 @@ object JarvisStore {
     // exit. A record still present at the next FGS start means the
     // task died mid-flight (process death).
     const val SEC_LOOP_TASK = "loop_task" // JSONObject {goal, startedAtMs} or absent
+    // 1.65.0 (Mika §11): the learned-skill trial lifecycle
+    // (SkillLifecycleStore) — one record per learned skill id:
+    // TRIAL / FORMAL / ARCHIVED + last uses + good streak.
+    const val SEC_SKILL_LIFECYCLE = "skill_lifecycle"
+    // 1.65.0 (§4.1): the RunInbox (RunInboxStore) — one record
+    // per steered/parked/waiting run (RUNNING / WAITING_USER /
+    // PAUSED / DONE / FAILED / CANCELLED).
+    const val SEC_RUN_INBOX = "run_inbox"
     // 1.30.0 (S1): the installed CATALOG skills' full manifests,
     // synced from the hub (SkillsClient.syncInstalled) so the
     // planner can read them offline. JSONObject {syncedAtMs, skills:
@@ -123,6 +131,25 @@ object JarvisStore {
     // (BrowserScreenMapStore). JSONObject {entries:[{site,url,title,
     // kind,updated,uses,els:[{s,r,l,x,y,x2,y2,n}]}]} — LRU cap 30.
     const val SEC_BROWSER_SCREEN_MAP = "browser_screen_map"
+    // 1.65.0 (Phone Control): the native-app Screen Map —
+    // persisted element maps per package + screen kind, see
+    // browser/AppScreenMap.kt (AppScreenMapStore). Same shape as
+    // the web map, anchors are a11y resource-ids (never pixels).
+    const val SEC_APP_SCREEN_MAP = "app_screen_map"
+    // 1.65.0 (Phone Control): the Outbox delivery ledger —
+    // see agent/Outbox.kt (OutboxStore). JSONArray of entries
+    // {id,messageId,title,body,state,attempts,createdAtMs,
+    // updatedAtMs} — on-device only, never synced. Cap 50.
+    const val SEC_OUTBOX = "outbox"
+    // 1.65.0 (Phone Control): the Phone Control tab state —
+    // see data/PhoneControlStore.kt. JSONObject {paired,
+    // pairedAtMs,lastAdbPort,certSha256,helperTransport,
+    // helperAlive,helperDisplayId,helperTrusted,
+    // watchdogGrantHeld,watchdogGrantedAtMs,
+    // wirelessRestoreEnabled,paused,directPairingAvailable}.
+    // No secrets here — the IPC token is memory-only, the ADB
+    // keypair is in the Keystore, the pairing code is never stored.
+    const val SEC_PHONE_CONTROL = "phone_control"
     // 1.44.0 (Browser agent P1 — task→skill): filed browser-flow
     // skills (the full playbook survives filing — the hub submit
     // is template-only), see browser/BrowserFlowSkillPolicy.kt.

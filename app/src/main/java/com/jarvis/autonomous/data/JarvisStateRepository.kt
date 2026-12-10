@@ -714,6 +714,40 @@ object JarvisStateRepository {
         _miniScreenUrl.value = url
     }
 
+    // 1.65.0 (§6.3): the hidden run's HUD progress. The engine
+    // publishes the current hidden-run line (null = no hidden run
+    // active) and the latest still (~1 fps, caller-throttled);
+    // the FGS collects and forwards both to the overlay. The
+    // frame is a Base64 JPEG of the hidden display only — never
+    // the main screen.
+    private val _hiddenRunLine = MutableStateFlow<String?>(null)
+    val hiddenRunLine: StateFlow<String?> = _hiddenRunLine.asStateFlow()
+
+    fun setHiddenRunLine(line: String?) {
+        _hiddenRunLine.value = line
+    }
+
+    private val _hiddenRunFrame = MutableStateFlow<String?>(null)
+    val hiddenRunFrame: StateFlow<String?> = _hiddenRunFrame.asStateFlow()
+
+    fun setHiddenRunFrame(base64Jpeg: String?) {
+        _hiddenRunFrame.value = base64Jpeg
+    }
+
+    // 1.65.0 (§3.10): the "needs your OK" request. The engine
+    // publishes it when a confirm question is asked; the FGS
+    // collects it and posts the notification (Approve/Deny, or —
+    // for money/security/delete — review-in-app only). Null clears
+    // it (the answer arrived, or the wait timed out).
+    data class NeedsOkRequest(val question: String, val tier: String)
+
+    private val _needsOk = MutableStateFlow<NeedsOkRequest?>(null)
+    val needsOk: StateFlow<NeedsOkRequest?> = _needsOk.asStateFlow()
+
+    fun setNeedsOk(request: NeedsOkRequest?) {
+        _needsOk.value = request
+    }
+
     private val _pendingDetailQuestion = MutableStateFlow<String?>(null)
     val pendingDetailQuestion: StateFlow<String?> = _pendingDetailQuestion.asStateFlow()
 

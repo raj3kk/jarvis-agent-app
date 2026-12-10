@@ -397,6 +397,49 @@ object ShizukuManager {
             )
         }
 
+    /**
+     * 1.65.0 (watchdog bootstrap — the Shizuku fallback for
+     * [com.jarvis.autonomous.shell.WatchdogBootstrap.runGrant]):
+     * grant WRITE_SECURE_SETTINGS + allow the
+     * ACCESS_RESTRICTED_SETTINGS app-op, via two shell commands,
+     * then VERIFY by read-back (never assumed). The helper's
+     * `grant_watchdog` op is tried FIRST — this runs only when
+     * the helper is down. Wizard-only: called from the Phone
+     * Control wizard, never from a background tick. A failure
+     * here never blocks the core protections — the wizard shows
+     * the exact failing command and offers a retry.
+     */
+    suspend fun grantWatchdog(): ProtectionStep {
+        val title = "Watchdog grant (WRITE_SECURE_SETTINGS)"
+        val grant = exec("pm grant $JARVIS_PACKAGE android.permission.WRITE_SECURE_SETTINGS")
+        if (grant.isFailure) {
+            return ProtectionStep(
+                title, false,
+                "pm grant failed: ${grant.exceptionOrNull()?.message}",
+                group = "extra"
+            )
+        }
+        val appOps = exec("appops set --uid $JARVIS_PACKAGE ACCESS_RESTRICTED_SETTINGS allow")
+        if (appOps.isFailure) {
+            return ProtectionStep(
+                title, false,
+                "appops set failed: ${appOps.exceptionOrNull()?.message}",
+                group = "extra"
+            )
+        }
+        val verification = com.jarvis.autonomous.shizuku.WatchdogGrantVerifyPolicy.verify(
+            pmCheckOutput = exec("pm check-permission android.permission.WRITE_SECURE_SETTINGS $JARVIS_PACKAGE")
+                .getOrNull().orEmpty(),
+            appOpsOutput = exec("appops get $JARVIS_PACKAGE ACCESS_RESTRICTED_SETTINGS")
+                .getOrNull().orEmpty()
+        )
+        return if (verification.granted) {
+            ProtectionStep(title, true, "Watchdog grant verified (read-back)", group = "extra")
+        } else {
+            ProtectionStep(title, false, verification.failureReason, group = "extra")
+        }
+    }
+
     /** Stops and kills the shell process (server sends transaction 16777115). */
     fun unbindService() {
         runCatching { Shizuku.unbindUserService(userServiceArgs, connection, true) }

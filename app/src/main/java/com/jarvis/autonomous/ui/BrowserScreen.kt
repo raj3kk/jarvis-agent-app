@@ -691,7 +691,16 @@ object JarvisBackgroundBrowser {
         val webView: DWebView,
         val kind: BrowserTabKind = BrowserTabKind.FOREGROUND,
         var taskId: String? = null,
-        var lastUsedMs: Long = System.currentTimeMillis()
+        var lastUsedMs: Long = System.currentTimeMillis(),
+        // 1.65.0 (Phone Control): the display this tab lives on
+        // (Display.DEFAULT_DISPLAY = the main screen; a helper
+        // display id = the trusted virtual display). A background
+        // tab on the virtual display is hosted by
+        // [virtualDisplayHost] (Presentation); the host is
+        // released when the tab closes (a leaked Presentation
+        // keeps the display alive).
+        val displayId: Int = android.view.Display.DEFAULT_DISPLAY,
+        var virtualDisplayHost: com.jarvis.autonomous.browser.VirtualDisplayHost? = null
     )
 
     const val MAX_TABS = 5
@@ -755,13 +764,30 @@ object JarvisBackgroundBrowser {
      * chat line says so). Never evicts a foreground/user tab and
      * never evicts a background tab whose step is in flight (its
      * per-tab mutex is locked).
+     * 1.65.0: [displayId] is the virtual-display target — a
+     * background browse for a hidden-display run gets a tab
+     * hosted ON the helper's display (via Presentation) instead
+     * of an unattached application-context WebView. A tab is
+     * reused only when its task AND its display match; a
+     * main-display tab is never handed to a hidden run.
      */
-    fun acquireBackgroundTab(context: Context, taskId: String): BrowserTab? {
+    fun acquireBackgroundTab(
+        context: Context,
+        taskId: String,
+        displayId: Int = android.view.Display.DEFAULT_DISPLAY
+    ): BrowserTab? {
         tabForTask(taskId)?.let {
-            it.lastUsedMs = System.currentTimeMillis()
-            return it
+            if (it.displayId == displayId) {
+                it.lastUsedMs = System.currentTimeMillis()
+                return it
+            }
+            // Same task, wrong display: unbind the old tab (it
+            // becomes an idle finished-task tab, evictable) and
+            // create a fresh one on the right display — two tabs
+            // must never be bound to one task.
+            it.taskId = null
         }
-        if (tabs.size < MAX_TABS) return newBackgroundTab(context, taskId)
+        if (tabs.size < MAX_TABS) return newBackgroundTab(context, taskId, displayId)
         val states = tabs.map { it.toState() }
         val finishedIds = tabs.filter { it.kind == BrowserTabKind.BACKGROUND && it.taskId == null }
             .map { it.id }.toSet()
@@ -772,7 +798,7 @@ object JarvisBackgroundBrowser {
         val victim = BrowserTabStore.evictionCandidate(states, finishedIds, queuedIds, midStepIds)
             ?: return null
         evictTabToSaved(victim.tabId)
-        return newBackgroundTab(context, taskId)
+        return newBackgroundTab(context, taskId, displayId)
     }
 
     /** Evict one live background tab to a saved record (state saved before destroy — nothing is lost). */
@@ -782,6 +808,7 @@ object JarvisBackgroundBrowser {
         val tab = tabs.removeAt(idx)
         savedTabStates.removeAll { it.tabId == tabId }
         savedTabStates.add(tab.toState().copy(lastUsedMs = System.currentTimeMillis()))
+        runCatching { tab.virtualDisplayHost?.release() }
         runCatching { tab.webView.stopLoading() }
         runCatching { tab.webView.destroy() }
         if (activeTabId == tabId) {
@@ -791,14 +818,44 @@ object JarvisBackgroundBrowser {
     }
 
     /** Create a background tab (not active, never shown in the strip as active). Null at the cap with no evictable tab. */
-    private fun newBackgroundTab(context: Context, taskId: String): BrowserTab? {
+    private fun newBackgroundTab(
+        context: Context,
+        taskId: String,
+        displayId: Int = android.view.Display.DEFAULT_DISPLAY
+    ): BrowserTab? {
         if (tabs.size >= MAX_TABS) return null
         val id = "tab-bg-" + System.currentTimeMillis() + "-" + tabs.size
+        // 1.65.0: a virtual-display tab's WebView is created with
+        // the display's context and hosted via Presentation; when
+        // the display is gone (helper down) the tab falls back to
+        // the headless application-context WebView — never a crash,
+        // never a main-display tab for a hidden run (the caller
+        // checks displayId on the returned tab).
+        var host: com.jarvis.autonomous.browser.VirtualDisplayHost? = null
+        val webView = if (displayId != android.view.Display.DEFAULT_DISPLAY) {
+            val dm = context.getSystemService(android.hardware.display.DisplayManager::class.java)
+            val display = dm?.getDisplay(displayId)
+            if (display != null) {
+                val displayContext = context.createDisplayContext(display)
+                val wv = createTabWebView(displayContext, id)
+                host = com.jarvis.autonomous.browser.VirtualDisplayHost(context, displayId)
+                if (!host.host(wv)) {
+                    host = null
+                }
+                wv
+            } else {
+                createTabWebView(context.applicationContext, id)
+            }
+        } else {
+            createTabWebView(context.applicationContext, id)
+        }
         val tab = BrowserTab(
             id = id,
-            webView = createTabWebView(context.applicationContext, id),
+            webView = webView,
             kind = BrowserTabKind.BACKGROUND,
-            taskId = taskId
+            taskId = taskId,
+            displayId = displayId,
+            virtualDisplayHost = host
         )
         tabs.add(tab)
         tabsVersion++
@@ -894,6 +951,7 @@ object JarvisBackgroundBrowser {
         val tab = tabs.removeAt(idx)
         val ctx = tab.webView.context
         recordClosedTab(tab.toState())
+        runCatching { tab.virtualDisplayHost?.release() }
         runCatching { tab.webView.stopLoading() }
         runCatching { tab.webView.destroy() }
         if (activeTabId == tabId) {

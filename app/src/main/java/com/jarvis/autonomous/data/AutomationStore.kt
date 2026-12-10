@@ -200,7 +200,20 @@ object AutomationStore {
         val runCount: Int,
         /** Last runs, oldest first, capped at [MAX_RUNS_KEPT]. */
         val runs: List<AutomationRun>,
-        val lastError: String?
+        val lastError: String?,
+        // 1.65.0 (Phone Control — hidden-display automations):
+        // where the run executes ("foreground" | "hidden" — "" =
+        // an old record, read as foreground) and where the run
+        // came from ("ui" | "channel" | "trigger" — RunOrigin
+        // name; "" = an old record, read as UI). A hidden run
+        // needs the helper alive; a run that hits a login wall
+        // fails honestly with hand_to_user (D-Vault-1 deferred).
+        // failureStreak counts CONSECUTIVE FAILED runs (OK
+        // resets it) — the scheduler stops re-firing an
+        // automation whose streak hits [MAX_FAILURE_STREAK].
+        val executionSurface: String = "",
+        val origin: String = "",
+        val failureStreak: Int = 0
     ) {
         fun toJson(): JSONObject = JSONObject().apply {
             put("v", 1)
@@ -222,6 +235,9 @@ object AutomationStore {
             put("runCount", runCount)
             put("runs", JSONArray().apply { runs.forEach { put(it.toJson()) } })
             if (lastError != null) put("lastError", lastError)
+            put("executionSurface", executionSurface)
+            put("origin", origin)
+            put("failureStreak", failureStreak)
         }
 
         companion object {
@@ -249,7 +265,10 @@ object AutomationStore {
                     runCount = obj.optInt("runCount", 0),
                     runs = (0 until (obj.optJSONArray("runs")?.length() ?: 0))
                         .mapNotNull { AutomationRun.fromJson(obj.optJSONArray("runs").getJSONObject(it)) },
-                    lastError = obj.optString("lastError", "").takeIf { it.isNotBlank() }
+                    lastError = obj.optString("lastError", "").takeIf { it.isNotBlank() },
+                    executionSurface = obj.optString("executionSurface", ""),
+                    origin = obj.optString("origin", ""),
+                    failureStreak = obj.optInt("failureStreak", 0)
                 ).takeIf { it.id.isNotBlank() && it.name.isNotBlank() }
             }.getOrNull()
         }
@@ -264,8 +283,16 @@ object AutomationStore {
         val videoPrompt: String = "",
         val videoDurationSec: Int = 8,
         val platforms: List<String> = emptyList(),
-        val caption: String = ""
+        val caption: String = "",
+        // 1.65.0: where the run executes ("foreground" | "hidden")
+        // and where it came from ("ui" | "channel" | "trigger").
+        // Defaults: foreground + UI (the 1.52.0 behaviour).
+        val executionSurface: String = "",
+        val origin: String = ""
     )
+
+    /** Max consecutive FAILED runs before the scheduler stops re-firing an automation. */
+    const val MAX_FAILURE_STREAK = 3
 
     // ---- Pure schedule parsing ----
 
@@ -431,7 +458,10 @@ object AutomationStore {
             lastRunMs = null,
             runCount = 0,
             runs = emptyList(),
-            lastError = null
+            lastError = null,
+            executionSurface = draft.executionSurface.trim().lowercase().takeIf { it in setOf("foreground", "hidden") } ?: "",
+            origin = draft.origin.trim().lowercase().takeIf { it in setOf("ui", "channel", "trigger", "child") } ?: "",
+            failureStreak = 0
         )
         return existing + automation
     }
@@ -455,9 +485,59 @@ object AutomationStore {
                 lastRunMs = run.startedAtMs,
                 runCount = it.runCount + 1,
                 runs = (it.runs + run).takeLast(MAX_RUNS_KEPT),
-                lastError = if (run.outcome == RunOutcome.OK) null else run.detail.take(200)
+                lastError = if (run.outcome == RunOutcome.OK) null else run.detail.take(200),
+                // 1.65.0: the failure streak — OK resets it, FAILED
+                // grows it, any other outcome leaves it alone. The
+                // scheduler stops re-firing at MAX_FAILURE_STREAK.
+                failureStreak = when (run.outcome) {
+                    RunOutcome.OK -> 0
+                    RunOutcome.FAILED -> it.failureStreak + 1
+                    else -> it.failureStreak
+                }
             )
         }
+
+    /** Pure: the failure streak from a run list (OK resets, FAILED grows). */
+    fun failureStreakAfter(runs: List<AutomationRun>): Int {
+        var streak = 0
+        for (run in runs) {
+            streak = when (run.outcome) {
+                RunOutcome.OK -> 0
+                RunOutcome.FAILED -> streak + 1
+                else -> streak
+            }
+        }
+        return streak
+    }
+
+    /**
+     * 1.65.0: missed-interval merging. A recurring automation
+     * whose phone was off misses N intervals — the catch-up
+     * runs ONCE (one run covers all missed intervals), never
+     * once per missed interval. The LocalScheduler due-job
+     * catch-up is already at-most-once per job; this is the
+     * named rule the engine's runAutomation catch-up reads.
+     */
+    fun missedIntervalsMerged(missedCount: Int): Int = 1
+
+    /** Pure: re-schedule one automation (new schedule words → new cron / one-shot, old job id cleared). */
+    fun applyReschedule(
+        existing: List<Automation>,
+        id: String,
+        scheduleRaw: String,
+        nowMs: Long,
+        tzOffsetMinutes: Int
+    ): List<Automation> {
+        val parsed = parseSchedule(scheduleRaw, nowMs, tzOffsetMinutes) ?: return existing
+        return existing.map {
+            if (it.id != id.trim()) it else it.copy(
+                scheduleRaw = scheduleRaw.trim(),
+                cronExpr = parsed.cronExpr,
+                oneShotAtMs = parsed.oneShotAtMs,
+                schedulerJobId = null
+            )
+        }
+    }
 
     /** Pure: add a pending post (one per automation — a second replaces the first, never two). */
     fun applyAddPendingPost(existing: List<PendingPost>, post: PendingPost): List<PendingPost> {

@@ -130,6 +130,23 @@ data class AgentDecision(
     val videoDurationSec: Int = 8,
     val postPlatforms: String = "",
     val postCaption: String = "",
+    // 1.65.0 (OPU loop — RiskGuard + hand-off): the model's
+    // own risk declaration (`risk`: safe|money|security|delete|
+    // send|change — lowercased in parseDecisionJson), its
+    // effect in plain words (`effect`), the delete scope
+    // (`deleteScope`: single|all|trash|uninstall|reset —
+    // lowercased), the hand-off reason (`handReason`), the
+    // delegated job (`delegateTask`), and the rewritten plan
+    // checklist (`planText`, one item per line). A missing
+    // declaration is "safe" — RiskGuard's keyword
+    // classification still stands on its own, so omitting the
+    // declaration never lowers the risk.
+    val risk: String = "safe",
+    val effect: String = "",
+    val deleteScope: String = "",
+    val handReason: String = "",
+    val delegateTask: String = "",
+    val planText: String = "",
     // 1.28.4 (G1): PASTE_CLIPBOARD target — "BROWSER" (open a copied
     // link), "TYPE" (type the copied text into the focused field),
     // "AUTO" (default: a link opens, other text is typed). Blank
@@ -1612,6 +1629,10 @@ class LlmClient(private val prefs: JarvisPreferences) {
             - "AUTOMATION": Manage a durable Automation — something Jarvis does on a schedule, every day, in the background, without being asked again ("har subah 8 baje ye karo", "roz shaam 6 baje video banao aur post karo"). Fill `automationOp` ("create", "list", "enable", "disable", "delete" or "run"), `automationName` (a short name, e.g. "Subah video"), `automationSchedule` ("08:00 daily", "08:00 weekdays", "08:00 once", or a 5-field cron "0 8 * * *"), and `automationCommand` (the work in the user's words — for a Flow→post chain, put the video prompt in `videoPrompt` + platforms in `postPlatforms` instead, and leave `automationCommand` blank). "list" needs no other field. NEVER invent a schedule the user did not give — ask for the time instead of guessing.
             - "FLOW_VIDEO": Generate a video with Google Flow / Veo in Jarvis's own browser. Fill `videoPrompt` (what the video shows) and `videoDurationSec` (4, 6 or 8 — default 8). Flow needs the user's Google login + Google AI plan (credits spend hote hain) — if Jarvis says login nahi hai, ask the user to log in to flow.google.com in the Browser tab first; never invent a login. The video downloads to Downloads/Jarvis/ and Jarvis names the file.
             - "POST_SOCIAL": Post a video to Instagram / YouTube / Facebook. Fill `filePath` (the video file, e.g. "/sdcard/Download/Jarvis/video.mp4"), `postPlatforms` (comma list, e.g. "instagram,youtube"), and `postCaption` (may be blank). Posting is PUBLIC — Jarvis always asks first ("post kar dun?") unless the user already gave 'Allow all time' for that platform in the Automation tab. Never post without that approval, and never invent a login — a platform without a session needs the user to log in first in the Browser tab.
+            - "HAND_TO_USER": Hand the phone back to the user with the exact reason — use this at a login wall, a captcha, an OTP, or a payment step (never guess past these). Fill `handReason` (e.g. "Login page aaya — password aapko daalna hai"). The run parks; the user finishes that step and Jarvis resumes.
+            - "DELEGATE": Hand a concrete repetitive job to the fast model (e.g. "results ko end tak scroll karke naam aur price collect karo"). Fill `delegateTask`. The sub-loop is bounded (10 calls from this run's budget, 12 steps) and reports back; every decision after the report is still yours.
+            - "UPDATE_PLAN": Rewrite the plan checklist when the goal changed. Fill `planText` (one item per line).
+            - Every decision declares its own risk: fill `risk` ("safe", "money", "security", "delete", "send" or "change"), `effect` (what this action does, in plain words), and — for a delete — `deleteScope` ("single", "all", "trash", "uninstall" or "reset"). A strong keyword on screen (pay now, delete, OTP) always stands — declaring "safe" never lowers it.
             - "EXECUTE_SKILL": Run an installed skill by its steps (the generic skill executor — use this when the goal matches an installed skill that has no dedicated action above; the INSTALLED SKILLS section names the skill id). Fill `skillId` (the skill's catalog id, e.g. "cat-task-control") and `skillArgs` (the user's words for the skill, if any). The skill's gate still applies (a confirm/approval skill asks first); a skill with no steps and no instructions cannot run — say so instead of emitting this.
             - "SHOW_SCREEN": Read what is on the phone's screen right now (OCR snapshot) and describe it to the user. No fields. Never use for OTP/banking/password screens — those are excluded by design; if the screen is one of those, say you cannot read it instead of guessing.
             - "FILE_LIST": List a device directory. Fill `filePath` (the directory, e.g. "/sdcard/Download").
@@ -1690,6 +1711,12 @@ class LlmClient(private val prefs: JarvisPreferences) {
               "videoDurationSec": 8,
               "postPlatforms": "",
               "postCaption": "",
+              "risk": "safe",
+              "effect": "",
+              "deleteScope": "",
+              "handReason": "",
+              "delegateTask": "",
+              "planText": "",
               "pasteTarget": "AUTO",
               "askUser": false,
               "isCompleted": false
@@ -2695,6 +2722,18 @@ class LlmClient(private val prefs: JarvisPreferences) {
         val videoDurationSec = obj.optInt("videoDurationSec", 8)
         val postPlatforms = obj.optString("postPlatforms", "").lowercase()
         val postCaption = obj.optString("postCaption", "")
+        // 1.65.0 (OPU loop): the model's own risk declaration
+        // (lowercased; anything outside the set is "safe" and
+        // RiskGuard's keyword classification still stands), its
+        // effect in plain words, the delete scope (lowercased),
+        // and the hand-off / delegate / plan fields.
+        val riskRaw = obj.optString("risk", "safe").lowercase().trim()
+        val risk = if (riskRaw in setOf("safe", "money", "security", "delete", "send", "change")) riskRaw else "safe"
+        val effect = obj.optString("effect", "")
+        val deleteScope = obj.optString("deleteScope", "").lowercase().trim()
+        val handReason = obj.optString("handReason", "")
+        val delegateTask = obj.optString("delegateTask", "")
+        val planText = obj.optString("planText", "")
         // 1.28.4 (G1): blank from the model means AUTO — the
         // engine resolves it from the clipboard text (a link
         // opens, other text is typed). A stray value fails
@@ -2904,6 +2943,15 @@ class LlmClient(private val prefs: JarvisPreferences) {
                 smartHomeEntity.isNotBlank() && smartHomeService.isNotBlank(),
                 "SMART_HOME entity/service blank"
             )
+            // 1.65.0 (OPU loop): a hand-off without a reason is
+            // not executable — the user is shown the reason, so
+            // the model must say WHY it is handing the phone
+            // back (login wall, captcha, OTP, payment...). A
+            // DELEGATE without a job has nothing to delegate, and
+            // an UPDATE_PLAN without plan text rewrites nothing.
+            "HAND_TO_USER" -> need(handReason.isNotBlank(), "HAND_TO_USER handReason blank")
+            "DELEGATE" -> need(delegateTask.isNotBlank(), "DELEGATE delegateTask blank")
+            "UPDATE_PLAN" -> need(planText.isNotBlank(), "UPDATE_PLAN planText blank")
         }
         return AgentDecision(
             reply = obj.optString("reply", ""),
@@ -2965,6 +3013,12 @@ class LlmClient(private val prefs: JarvisPreferences) {
             videoDurationSec = videoDurationSec,
             postPlatforms = postPlatforms,
             postCaption = postCaption,
+            risk = risk,
+            effect = effect,
+            deleteScope = deleteScope,
+            handReason = handReason,
+            delegateTask = delegateTask,
+            planText = planText,
             pasteTarget = pasteTarget,
             askUser = obj.optBoolean("askUser", false),
             // A-H1 (1.4.25-PRO Step 1A): isCompleted defaults FALSE

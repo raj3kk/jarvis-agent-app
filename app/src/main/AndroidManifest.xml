@@ -114,6 +114,17 @@
          READ_PHONE_STATE / READ_CALL_LOG (generic-only rule stays). -->
     <uses-permission android:name="android.permission.CALL_COMPANION_APP" />
 
+    <!-- 1.65.0 (Phone Control / watchdog bootstrap): WRITE_SECURE_SETTINGS
+         is a signature|privileged permission — a normal install does NOT
+         get it. The declaration is required for the shell grant to take
+         effect at all; the grant itself comes ONLY from the one-time
+         wizard step (helper `grant_watchdog` op, then Shizuku fallback
+         — see WatchdogBootstrap), verified by read-back before the app
+         ever claims to hold it. The app NEVER requests this permission
+         from the user and NEVER uses it on another app's settings — the
+         watchdog writes ONLY Jarvis's own Accessibility entry. -->
+    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" />
+
     <!-- 1.15.0 (R0): tools:replace="android:allowBackup" — the DSBridge
          AAR manifest declares allowBackup="true"; the app deliberately
          keeps false (no backup of on-device data). Without the replace

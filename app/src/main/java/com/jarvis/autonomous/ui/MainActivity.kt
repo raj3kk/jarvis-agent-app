@@ -1113,6 +1113,12 @@ fun JarvisMainApp(
                 15 -> AutomationScreen(
                     onSendTextCommand = onSendTextCommand
                 )
+
+                // 1.65.0-PRO: Phone Control section — the hidden-
+                // display agent, watchdog bootstrap, self-check,
+                // seat queue, triage whitelist, global pause.
+                // Section 16 on this tip (Automation takes 15).
+                16 -> PhoneControlScreen()
             }
         }
         }

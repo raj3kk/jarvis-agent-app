@@ -1608,8 +1608,24 @@ class JarvisJobEngine(private val ctx: Context) {
                         // never a JobFailed: the spike answers
                         // "can this phone create a hidden display",
                         // and "no" is an answer, not a crash.
+                        // 1.65.0: when a helper display EXISTS, the
+                        // step reports the REAL host state (live
+                        // display id / trusted or degraded / helper
+                        // alive) instead of the spike's
+                        // create-and-release result — the spike
+                        // only runs when there is no helper yet.
                         "probe_virtual_display" -> {
-                            val report = VirtualDisplaySpike(ctx).probe()
+                            val phoneState = com.jarvis.autonomous.data.PhoneControlStore.load(ctx)
+                            val report = if (phoneState.helperAlive && phoneState.helperDisplayId >= 0) {
+                                VirtualDisplaySpike(ctx).reportHostState(
+                                    displayId = phoneState.helperDisplayId,
+                                    trusted = phoneState.helperTrusted,
+                                    helperAlive = true,
+                                    reason = "Phone Control store"
+                                )
+                            } else {
+                                VirtualDisplaySpike(ctx).probe()
+                            }
                             val probeJson = JSONObject().apply {
                                 put("created", report.created)
                                 put("displayId", report.displayId)

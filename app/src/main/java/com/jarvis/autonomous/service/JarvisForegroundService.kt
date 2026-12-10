@@ -133,6 +133,10 @@ class JarvisForegroundService : Service() {
         // 1.38.0: bring the HUD back (notification "HUD dikhao"
         // action) — re-enables it and shows it expanded.
         const val ACTION_SHOW_HUD = "com.jarvis.autonomous.ACTION_SHOW_HUD"
+        // 1.65.0 (§3.10): the "needs your OK" notification answers.
+        const val ACTION_CONFIRM_APPROVE = "com.jarvis.autonomous.ACTION_CONFIRM_APPROVE"
+        const val ACTION_CONFIRM_DENY = "com.jarvis.autonomous.ACTION_CONFIRM_DENY"
+        const val NEEDS_OK_NOTIFICATION_ID = 4001
         const val ACTION_REFRESH_OVERLAY = "com.jarvis.autonomous.ACTION_REFRESH_OVERLAY"
         /** WAVE-2 (§A): foreground-entry re-qualification — MainActivity
          * onResume sends this so a background-downgraded service
@@ -199,6 +203,13 @@ class JarvisForegroundService : Service() {
      * (change-only marker — see there). */
     private var lastFgsTypes: Int? = null
     private var pendingVoiceReply: CompletableDeferred<String?>? = null
+    // 1.65.0 (§3.10): a notification Approve/Deny tap that lands
+    // in the gap between the gate publishing its question and the
+    // voice wait starting. Kept for 5 s only — an answer older
+    // than that belongs to a question that already timed out, and
+    // must never answer a later, different question.
+    private var pendingConfirmAnswer: String? = null
+    private var pendingConfirmAnswerAtMs: Long = 0L
     // 1.4.18: the startup greeting is REMOVED (no greeting speak,
     // no greeting chat line). 1.4.23-PRO: no VAD auto-init any
     // more (the VAD monitor was deleted with the Deepgram
@@ -464,6 +475,17 @@ class JarvisForegroundService : Service() {
      * is the fallback.
      */
     private suspend fun awaitMicReply(): String? {
+        // 1.65.0 (§3.10): a notification tap that landed just
+        // before this wait started answers it directly.
+        pendingConfirmAnswer?.let { answer ->
+            if (System.currentTimeMillis() - pendingConfirmAnswerAtMs <= 5_000L) {
+                pendingConfirmAnswer = null
+                pendingConfirmAnswerAtMs = 0L
+                return answer
+            }
+            pendingConfirmAnswer = null
+            pendingConfirmAnswerAtMs = 0L
+        }
         if (::micManager.isInitialized && micManager.isEnabled()) {
             val deferred = CompletableDeferred<String?>()
             pendingVoiceReply = deferred
@@ -1058,6 +1080,28 @@ class JarvisForegroundService : Service() {
             }
         }
         serviceScope.launch {
+            JarvisStateRepository.hiddenRunLine.collect { line ->
+                floatingOverlay?.setHiddenRun(line)
+            }
+        }
+        serviceScope.launch {
+            JarvisStateRepository.hiddenRunFrame.collect { frame ->
+                floatingOverlay?.setHiddenRunFrame(frame)
+            }
+        }
+        serviceScope.launch {
+            // 1.65.0 (§3.10): the "needs your OK" notification —
+            // posted while a confirm question is open, cancelled
+            // the moment it is answered (or the wait times out).
+            JarvisStateRepository.needsOk.collect { request ->
+                if (request == null) {
+                    cancelNeedsOkNotification()
+                } else {
+                    postNeedsOkNotification(request)
+                }
+            }
+        }
+        serviceScope.launch {
             JarvisStateRepository.pendingDetailQuestion.collect { question ->
                 floatingOverlay?.setDetailQuestion(question)
             }
@@ -1177,8 +1221,90 @@ class JarvisForegroundService : Service() {
         JarvisStateRepository.addDiagnostic("nav", "SVC_CREATE", "Foreground service created.")
         triggerEventSync()
         triggerSkillsSync()
+        // 1.65.0 (Phone Control): re-attach the helper when paired
+        // — the service outlives the helper across process kills,
+        // so every service (re)create re-pings it and restarts it
+        // when the pairing exists. Best-effort, never blocking:
+        // a down helper is reported honestly on the Phone Control
+        // tab; a foreground-only phone keeps working.
+        reattachHelperIfPaired()
         } catch (e: Exception) {
             handleServiceCreateFailure(e)
+        }
+    }
+
+    /**
+     * 1.65.0 (Phone Control): ping the helper; when it is down
+     * and the phone is paired, restart it on the user's chosen
+     * transport (auto = Shizuku first, then direct ADB). The
+     * Phone Control store is updated with the live state either
+     * way — the tab never shows a stale "alive".
+     */
+    private fun reattachHelperIfPaired() {
+        serviceScope.launch(Dispatchers.IO) {
+            runCatching {
+                val ctx = this@JarvisForegroundService
+                val phoneState = com.jarvis.autonomous.data.PhoneControlStore.load(ctx)
+                if (!phoneState.paired) return@launch
+                val live = com.jarvis.autonomous.shell.HelperProcess.status()
+                if (live.state == com.jarvis.autonomous.shell.HelperProcess.HelperState.ALIVE) {
+                    com.jarvis.autonomous.data.PhoneControlStore.save(
+                        ctx,
+                        phoneState.copy(
+                            helperAlive = true,
+                            helperDisplayId = live.displayId,
+                            helperTrusted = live.trusted
+                        )
+                    )
+                    return@launch
+                }
+                val cert = com.jarvis.autonomous.shell.HelperMain.releaseCertSha256(ctx, ctx.packageName)
+                    ?: phoneState.certSha256
+                if (cert.isBlank()) {
+                    JarvisStateRepository.addDiagnostic(
+                        "phone-control", "HELPER_REATTACH",
+                        "Helper down hai, cert fingerprint nahi mila — Phone Control se dobara start karo."
+                    )
+                    return@launch
+                }
+                val transport = com.jarvis.autonomous.data.JarvisPreferences(ctx).helperTransport
+                val started = when (transport) {
+                    "wireless" -> {
+                        val port = com.jarvis.autonomous.shell.HelperProcess.discoverAdbPort(
+                            ctx, phoneState.lastAdbPort
+                        )
+                        if (port == null) {
+                            com.jarvis.autonomous.shell.HelperProcess.Status(
+                                com.jarvis.autonomous.shell.HelperProcess.HelperState.DOWN,
+                                reason = "adbd port nahi mila (Wi-Fi check karo)"
+                            )
+                        } else {
+                            com.jarvis.autonomous.shell.HelperProcess.startViaAdb(ctx, cert, "127.0.0.1", port)
+                        }
+                    }
+                    else -> com.jarvis.autonomous.shell.HelperProcess.startViaShizuku(ctx, cert)
+                }
+                val liveAfter = if (started.state == com.jarvis.autonomous.shell.HelperProcess.HelperState.ALIVE) {
+                    com.jarvis.autonomous.shell.HelperProcess.status()
+                } else started
+                com.jarvis.autonomous.data.PhoneControlStore.save(
+                    ctx,
+                    phoneState.copy(
+                        certSha256 = cert,
+                        helperAlive = liveAfter.state == com.jarvis.autonomous.shell.HelperProcess.HelperState.ALIVE,
+                        helperDisplayId = liveAfter.displayId,
+                        helperTrusted = liveAfter.trusted
+                    )
+                )
+                JarvisStateRepository.addDiagnostic(
+                    "phone-control", "HELPER_REATTACH",
+                    if (liveAfter.state == com.jarvis.autonomous.shell.HelperProcess.HelperState.ALIVE) {
+                        "Helper dobara attach ho gaya (display ${liveAfter.displayId}, ${if (liveAfter.trusted) "trusted" else "DEGRADED"})."
+                    } else {
+                        "Helper re-attach fail: ${started.reason}"
+                    }
+                )
+            }
         }
     }
 
@@ -1381,6 +1507,17 @@ class JarvisForegroundService : Service() {
                 if (!prefs.floatingOverlayEnabled) {
                     floatingOverlay?.hide()
                 }
+            }
+            ACTION_CONFIRM_APPROVE -> {
+                // 1.65.0 (§3.10): the notification Approve tap
+                // answers the gate's voice wait with "haan" — the
+                // same string the voice path returns, so the gate's
+                // affirmative check runs unchanged. A stale tap (no
+                // wait in progress yet) is stored for 5 s instead.
+                answerConfirmFromNotification("haan")
+            }
+            ACTION_CONFIRM_DENY -> {
+                answerConfirmFromNotification("nahi")
             }
             ACTION_ANSWER_HUD_PERMISSION -> {
                 // 1.38.0: HUD answer for the ANDROID kind (the mic
@@ -2516,6 +2653,74 @@ class JarvisForegroundService : Service() {
             bounceShareActionAdded = true
         }
         return builder.build()
+    }
+
+    /**
+     * 1.65.0 (§3.10): post the "needs your OK" notification for a
+     * confirm question. Money / security / delete are review-only:
+     * no one-tap Approve/Deny — the tap opens the app chat, where
+     * the user reviews the exact item and answers by voice or
+     * text. Other tiers get Approve/Deny actions that answer the
+     * gate's voice wait directly.
+     */
+    private fun postNeedsOkNotification(request: JarvisStateRepository.NeedsOkRequest) {
+        val reviewOnly = request.tier.uppercase() in setOf("MONEY", "SECURITY", "DELETE")
+        val openAppIntent = PendingIntent.getActivity(
+            this, 0, Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_jarvis_core)
+            .setContentTitle("Jarvis — aapki OK chahiye")
+            .setContentText(request.question.take(200))
+            .setContentIntent(openAppIntent)
+            .setAutoCancel(true)
+        if (!reviewOnly) {
+            val approveIntent = PendingIntent.getService(
+                this, 0,
+                Intent(this, JarvisForegroundService::class.java).apply {
+                    action = ACTION_CONFIRM_APPROVE
+                },
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+            val denyIntent = PendingIntent.getService(
+                this, 0,
+                Intent(this, JarvisForegroundService::class.java).apply {
+                    action = ACTION_CONFIRM_DENY
+                },
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+            builder.addAction(0, "Approve", approveIntent)
+                .addAction(0, "Deny", denyIntent)
+        }
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+        nm?.notify(NEEDS_OK_NOTIFICATION_ID, builder.build())
+    }
+
+    private fun cancelNeedsOkNotification() {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+        nm?.cancel(NEEDS_OK_NOTIFICATION_ID)
+        pendingConfirmAnswer = null
+        pendingConfirmAnswerAtMs = 0L
+    }
+
+    /** Complete the gate's voice wait from a notification tap (or store the answer for 5 s). */
+    private fun answerConfirmFromNotification(answer: String) {
+        val pending = pendingVoiceReply
+        if (pending != null) {
+            pending.complete(answer)
+            pendingConfirmAnswer = null
+            pendingConfirmAnswerAtMs = 0L
+        } else {
+            // No wait in progress yet — the answer is stored for
+            // 5 s (awaitMicReply consumes it); it must NOT be
+            // cleared here, or the tap would be lost.
+            pendingConfirmAnswer = answer
+            pendingConfirmAnswerAtMs = System.currentTimeMillis()
+        }
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+        nm?.cancel(NEEDS_OK_NOTIFICATION_ID)
+        JarvisStateRepository.setNeedsOk(null)
     }
 
     /**

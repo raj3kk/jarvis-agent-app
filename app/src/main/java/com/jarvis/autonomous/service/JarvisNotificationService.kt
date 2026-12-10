@@ -136,8 +136,37 @@ class JarvisNotificationService : NotificationListenerService() {
         )
         JarvisStateRepository.addNotification(item)
 
-        // If Auto-Announce is enabled in preferences, notify ForegroundService
+        // 1.65.0 (Phone Control — notification triage): the
+        // whitelist runs FIRST — nothing outside it is even
+        // triaged. A WORTH_ACTING message shows only a COUNT on
+        // the HUD until the user opens it; the ledger line
+        // carries package + sender + verdict, NEVER verbatim
+        // text. Notification text is ALWAYS untrusted data (it
+        // taints any run it reaches — RiskGuard.RunTaint). The
+        // triage never stores the text, never replies, never
+        // starts a run by itself — it only counts and notes.
         val prefs = JarvisPreferences(applicationContext)
+        if (prefs.notificationTriageEnabled) {
+            val enabled = prefs.notificationTriageWhitelist.split(",")
+                .map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+            if (com.jarvis.autonomous.agent.NotificationTriage.isEnabled(pkg, enabled)) {
+                val verdict = com.jarvis.autonomous.agent.NotificationTriage.triage(text, title)
+                JarvisStateRepository.addDiagnostic(
+                    "notification-triage",
+                    "TRIAGE",
+                    com.jarvis.autonomous.agent.NotificationTriage.ledgerLine(pkg, title, verdict)
+                )
+                if (verdict == com.jarvis.autonomous.agent.NotificationTriage.Verdict.WORTH_ACTING) {
+                    JarvisStateRepository.addDiagnostic(
+                        "notification-triage",
+                        "TRIAGE_HUD",
+                        com.jarvis.autonomous.agent.NotificationTriage.hudCountLine(1, title.ifBlank { pkg })
+                    )
+                }
+            }
+        }
+
+        // If Auto-Announce is enabled in preferences, notify ForegroundService
         if (prefs.autoAnnounceNotifications && title.isNotEmpty() && text.isNotEmpty()) {
             val announceIntent = Intent(applicationContext, JarvisForegroundService::class.java).apply {
                 action = JarvisForegroundService.ACTION_ANNOUNCE_NOTIFICATION

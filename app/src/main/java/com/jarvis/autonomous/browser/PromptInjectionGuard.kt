@@ -168,4 +168,16 @@ object PromptInjectionGuard {
 
     /** Convenience: just the cleaned text. */
     fun sanitize(text: String): String = scan(text).cleanedText
+
+    /**
+     * 1.65.0 (OPU loop — §3.7 taint): a scan that found
+     * anything (blocked or suspicious) means the run read
+     * outside text — the engine feeds this into
+     * [com.jarvis.autonomous.agent.RiskGuard.RunTaint] (mark
+     * the run tainted). A tainted run's sends ALWAYS confirm,
+     * new memories save only as guesses, and `forget` asks
+     * first. Clean text never taints.
+     */
+    fun taintsRun(result: GuardResult): Boolean =
+        result.blockedCount > 0 || result.suspiciousCount > 0
 }

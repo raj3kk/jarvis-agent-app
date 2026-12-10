@@ -103,6 +103,15 @@ object BrowserVision {
     const val SOM_MAX_ELEMENTS = 60
 
     /**
+     * 1.65.0 (OPU loop — phone SoM): the native-app cap. A phone
+     * screen holds more actionable elements than a web page, and
+     * the TreeCompressor cap is 120 — the SoM list matches it so
+     * the numbered frame and the numbered tree never disagree.
+     * The WEB cap stays 60 (SOM_MAX_ELEMENTS above).
+     */
+    const val PHONE_SOM_MAX_ELEMENTS = 120
+
+    /**
      * The element inventory JS. Returns a JSON string of
      * {id, tag, role, label, x, y, w, h} — coordinates normalized
      * 0-1000 of the CURRENT viewport. Labels only — never
@@ -343,6 +352,38 @@ return JSON.stringify(els);
      */
     suspend fun captureMarked(webView: WebView, elements: List<SomElement>): String? =
         captureInternal(webView, elements = elements)
+
+    /**
+     * 1.65.0 (OPU loop — Set-of-Mark screenshot for NATIVE apps):
+     * the same numbered-frame encoding, but from a display-frame
+     * [Bitmap] (the helper's ImageReader frame or the
+     * Accessibility screenshot of the hidden display) instead of
+     * a WebView draw. The caller owns [bitmap] and recycles it
+     * after this returns. Returns null on ANY failure (blank
+     * frame, too large) — the caller falls back to text-only.
+     * Never throws.
+     */
+    fun captureMarkedForDisplay(bitmap: Bitmap, elements: List<SomElement>): String? {
+        return runCatching {
+            if (isBlankPixels(samplePixels(bitmap))) return null
+            val (dw, dh) = downscaleForVision(bitmap.width, bitmap.height)
+            val scaled = if (dw != bitmap.width || dh != bitmap.height) {
+                Bitmap.createScaledBitmap(bitmap, dw, dh, true)
+            } else {
+                bitmap
+            }
+            try {
+                if (elements.isNotEmpty()) markElements(scaled, elements)
+                val out = ByteArrayOutputStream()
+                scaled.compress(Bitmap.CompressFormat.JPEG, VISION_JPEG_QUALITY, out)
+                val bytes = out.toByteArray()
+                if (bytes.isEmpty() || bytes.size > VISION_MAX_BYTES) return null
+                Base64.encodeToString(bytes, Base64.NO_WRAP)
+            } finally {
+                if (scaled !== bitmap) scaled.recycle()
+            }
+        }.getOrNull()
+    }
 
     private suspend fun captureInternal(webView: WebView, elements: List<SomElement>?): String? = withContext(Dispatchers.IO) {
         runCatching {

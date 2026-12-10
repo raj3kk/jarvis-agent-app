@@ -753,7 +753,11 @@ object SkillsClient {
         // (prompt guidance only — there is nothing to run).
         val action = SkillStepExecutor.executionAction(skill.id, skill.steps, skill.instructions)
         val line = buildString {
-            append("- ${skill.name}: $whenToUse.")
+            // 1.65.0 (§4.2): the skill INDEX carries the id + name
+            // + short description (the model reads full skill text
+            // on demand via skill_read — the index itself stays
+            // small, bounded by PROMPT_CONTEXT_MAX_CHARS).
+            append("- ${skill.id} (${skill.name}): $whenToUse.")
             if (playbook.isNotBlank()) append(" Instructions: $playbook")
             append(" Tools: $tools. Gate: ${skill.gate.ifBlank { "none" }}.")
             if (action != null) {
@@ -775,12 +779,21 @@ object SkillsClient {
      *  capped at [PROMPT_CONTEXT_MAX_CHARS]. Empty when no
      *  skill matches or nothing is installed. Locally disabled
      *  skills are excluded — the planner must never offer one. */
-    fun promptContextForInstalled(context: Context, goal: String): String {
+    fun promptContextForInstalled(
+        context: Context,
+        goal: String,
+        // 1.65.0 (Mika §11): archived (trial-failed) skills are
+        // not offered — the engine passes the lifecycle store's
+        // archived ids; the default keeps every existing caller
+        // (including the harness tests) working unchanged.
+        archivedIds: Set<String> = emptySet()
+    ): String {
         InstalledSkills.init(context)
         val installed = InstalledSkills.snapshot()
             .filter { InstalledSkills.isEnabled(it.id) }
+            .filterNot { it.id in archivedIds }
         if (installed.isEmpty()) return ""
-        if (goal.isBlank()) return promptContextAllInstalled(context)
+        if (goal.isBlank()) return promptContextAllInstalled(context, archivedIds)
         return buildPromptContext(rankSkillsForGoal(goal, installed))
     }
 
@@ -790,10 +803,15 @@ object SkillsClient {
      * when nothing matches. The engine puts its name on the PROGRESS
      * Talker card, so the user SEES which skill the turn is using.
      */
-    fun topMatchedSkillForGoal(context: Context, goal: String): InstalledSkill? {
+    fun topMatchedSkillForGoal(
+        context: Context,
+        goal: String,
+        archivedIds: Set<String> = emptySet()
+    ): InstalledSkill? {
         InstalledSkills.init(context)
         val installed = InstalledSkills.snapshot()
             .filter { InstalledSkills.isEnabled(it.id) }
+            .filterNot { it.id in archivedIds }
         if (installed.isEmpty() || goal.isBlank()) return null
         return rankSkillsForGoal(goal, installed).firstOrNull()
     }
@@ -820,10 +838,11 @@ object SkillsClient {
 
     /** Every installed skill, one line each, same cap — the
      *  no-goal form (chat path / "mere kaam" debugging). */
-    fun promptContextAllInstalled(context: Context): String {
+    fun promptContextAllInstalled(context: Context, archivedIds: Set<String> = emptySet()): String {
         InstalledSkills.init(context)
         val installed = InstalledSkills.snapshot()
             .filter { InstalledSkills.isEnabled(it.id) }
+            .filterNot { it.id in archivedIds }
         return buildPromptContext(installed)
     }
 

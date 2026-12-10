@@ -75,7 +75,14 @@ enum class JournalStatus {
     PARKED,
     DONE,
     FAILED,
-    STUCK
+    STUCK,
+    // 1.65.0 (OPU loop): WAITING_USER — the run parked at a
+    // hand-off (login wall / captcha / OTP / payment) and waits
+    // for the user to finish that step; PAUSED — the global
+    // pause (PauseControl) halted the run at the next step.
+    // Neither is a failure and neither is back-filled.
+    WAITING_USER,
+    PAUSED
 }
 
 data class JournalEntry(
@@ -103,7 +110,18 @@ data class JournalEntry(
     val createdAtMs: Long,
     val updatedAtMs: Long,
     /** "yyyy-MM-dd" IST — the continuation-cap bucket (L2). */
-    val dayKey: String
+    val dayKey: String,
+    // 1.65.0 (OPU loop — origin + surface): where the run came
+    // from (ui|channel|trigger|child — RunOrigin.parseOrigin),
+    // whether the user was present (present|reachable|
+    // unattended), which surface it ran on (foreground|hidden —
+    // hidden = the trusted virtual display), and the Phone Seat
+    // it held ("" when it never took one). All defaulted so old
+    // journal records read back unchanged (fromJson defaults).
+    val origin: String = "",
+    val attendance: String = "",
+    val executionSurface: String = "",
+    val seatId: String = ""
 )
 
 object TaskJournal {
@@ -154,6 +172,10 @@ object TaskJournal {
         put("createdAtMs", e.createdAtMs)
         put("updatedAtMs", e.updatedAtMs)
         put("dayKey", e.dayKey)
+        put("origin", e.origin)
+        put("attendance", e.attendance)
+        put("executionSurface", e.executionSurface)
+        put("seatId", e.seatId)
     }
 
     /** Null when the record is missing its id/kind/goal (corrupt — never crash on it). */
@@ -188,7 +210,11 @@ object TaskJournal {
             browserUrl = obj.optString("browserUrl", ""),
             createdAtMs = obj.optLong("createdAtMs", 0L),
             updatedAtMs = obj.optLong("updatedAtMs", 0L),
-            dayKey = obj.optString("dayKey", "")
+            dayKey = obj.optString("dayKey", ""),
+            origin = obj.optString("origin", ""),
+            attendance = obj.optString("attendance", ""),
+            executionSurface = obj.optString("executionSurface", ""),
+            seatId = obj.optString("seatId", "")
         )
     }
 

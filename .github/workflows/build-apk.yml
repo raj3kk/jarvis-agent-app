@@ -322,3 +322,16 @@ jobs:
           name: Jarvis2026-APK${{ env.ARTIFACT_SUFFIX }}
           path: Jarvis2026.apk
           retention-days: 30
+
+      # 1.65.0 (CI diagnostics): the unit-test XML reports carry the
+      # full stack trace of a failing test — the console shows only
+      # the exception class + location, which is not enough to tell
+      # WHY a JVM-stub-sensitive test (e.g. WirelessDebugRestoreTest)
+      # failed. Always upload so a red run can be read, not guessed.
+      - name: Upload unit test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-test-reports${{ env.ARTIFACT_SUFFIX }}
+          path: app/build/test-results/testDebugUnitTest/*.xml
+          retention-days: 30

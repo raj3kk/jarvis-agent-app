@@ -78,7 +78,103 @@ class BootCompletedReceiver : BroadcastReceiver() {
             // notification, never blocks boot — goAsync() is finished
             // by the manager within 25 s at most.
             ShizukuManager.reapplyOnBootAsync(context, goAsync())
+            // 1.65.0 (Phone Control): boot gains three best-effort
+            // steps, all on a background thread, all honest on
+            // failure — (a) the watchdog re-apply: when the grant
+            // is held and the guard is enabled, Jarvis's own
+            // Accessibility entry is re-applied app-side (the
+            // two-tick / anti-fight / 1-per-hour rules still apply
+            // — the guard tick owns the decision; this is only the
+            // boot-time attempt, and it writes only when the
+            // setting is actually OFF); (b) the wireless restore:
+            // when the user approved it in the wizard, wireless
+            // debugging is turned back ON from the existing
+            // pairing (Wi-Fi must be on — a Wi-Fi-off reboot
+            // stays foreground-only and says so); (c) the helper
+            // restart attempt. None of these blocks boot, and none
+            // of them claims success it did not verify.
+            reapplyWatchdogAndHelperOnBoot(context)
         }
+    }
+
+    /**
+     * 1.65.0 (Phone Control): the boot-time watchdog + wireless
+     * + helper attempt. Runs on a background thread (the receiver
+     * must return fast); every step is best-effort and reports
+     * its real result as a diagnostic.
+     */
+    private fun reapplyWatchdogAndHelperOnBoot(context: Context) {
+        val pending = goAsync()
+        Thread {
+            try {
+                val prefs = JarvisPreferences(context)
+                val phoneState = com.jarvis.autonomous.data.PhoneControlStore.load(context)
+                // (a) Watchdog re-apply — only when the grant is
+                // held, the guard is enabled, and the setting is
+                // actually OFF (read first, write only on drift).
+                if (prefs.watchdogEnabled && prefs.shizukuGuardEnabled &&
+                    com.jarvis.autonomous.service.WatchdogReapply.hasGrant(context)
+                ) {
+                    val settingOn = runCatching {
+                        android.provider.Settings.Secure.getString(
+                            context.contentResolver,
+                            android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+                        )?.contains(context.packageName) == true
+                    }.getOrDefault(false)
+                    if (!settingOn) {
+                        val ok = com.jarvis.autonomous.service.WatchdogReapply.reapplyOwnService(context)
+                        com.jarvis.autonomous.data.JarvisStateRepository.addDiagnostic(
+                            "phone-control", "WATCHDOG_BOOT",
+                            if (ok) "Boot: watchdog ne Accessibility dobara ON kiya (grant se)."
+                            else "Boot: watchdog re-apply fail — guard tick phir try karega."
+                        )
+                    }
+                }
+                // (b)+(c) Wireless restore + helper restart.
+                if (phoneState.paired) {
+                    val result = kotlinx.coroutines.runBlocking {
+                        com.jarvis.autonomous.shell.WirelessDebugRestore.attempt(
+                            context = context,
+                            paired = true,
+                            restoreAllowed = phoneState.wirelessRestoreEnabled,
+                            grantHeld = com.jarvis.autonomous.service.WatchdogReapply.hasGrant(context),
+                            startHelper = {
+                                val cert = com.jarvis.autonomous.shell.HelperMain.releaseCertSha256(
+                                    context, context.packageName
+                                ) ?: phoneState.certSha256
+                                if (cert.isBlank()) false
+                                else {
+                                    val started = com.jarvis.autonomous.shell.HelperProcess.startViaShizuku(context, cert)
+                                    if (started.state == com.jarvis.autonomous.shell.HelperProcess.HelperState.ALIVE) {
+                                        val live = com.jarvis.autonomous.shell.HelperProcess.status()
+                                        com.jarvis.autonomous.data.PhoneControlStore.save(
+                                            context,
+                                            phoneState.copy(
+                                                certSha256 = cert,
+                                                helperAlive = true,
+                                                helperDisplayId = live.displayId,
+                                                helperTrusted = live.trusted
+                                            )
+                                        )
+                                        true
+                                    } else false
+                                }
+                            }
+                        )
+                    }
+                    com.jarvis.autonomous.data.JarvisStateRepository.addDiagnostic(
+                        "phone-control", "BOOT_RESTORE", "Boot wireless restore: $result"
+                    )
+                }
+            } catch (e: Exception) {
+                com.jarvis.autonomous.data.JarvisStateRepository.addDiagnostic(
+                    "phone-control", "BOOT_RESTORE_FAIL",
+                    "Boot restore fail: ${e.message}"
+                )
+            } finally {
+                pending.finish()
+            }
+        }.start()
     }
 
     /**
