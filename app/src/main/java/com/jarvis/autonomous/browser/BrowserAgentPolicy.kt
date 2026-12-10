@@ -89,7 +89,12 @@ object BrowserAgentPolicy {
         // independent sub-tasks). Both are driver-handled — see
         // stepToJobJson (null) and BrowserBatchPolicy /
         // BrowserParallelPolicy for the fail-closed rules.
-        "batch", "fan_out"
+        "batch", "fan_out",
+        // 1.50.0 (vc 115): cross-tab synthesis — read 2-4 tabs and
+        // build one comparison (the driver handles it; there is no
+        // JobEngine step for it). Headless upload — upload a
+        // PRE-STAGED file (Downloads/Jarvis) with no picker.
+        "compare_tabs", "upload_file"
     )
 
     // ---- 1. Speak rule -----------------------------------------
@@ -209,7 +214,13 @@ object BrowserAgentPolicy {
         // sub-steps, and a validated `fan_out` step's sub-tasks.
         // Empty for every other action.
         val batchSteps: List<BrowserAgentStep> = emptyList(),
-        val fanOutTasks: List<BrowserParallelPolicy.FanOutTask> = emptyList()
+        val fanOutTasks: List<BrowserParallelPolicy.FanOutTask> = emptyList(),
+        // 1.50.0 (vc 115): compare_tabs — the URLs to read (2-4)
+        // + the question the comparison answers; upload_file —
+        // the staged file (bare name in Downloads/Jarvis, or a
+        // path under it) + the file input's selector.
+        val urls: List<String> = emptyList(),
+        val file: String = ""
     )
 
     /**
@@ -333,6 +344,42 @@ object BrowserAgentPolicy {
                     // focused field (the agent tapped it first).
                     BrowserAgentStep(action = action, selector = obj.optString("selector", "").trim())
                 }
+                // 1.50.0 (vc 115): compare_tabs — 2-4 distinct
+                // http(s) URLs + the question the comparison
+                // answers. One tab is a read, not a comparison;
+                // more than 4 tabs would blow the tab cap and the
+                // sense budget. The driver handles it (no
+                // JobEngine step), so stepToJobJson returns null.
+                "compare_tabs" -> {
+                    val arr = obj.optJSONArray("urls") ?: return null
+                    if (arr.length() < CrossTabSynthesisPolicy.MIN_TABS ||
+                        arr.length() > CrossTabSynthesisPolicy.MAX_TABS
+                    ) return null
+                    val urls = ArrayList<String>()
+                    for (i in 0 until arr.length()) {
+                        val u = arr.optString(i, "").trim()
+                        if (!u.startsWith("http://") && !u.startsWith("https://")) return null
+                        if (u in urls) return null
+                        urls.add(u)
+                    }
+                    val question = obj.optString("question", "").trim()
+                    if (question.isEmpty() || question.length > 500) return null
+                    BrowserAgentStep(action = action, urls = urls, question = question)
+                }
+                // 1.50.0 (vc 115): upload_file — a PRE-STAGED file
+                // (bare name in Downloads/Jarvis, or a path under
+                // it) + the file input's selector. The staging
+                // boundary (HeadlessUploadPolicy) is the consent:
+                // the file must already be in Downloads/Jarvis.
+                // Uploading is not payment/destructive/OTP, so it
+                // is not gated by itself.
+                "upload_file" -> {
+                    val file = obj.optString("file", "").trim()
+                    if (file.isEmpty() || file.length > 500) return null
+                    val selector = obj.optString("selector", "input[type=file]").trim()
+                    if (selector.isEmpty()) return null
+                    BrowserAgentStep(action = action, file = file, selector = selector)
+                }
                 "done" -> {
                     val result = obj.optString("result", "").trim()
                     if (result.isEmpty()) return null
@@ -454,6 +501,16 @@ object BrowserAgentPolicy {
             "paste" -> JSONObject().apply {
                 put("action", "paste")
                 if (step.selector.isNotBlank()) put("selector", step.selector)
+            }
+            // 1.50.0 (vc 115): compare_tabs is driver-handled
+            // (null — the driver opens the tabs itself, no
+            // JobEngine step exists for it). upload_file maps to
+            // the engine's upload_staged step (pre-staged file,
+            // no picker — headless or foreground alike).
+            "upload_file" -> JSONObject().apply {
+                put("action", "upload_staged")
+                put("file", step.file)
+                put("selector", step.selector)
             }
             else -> null
         }
