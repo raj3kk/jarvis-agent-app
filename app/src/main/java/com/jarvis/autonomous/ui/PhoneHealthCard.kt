@@ -66,16 +66,16 @@ fun PhoneHealthCard(prefs: JarvisPreferences) {
 
     Card(
         modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFFFFFFFF))
+        colors = CardDefaults.cardColors(containerColor = JarvisTheme.Surface)
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Phone Health — M0 probe", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = Color(0xFFB85C38))
+            Text("Phone Health — M0 probe", fontWeight = FontWeight.Bold, fontSize = 14.sp, fontFamily = JarvisTheme.DisplayFont, color = JarvisTheme.Primary)
             Text(
                 text = "Ye probe batata hai ki is phone par call-audio tap possible hai ya nahi. " +
                     "P2 + P3 dono PASS hon to 1.29.0 me audio engine banega. " +
                     "Probe chalane ke liye Shizuku server chahiye (Permissions tab).",
                 fontSize = 12.sp,
-                color = Color(0xFF8A7A70)
+                color = JarvisTheme.Muted
             )
             if (prefs.m0ProbeRanAtMs > 0) {
                 Text(
@@ -83,7 +83,7 @@ fun PhoneHealthCard(prefs: JarvisPreferences) {
                         .format(Date(prefs.m0ProbeRanAtMs)),
                     fontSize = 12.sp,
                     fontFamily = FontFamily.Monospace,
-                    color = Color(0xFF8A7A70)
+                    color = JarvisTheme.Muted
                 )
             }
             Button(
@@ -107,7 +107,7 @@ fun PhoneHealthCard(prefs: JarvisPreferences) {
                     }
                 },
                 enabled = !running && shizukuState is ShizukuManager.ShizukuState.Ready,
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D5B))
+                colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
             ) {
                 Text("Probe chalao", color = Color.White, fontSize = 12.sp)
             }
@@ -123,37 +123,37 @@ fun PhoneHealthCard(prefs: JarvisPreferences) {
                         JarvisStateRepository.PermissionKind.HEALTH
                     )
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D5B))
+                colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
             ) {
                 Text("Health Connect jodo", color = Color.White, fontSize = 12.sp)
             }
             Text(
                 text = "Neend, steps aur workout poochhne ke liye Health Connect jodo — ek baar allow karo, phir voice se poochho.",
                 fontSize = 12.sp,
-                color = Color(0xFF8A7A70)
+                color = JarvisTheme.Muted
             )
             if (shizukuState !is ShizukuManager.ShizukuState.Ready) {
                 Text(
                     text = "Shizuku ready nahi hai — pehle Shizuku server start karo (Permissions tab, Shizuku card).",
                     fontSize = 12.sp,
-                    color = Color(0xFFB85C38)
+                    color = JarvisTheme.Primary
                 )
             }
             if (running) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     CircularProgressIndicator()
-                    Text("Probe chal raha hai… (30–60s lag sakta hai)", fontSize = 12.sp, color = Color(0xFF3B2F2A))
+                    Text("Probe chal raha hai… (30–60s lag sakta hai)", fontSize = 12.sp, color = JarvisTheme.Ink)
                 }
             }
             if (message.isNotBlank()) {
-                Text(message, fontSize = 12.sp, color = Color(0xFF2E7D5B))
+                Text(message, fontSize = 12.sp, color = JarvisTheme.Success)
             }
             results.forEach { result ->
                 val (badge, badgeColor) = when (result.status) {
-                    CallPower.ProbeStatus.PASS -> "PASS" to Color(0xFF2E7D5B)
-                    CallPower.ProbeStatus.FAIL -> "FAIL" to Color(0xFFB85C38)
-                    CallPower.ProbeStatus.UNKNOWN -> "UNKNOWN" to Color(0xFF8A7A70)
-                    CallPower.ProbeStatus.PENDING -> "PENDING" to Color(0xFF8A7A70)
+                    CallPower.ProbeStatus.PASS -> "PASS" to JarvisTheme.Success
+                    CallPower.ProbeStatus.FAIL -> "FAIL" to JarvisTheme.Primary
+                    CallPower.ProbeStatus.UNKNOWN -> "UNKNOWN" to JarvisTheme.Muted
+                    CallPower.ProbeStatus.PENDING -> "PENDING" to JarvisTheme.Muted
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -167,16 +167,16 @@ fun PhoneHealthCard(prefs: JarvisPreferences) {
                             text = "${result.id} — ${result.title}",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
-                            color = Color(0xFF3B2F2A)
+                            color = JarvisTheme.Ink
                         )
                     }
-                    Text(result.detail, fontSize = 12.sp, color = Color(0xFF3B2F2A))
+                    Text(result.detail, fontSize = 12.sp, color = JarvisTheme.Ink)
                     if (result.raw.isNotBlank()) {
                         Text(
                             text = result.raw.take(500),
                             fontSize = 10.sp,
                             fontFamily = FontFamily.Monospace,
-                            color = Color(0xFF8A7A70)
+                            color = JarvisTheme.Muted
                         )
                     }
                 }

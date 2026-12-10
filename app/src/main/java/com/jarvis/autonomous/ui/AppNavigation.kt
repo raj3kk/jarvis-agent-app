@@ -115,14 +115,14 @@ fun AppDrawer(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(Color(0xFFFFF1DC))
+                .background(JarvisTheme.Cream)
                 .clickable { onSelectTab(6) }
                 .padding(16.dp)
         ) {
             Icon(
                 Icons.Default.AccountCircle,
                 contentDescription = "Profile",
-                tint = Color(0xFFB85C38),
+                tint = JarvisTheme.Primary,
                 modifier = Modifier.size(56.dp)
             )
             Spacer(modifier = Modifier.height(8.dp))
@@ -130,25 +130,33 @@ fun AppDrawer(
                 "Jarvis",
                 fontSize = 20.sp,
                 fontWeight = FontWeight.Bold,
-                color = Color(0xFF3B2F2A)
+                fontFamily = JarvisTheme.DisplayFont,
+                color = JarvisTheme.Ink
             )
             Text(
                 googleEmail ?: "Google connect nahi hai",
                 fontSize = 13.sp,
-                color = Color(0xFF8A7A70)
+                color = JarvisTheme.Muted
             )
             Text(
                 if (licenceActivated) "PRO • Licence active"
                 else "Licence inactive — kholne ke liye tap karo",
                 fontSize = 13.sp,
-                color = if (licenceActivated) Color(0xFF2E7D5B)
-                else Color(0xFFB85C38)
+                color = if (licenceActivated) JarvisTheme.Success
+                else JarvisTheme.Primary
             )
         }
         Spacer(modifier = Modifier.height(8.dp))
         APP_SECTIONS.forEach { section ->
             NavigationDrawerItem(
-                label = { Text(section.label) },
+                label = {
+                    Text(
+                        section.label,
+                        fontFamily = JarvisTheme.DisplayFont,
+                        fontWeight = if (selectedTab == section.index) FontWeight.Bold
+                        else FontWeight.Normal
+                    )
+                },
                 icon = { Icon(section.icon, contentDescription = null) },
                 selected = selectedTab == section.index,
                 onClick = { onSelectTab(section.index) },
@@ -159,7 +167,7 @@ fun AppDrawer(
         Text(
             "Jarvis ${BuildConfig.VERSION_NAME} (vc ${BuildConfig.VERSION_CODE})",
             fontSize = 12.sp,
-            color = Color(0xFF8A7A70),
+            color = JarvisTheme.Muted,
             modifier = Modifier.padding(16.dp)
         )
     }

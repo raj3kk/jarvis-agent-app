@@ -142,7 +142,7 @@ fun PairingCard(prefs: JarvisPreferences) {
 
     Card(
         modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF1DC))
+        colors = CardDefaults.cardColors(containerColor = JarvisTheme.Cream)
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Control-plane pairing", fontWeight = FontWeight.Bold, fontSize = 13.sp)
@@ -185,7 +185,7 @@ fun PairingCard(prefs: JarvisPreferences) {
                             message = "Keystore dobara try kar raha hoon — upar dekho."
                         }
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D5B))
+                    colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
                 ) {
                     Text("Keystore dobara try karo", color = Color.White, fontWeight = FontWeight.Bold)
                 }
@@ -267,7 +267,7 @@ fun PairingCard(prefs: JarvisPreferences) {
                             }
                         }
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB85C38))
+                    colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
                 ) {
                     Text("Pair karo", color = Color.White, fontWeight = FontWeight.Bold)
                 }
@@ -317,7 +317,7 @@ fun PairingCard(prefs: JarvisPreferences) {
                                 }
                             }
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D5B))
+                        colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
                     ) {
                         Text("Confirm pairing", color = Color.White, fontWeight = FontWeight.Bold)
                     }
@@ -337,7 +337,7 @@ fun PairingCard(prefs: JarvisPreferences) {
                             PairingManager.clearHubPublicKey(cardContext)
                             message = "Unpaired (local). Server par device abhi hataya nahi ja sakta — Phase 2 backlog."
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF8A7A70))
+                        colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Muted)
                     ) {
                         Text("Unpair karo", color = Color.White, fontWeight = FontWeight.Bold)
                     }
@@ -347,7 +347,7 @@ fun PairingCard(prefs: JarvisPreferences) {
                 Text(
                     text = "Pehle Licence tab me key activate karo — bina active licence ke pairing nahi hogi.",
                     fontSize = 11.sp,
-                    color = Color(0xFF8A7A70)
+                    color = JarvisTheme.Muted
                 )
             }
             if (message.isNotEmpty()) {

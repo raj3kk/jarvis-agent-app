@@ -371,16 +371,11 @@ fun ProjectsScreen(browserHost: BrowserHostState? = null) {
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text(
-            text = "Jarvis Projects — Code Builder",
-            fontSize = 20.sp,
-            fontWeight = FontWeight.Bold,
-            color = Color(0xFFB85C38)
-        )
+        SectionTitle("Jarvis Projects — Code Builder")
         Text(
             text = "Har project alag folder me. File save hote hi Documents/JarvisProjects me bhi export hoti hai, aur localhost preview isi phone par chalta hai — koi server, account ya card nahi. Preview Browser tab wale shared engine se hi chalta hai.",
             fontSize = 12.sp,
-            color = Color(0xFF8A7A70)
+            color = JarvisTheme.Muted
         )
 
         if (previewMode) {
@@ -407,7 +402,7 @@ fun ProjectsScreen(browserHost: BrowserHostState? = null) {
             val modeErr = previewError
             val modeUrl = previewUrl
             if (modeErr != null) {
-                Text(modeErr, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color(0xFFB3261E))
+                Text(modeErr, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = JarvisTheme.Error)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     val retryProject = selected
                     if (retryProject != null) {
@@ -417,7 +412,7 @@ fun ProjectsScreen(browserHost: BrowserHostState? = null) {
                 }
             } else if (modeUrl != null) {
                 Text("Live Preview (localhost, isi phone par — Browser tab wala engine):", fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                Text(previewBaseUrl ?: modeUrl, fontSize = 12.sp, color = Color(0xFFB85C38))
+                Text(previewBaseUrl ?: modeUrl, fontSize = 12.sp, color = JarvisTheme.Primary)
                 JarvisWebView(
                     targetUrl = modeUrl,
                     onError = { previewError = it },
@@ -428,7 +423,7 @@ fun ProjectsScreen(browserHost: BrowserHostState? = null) {
                 Text(
                     "Note: preview aur Browser tab ek hi page share karte hain — ek jagah navigate karoge to doosri jagah bhi wahi page dikhega.",
                     fontSize = 11.sp,
-                    color = Color(0xFF8A7A70)
+                    color = JarvisTheme.Muted
                 )
             } else {
                 Text("Preview band hai — Editor se kisi project ka Preview dabao.", fontSize = 13.sp)
@@ -454,12 +449,12 @@ fun ProjectsScreen(browserHost: BrowserHostState? = null) {
                     text = "Website Build Checklist (har build par lagti hai)",
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Bold,
-                    color = Color(0xFFB85C38)
+                    color = JarvisTheme.Primary
                 )
                 Text(
                     text = WebsiteBuildSpec.CHECKLIST_TEXT,
                     fontSize = 12.sp,
-                    color = Color(0xFF8A7A70)
+                    color = JarvisTheme.Muted
                 )
             }
         }
@@ -529,7 +524,7 @@ fun ProjectsScreen(browserHost: BrowserHostState? = null) {
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 colors = CardDefaults.cardColors(
-                    containerColor = if (selected == project.name) Color(0xFFFFF1DC) else Color.White
+                    containerColor = if (selected == project.name) JarvisTheme.Cream else Color.White
                 )
             ) {
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -537,7 +532,7 @@ fun ProjectsScreen(browserHost: BrowserHostState? = null) {
                     Text(
                         text = project.files.joinToString(", ").ifBlank { "koi file nahi" },
                         fontSize = 11.sp,
-                        color = Color(0xFF8A7A70)
+                        color = JarvisTheme.Muted
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(onClick = { openProject(project.name) }) { Text("Open", fontSize = 12.sp) }
@@ -562,7 +557,7 @@ fun ProjectsScreen(browserHost: BrowserHostState? = null) {
                             "Pakka delete karna hai? '${project.name}' hamesha ke liye khatam ho jayega (phone + Documents dono se).",
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold,
-                            color = Color(0xFFB3261E)
+                            color = JarvisTheme.Error
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
@@ -607,7 +602,7 @@ fun ProjectsScreen(browserHost: BrowserHostState? = null) {
                     "Unsaved edits hain — switch karne par ye edits khatam ho jayengi.",
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Bold,
-                    color = Color(0xFFB3261E)
+                    color = JarvisTheme.Error
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
@@ -635,7 +630,7 @@ fun ProjectsScreen(browserHost: BrowserHostState? = null) {
                 Text(
                     "Is project me koi file nahi hai. Template files dobara banao, ya neeche se nayi file jodo.",
                     fontSize = 13.sp,
-                    color = Color(0xFFB85C38)
+                    color = JarvisTheme.Primary
                 )
                 Button(
                     onClick = {
@@ -661,7 +656,7 @@ fun ProjectsScreen(browserHost: BrowserHostState? = null) {
             // Explicit error state — never a silent blank editor.
             val error = fileError
             if (error != null && files.isNotEmpty()) {
-                Text(error, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color(0xFFB3261E))
+                Text(error, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = JarvisTheme.Error)
                 val restoreContent = ProjectStore.defaultFileContent(selectedFile, current)
                 if (restoreContent.isNotBlank()) {
                     OutlinedButton(
@@ -790,7 +785,7 @@ fun ProjectsScreen(browserHost: BrowserHostState? = null) {
         }
 
         if (status.isNotBlank()) {
-            Text(status, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color(0xFF2E7D5B))
+            Text(status, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = JarvisTheme.Success)
         }
 
         // 1.4.20 (item 2): NO inline preview WebView in this scroll
@@ -804,7 +799,7 @@ fun ProjectsScreen(browserHost: BrowserHostState? = null) {
         }
         val previewErr = previewError
         if (previewErr != null) {
-            Text(previewErr, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color(0xFFB3261E))
+            Text(previewErr, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = JarvisTheme.Error)
             val retryProject = selected
             if (retryProject != null) {
                 OutlinedButton(onClick = { startPreview(retryProject) }) { Text("Retry Preview") }

@@ -186,18 +186,20 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-// Creamy whitish theme (user order 2026-11-02): warm cream background,
-// white cards, dark-brown text, terracotta accent — readable in daylight
-// and matching the Jarvis avatar's pink/cream palette.
+// Royal theme (1.54.0, LIVE_3D_PLAN Phase 4): royal deep navy + gold
+// accents on the creamy whitish base the user asked to keep (standing
+// order 2026-11-02). The old warm/earthy scheme (terracotta primary,
+// leaf-green secondary, dark-brown text) is retired — every literal in
+// the app now resolves through JarvisTheme (ui/JarvisTheme.kt).
 private val JarvisColorScheme = lightColorScheme(
-    primary = Color(0xFFB85C38),
-    secondary = Color(0xFF2E7D5B),
-    tertiary = Color(0xFFE75480),
-    background = Color(0xFFFFF8ED),
-    surface = Color(0xFFFFFFFF),
+    primary = JarvisTheme.Primary,
+    secondary = JarvisTheme.Accent,
+    tertiary = JarvisTheme.Tertiary,
+    background = JarvisTheme.Cream,
+    surface = JarvisTheme.Surface,
     onPrimary = Color.White,
-    onBackground = Color(0xFF3B2F2A),
-    onSurface = Color(0xFF3B2F2A)
+    onBackground = JarvisTheme.Ink,
+    onSurface = JarvisTheme.Ink
 )
 
 class MainActivity : ComponentActivity() {
@@ -678,16 +680,17 @@ class MainActivity : ComponentActivity() {
                                     text = "Jarvis",
                                     fontSize = 28.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = Color(0xFFB85C38)
+                                    fontFamily = JarvisTheme.DisplayFont,
+                                    color = JarvisTheme.Primary
                                 )
                                 LinearProgressIndicator(
                                     modifier = Modifier.fillMaxWidth(0.5f),
-                                    color = Color(0xFFB85C38)
+                                    color = JarvisTheme.Primary
                                 )
                                 Text(
                                     text = "Taiyaar ho raha hai…",
                                     fontSize = 14.sp,
-                                    color = Color(0xFF3B2F2A)
+                                    color = JarvisTheme.Ink
                                 )
                             }
                         }
@@ -1013,7 +1016,8 @@ fun JarvisMainApp(
                     title = {
                         Text(
                             sectionLabel(selectedTab),
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = JarvisTheme.DisplayFont
                         )
                     },
                     navigationIcon = {
@@ -1117,14 +1121,14 @@ fun JarvisMainApp(
         if (micPermissionDenied) {
             Card(
                 modifier = Modifier.fillMaxWidth().padding(12.dp),
-                colors = CardDefaults.cardColors(containerColor = Color(0xFFF5D6D6))
+                colors = CardDefaults.cardColors(containerColor = JarvisTheme.ErrorTint)
             ) {
                 Column(modifier = Modifier.padding(12.dp)) {
                     Text(
                         text = "Microphone permission nahi mili — voice band hai. " +
                             "Bina mic ke Jarvis sirf text commands par kaam karega.",
                         fontSize = 13.sp,
-                        color = Color(0xFF3B2F2A)
+                        color = JarvisTheme.Ink
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
@@ -1137,7 +1141,7 @@ fun JarvisMainApp(
                         Button(
                             onClick = { selectedTab = 1 },
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = Color(0xFF8A7A70)
+                                containerColor = JarvisTheme.Muted
                             )
                         ) { Text("Permissions kholo") }
                     }
@@ -1271,17 +1275,17 @@ fun CommandCenterScreen(
         if (greetSkipped && !breakerDismissed) {
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF3D6))
+                colors = CardDefaults.cardColors(containerColor = JarvisTheme.AmberTint)
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         "Pichhli baar greeting bolte waqt app band hua, isliye is baar greeting skip ki gayi taaki app khula rahe",
-                        fontWeight = FontWeight.Bold, fontSize = 14.sp, color = Color(0xFF7A5A00)
+                        fontWeight = FontWeight.Bold, fontSize = 14.sp, fontFamily = JarvisTheme.DisplayFont, color = JarvisTheme.GoldDark
                     )
                     Text(
                         "Agar is baar app khula rehta hai to ye proof hai ki greeting speak hi trigger tha. " +
                             "Agli launch par greeting wapas normal hogi. Poori report neeche wale bounce card me hai — wahan se bhi copy kar sakte ho.",
-                        fontSize = 12.sp, color = Color(0xFF3B2F2A)
+                        fontSize = 12.sp, color = JarvisTheme.Ink
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
@@ -1299,7 +1303,7 @@ fun CommandCenterScreen(
                                 )
                                 breakerCopiedNote = "Copied — ab mujhe paste kar do."
                             },
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB85C38))
+                            colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
                         ) {
                             Text("Copy poori report", color = Color.White, fontSize = 12.sp)
                         }
@@ -1308,13 +1312,13 @@ fun CommandCenterScreen(
                                 JarvisStateRepository.setGreetSkippedAfterSpeakDeath(false)
                                 breakerDismissed = true
                             },
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF8A7A70))
+                            colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Muted)
                         ) {
                             Text("Band karo", color = Color.White, fontSize = 12.sp)
                         }
                     }
                     if (breakerCopiedNote.isNotBlank()) {
-                        Text(breakerCopiedNote, fontSize = 12.sp, color = Color(0xFF2E7D5B))
+                        Text(breakerCopiedNote, fontSize = 12.sp, color = JarvisTheme.Success)
                     }
                 }
             }
@@ -1323,18 +1327,18 @@ fun CommandCenterScreen(
             val bounce = bounceInfo!!
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = Color(0xFFFDECEA))
+                colors = CardDefaults.cardColors(containerColor = JarvisTheme.ErrorTint)
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         "Pichhli baar app khulte hi band ho gaya tha — ye report mujhe bhej do",
-                        fontWeight = FontWeight.Bold, fontSize = 14.sp, color = Color(0xFFB3261E)
+                        fontWeight = FontWeight.Bold, fontSize = 14.sp, fontFamily = JarvisTheme.DisplayFont, color = JarvisTheme.Error
                     )
-                    Text("Wajah: ${bounce.classification}", fontSize = 12.sp, color = Color(0xFF3B2F2A))
-                    Text(bounce.detail, fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = Color(0xFF8A7A70))
+                    Text("Wajah: ${bounce.classification}", fontSize = 12.sp, color = JarvisTheme.Ink)
+                    Text(bounce.detail, fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = JarvisTheme.Muted)
                     Text(
                         "File me bhi saved: $bounceFilePath",
-                        fontSize = 11.sp, color = Color(0xFF8A7A70)
+                        fontSize = 11.sp, color = JarvisTheme.Muted
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
@@ -1348,7 +1352,7 @@ fun CommandCenterScreen(
                                 )
                                 bounceCopiedNote = "Copied — ab mujhe paste kar do."
                             },
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB3261E))
+                            colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Error)
                         ) {
                             Text("Copy bounce report", color = Color.White, fontSize = 12.sp)
                         }
@@ -1357,13 +1361,13 @@ fun CommandCenterScreen(
                                 LaunchSession.bounceDismissed = true
                                 bounceDismissed = true
                             },
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF8A7A70))
+                            colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Muted)
                         ) {
                             Text("Band karo", color = Color.White, fontSize = 12.sp)
                         }
                     }
                     if (bounceCopiedNote.isNotBlank()) {
-                        Text(bounceCopiedNote, fontSize = 12.sp, color = Color(0xFF2E7D5B))
+                        Text(bounceCopiedNote, fontSize = 12.sp, color = JarvisTheme.Success)
                     }
                 }
             }
@@ -1526,16 +1530,16 @@ fun CommandCenterScreen(
         } else {
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = Color(0xFFEAF3EC))
+                colors = CardDefaults.cardColors(containerColor = JarvisTheme.SuccessTint)
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         "Documents (test)",
-                        fontWeight = FontWeight.Bold, fontSize = 14.sp, color = Color(0xFF2E7D5B)
+                        fontWeight = FontWeight.Bold, fontSize = 14.sp, fontFamily = JarvisTheme.DisplayFont, color = JarvisTheme.Success
                     )
                     Text(
                         "Doc job id + field names daalo — extract dikhega, phir ek click confirm.",
-                        fontSize = 12.sp, color = Color(0xFF3B2F2A)
+                        fontSize = 12.sp, color = JarvisTheme.Ink
                     )
                     OutlinedTextField(
                         value = docJobIdInput,
@@ -1583,7 +1587,7 @@ fun CommandCenterScreen(
                             }
                         },
                         enabled = docJobIdInput.toLongOrNull() != null && !docLoading,
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D5B))
+                        colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
                     ) {
                         Text(
                             if (docLoading) "Extract ho raha hai…" else "Extract dikhao",
@@ -1596,11 +1600,11 @@ fun CommandCenterScreen(
                     // recall hota hai; app uninstall par delete.
                     Text(
                         "Phone par yaad rakho (on-device)",
-                        fontWeight = FontWeight.Bold, fontSize = 13.sp, color = Color(0xFF2E7D5B)
+                        fontWeight = FontWeight.Bold, fontSize = 13.sp, color = JarvisTheme.Success
                     )
                     Text(
                         "Document ka text yahan paste karo — sirf is phone par save hoga, server par nahi jayega. Baad me uske baare me puchho to Jarvis isi se yaad karke batayega (offline bhi).",
-                        fontSize = 12.sp, color = Color(0xFF3B2F2A)
+                        fontSize = 12.sp, color = JarvisTheme.Ink
                     )
                     OutlinedTextField(
                         value = docSaveTitle,
@@ -1635,17 +1639,17 @@ fun CommandCenterScreen(
                             }
                         },
                         enabled = docSaveText.isNotBlank(),
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D5B))
+                        colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
                     ) {
                         Text("Yaad rakho", color = Color.White, fontWeight = FontWeight.Bold)
                     }
                     if (docSaveNote.isNotBlank()) {
-                        Text(docSaveNote, fontSize = 12.sp, color = Color(0xFF2E7D5B))
+                        Text(docSaveNote, fontSize = 12.sp, color = JarvisTheme.Success)
                     }
                     if (savedDocs.isNotEmpty()) {
                         Text(
                             "Yaad rakhe documents (${savedDocs.size}/${DocumentMemoryStore.MAX_DOCUMENTS})",
-                            fontWeight = FontWeight.Bold, fontSize = 13.sp, color = Color(0xFF2E7D5B)
+                            fontWeight = FontWeight.Bold, fontSize = 13.sp, color = JarvisTheme.Success
                         )
                         for (saved in savedDocs) {
                             Row(
@@ -1659,13 +1663,13 @@ fun CommandCenterScreen(
                                     )
                                     Text(
                                         "${SimpleDateFormat("dd MMM yyyy", Locale.getDefault()).format(Date(saved.createdAtMs))} · ${saved.charCount} chars · ${saved.source}",
-                                        fontSize = 11.sp, color = Color(0xFF8A7A70)
+                                        fontSize = 11.sp, color = JarvisTheme.Muted
                                     )
                                 }
                                 // M4: pin — a pinned doc is never evicted.
                                 Text(
                                     if (saved.pinned) "Pinned ✓" else "Pin",
-                                    fontSize = 12.sp, color = Color(0xFF2E7D5B),
+                                    fontSize = 12.sp, color = JarvisTheme.Success,
                                     modifier = Modifier.clickable {
                                         val id = saved.id
                                         val pinned = saved.pinned
@@ -1680,7 +1684,7 @@ fun CommandCenterScreen(
                                 )
                                 Text(
                                     "Delete",
-                                    fontSize = 12.sp, color = Color(0xFFB85C38),
+                                    fontSize = 12.sp, color = JarvisTheme.Primary,
                                     modifier = Modifier.clickable {
                                         val id = saved.id
                                         uiScope.launch {
@@ -1735,17 +1739,17 @@ fun CommandCenterScreen(
         if (overlayMissing) {
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF3D6))
+                colors = CardDefaults.cardColors(containerColor = JarvisTheme.AmberTint)
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         "Overlay permission nahi mili — HUD pill nahi dikhega",
-                        fontWeight = FontWeight.Bold, fontSize = 14.sp, color = Color(0xFF7A5A00)
+                        fontWeight = FontWeight.Bold, fontSize = 14.sp, fontFamily = JarvisTheme.DisplayFont, color = JarvisTheme.GoldDark
                     )
                     Text(
                         "Floating pill ke liye 'Draw over apps' chahiye. Grant dabakar system screen me Jarvis ke liye toggle ON karo. (Nahi chahiye to AI Brain me Floating HUD OFF kar do.) " +
                             "Agar app khulte hi band ho raha ho to in-app Grant nahi milega — tab manual route use karo: Android Settings > Apps > Jarvis > Display over other apps > Allow. Bounce fix ke baad granted-addView path phone par verify hoga.",
-                        fontSize = 12.sp, color = Color(0xFF3B2F2A)
+                        fontSize = 12.sp, color = JarvisTheme.Ink
                     )
                     Button(
                         onClick = {
@@ -1756,7 +1760,7 @@ fun CommandCenterScreen(
                                 ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
                             )
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB85C38))
+                        colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
                     ) {
                         Text("Grant Overlay Permission", color = Color.White, fontSize = 12.sp)
                     }
@@ -1774,19 +1778,20 @@ fun CommandCenterScreen(
                     text = "J.A.R.V.I.S.",
                     fontSize = 22.sp,
                     fontWeight = FontWeight.ExtraBold,
-                    color = Color(0xFFB85C38)
+                    fontFamily = JarvisTheme.DisplayFont,
+                    color = JarvisTheme.Primary
                 )
                 Text(
                     text = "Autonomous Mobile Agent",
                     fontSize = 12.sp,
-                    color = Color(0xFF8A7A70)
+                    color = JarvisTheme.Muted
                 )
             }
 
             // Accessibility status badge
             Surface(
                 shape = RoundedCornerShape(50),
-                color = if (isAccConnected) Color(0xFFD9EAD3) else Color(0xFFF5D6D6),
+                color = if (isAccConnected) JarvisTheme.SuccessTint else JarvisTheme.ErrorTint,
                 modifier = Modifier.clickable { onNavigatePermissions() }
             ) {
                 Row(
@@ -1796,7 +1801,7 @@ fun CommandCenterScreen(
                     Icon(
                         imageVector = if (isAccConnected) Icons.Default.CheckCircle else Icons.Default.Warning,
                         contentDescription = null,
-                        tint = if (isAccConnected) Color(0xFF2E7D5B) else Color(0xFFFF5252),
+                        tint = if (isAccConnected) JarvisTheme.Success else JarvisTheme.Error,
                         modifier = Modifier.size(16.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
@@ -1804,7 +1809,7 @@ fun CommandCenterScreen(
                         text = if (isAccConnected) "Screen Control ON" else "Enable Accessibility",
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = Color(0xFF3B2F2A)
+                        color = JarvisTheme.Ink
                     )
                 }
             }
@@ -1821,19 +1826,19 @@ fun CommandCenterScreen(
         if (micFatal != null) {
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = Color(0xFFFCE8E6))
+                colors = CardDefaults.cardColors(containerColor = JarvisTheme.ErrorTint)
             ) {
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         text = "Mic band ho gaya",
                         fontWeight = FontWeight.Bold,
                         fontSize = 14.sp,
-                        color = Color(0xFFB3261E)
+                        color = JarvisTheme.Error
                     )
                     Text(
                         text = micFatal!!.reason,
                         fontSize = 12.sp,
-                        color = Color(0xFF3B2F2A)
+                        color = JarvisTheme.Ink
                     )
                     // 1.4.23-PRO: mic errors carry the real system
                     // recognizer code (see MicFatalState); -1 means
@@ -1844,19 +1849,19 @@ fun CommandCenterScreen(
                             text = "Recognizer error code: ${micFatal!!.code}",
                             fontSize = 11.sp,
                             fontFamily = FontFamily.Monospace,
-                            color = Color(0xFF8A7A70)
+                            color = JarvisTheme.Muted
                         )
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
                             onClick = onRetryMic,
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D5B))
+                            colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
                         ) {
                             Text("Retry mic", color = Color.White, fontSize = 12.sp)
                         }
                         Button(
                             onClick = onStopMic,
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF8A7A70))
+                            colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Muted)
                         ) {
                             Text("Mic off", color = Color.White, fontSize = 12.sp)
                         }
@@ -1871,30 +1876,30 @@ fun CommandCenterScreen(
             // off (the only true off switch besides voice stop).
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF3D6))
+                colors = CardDefaults.cardColors(containerColor = JarvisTheme.AmberTint)
             ) {
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         text = "Mic dobara connect ho raha hai…",
                         fontWeight = FontWeight.Bold,
                         fontSize = 14.sp,
-                        color = Color(0xFF7A5A00)
+                        color = JarvisTheme.GoldDark
                     )
                     Text(
                         text = micReconnecting ?: "",
                         fontSize = 12.sp,
-                        color = Color(0xFF3B2F2A)
+                        color = JarvisTheme.Ink
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
                             onClick = onRetryMic,
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D5B))
+                            colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
                         ) {
                             Text("Retry mic", color = Color.White, fontSize = 12.sp)
                         }
                         Button(
                             onClick = onStopMic,
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF8A7A70))
+                            colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Muted)
                         ) {
                             Text("Mic off", color = Color.White, fontSize = 12.sp)
                         }
@@ -1909,7 +1914,7 @@ fun CommandCenterScreen(
             ) {
                 Button(
                     onClick = onStopMic,
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF8A7A70)),
+                    colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Muted),
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(
                         horizontal = 12.dp,
                         vertical = 4.dp
@@ -1956,10 +1961,16 @@ fun CommandCenterScreen(
 
         Spacer(modifier = Modifier.height(6.dp))
 
+        // 1.54.0 (P4-2) — trust strip: verified badge + version +
+        // on-device privacy line + secure-connection indicator.
+        TrustStrip()
+
+        Spacer(modifier = Modifier.height(8.dp))
+
         // Live Telemetry Card
         Card(
             modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = Color(0xFFFFFFFF)),
+            colors = CardDefaults.cardColors(containerColor = JarvisTheme.Surface),
             shape = RoundedCornerShape(14.dp)
         ) {
             Column(modifier = Modifier.padding(12.dp)) {
@@ -1975,12 +1986,12 @@ fun CommandCenterScreen(
                         text = "STATUS: ${if (agentState == AgentRunState.THINKING || agentState == AgentRunState.EXECUTING_STEP) "WORKING" else agentState.name}",
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
-                        color = Color(0xFFB85C38)
+                        color = JarvisTheme.Primary
                     )
                     if (agentState != AgentRunState.IDLE) {
                         Button(
                             onClick = onStopTask,
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD32F2F)),
+                            colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.StopRed),
                             contentPadding = androidx.compose.foundation.layout.PaddingValues(
                                 horizontal = 12.dp,
                                 vertical = 4.dp
@@ -1998,7 +2009,7 @@ fun CommandCenterScreen(
                         text = "Goal: $currentGoal",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = Color(0xFF8D4A2B),
+                        color = JarvisTheme.Primary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -2010,7 +2021,7 @@ fun CommandCenterScreen(
                     Text(
                         text = stepInfo,
                         fontSize = 13.sp,
-                        color = Color(0xFF3B2F2A)
+                        color = JarvisTheme.Ink
                     )
                 }
             }
@@ -2038,17 +2049,17 @@ fun CommandCenterScreen(
         // buttons here.
         Card(
             modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = Color(0xFFFFFFFF))
+            colors = CardDefaults.cardColors(containerColor = JarvisTheme.Surface)
         ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("Automation (phone)", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = Color(0xFFB85C38))
+                Text("Automation (phone)", fontWeight = FontWeight.Bold, fontSize = 14.sp, fontFamily = JarvisTheme.DisplayFont, color = JarvisTheme.Primary)
                 Text(
                     text = "Jarvis ab phone ko khud chala sakta hai — tap, type, screenshot, app kholo/band karo, " +
                         "brightness/wifi/data/bluetooth badlo. Bolo: \"WhatsApp kholo\", \"brightness 50 karo\", " +
                         "\"screenshot lo\". Destructive kaam (uninstall, clear, disable) hamesha pooch kar hota hai. " +
                         "Shizuku server chahiye; nahi ho to Accessibility fallback chalta hai.",
                     fontSize = 12.sp,
-                    color = Color(0xFF8A7A70)
+                    color = JarvisTheme.Muted
                 )
             }
         }
@@ -2074,7 +2085,7 @@ fun CommandCenterScreen(
                 }
             },
             modifier = Modifier.fillMaxWidth(),
-            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D5B))
+            colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
         ) {
             Text("Whiteboard kholo (floating board)", color = Color.White)
         }
@@ -2135,11 +2146,11 @@ fun CommandCenterScreen(
                 text = "Conversation & Action Transcript",
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Bold,
-                color = Color(0xFFB85C38)
+                color = JarvisTheme.Primary
             )
             Button(
                 onClick = { showExportSheet = true },
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D5B))
+                colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
             ) {
                 Text("Export karo", color = Color.White, fontSize = 12.sp)
             }
@@ -2174,7 +2185,7 @@ fun CommandCenterScreen(
                             modifier = Modifier
                                 .width(24.dp)
                                 .height(2.dp)
-                                .background(Color(0xFFB85C38))
+                                .background(JarvisTheme.Primary)
                         )
                     }
                 }
@@ -2281,7 +2292,7 @@ fun CommandCenterScreen(
                             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                         }
                         if (exportStatus.isNotBlank()) {
-                            Text(exportStatus, fontSize = 12.sp, color = Color(0xFF2E7D5B))
+                            Text(exportStatus, fontSize = 12.sp, color = JarvisTheme.Success)
                         }
                     }
                 },
@@ -2484,7 +2495,7 @@ fun CommandCenterScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(12.dp))
-                .background(Color(0xFFFFF1DC))
+                .background(JarvisTheme.Cream)
                 .padding(10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -2506,7 +2517,7 @@ fun CommandCenterScreen(
                         text = header,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
-                        color = Color(0xFF8D4A2B)
+                        color = JarvisTheme.Primary
                     )
                 }
                 items.forEach { item ->
@@ -2523,7 +2534,7 @@ fun CommandCenterScreen(
                             horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start
                         ) {
                             Surface(
-                                color = if (isUser) Color(0xFFF5D6C6) else Color(0xFFFFFFFF),
+                                color = if (isUser) JarvisTheme.AmberTint else JarvisTheme.Surface,
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier.fillMaxWidth(0.86f)
                             ) {
@@ -2536,7 +2547,7 @@ fun CommandCenterScreen(
                                             text = item.sender,
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.Bold,
-                                            color = if (isUser) Color(0xFF8D4A2B) else Color(0xFF2E7D5B)
+                                            color = if (isUser) JarvisTheme.Primary else JarvisTheme.Success
                                         )
                                         // tsMs == -1 (migrated old): no time, never fabricated.
                                         Text(
@@ -2549,7 +2560,7 @@ fun CommandCenterScreen(
                                     Text(
                                         text = item.message,
                                         fontSize = 13.sp,
-                                        color = Color(0xFF3B2F2A)
+                                        color = JarvisTheme.Ink
                                     )
                                 }
                             }
@@ -2590,7 +2601,7 @@ fun CommandCenterScreen(
                 modifier = Modifier
                     .size(48.dp)
                     .clip(CircleShape)
-                    .background(Color(0xFFB85C38))
+                    .background(JarvisTheme.Primary)
             ) {
                 Icon(
                     imageVector = if (textInput.isNotBlank()) Icons.Default.Send else Icons.Default.Mic,
@@ -2616,7 +2627,7 @@ fun CommandCenterScreen(
 fun PlanCard(plan: PlanView) {
     Card(
         modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF1DC)),
+        colors = CardDefaults.cardColors(containerColor = JarvisTheme.Cream),
         shape = RoundedCornerShape(14.dp)
     ) {
         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -2624,7 +2635,7 @@ fun PlanCard(plan: PlanView) {
                 text = "Plan: ${plan.goal}",
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Bold,
-                color = Color(0xFFB85C38),
+                color = JarvisTheme.Primary,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
@@ -2634,17 +2645,17 @@ fun PlanCard(plan: PlanView) {
                 ?: plan.steps.firstOrNull { it.state == PlanState.AWAITING_USER }
             if (current != null) {
                 val (line, markColor) = when (current.state) {
-                    PlanState.RUNNING -> "Abhi ${current.title} chal raha hai" to Color(0xFFB85C38)
-                    PlanState.BLOCKED -> "Abhi ${current.title} ruk gaya" to Color(0xFFB3261E)
-                    PlanState.FAILED -> "Abhi ${current.title} ruk gaya" to Color(0xFFB3261E)
-                    PlanState.AWAITING_USER -> "Abhi ${current.title} — tumhara intezaar hai" to Color(0xFFB85C38)
+                    PlanState.RUNNING -> "Abhi ${current.title} chal raha hai" to JarvisTheme.Primary
+                    PlanState.BLOCKED -> "Abhi ${current.title} ruk gaya" to JarvisTheme.Error
+                    PlanState.FAILED -> "Abhi ${current.title} ruk gaya" to JarvisTheme.Error
+                    PlanState.AWAITING_USER -> "Abhi ${current.title} — tumhara intezaar hai" to JarvisTheme.Primary
                     else -> "" to Color.Gray
                 }
                 Text(
                     text = line,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = Color(0xFF3B2F2A)
+                    color = JarvisTheme.Ink
                 )
                 if (current.evidence.isNotBlank() && current.state != PlanState.RUNNING) {
                     Text(
@@ -2660,7 +2671,7 @@ fun PlanCard(plan: PlanView) {
                 Text(
                     text = "Plan complete — naya plan shuru karne ke liye dobara bolo.",
                     fontSize = 11.sp,
-                    color = Color(0xFF2E7D5B)
+                    color = JarvisTheme.Success
                 )
             }
         }
@@ -2698,15 +2709,15 @@ fun JarvisPersonaAvatar(
     )
     val ringColor by animateColorAsState(
         targetValue = when (playbackState) {
-            com.jarvis.autonomous.data.PlaybackState.SPEAKING -> Color(0xFF2979FF)
-            com.jarvis.autonomous.data.PlaybackState.PREPARING -> Color(0xFF78909C)
+            com.jarvis.autonomous.data.PlaybackState.SPEAKING -> JarvisTheme.Speaking
+            com.jarvis.autonomous.data.PlaybackState.PREPARING -> JarvisTheme.Muted
             com.jarvis.autonomous.data.PlaybackState.IDLE -> when (state) {
-                AgentRunState.IDLE -> Color(0xFFFF6EC7)
-                AgentRunState.LISTENING -> Color(0xFF2E7D5B)
-                AgentRunState.THINKING -> Color(0xFFD500F9)
-                AgentRunState.EXECUTING_STEP -> Color(0xFFFFAB00)
-                AgentRunState.WAITING_USER_REPLY -> Color(0xFF2E7D5B)
-                AgentRunState.SPEAKING -> Color(0xFF2979FF)
+                AgentRunState.IDLE -> JarvisTheme.PersonaPink
+                AgentRunState.LISTENING -> JarvisTheme.Success
+                AgentRunState.THINKING -> JarvisTheme.Thinking
+                AgentRunState.EXECUTING_STEP -> JarvisTheme.Executing
+                AgentRunState.WAITING_USER_REPLY -> JarvisTheme.Success
+                AgentRunState.SPEAKING -> JarvisTheme.Speaking
             }
         },
         label = "persona_ring"
@@ -2743,7 +2754,8 @@ fun JarvisPersonaAvatar(
             },
             fontSize = 10.sp,
             fontWeight = FontWeight.Bold,
-            color = Color(0xFF3B2F2A)
+            fontFamily = JarvisTheme.DisplayFont,
+            color = JarvisTheme.Ink
         )
     }
 }
@@ -2789,16 +2801,11 @@ fun PermissionsChecklistScreen() {
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text(
-            text = "Permissions & System Setup",
-            fontSize = 20.sp,
-            fontWeight = FontWeight.Bold,
-            color = Color(0xFFB85C38)
-        )
+        SectionTitle("Permissions & System Setup")
         Text(
             text = "Jarvis ko bina ruke har app control karne, tap/scroll karne aur background mein chalne ke liye niche diye gaye permissions ON karein:",
             fontSize = 13.sp,
-            color = Color(0xFFB0BEC5)
+            color = JarvisTheme.Muted
         )
 
         PermissionItemCard(
@@ -2822,7 +2829,7 @@ fun PermissionsChecklistScreen() {
         // "Allow restricted settings").
         Card(
             modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = Color(0xFF1A1423)),
+            colors = CardDefaults.cardColors(containerColor = JarvisTheme.Ink),
             shape = RoundedCornerShape(14.dp)
         ) {
             Column(modifier = Modifier.padding(14.dp)) {
@@ -2839,7 +2846,7 @@ fun PermissionsChecklistScreen() {
                         "3. Wapas aakar upar 'Open Accessibility Settings' se Jarvis ko ON karo.\n" +
                         "4. Agar toggle ab bhi grey hai to 'Allow restricted settings' dobara check karo — bina iske Jarvis tap nahi kar sakta.",
                     fontSize = 12.sp,
-                    color = Color(0xFFCFD8DC)
+                    color = JarvisTheme.Border
                 )
                 Spacer(modifier = Modifier.height(10.dp))
                 Button(
@@ -2851,7 +2858,7 @@ fun PermissionsChecklistScreen() {
                             ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
                         )
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB85C38))
+                    colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
                 ) {
                     Text(
                         text = "App Settings kholo",
@@ -2954,7 +2961,7 @@ fun PermissionItemCard(
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(
-            containerColor = if (isGranted) Color(0xFF0A261D) else Color(0xFF1A1423)
+            containerColor = if (isGranted) JarvisTheme.Success else JarvisTheme.Ink
         ),
         shape = RoundedCornerShape(14.dp)
     ) {
@@ -2975,16 +2982,16 @@ fun PermissionItemCard(
                     text = if (isGranted) "GRANTED ✅" else "REQUIRED ⚠️",
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
-                    color = if (isGranted) Color(0xFF2E7D5B) else Color(0xFFFFAB00)
+                    color = if (isGranted) JarvisTheme.Success else JarvisTheme.Executing
                 )
             }
             Spacer(modifier = Modifier.height(6.dp))
-            Text(text = description, fontSize = 12.sp, color = Color(0xFFCFD8DC))
+            Text(text = description, fontSize = 12.sp, color = JarvisTheme.Border)
             Spacer(modifier = Modifier.height(10.dp))
             Button(
                 onClick = onClick,
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = if (isGranted) Color(0xFF1E3A34) else Color(0xFFB85C38)
+                    containerColor = if (isGranted) JarvisTheme.Success else JarvisTheme.Primary
                 )
             ) {
                 Text(
@@ -3052,19 +3059,14 @@ fun AiBrainSettingsScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Text(
-            text = "AI Brain, Voice & Safety Config",
-            fontSize = 20.sp,
-            fontWeight = FontWeight.Bold,
-            color = Color(0xFFB85C38)
-        )
+        SectionTitle("AI Brain, Voice & Safety Config")
 
         // Captcha auto-solve (DESIGN §1.2–§1.3): Settings → AI Brain
         // row + permission card + on-device log (§4.2). Grant ONLY
         // here, deliberately — never in-context mid-task.
         Card(
             modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF1DC))
+            colors = CardDefaults.cardColors(containerColor = JarvisTheme.Cream)
         ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
@@ -3180,7 +3182,7 @@ fun AiBrainSettingsScreen(
             val testVoiceStage by JarvisStateRepository.testVoiceStage.collectAsState()
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF1DC))
+                colors = CardDefaults.cardColors(containerColor = JarvisTheme.Cream)
             ) {
                 Column(
                     modifier = Modifier.padding(14.dp),
@@ -3209,7 +3211,7 @@ fun AiBrainSettingsScreen(
                             text = "Swara bol nahi pa raha — 3 baar lagatar fail hone par system voice bol rahi hai. Test Voice dabao — Swara dobara try hoga.",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
-                            color = Color(0xFFB85C38)
+                            color = JarvisTheme.Primary
                         )
                     }
                     if (swaraProgress.isNotBlank()) {
@@ -3241,7 +3243,7 @@ fun AiBrainSettingsScreen(
                             }
                         },
                         modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF8A7A70))
+                        colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Muted)
                     ) {
                         Text("Swara reconnect")
                     }
@@ -3343,7 +3345,7 @@ fun AiBrainSettingsScreen(
                 Text(
                     text = if (showApiKey) "HIDE" else "SHOW",
                     fontSize = 11.sp,
-                    color = Color(0xFFB85C38),
+                    color = JarvisTheme.Primary,
                     modifier = Modifier
                         .padding(end = 10.dp)
                         .clickable { showApiKey = !showApiKey }
@@ -3386,7 +3388,7 @@ fun AiBrainSettingsScreen(
         // Toggles Card
         Card(
             modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = Color(0xFFFFFFFF))
+            colors = CardDefaults.cardColors(containerColor = JarvisTheme.Surface)
         ) {
             Column(
                 modifier = Modifier.padding(14.dp),
@@ -3546,13 +3548,13 @@ fun AiBrainSettingsScreen(
                 saveBanner = "Settings Saved & Applied Successfully ✅"
             },
             modifier = Modifier.fillMaxWidth(),
-            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB85C38))
+            colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
         ) {
             Text("SAVE & APPLY CONFIGURATION", color = Color.White, fontWeight = FontWeight.Bold)
         }
 
         if (saveBanner.isNotEmpty()) {
-            Text(saveBanner, color = Color(0xFF2E7D5B), fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            Text(saveBanner, color = JarvisTheme.Success, fontSize = 13.sp, fontWeight = FontWeight.Bold)
         }
 
         // 1.4.2: "Gemini lagane ke baad bhi kaam nahi karta" had
@@ -3570,7 +3572,7 @@ fun AiBrainSettingsScreen(
             val lastLlmError by JarvisStateRepository.lastLlmError.collectAsState()
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF1DC))
+                colors = CardDefaults.cardColors(containerColor = JarvisTheme.Cream)
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Saved AI Brain state (yehi chalta hai, edited fields nahi)", fontWeight = FontWeight.Bold, fontSize = 13.sp)
@@ -3583,13 +3585,13 @@ fun AiBrainSettingsScreen(
                         Text(
                             text = "Last LLM error: $lastLlmError",
                             fontSize = 12.sp,
-                            color = Color(0xFFB3261E)
+                            color = JarvisTheme.Error
                         )
                     } else {
                         Text(
                             text = "Last LLM error: none recorded",
                             fontSize = 12.sp,
-                            color = Color(0xFF2E7D5B)
+                            color = JarvisTheme.Success
                         )
                     }
                     Button(
@@ -3604,7 +3606,7 @@ fun AiBrainSettingsScreen(
                             }
                         },
                         modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D5B))
+                        colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
                     ) {
                         Text("Test key", color = Color.White, fontWeight = FontWeight.Bold)
                     }
@@ -3615,7 +3617,7 @@ fun AiBrainSettingsScreen(
                         text = "Note: fields upar edit karne ke baad SAVE dabana zaroori hai — " +
                             "bina Save ke test purani saved key par chalega.",
                         fontSize = 11.sp,
-                        color = Color(0xFF8A7A70)
+                        color = JarvisTheme.Muted
                     )
                 }
             }
@@ -3663,7 +3665,7 @@ fun AiBrainSettingsScreen(
             var agentSaveBanner by remember { mutableStateOf("") }
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF1DC))
+                colors = CardDefaults.cardColors(containerColor = JarvisTheme.Cream)
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Agent Mode — Connected accounts", fontWeight = FontWeight.Bold, fontSize = 13.sp)
@@ -3679,7 +3681,7 @@ fun AiBrainSettingsScreen(
                     Text(
                         text = "Kahan se milega: Supabase Dashboard → Account → Access Tokens (PAT) + project ref Project Settings se. Tables sirf usi project me banengi — naya project nahi banega.",
                         fontSize = 11.sp,
-                        color = Color(0xFF8A7A70)
+                        color = JarvisTheme.Muted
                     )
                     OutlinedTextField(
                         value = supabasePat,
@@ -3716,7 +3718,7 @@ fun AiBrainSettingsScreen(
                             }
                         },
                         modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D5B))
+                        colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
                     ) {
                         Text("Test Supabase", color = Color.White, fontWeight = FontWeight.Bold)
                     }
@@ -3728,7 +3730,7 @@ fun AiBrainSettingsScreen(
                     Text(
                         text = "Kahan se milega: Vercel Settings → Tokens — full-account token (project banane ke liye isse narrow scope nahi hota).",
                         fontSize = 11.sp,
-                        color = Color(0xFF8A7A70)
+                        color = JarvisTheme.Muted
                     )
                     OutlinedTextField(
                         value = vercelToken,
@@ -3758,7 +3760,7 @@ fun AiBrainSettingsScreen(
                             }
                         },
                         modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D5B))
+                        colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
                     ) {
                         Text("Test Vercel", color = Color.White, fontWeight = FontWeight.Bold)
                     }
@@ -3780,17 +3782,17 @@ fun AiBrainSettingsScreen(
                             }
                         },
                         modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB85C38))
+                        colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
                     ) {
                         Text("SAVE AGENT MODE ACCOUNTS", color = Color.White, fontWeight = FontWeight.Bold)
                     }
                     if (agentSaveBanner.isNotBlank()) {
-                        Text(agentSaveBanner, color = Color(0xFF2E7D5B), fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        Text(agentSaveBanner, color = JarvisTheme.Success, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                     }
                     Text(
                         text = "Note: ye fields edit karne ke baad SAVE dabana zaroori hai — bina Save ke plan purane saved tokens par chalega.",
                         fontSize = 11.sp,
-                        color = Color(0xFF8A7A70)
+                        color = JarvisTheme.Muted
                     )
                 }
             }
@@ -3826,8 +3828,8 @@ fun SettingToggleRow(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            Text(title, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF3B2F2A))
-            Text(subtitle, fontSize = 11.sp, color = Color(0xFF8A7A70))
+            Text(title, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = JarvisTheme.Ink)
+            Text(subtitle, fontSize = 11.sp, color = JarvisTheme.Muted)
         }
         Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
@@ -3884,12 +3886,7 @@ fun MemoryRoutinesLogsScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Text(
-            text = "Friend Memory, Voice Macros & Logs",
-            fontSize = 20.sp,
-            fontWeight = FontWeight.Bold,
-            color = Color(0xFFB85C38)
-        )
+        SectionTitle("Friend Memory, Voice Macros & Logs")
 
         // Diagnostics FIRST (1.4.3): moved to the TOP of this tab —
         // it was Section 4 and users never scrolled far enough to
@@ -3911,16 +3908,16 @@ fun MemoryRoutinesLogsScreen(
             }
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = Color(0xFFFFFFFF))
+                colors = CardDefaults.cardColors(containerColor = JarvisTheme.Surface)
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Diagnostics / Bug report", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = Color(0xFFB85C38))
+                    Text("Diagnostics / Bug report", fontWeight = FontWeight.Bold, fontSize = 14.sp, fontFamily = JarvisTheme.DisplayFont, color = JarvisTheme.Primary)
                     Text(
                         text = "Kuch gadbad ho to COPY dabao aur report mujhe bhej do. " +
                             "Isme kabhi key, token, poori licence key, contact, message " +
                             "ya photo nahi aata — sirf states, codes aur last lines.",
                         fontSize = 12.sp,
-                        color = Color(0xFF8A7A70)
+                        color = JarvisTheme.Muted
                     )
                     Text(
                         text = "Mic: loop=${if (micLoopOn) "ON" else "OFF"} · listening=${if (micLive) "YES" else "NO"} · " +
@@ -3955,7 +3952,7 @@ fun MemoryRoutinesLogsScreen(
                                 )
                                 copiedNote = "Copied — ab mujhe paste kar do."
                             },
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D5B))
+                            colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
                         ) {
                             Text("Copy bug report", color = Color.White, fontSize = 12.sp)
                         }
@@ -3965,7 +3962,7 @@ fun MemoryRoutinesLogsScreen(
                                 lastCrash = null
                                 copiedNote = "Diagnostics cleared."
                             },
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF8A7A70))
+                            colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Muted)
                         ) {
                             Text("Clear", color = Color.White, fontSize = 12.sp)
                         }
@@ -3979,20 +3976,20 @@ fun MemoryRoutinesLogsScreen(
                                 JarvisDiagnosticsFile.recordMemorySample(diagContext)
                                 copiedNote = "RAM sample record ho gaya — neeche diagnostics me dekho."
                             },
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF8A7A70))
+                            colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Muted)
                         ) {
                             Text("RAM check", color = Color.White, fontSize = 12.sp)
                         }
                     }
                     if (copiedNote.isNotBlank()) {
-                        Text(copiedNote, fontSize = 12.sp, color = Color(0xFF2E7D5B))
+                        Text(copiedNote, fontSize = 12.sp, color = JarvisTheme.Success)
                     }
                     diagnostics.takeLast(20).reversed().forEach { entry ->
                         Text(
                             text = "[${entry.time}] ${entry.area}/${entry.code}: ${entry.message}",
                             fontSize = 11.sp,
                             fontFamily = FontFamily.Monospace,
-                            color = Color(0xFF8A7A70)
+                            color = JarvisTheme.Muted
                         )
                     }
                 }
@@ -4009,31 +4006,31 @@ fun MemoryRoutinesLogsScreen(
         // Section 1: Custom Voice Routines (Macros)
         Card(
             modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = Color(0xFFFFFFFF))
+            colors = CardDefaults.cardColors(containerColor = JarvisTheme.Surface)
         ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Custom Voice Routines (1-Command Macros)", fontWeight = FontWeight.Bold, color = Color(0xFF2E7D5B))
+                Text("Custom Voice Routines (1-Command Macros)", fontWeight = FontWeight.Bold, color = JarvisTheme.Success)
                 routines.forEach { routine ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(8.dp))
-                            .background(Color(0xFFFFF1DC))
+                            .background(JarvisTheme.Cream)
                             .padding(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Say: \"${routine.triggerPhrase}\"", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = Color(0xFFB85C38))
+                            Text("Say: \"${routine.triggerPhrase}\"", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = JarvisTheme.Primary)
                             Text(routine.actionPrompt, fontSize = 11.sp, color = Color.LightGray)
                         }
                         IconButton(onClick = { onRunRoutineNow(routine.actionPrompt) }) {
-                            Icon(Icons.Default.PlayArrow, contentDescription = "Run", tint = Color(0xFF2E7D5B))
+                            Icon(Icons.Default.PlayArrow, contentDescription = "Run", tint = JarvisTheme.Success)
                         }
                         IconButton(onClick = {
                             prefs.removeRoutine(routine.id)
                             routines = prefs.getRoutines()
                         }) {
-                            Icon(Icons.Default.Delete, contentDescription = "Delete", tint = Color(0xFFFF5252))
+                            Icon(Icons.Default.Delete, contentDescription = "Delete", tint = JarvisTheme.Error)
                         }
                     }
                 }
@@ -4073,27 +4070,27 @@ fun MemoryRoutinesLogsScreen(
         // replays — the LLM loop handles the command instead.
         Card(
             modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = Color(0xFFFFFFFF))
+            colors = CardDefaults.cardColors(containerColor = JarvisTheme.Surface)
         ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Learned Skills (On-Device Only)", fontWeight = FontWeight.Bold, color = Color(0xFF2E7D5B))
+                Text("Learned Skills (On-Device Only)", fontWeight = FontWeight.Bold, color = JarvisTheme.Success)
                 Text(
                     "Ye skills sirf is phone par rehti hain — kahin upload nahi hoti. Band ki hui skill dobara nahi chalegi.",
-                    fontSize = 11.sp, color = Color(0xFF8A7A70)
+                    fontSize = 11.sp, color = JarvisTheme.Muted
                 )
                 // 1.30.0 (S5): reverse cross-link — hub ki skills
                 // Skills tab (10) me hain, yehi list wahan bhi dikhti hai.
                 if (onOpenSkillsTab != null) {
                     Text(
                         "Hub ki skills Skills tab me dekho — wahan se install / band kar sakte ho.",
-                        fontSize = 12.sp, color = Color(0xFF2E7D5B),
+                        fontSize = 12.sp, color = JarvisTheme.Success,
                         modifier = Modifier.clickable { onOpenSkillsTab() }
                     )
                 }
                 if (skills.isEmpty()) {
                     Text(
                         "Abhi koi skill seekhi nahi — koi kaam dobara karne par Jarvis use seekh lega.",
-                        fontSize = 12.sp, color = Color(0xFF8A7A70)
+                        fontSize = 12.sp, color = JarvisTheme.Muted
                     )
                 }
                 skills.forEach { skill ->
@@ -4101,18 +4098,18 @@ fun MemoryRoutinesLogsScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(8.dp))
-                            .background(Color(0xFFFFF1DC))
+                            .background(JarvisTheme.Cream)
                             .padding(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Say: \"${skill.displayName}\"", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = Color(0xFFB85C38))
+                            Text("Say: \"${skill.displayName}\"", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = JarvisTheme.Primary)
                             // 1.11.0-PRO (self-extension): self-added
                             // skills show their origin + licence.
                             if (skill.origin == "self_extended") {
-                                Text("Jarvis ne khud joda", fontSize = 11.sp, color = Color(0xFF2E7D5B))
+                                Text("Jarvis ne khud joda", fontSize = 11.sp, color = JarvisTheme.Success)
                                 skill.provenance?.let { prov ->
-                                    Text("Licence: ${prov.licence} · Cost: ${prov.costUsd}", fontSize = 11.sp, color = Color(0xFF8A7A70))
+                                    Text("Licence: ${prov.licence} · Cost: ${prov.costUsd}", fontSize = 11.sp, color = JarvisTheme.Muted)
                                 }
                             }
                             Text("Used ${skill.useCount} times", fontSize = 11.sp, color = Color.LightGray)
@@ -4128,7 +4125,7 @@ fun MemoryRoutinesLogsScreen(
                             skillStore.deleteSkill(skill.id)
                             skills = skillStore.loadSkillManifests()
                         }) {
-                            Icon(Icons.Default.Delete, contentDescription = "Delete", tint = Color(0xFFFF5252))
+                            Icon(Icons.Default.Delete, contentDescription = "Delete", tint = JarvisTheme.Error)
                         }
                     }
                 }
@@ -4144,11 +4141,11 @@ fun MemoryRoutinesLogsScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(8.dp))
-                            .background(Color(0xFFF3E5F5))
+                            .background(JarvisTheme.LavenderTint)
                             .padding(8.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Text("Proposal: ${proposal.capability}", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = Color(0xFF6A1B9A))
+                        Text("Proposal: ${proposal.capability}", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = JarvisTheme.DeepPurple)
                         Text(
                             when (proposal.status) {
                                 "quarantined" -> "pending approval · Licence: ${proposal.licence}"
@@ -4157,13 +4154,13 @@ fun MemoryRoutinesLogsScreen(
                                 else -> "${proposal.status} · Licence: ${proposal.licence}"
                             },
                             fontSize = 11.sp,
-                            color = Color(0xFF8A7A70)
+                            color = JarvisTheme.Muted
                         )
                         if (proposal.status == "quarantined") {
                             Text(
                                 "Approve karne par bhi kuch install nahi hoga — skill tabhi aayegi jab admin review + scan pass hoga. Reject karne par ye proposal dobara nahi aayega.",
                                 fontSize = 11.sp,
-                                color = Color(0xFF8A7A70)
+                                color = JarvisTheme.Muted
                             )
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(
@@ -4209,7 +4206,7 @@ fun MemoryRoutinesLogsScreen(
                                             }
                                         }
                                     },
-                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D5B))
+                                    colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
                                 ) {
                                     Text("Approve", color = Color.White, fontSize = 12.sp)
                                 }
@@ -4240,7 +4237,7 @@ fun MemoryRoutinesLogsScreen(
                     }
                 }
                 if (proposalNote.isNotBlank()) {
-                    Text(proposalNote, fontSize = 12.sp, color = Color(0xFF2E7D5B))
+                    Text(proposalNote, fontSize = 12.sp, color = JarvisTheme.Success)
                 }
             }
         }
@@ -4248,10 +4245,10 @@ fun MemoryRoutinesLogsScreen(
         // Section 2: Long-Term Friend Memory
         Card(
             modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = Color(0xFFFFFFFF))
+            colors = CardDefaults.cardColors(containerColor = JarvisTheme.Surface)
         ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Long-Term Friend Memory (Facts Jarvis Remembers)", fontWeight = FontWeight.Bold, color = Color(0xFFFFD54F))
+                Text("Long-Term Friend Memory (Facts Jarvis Remembers)", fontWeight = FontWeight.Bold, color = JarvisTheme.Accent)
                 memories.forEach { note ->
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -4292,7 +4289,7 @@ fun MemoryRoutinesLogsScreen(
         // Section 3: Live Execution Console Logs
         Card(
             modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF1DC))
+            colors = CardDefaults.cardColors(containerColor = JarvisTheme.Cream)
         ) {
             Column(modifier = Modifier.padding(14.dp)) {
                 Row(
@@ -4300,11 +4297,11 @@ fun MemoryRoutinesLogsScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Live Activity & Accessibility Telemetry Logs", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = Color(0xFFB85C38))
+                    Text("Live Activity & Accessibility Telemetry Logs", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = JarvisTheme.Primary)
                     Text(
                         text = "CLEAR",
                         fontSize = 11.sp,
-                        color = Color(0xFFFF5252),
+                        color = JarvisTheme.Error,
                         modifier = Modifier.clickable { JarvisStateRepository.clearLogs() }
                     )
                 }
@@ -4317,7 +4314,7 @@ fun MemoryRoutinesLogsScreen(
                             text = line,
                             fontSize = 11.sp,
                             fontFamily = FontFamily.Monospace,
-                            color = Color(0xFF80CBC4),
+                            color = JarvisTheme.TealSoft,
                             modifier = Modifier.padding(vertical = 2.dp)
                         )
                     }

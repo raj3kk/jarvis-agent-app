@@ -421,16 +421,11 @@ fun TrainedJarvisScreen() {
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Text(
-            text = "Trained Jarvis",
-            fontSize = 20.sp,
-            fontWeight = FontWeight.Bold,
-            color = Color(0xFFB85C38)
-        )
+        SectionTitle("Trained Jarvis")
         Text(
             text = "Document, PDF, photo, link ya bolo — Jarvis padh ke yaad rakhega, aur us se kaam kar payega.",
             fontSize = 13.sp,
-            color = Color(0xFF8A7A70)
+            color = JarvisTheme.Muted
         )
         Text(
             text = "Yaad rakhe documents (${docs.size}/${DocumentMemoryStore.MAX_DOCUMENTS})" +
@@ -447,7 +442,7 @@ fun TrainedJarvisScreen() {
             }
         }
         if (status.isNotBlank()) {
-            Text(text = status, fontSize = 13.sp, color = Color(0xFF5C4A3A))
+            Text(text = status, fontSize = 13.sp, color = JarvisTheme.Ink)
         }
 
         // Upload row.
@@ -479,7 +474,7 @@ fun TrainedJarvisScreen() {
         }
 
         // Paste.
-        Card(colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF1DC))) {
+        Card(colors = CardDefaults.cardColors(containerColor = JarvisTheme.Cream)) {
             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     value = pasteTitle,
@@ -509,7 +504,7 @@ fun TrainedJarvisScreen() {
         // document. Writes straight to the on-device FieldStore
         // (confirmed, never hub-synced); no doc round-trip. This is
         // the same write the 1.38.0 HUD detail-fill input will make.
-        Card(colors = CardDefaults.cardColors(containerColor = Color(0xFFEAF3E4))) {
+        Card(colors = CardDefaults.cardColors(containerColor = JarvisTheme.SuccessTint)) {
             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     value = detailName,
@@ -576,7 +571,7 @@ fun TrainedJarvisScreen() {
         // 1.46.0 (M3 — OSS OCR): engine mode + models + A/B compare.
         // Default ML Kit — OSS tabhi chalta hai jab user mode badle;
         // A/B record hi woh saboot hai jisse ML Kit kabhi hat sakta hai.
-        Card(colors = CardDefaults.cardColors(containerColor = Color(0xFFEAF3E6))) {
+        Card(colors = CardDefaults.cardColors(containerColor = JarvisTheme.SuccessTint)) {
             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     text = "OCR — photo kaise padhe",
@@ -587,7 +582,7 @@ fun TrainedJarvisScreen() {
                     text = "Default ML Kit hai. Tesseract / PaddleOCR (open-source) " +
                         "chunne se pehle uska model download karna hoga (Wi-Fi).",
                     fontSize = 12.sp,
-                    color = Color(0xFF5C4A3A)
+                    color = JarvisTheme.Ink
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     for ((key, label) in listOf(
@@ -617,7 +612,7 @@ fun TrainedJarvisScreen() {
                     }
                 }
                 if (ocrStatus.isNotBlank()) {
-                    Text(text = ocrStatus, fontSize = 12.sp, color = Color(0xFF5C4A3A))
+                    Text(text = ocrStatus, fontSize = 12.sp, color = JarvisTheme.Ink)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
@@ -647,7 +642,7 @@ fun TrainedJarvisScreen() {
                     Text(
                         text = record.formatForDisplay(),
                         fontSize = 12.sp,
-                        color = Color(0xFF3A2E22)
+                        color = JarvisTheme.Ink
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(
@@ -681,29 +676,25 @@ fun TrainedJarvisScreen() {
                 text = if (docs.isEmpty()) "Abhi koi document nahi — upar se kuch do, Jarvis padh lega."
                 else "Is khoj ke liye kuch nahi mila.",
                 fontSize = 13.sp,
-                color = Color(0xFF8A7A70)
+                color = JarvisTheme.Muted
             )
         }
         for (doc in shownDocs) {
             Card(
-                colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF8F0)),
+                colors = CardDefaults.cardColors(containerColor = JarvisTheme.Cream),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = doc.title + if (doc.pinned) " · Pinned" else "",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 14.sp
-                    )
+                    Text(text = doc.title + if (doc.pinned) " · Pinned" else "", fontWeight = FontWeight.Bold, fontSize = 14.sp, fontFamily = JarvisTheme.DisplayFont)
                     Text(
                         text = "Jarvis ne padha ✓ · yaad hai ✓ · isse kaam kar sakta hai",
                         fontSize = 12.sp,
-                        color = Color(0xFF5C7A4A)
+                        color = JarvisTheme.Success
                     )
                     Text(
                         text = "${doc.source} · ${doc.charCount} akshar",
                         fontSize = 12.sp,
-                        color = Color(0xFF8A7A70)
+                        color = JarvisTheme.Muted
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         // M4: pin — a pinned doc is never evicted.

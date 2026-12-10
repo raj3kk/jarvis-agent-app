@@ -60,8 +60,8 @@ import java.util.Locale
 // floating window, so nothing drawn or posted here is lost when the user
 // later grants the permission and opens the floating board.
 //
-// UI CONSISTENCY: creamy theme throughout — background 0xFFFFF8ED,
-// terracotta primary 0xFFB85C38, text 0xFF3B2F2A. No default grey screens.
+// UI CONSISTENCY: royal theme (1.54.0) throughout — cream background,
+// royal-navy primary, gold accent, ink text. No default grey screens.
 //
 // HONEST LIMIT (also in WhiteboardStore and the integration notes):
 // Jarvis has no on-device vision model (Gemma was removed in
@@ -171,9 +171,9 @@ fun WhiteboardScreen() {
         }
     }
 
-    val creamBackground = Color(0xFFFFF8ED)
-    val terracotta = Color(0xFFB85C38)
-    val darkText = Color(0xFF3B2F2A)
+    val creamBackground = JarvisTheme.Cream
+    val royalPrimary = JarvisTheme.Primary
+    val darkText = JarvisTheme.Ink
 
     Column(
         modifier = Modifier
@@ -183,12 +183,7 @@ fun WhiteboardScreen() {
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text(
-            text = "Jarvis Whiteboard",
-            fontSize = 20.sp,
-            fontWeight = FontWeight.Bold,
-            color = terracotta
-        )
+        SectionTitle("Jarvis Whiteboard")
 
         // B-C5: a corrupt saved board is surfaced here, never silently
         // shown as an empty board.
@@ -198,7 +193,7 @@ fun WhiteboardScreen() {
                 text = corruptError,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Bold,
-                color = Color(0xFFB3261E)
+                color = JarvisTheme.Error
             )
         }
 
@@ -227,7 +222,7 @@ fun WhiteboardScreen() {
                         )
                     }
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = terracotta)
+                colors = ButtonDefaults.buttonColors(containerColor = royalPrimary)
             ) {
                 Text("Open overlay permission settings", color = Color.White)
             }
@@ -241,13 +236,13 @@ fun WhiteboardScreen() {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
                     onClick = { JarvisWhiteboardService.show(context) },
-                    colors = ButtonDefaults.buttonColors(containerColor = terracotta)
+                    colors = ButtonDefaults.buttonColors(containerColor = royalPrimary)
                 ) {
                     Text("Open floating whiteboard", color = Color.White)
                 }
                 Button(
                     onClick = { JarvisWhiteboardService.hide(context) },
-                    colors = ButtonDefaults.buttonColors(containerColor = terracotta)
+                    colors = ButtonDefaults.buttonColors(containerColor = royalPrimary)
                 ) {
                     Text("Close floating", color = Color.White)
                 }
@@ -269,7 +264,7 @@ fun WhiteboardScreen() {
                 .fillMaxWidth()
                 .height(320.dp)
                 .background(Color.White)
-                .border(2.dp, terracotta)
+                .border(2.dp, royalPrimary)
         ) {
             AndroidView(
                 factory = { viewContext ->
@@ -298,7 +293,7 @@ fun WhiteboardScreen() {
                         .border(
                             width = if (selectedColor == colorValue) 3.dp else 1.dp,
                             color = if (selectedColor == colorValue) {
-                                terracotta
+                                royalPrimary
                             } else {
                                 darkText
                             },
@@ -312,7 +307,7 @@ fun WhiteboardScreen() {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(
                 onClick = { WhiteboardStore.clearStrokes() },
-                colors = ButtonDefaults.buttonColors(containerColor = terracotta)
+                colors = ButtonDefaults.buttonColors(containerColor = royalPrimary)
             ) {
                 Text("Clear drawing", color = Color.White)
             }
@@ -322,7 +317,7 @@ fun WhiteboardScreen() {
                     captionText = ""
                     pickedStatus = ""
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = terracotta)
+                colors = ButtonDefaults.buttonColors(containerColor = royalPrimary)
             ) {
                 Text("Clear all", color = Color.White)
             }
@@ -331,7 +326,7 @@ fun WhiteboardScreen() {
         // Image upload: picked image is copied into filesDir only.
         Button(
             onClick = { imagePicker.launch("image/*") },
-            colors = ButtonDefaults.buttonColors(containerColor = terracotta)
+            colors = ButtonDefaults.buttonColors(containerColor = royalPrimary)
         ) {
             Text("Pick an image", color = Color.White)
         }
@@ -371,7 +366,7 @@ fun WhiteboardScreen() {
         )
         Button(
             onClick = { WhiteboardStore.setUserCaption(captionText) },
-            colors = ButtonDefaults.buttonColors(containerColor = terracotta)
+            colors = ButtonDefaults.buttonColors(containerColor = royalPrimary)
         ) {
             Text("Save description for Jarvis", color = Color.White)
         }
@@ -401,7 +396,7 @@ fun WhiteboardScreen() {
             text = "Jarvis messages",
             fontSize = 16.sp,
             fontWeight = FontWeight.Bold,
-            color = terracotta
+            color = royalPrimary
         )
         if (storeState.messages.isEmpty()) {
             Text(

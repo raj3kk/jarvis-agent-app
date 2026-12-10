@@ -52,33 +52,33 @@ fun ConfirmCard(
 
     Card(
         modifier = modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFFEAF3EC))
+        colors = CardDefaults.cardColors(containerColor = JarvisTheme.SuccessTint)
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(
                 text = "Document confirm karo",
                 fontWeight = FontWeight.Bold,
                 fontSize = 15.sp,
-                color = Color(0xFF2E7D5B)
+                color = JarvisTheme.Success
             )
             Text(
                 text = "Doc job #${state.docJobId} — confidence ${(state.confidence * 100).toInt()}%",
                 fontSize = 13.sp,
-                color = Color(0xFF3B2F2A)
+                color = JarvisTheme.Ink
             )
 
             if (state.fields.isEmpty() && state.missing.isEmpty()) {
                 Text(
                     text = "Koi field nahi mili — extract dobara chalao.",
                     fontSize = 13.sp,
-                    color = Color(0xFF3B2F2A)
+                    color = JarvisTheme.Ink
                 )
             }
             // Extracted fields (read-only).
             for ((key, value) in state.fields) {
                 Column {
-                    Text(text = key, fontSize = 12.sp, color = Color(0xFF8A7A70))
-                    Text(text = value, fontSize = 14.sp, color = Color(0xFF3B2F2A))
+                    Text(text = key, fontSize = 12.sp, color = JarvisTheme.Muted)
+                    Text(text = value, fontSize = 14.sp, color = JarvisTheme.Ink)
                 }
             }
             // Missing fields (editable inputs).
@@ -98,7 +98,7 @@ fun ConfirmCard(
                         text = "✓ Confirmed — ${state.message}",
                         fontWeight = FontWeight.Bold,
                         fontSize = 14.sp,
-                        color = Color(0xFF2E7D5B)
+                        color = JarvisTheme.Success
                     )
                     OutlinedButton(onClick = onDismiss) { Text("Band karo") }
                 }
@@ -106,12 +106,12 @@ fun ConfirmCard(
                     Text(
                         text = state.message,
                         fontSize = 14.sp,
-                        color = Color(0xFF8A2F2F)
+                        color = JarvisTheme.Error
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
                             onClick = { onConfirm(merged) },
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB85C38))
+                            colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
                         ) { Text("Dobara confirm karo", color = Color.White, fontWeight = FontWeight.Bold) }
                         OutlinedButton(onClick = onDismiss) { Text("Band karo") }
                     }
@@ -122,13 +122,13 @@ fun ConfirmCard(
                         onClick = { onConfirm(merged) },
                         enabled = stillMissing.isEmpty(),
                         modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D5B))
+                        colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
                     ) { Text("Confirm & Proceed", color = Color.White, fontWeight = FontWeight.Bold) }
                     if (stillMissing.isNotEmpty()) {
                         Text(
                             text = "Pehle ye bharo: ${stillMissing.joinToString(", ")}",
                             fontSize = 12.sp,
-                            color = Color(0xFF8A7A70)
+                            color = JarvisTheme.Muted
                         )
                     }
                     OutlinedButton(onClick = onDismiss) { Text("Baad me") }

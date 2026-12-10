@@ -27,7 +27,7 @@ class WhiteboardView @JvmOverloads constructor(
 ) : View(context, attrs) {
 
     companion object {
-        // Creamy-theme palette: terracotta primary first, then dark brown,
+        // Pen palette (drawing colours, not app theme): terracotta first, then dark brown,
         // green, blue and pink. At least 4 colours, as required.
         val COLORS: List<Int> = listOf(
             0xFFB85C38.toInt(),

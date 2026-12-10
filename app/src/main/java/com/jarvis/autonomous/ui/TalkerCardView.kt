@@ -34,9 +34,9 @@ fun TalkerCardView(
     onReject: () -> Unit = {}
 ) {
     val accent = when (card.kind) {
-        TalkerCardKind.PROGRESS -> Color(0xFFB85C38)
-        TalkerCardKind.APPROVAL -> Color(0xFF2E7D32)
-        TalkerCardKind.DOC -> Color(0xFF5B4A8A)
+        TalkerCardKind.PROGRESS -> JarvisTheme.Primary
+        TalkerCardKind.APPROVAL -> JarvisTheme.Success
+        TalkerCardKind.DOC -> JarvisTheme.DocPurple
     }
     val label = when (card.kind) {
         TalkerCardKind.PROGRESS -> "Kaam chal raha hai"
@@ -44,7 +44,7 @@ fun TalkerCardView(
         TalkerCardKind.DOC -> "Yaad rakhe docs se"
     }
     Card(
-        colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF1DC)),
+        colors = CardDefaults.cardColors(containerColor = JarvisTheme.Cream),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
@@ -58,10 +58,10 @@ fun TalkerCardView(
                 color = accent
             )
             if (card.body.isNotBlank()) {
-                Text(text = card.body, fontSize = 13.sp, color = Color(0xFF5C4A3A))
+                Text(text = card.body, fontSize = 13.sp, color = JarvisTheme.Ink)
             }
             if (card.sourceLabel.isNotBlank()) {
-                Text(text = card.sourceLabel, fontSize = 12.sp, color = Color(0xFF8A7A70))
+                Text(text = card.sourceLabel, fontSize = 12.sp, color = JarvisTheme.Muted)
             }
             if (card.kind == TalkerCardKind.APPROVAL) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

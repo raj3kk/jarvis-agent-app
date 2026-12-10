@@ -135,7 +135,7 @@ fun GoogleConnectCard(prefs: JarvisPreferences) {
 
     Card(
         modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFFEAF3EC))
+        colors = CardDefaults.cardColors(containerColor = JarvisTheme.SuccessTint)
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Google — Gmail & Drive", fontWeight = FontWeight.Bold, fontSize = 13.sp)
@@ -213,7 +213,7 @@ fun GoogleConnectCard(prefs: JarvisPreferences) {
                     }
                 },
                 modifier = Modifier.fillMaxWidth(),
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D5B))
+                colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
             ) {
                 Text("Google se sign in karo (app me hi)", color = Color.White, fontWeight = FontWeight.Bold)
             }
@@ -258,7 +258,7 @@ fun GoogleConnectCard(prefs: JarvisPreferences) {
                         }
                     },
                     modifier = Modifier.weight(1f),
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D5B))
+                    colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
                 ) {
                     Text("Browser se connect karo", color = Color.White, fontWeight = FontWeight.Bold)
                 }
@@ -279,7 +279,7 @@ fun GoogleConnectCard(prefs: JarvisPreferences) {
                         }
                     },
                     modifier = Modifier.weight(1f),
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB85C38))
+                    colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
                 ) {
                     Text("Disconnect", color = Color.White, fontWeight = FontWeight.Bold)
                 }
@@ -288,7 +288,7 @@ fun GoogleConnectCard(prefs: JarvisPreferences) {
                 enabled = !busy,
                 onClick = { refresh() },
                 modifier = Modifier.fillMaxWidth(),
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF8A7A70))
+                colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Muted)
             ) {
                 Text("Refresh status", color = Color.White, fontWeight = FontWeight.Bold)
             }

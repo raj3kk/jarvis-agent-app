@@ -69,7 +69,8 @@ fun WorkScreen(
             text = "Kaam",
             fontSize = 22.sp,
             fontWeight = FontWeight.Bold,
-            color = Color(0xFF3B2F2A)
+            fontFamily = JarvisTheme.DisplayFont,
+            color = JarvisTheme.Ink
         )
         Text(
             text = if (tasks.isEmpty()) {
@@ -78,7 +79,7 @@ fun WorkScreen(
                 "${active.size} active · ${done.size} ho gaye"
             },
             fontSize = 13.sp,
-            color = Color(0xFF8A7A70)
+            color = JarvisTheme.Muted
         )
         Spacer(modifier = Modifier.height(12.dp))
 
@@ -86,14 +87,14 @@ fun WorkScreen(
             text = "Active — chal raha hai",
             fontSize = 16.sp,
             fontWeight = FontWeight.Bold,
-            color = Color(0xFFB85C38)
+            color = JarvisTheme.Primary
         )
         Spacer(modifier = Modifier.height(8.dp))
         if (active.isEmpty()) {
             Text(
                 text = "Koi active kaam nahi hai.",
                 fontSize = 13.sp,
-                color = Color(0xFF8A7A70)
+                color = JarvisTheme.Muted
             )
         } else {
             active.forEach { record ->
@@ -114,14 +115,14 @@ fun WorkScreen(
             text = "Ho gaya — report ke saath",
             fontSize = 16.sp,
             fontWeight = FontWeight.Bold,
-            color = Color(0xFFB85C38)
+            color = JarvisTheme.Primary
         )
         Spacer(modifier = Modifier.height(8.dp))
         if (done.isEmpty()) {
             Text(
                 text = "Abhi koi pura hua kaam nahi hai.",
                 fontSize = 13.sp,
-                color = Color(0xFF8A7A70)
+                color = JarvisTheme.Muted
             )
         } else {
             done.forEach { record ->
@@ -151,26 +152,26 @@ private fun WorkTaskCard(
     var instruction by remember(record.taskId) { mutableStateOf("") }
     Card(
         modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFFFFFDF8))
+        colors = CardDefaults.cardColors(containerColor = JarvisTheme.Surface)
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
             Text(
                 text = record.goal.take(120),
                 fontSize = 15.sp,
                 fontWeight = FontWeight.Bold,
-                color = Color(0xFF3B2F2A)
+                color = JarvisTheme.Ink
             )
             Text(
                 text = "${record.kind} · ${record.displayStatus()}",
                 fontSize = 12.sp,
-                color = Color(0xFF8A7A70)
+                color = JarvisTheme.Muted
             )
             Spacer(modifier = Modifier.height(6.dp))
             Text(
                 text = if (isDone) WorkTaskPolicy.buildReport(record)
                 else WorkTaskPolicy.statusLine(record),
                 fontSize = 13.sp,
-                color = Color(0xFF3B2F2A)
+                color = JarvisTheme.Ink
             )
             Spacer(modifier = Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

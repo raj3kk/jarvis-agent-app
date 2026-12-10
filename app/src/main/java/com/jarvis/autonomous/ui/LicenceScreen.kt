@@ -236,12 +236,7 @@ fun LicenceScreen() {
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text(
-            text = "Licence",
-            fontSize = 20.sp,
-            fontWeight = FontWeight.Bold,
-            color = Color(0xFFB85C38)
-        )
+        SectionTitle("Licence")
 
         // GRACE BANNER — warn-only, never a gate. Exact rule text:
         // warn-only until BOTH (signup bug verified fixed) AND
@@ -250,7 +245,7 @@ fun LicenceScreen() {
         Card(
             modifier = Modifier.fillMaxWidth(),
             colors = CardDefaults.cardColors(
-                containerColor = if (activated) Color(0xFFD9EAD3) else Color(0xFFFFF1DC)
+                containerColor = if (activated) JarvisTheme.SuccessTint else JarvisTheme.Cream
             )
         ) {
             Column(modifier = Modifier.padding(14.dp)) {
@@ -262,7 +257,7 @@ fun LicenceScreen() {
                     },
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Bold,
-                    color = Color(0xFF3B2F2A)
+                    color = JarvisTheme.Ink
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
@@ -271,7 +266,7 @@ fun LicenceScreen() {
                         "(2) you (the owner) order enforcement. " +
                         "No deadline, no lockout before then — everything keeps working.",
                     fontSize = 12.sp,
-                    color = Color(0xFF3B2F2A)
+                    color = JarvisTheme.Ink
                 )
             }
         }
@@ -290,13 +285,13 @@ fun LicenceScreen() {
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Bold
                 )
-                Text(text = LICENCE_SERVER_URL, fontSize = 13.sp, color = Color(0xFFB85C38))
+                Text(text = LICENCE_SERVER_URL, fontSize = 13.sp, color = JarvisTheme.Primary)
                 Text(
                     text = "Web signup / dashboard abhi nahi hai (Phase 2 me aayega) — " +
                         "licence abhi owner se milti hai. Key milne par neeche " +
                         "paste karke Activate dabao.",
                     fontSize = 12.sp,
-                    color = Color(0xFF8A7A70)
+                    color = JarvisTheme.Muted
                 )
                 Text(
                     text = "1. Licence key owner se lo.\n" +
@@ -308,7 +303,7 @@ fun LicenceScreen() {
                         "Moving to a new phone? Tap Release below, " +
                         "then Activate on the new phone.",
                     fontSize = 12.sp,
-                    color = Color(0xFF8A7A70)
+                    color = JarvisTheme.Muted
                 )
             }
         }
@@ -325,7 +320,7 @@ fun LicenceScreen() {
         // warn-only, nothing stops working while this is sorted out.
         Card(
             modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF1DC))
+            colors = CardDefaults.cardColors(containerColor = JarvisTheme.Cream)
         ) {
             Column(
                 modifier = Modifier.padding(14.dp),
@@ -354,7 +349,7 @@ fun LicenceScreen() {
                     text = "Release is phone par hi hota hai — neeche Release section dekho. " +
                         "Web dashboard abhi nahi hai (Phase 2 me aayega).",
                     fontSize = 12.sp,
-                    color = Color(0xFF8A7A70)
+                    color = JarvisTheme.Muted
                 )
             }
         }
@@ -379,7 +374,7 @@ fun LicenceScreen() {
                         Text(
                             text = if (showLicenceKey) "HIDE" else "SHOW",
                             fontSize = 11.sp,
-                            color = Color(0xFFB85C38),
+                            color = JarvisTheme.Primary,
                             modifier = Modifier
                                 .padding(end = 10.dp)
                                 .clickable { showLicenceKey = !showLicenceKey }
@@ -593,7 +588,7 @@ fun LicenceScreen() {
                         "(server sirf tab clear karta hai jab key isi device se bound ho). " +
                         "Token bharne par server ke original Bearer-token path se release hota hai.",
                     fontSize = 12.sp,
-                    color = Color(0xFF8A7A70)
+                    color = JarvisTheme.Muted
                 )
                 OutlinedButton(
                     enabled = !busy,
@@ -698,7 +693,7 @@ fun LicenceScreen() {
                         "URL ya file content kabhi upload nahi hota). " +
                         "ON = is device se koi pattern upload nahi hota.",
                     fontSize = 12.sp,
-                    color = Color(0xFF8A7A70)
+                    color = JarvisTheme.Muted
                 )
             }
         }
