@@ -90,6 +90,13 @@ class WirelessDebugRestoreTest {
             WirelessDebugRestore.isOnWifi(jvmContext())
             error("isOnWifi must not return a value without a ConnectivityManager")
         } catch (e: RuntimeException) {
+            // DIAGNOSTIC (temporary — one CI run to identify the
+            // exception CI actually throws; the console + XML show
+            // only the assertTrue failure, not what was caught).
+            println("WIFI-DIAG caught ${e::class.java.name}: ${e.message}")
+            println("WIFI-DIAG frames: " + e.stackTrace.take(5).joinToString(" | ") {
+                "${it.className.substringAfterLast('.')}.${it.methodName}:${it.lineNumber}"
+            })
             // Expected on the JVM: the function does not swallow
             // the missing runtime into a false "no Wi-Fi". Which
             // RuntimeException surfaces depends on the android.jar
