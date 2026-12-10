@@ -3998,7 +3998,7 @@ fun MemoryRoutinesLogsScreen(
 
         // 1.26.0 (power features): Phone Health — the M0 probe.
         // Runs P1–P10 on this phone and shows every result, so the
-        // user can report back whether the 1.29.0 audio engine is
+        // user can report back whether the 1.64.0 audio engine is
         // possible (P2+P3 must both pass). Placed here, right after
         // Diagnostics, because it IS a diagnostic.
         PhoneHealthCard(prefs = prefs)

@@ -36,4 +36,40 @@ interface IShizukuShellService {
     // when supported is false). The probe treats supported=false as
     // UNKNOWN — never as a pass, never as a fail.
     Bundle isCallAudioInterceptable() = 3;
+
+    // 1.64.0 (call receive — Mika route): the two-way call-audio
+    // engine, hosted in THIS shell-uid process (Mika's Shizuku
+    // transport — the same ShellService over a Shizuku UserService).
+    // All five run in the shell process (uid 2000); the app never
+    // opens the AudioRecord/AudioTrack itself.
+    //
+    // probeCallAudio(mode): Bundle with "ok" (boolean: this backend
+    // can run here), "backend" (String: DIRECT / REDIRECT),
+    // "interceptable" (boolean, redirect only), "error" (String).
+    // mode: 0 = AUTO (try DIRECT then REDIRECT), 1 = DIRECT,
+    // 2 = REDIRECT.
+    Bundle probeCallAudio(int mode) = 4;
+
+    // openCallAudio(mode, owner): starts the session and returns a
+    // Bundle with "ok", "backend", "captureRate" (16000),
+    // "playRate" (24000), "downlink" (ParcelFileDescriptor: caller
+    // -> app, 16 kHz PCM16 mono), "uplink" (ParcelFileDescriptor:
+    // app -> caller, 24 kHz PCM16 mono), "error". Fails with
+    // "cellular_audio_not_ready" when AudioManager is not in
+    // MODE_IN_CALL yet. Only one session at a time per owner.
+    Bundle openCallAudio(int mode, String owner) = 5;
+
+    // stopCallAudio(owner): stops the pump, closes both pipes,
+    // releases the AudioRecord/AudioTrack. Returns "ok".
+    Bundle stopCallAudio(String owner) = 6;
+
+    // flushCallAudio(owner): drains the uplink pipe and re-primes
+    // the track with silence (interrupt the AI mid-utterance).
+    // Returns "ok".
+    Bundle flushCallAudio(String owner) = 7;
+
+    // callAudioStats(owner): Bundle with "active" (boolean),
+    // "backend", "downBytes"/"upBytes" (long), "downStallMs",
+    // "rebuilds" (int), "silenced" (boolean), "error".
+    Bundle callAudioStats(String owner) = 8;
 }

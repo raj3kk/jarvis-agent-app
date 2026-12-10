@@ -406,6 +406,110 @@ object ShizukuManager {
         }
     }
 
+    // ---- Call audio (1.64.0 — Mika route) ------------------------
+
+    /** Modes on the AIDL wire (mirror ShellCallAudio). */
+    object CallAudioMode {
+        const val AUTO = 0
+        const val DIRECT = 1
+        const val REDIRECT = 2
+    }
+
+    data class CallAudioOpen(
+        val ok: Boolean,
+        val backend: String,
+        val captureRate: Int,
+        val playRate: Int,
+        val downlink: android.os.ParcelFileDescriptor?,
+        val uplink: android.os.ParcelFileDescriptor?,
+        val error: String
+    )
+
+    data class CallAudioStats(
+        val active: Boolean,
+        val backend: String,
+        val downBytes: Long,
+        val upBytes: Long,
+        val downStallMs: Long,
+        val rebuilds: Int,
+        val silenced: Boolean,
+        val error: String
+    )
+
+    private fun openResult(bundle: android.os.Bundle): CallAudioOpen =
+        CallAudioOpen(
+            ok = bundle.getBoolean("ok", false),
+            backend = bundle.getString("backend").orEmpty(),
+            captureRate = bundle.getInt("captureRate", 0),
+            playRate = bundle.getInt("playRate", 0),
+            downlink = bundle.getParcelable("downlink"),
+            uplink = bundle.getParcelable("uplink"),
+            error = bundle.getString("error").orEmpty()
+        )
+
+    private fun statsResult(bundle: android.os.Bundle): CallAudioStats =
+        CallAudioStats(
+            active = bundle.getBoolean("active", false),
+            backend = bundle.getString("backend").orEmpty(),
+            downBytes = bundle.getLong("downBytes", 0),
+            upBytes = bundle.getLong("upBytes", 0),
+            downStallMs = bundle.getLong("downStallMs", 0),
+            rebuilds = bundle.getInt("rebuilds", 0),
+            silenced = bundle.getBoolean("silenced", false),
+            error = bundle.getString("error").orEmpty()
+        )
+
+    /**
+     * Probes one call-audio backend in the shell process. Same
+     * bind + mutex + IO pattern as [isCallAudioInterceptable].
+     */
+    suspend fun probeCallAudio(mode: Int): Result<CallAudioOpen> =
+        runCatching {
+            val svc = bindService()
+            val bundle = execMutex.withLock {
+                withContext(Dispatchers.IO) { svc.probeCallAudio(mode) }
+            }
+            openResult(bundle)
+        }
+
+    /** Opens a call-audio session; the returned PFDs are the PCM pipes. */
+    suspend fun openCallAudio(mode: Int, owner: String): Result<CallAudioOpen> =
+        runCatching {
+            val svc = bindService()
+            val bundle = execMutex.withLock {
+                withContext(Dispatchers.IO) { svc.openCallAudio(mode, owner) }
+            }
+            openResult(bundle)
+        }
+
+    /** Stops a call-audio session (closes both pipes in the shell). */
+    suspend fun stopCallAudio(owner: String): Result<android.os.Bundle> =
+        runCatching {
+            val svc = bindService()
+            execMutex.withLock {
+                withContext(Dispatchers.IO) { svc.stopCallAudio(owner) }
+            }
+        }
+
+    /** Flushes the uplink (interrupt the AI mid-utterance). */
+    suspend fun flushCallAudio(owner: String): Result<android.os.Bundle> =
+        runCatching {
+            val svc = bindService()
+            execMutex.withLock {
+                withContext(Dispatchers.IO) { svc.flushCallAudio(owner) }
+            }
+        }
+
+    /** Polls session health (bytes, stalls, rebuilds, silenced). */
+    suspend fun callAudioStats(owner: String): Result<CallAudioStats> =
+        runCatching {
+            val svc = bindService()
+            val bundle = execMutex.withLock {
+                withContext(Dispatchers.IO) { svc.callAudioStats(owner) }
+            }
+            statsResult(bundle)
+        }
+
     // ---- The one-tap protection run ------------------------------------
 
     /**

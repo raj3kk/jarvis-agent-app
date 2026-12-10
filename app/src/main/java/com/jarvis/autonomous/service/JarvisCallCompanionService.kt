@@ -5,9 +5,14 @@ import android.os.Looper
 import android.telecom.Call
 import android.telecom.CallAudioState
 import android.telecom.InCallService
+import com.jarvis.autonomous.call.CallAudioSession
 import com.jarvis.autonomous.data.CallPower
 import com.jarvis.autonomous.data.JarvisPreferences
 import com.jarvis.autonomous.data.JarvisStateRepository
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 /**
  * 1.26.0 (power features) — the Telecom companion InCallService.
@@ -39,12 +44,16 @@ import com.jarvis.autonomous.data.JarvisStateRepository
  * Only one Jarvis-handled call at a time; a second simultaneous
  * call is left to the system.
  *
- * Auto-answer: NONE. The companion never answers on its own — the
- * user taps Answer in the Calls tab, and only when the "Jarvis
- * talks" toggle is ON (which unlocks only after the M0 audio probe
- * passes). The voice path for a Jarvis-handled call in 1.26.0 is
- * the speakerphone fallback (clean tap waits for the 1.29.0 audio
- * engine, gated on P2+P3).
+ * Auto-answer: NONE by default. The companion never answers on
+ * its own — the user taps Answer in the Calls tab, and only when
+ * the "Jarvis talks" toggle is ON (which unlocks only after the
+ * M0 audio probe passes). 1.64.0 adds an explicit auto-answer
+ * preference (default OFF): only when the user turns it ON (and
+ * talks is ON and the gate passed) does a ringing call get
+ * answered automatically. The voice path for a Jarvis-handled
+ * call in 1.64.0 is the clean tap (CallAudioSession, Mika route)
+ * when it opens, else the speakerphone fallback — the mode is
+ * shown honestly in the Calls tab.
  */
 class JarvisCallCompanionService : InCallService() {
 
@@ -65,6 +74,84 @@ class JarvisCallCompanionService : InCallService() {
 
         @Volatile
         private var talksEnabledCached: Boolean = false
+
+        /**
+         * 1.64.0: the live two-way audio session for the current
+         * Jarvis-answered incoming call (null otherwise). Owned by
+         * the companion; started on ACTIVE, stopped on call end.
+         */
+        @Volatile
+        private var callSession: CallAudioSession? = null
+
+        private val sessionScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+        /**
+         * 1.64.0: starts the clean-tap session for a Jarvis-answered
+         * INCOMING call. No-op for outgoing / hand-dialled calls and
+         * when talks is OFF or the M0 gate has not passed. On open
+         * failure the call falls back to speakerphone honestly
+         * (audioMode SPEAKERPHONE + a status line) instead of
+         * claiming a clean tap.
+         */
+        fun startCallSession(context: android.content.Context) {
+            if (callSession != null) return
+            if (!talksEnabledCached) return
+            val prefs = JarvisPreferences(context)
+            if (!prefs.m0AudioGatePassed) return
+            val session = CallAudioSession(
+                context, prefs,
+                requestMute = { muted -> setMutedCurrent(muted) },
+                onSessionLost = {
+                    onMain {
+                        runCatching {
+                            serviceInstance?.setAudioRoute(CallAudioState.ROUTE_SPEAKER)
+                        }
+                    }
+                    JarvisStateRepository.updateCallState { it.copy(speaker = true) }
+                }
+            )
+            callSession = session
+            sessionScope.launch {
+                val result = session.start()
+                result.onFailure { e ->
+                    callSession = null
+                    runCatching { session.stop() }
+                    onMain {
+                        runCatching {
+                            serviceInstance?.setAudioRoute(CallAudioState.ROUTE_SPEAKER)
+                        }
+                    }
+                    JarvisStateRepository.updateCallState {
+                        it.copy(
+                            audioMode = CallPower.CallAudioMode.SPEAKERPHONE,
+                            speaker = true,
+                            audioStatus = "Clean tap nahi khula (${e.message?.take(120)}) — speakerphone par baat ho rahi hai."
+                        )
+                    }
+                }
+            }
+        }
+
+        /** 1.64.0: stops the live audio session (call end). */
+        fun stopCallSession() {
+            val session = callSession ?: return
+            callSession = null
+            sessionScope.launch { runCatching { session.stop() } }
+        }
+
+        /** 1.64.0: the user typed a reply in the Calls tab — speak it to the caller. */
+        fun relayToCaller(text: String) {
+            val session = callSession ?: return
+            sessionScope.launch { runCatching { session.relayUserText(text) } }
+        }
+
+        /** 1.64.0: P10 echo test on the live call (10 s, downlink -> uplink). */
+        fun startEchoTest() {
+            callSession?.startEchoTest()
+        }
+
+        /** 1.64.0: true while a clean-tap session is live. */
+        fun hasCallAudioSession(): Boolean = callSession != null
 
         /**
          * 1.26.0 (§6): the mic loop pauses while a Jarvis-handled
@@ -203,10 +290,12 @@ class JarvisCallCompanionService : InCallService() {
 
         /**
          * Answer the current ringing call with Jarvis (only when
-         * Jarvis talks is ON). Routes audio to the speaker — the
-         * 1.26.0 voice path is the speakerphone fallback (the clean
-         * tap waits for the 1.29.0 audio engine) — and marks the
-         * mode honestly so the UI can say so.
+         * Jarvis talks is ON). Audio routing is NOT forced here:
+         * the clean-tap session (started on ACTIVE) decides the
+         * route — CLEAN_TAP keeps the system route, and only a
+         * failed tap falls back to ROUTE_SPEAKER. The old code
+         * forced the speaker on every answer; 1.64.0 stops doing
+         * that so the tap is actually clean.
          */
         fun answerCurrent(): Boolean {
             val call = currentCall ?: return false
@@ -215,14 +304,10 @@ class JarvisCallCompanionService : InCallService() {
             onMain {
                 runCatching {
                     call.answer(0)
-                    // setAudioRoute is an InCallService instance
-                    // method (Call has answer/disconnect/playDtmfTone
-                    // only) — reached via the stored service instance.
-                    serviceInstance?.setAudioRoute(CallAudioState.ROUTE_SPEAKER)
                 }
             }
             JarvisStateRepository.updateCallState {
-                it.copy(audioMode = CallPower.CallAudioMode.SPEAKERPHONE, speaker = true)
+                it.copy(audioMode = CallPower.CallAudioMode.NONE, speaker = false)
             }
             return true
         }
@@ -317,6 +402,14 @@ class JarvisCallCompanionService : InCallService() {
                             startedAtMs = if (s.startedAtMs == 0L) now else s.startedAtMs
                         )
                     }
+                    // 1.64.0: a Jarvis-answered INCOMING call gets
+                    // the two-way audio session. Outgoing calls do
+                    // not — the user is speaking on those, not Jarvis.
+                    if (JarvisStateRepository.callState.value.direction ==
+                        CallPower.CallDirection.INCOMING
+                    ) {
+                        startCallSession(applicationContext)
+                    }
                 }
                 Call.STATE_DISCONNECTED -> finishCurrentCall(call)
                 Call.STATE_DISCONNECTING -> Unit
@@ -356,6 +449,15 @@ class JarvisCallCompanionService : InCallService() {
                         startedAtMs = 0L
                     )
                 )
+                // 1.64.0: auto-answer is OFF by default. Only when
+                // the user turned it ON (and talks is ON and the M0
+                // gate passed) is a ringing call answered without a tap.
+                val autoPrefs = runCatching { JarvisPreferences(applicationContext) }.getOrNull()
+                if (talksEnabledCached && autoPrefs?.m0AudioGatePassed == true &&
+                    autoPrefs.callAutoAnswerEnabled
+                ) {
+                    mainHandler.postDelayed({ answerCurrent() }, 500)
+                }
             }
             Call.STATE_DIALING, Call.STATE_CONNECTING -> {
                 // Jarvis's own outgoing call only — recognised by a
@@ -464,6 +566,9 @@ class JarvisCallCompanionService : InCallService() {
         if (currentCall != call) return
         runCatching { call.unregisterCallback(callCallback) }
         currentCall = null
+        // 1.64.0: stop the audio session first — it closes the
+        // pipes, stops the shell session and releases the mute lease.
+        stopCallSession()
         // 1.28.0 (F8d): untrack here too (idempotent with
         // onCallRemoved) — a DISCONNECTED callback resumes the mic
         // at the earliest correct point instead of waiting for

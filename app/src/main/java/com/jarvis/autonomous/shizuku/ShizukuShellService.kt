@@ -37,6 +37,21 @@ class ShizukuShellService : IShizukuShellService.Stub {
      */
     private var serviceContext: Context? = null
 
+    /**
+     * 1.64.0 (call receive — Mika route): the two-way call-audio
+     * engine. Created lazily on first use, from the stored Context
+     * only — never from a Jarvis singleton (this process has no
+     * JarvisApplication). Refuses to run unless this process is
+     * shell (uid 2000) or root (uid 0); see ShellCallAudio.
+     */
+    private var callAudio: ShellCallAudio? = null
+
+    private fun callAudio(): ShellCallAudio {
+        return callAudio ?: ShellCallAudio(
+            serviceContext ?: throw IllegalStateException("no Context in this process")
+        ).also { callAudio = it }
+    }
+
     /** Required constructor. */
     constructor() : super()
 
@@ -140,6 +155,46 @@ class ShizukuShellService : IShizukuShellService.Stub {
             }
         }
     }
+
+    /**
+     * 1.64.0 (call receive — Mika route): the five call-audio
+     * Binder entries. Each runs in this shell-uid process (never
+     * the app process — the app uid can never hold
+     * CAPTURE_AUDIO_OUTPUT). Every call is guarded: no Context,
+     * or a wrong UID, returns ok=false instead of throwing across
+     * the Binder. See ShellCallAudio for the engine + Bundle shapes.
+     */
+    override fun probeCallAudio(mode: Int): android.os.Bundle {
+        return runCatching { callAudio().probe(mode) }
+            .getOrElse { e -> errorBundle(e) }
+    }
+
+    override fun openCallAudio(mode: Int, owner: String): android.os.Bundle {
+        return runCatching { callAudio().open(mode, owner) }
+            .getOrElse { e -> errorBundle(e) }
+    }
+
+    override fun stopCallAudio(owner: String): android.os.Bundle {
+        return runCatching { callAudio().stop(owner) }
+            .getOrElse { e -> errorBundle(e) }
+    }
+
+    override fun flushCallAudio(owner: String): android.os.Bundle {
+        return runCatching { callAudio().flush(owner) }
+            .getOrElse { e -> errorBundle(e) }
+    }
+
+    override fun callAudioStats(owner: String): android.os.Bundle {
+        return runCatching { callAudio().stats(owner) }
+            .getOrElse { e -> errorBundle(e) }
+    }
+
+    private fun errorBundle(e: Throwable): android.os.Bundle =
+        android.os.Bundle().apply {
+            putBoolean("ok", false)
+            putString("error", (e.javaClass.simpleName + ": " + (e.message ?: "")).take(300))
+            putBoolean("verified", false)
+        }
 
     /**
      * Called by the Shizuku server with transaction 16777115
