@@ -206,6 +206,23 @@ class JarvisPreferences(context: Context) {
     var contactNotesJson: String
         get() = prefs.getString("contact_notes_json", "") ?: ""
         set(value) = prefs.edit().putString("contact_notes_json", value).apply()
+    // 1.49.0 (P3, N12 podcasts-audiobooks): the last podcast /
+    // audiobook the user played by name, so "continue my podcast"
+    // resumes it without a fresh search. Plain prefs, not a secret.
+    var lastPodcastQuery: String
+        get() = prefs.getString("last_podcast_query", "") ?: ""
+        set(value) = prefs.edit().putString("last_podcast_query", value.trim()).apply()
+
+    // 1.49.0 (P3, offline STT): offline-first listening — when
+    // true, one-shot replies use the on-device Moonshine model
+    // even when the network works (privacy). Default false:
+    // cloud STT stays primary; the offline model is still the
+    // fallback when there is NO network at all (the system
+    // recognizer cannot work offline). The model download itself
+    // is Wi-Fi-only regardless of this flag.
+    var offlineSttEnabled: Boolean
+        get() = prefs.getBoolean("offline_stt_enabled", false)
+        set(value) = prefs.edit().putBoolean("offline_stt_enabled", value).apply()
 
     // 1.36.18 (P0, seed): skill ids the user deliberately
     // uninstalled, which the first-sync seed must NEVER

@@ -49,8 +49,8 @@ android {
         applicationId = "com.jarvis.autonomous"
         minSdk = 26
         targetSdk = 34
-        versionCode = 113
-        versionName = "1.48.0-PRO"
+        versionCode = 114
+        versionName = "1.49.0-PRO"
 
         // 1.19.0 (R4.4 AppAuth plumbing): AppAuth's
         // RedirectUriReceiverActivity needs a redirect scheme at
@@ -150,6 +150,16 @@ android {
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        }
+        jniLibs {
+            // 1.49.0 (P3 rebase): sherpa-onnx 1.13.5 bundles its own
+            // libonnxruntime.so AND onnxruntime-android 1.21.1 (1.40.0
+            // M1 sentence-embeddings) ships the same path — without
+            // this, mergeDebugNativeLibs fails on the duplicate
+            // (CI run 48478630580). Both are the same onnxruntime C
+            // library (the JNI API is stable across these versions);
+            // keep the first copy.
+            pickFirsts += "**/libonnxruntime.so"
         }
     }
 }
@@ -391,6 +401,21 @@ dependencies {
     // source + javap on the v6 AAR's classes.jar).
     implementation("io.gitlab.shubham0204:sentence-embeddings:v6")
     implementation("pw.binom.db:ksqlite:0.1.6")
+    // 1.49.0 (P3, offline STT): sherpa-onnx + Moonshine Tiny
+    // (Apache-2.0, plan §3.1 — offline FALLBACK, cloud STT stays
+    // primary). JitPack coordinate pinned to v1.13.5 — the version
+    // the official k2-fsa Java/Android docs demo (the repo's own
+    // OfflineRecognizer example, type 21, is the model config
+    // this release uses). JitPack repo is already declared in
+    // settings.gradle.kts (DSBridge). The AAR is self-contained
+    // (static-linked onnxruntime — it bundles its own libonnxruntime.so,
+    // which duplicates onnxruntime-android 1.21.1's copy; the packaging
+    // jniLibs pickFirst above resolves the mergeDebugNativeLibs clash).
+    // The MODEL is never bundled (see voice/OfflineSttPolicy —
+    // ~118 MB, Wi-Fi-only download, SHA-256-verified). If CI ever
+    // fails to resolve this pin, the fallback is the GitHub
+    // release AAR — never a second STT engine.
+    implementation("com.github.k2-fsa.sherpa-onnx:sherpa-onnx:1.13.5")
 
     // 1.7.1 (I1): unit tests for on-device document memory
     // (DocumentMemoryTest). JUnit4 for the pure search/chunk logic;

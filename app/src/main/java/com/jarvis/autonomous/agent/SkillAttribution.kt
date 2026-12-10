@@ -4,7 +4,7 @@ package com.jarvis.autonomous.agent
  * 1.36.14 (F1/F4): which hub skill a planner action belongs to.
  * Pure Kotlin — zero Android imports — so it unit-tests on a plain JVM.
  *
- * The catalog has 59 skills but the planner can emit only 51 actions
+ * The catalog has 61 skills but the planner can emit only 53 actions
  * (DecisionSchema.kt); most skills have no dedicated action and reach
  * the agent only as prompt guidance — 1.36.16 (D1/S3-2) adds the
  * generic EXECUTE_SKILL action for those (it is deliberately NOT in
@@ -90,7 +90,19 @@ object SkillAttribution {
         // them (same pattern as WEATHER_NEWS above).
         "EXPENSE_TRACKER" to SkillRef("cat-expense-tracker", "Expense Tracker"),
         "ANALYSE_DATA" to SkillRef("cat-data-analysis", "Data Analysis"),
-        "CONTACTS" to SkillRef("cat-contacts-relationships", "Contacts")
+        "CONTACTS" to SkillRef("cat-contacts-relationships", "Contacts"),
+        // 1.49.0 (P3, N11 package-tracking): the parcel action —
+        // the planner emits PACKAGE_TRACKING (with skillArgs =
+        // AWB, or blank = scan shipment SMS) and the
+        // package-tracking catalog skill runs it via the
+        // SkillStepExecutor override.
+        "PACKAGE_TRACKING" to SkillRef("cat-package-tracking", "Package Tracking"),
+        // 1.49.0 (P3, N12 podcasts-audiobooks): the podcast
+        // action — the planner emits PODCAST_PLAY (with skillArgs
+        // = show name, or blank = resume the last podcast) and
+        // the podcasts catalog skill runs it via the
+        // SkillStepExecutor override.
+        "PODCAST_PLAY" to SkillRef("cat-podcasts-audiobooks", "Podcasts & Audiobooks")
     )
 
     /** The skill behind a planner action, or null when it has none. */

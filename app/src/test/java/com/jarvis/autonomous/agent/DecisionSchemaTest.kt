@@ -108,9 +108,9 @@ class DecisionSchemaTest {
     }
 
     @Test
-    fun actionEnumHasAll51ParserActions() {
-        assertEquals(51, DecisionSchema.ACTIONS.size)
-        assertEquals(51, DecisionSchema.ACTIONS.toSet().size) // no duplicates
+    fun actionEnumHasAll53ParserActions() {
+        assertEquals(53, DecisionSchema.ACTIONS.size)
+        assertEquals(53, DecisionSchema.ACTIONS.toSet().size) // no duplicates
         val expected = listOf(
             "NONE", "OPEN_APP", "YOUTUBE_SEARCH", "YOUTUBE_PLAY",
             "WHATSAPP_SEND", "OPEN_URL", "OPEN_BROWSER", "BROWSER_CLICK",
@@ -134,12 +134,14 @@ class DecisionSchemaTest {
             "SMART_HOME",
             // 1.48.0 (P2, N8/N9/N10): EXPENSE_TRACKER +
             // ANALYSE_DATA + CONTACTS.
-            "EXPENSE_TRACKER", "ANALYSE_DATA", "CONTACTS"
+            "EXPENSE_TRACKER", "ANALYSE_DATA", "CONTACTS",
+            // 1.49.0 (P3): N11 package-tracking + N12 podcasts.
+            "PACKAGE_TRACKING", "PODCAST_PLAY"
         )
         assertEquals(expected, DecisionSchema.ACTIONS)
         val enumJson = schema().getJSONObject("properties")
             .getJSONObject("action").getJSONArray("enum")
-        assertEquals(51, enumJson.length())
+        assertEquals(53, enumJson.length())
         for (i in expected.indices) {
             assertEquals(expected[i], enumJson.getString(i))
         }

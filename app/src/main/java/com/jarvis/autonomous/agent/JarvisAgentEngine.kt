@@ -58,9 +58,12 @@ import com.jarvis.autonomous.skills.translate.TranslatePolicy
 import com.jarvis.autonomous.data.SkillsClient
 import com.jarvis.autonomous.data.ContactsReader
 import com.jarvis.autonomous.data.MediaSessionControl
+import com.jarvis.autonomous.data.PackageStore
 import com.jarvis.autonomous.data.SemanticMemoryCoordinator
 import com.jarvis.autonomous.data.SemanticMemoryPolicy
 import com.jarvis.autonomous.data.WeatherClient
+import com.jarvis.autonomous.skills.podcasts.PodcastPolicy
+import com.jarvis.autonomous.skills.tracking.PackageTrackingPolicy
 import com.jarvis.autonomous.data.DocumentMemoryStore
 import com.jarvis.autonomous.data.DocumentSearch
 import com.jarvis.autonomous.data.DocumentText
@@ -2927,6 +2930,8 @@ class JarvisAgentEngine(
         "EXPENSE_TRACKER" -> "Kharcha hisaab batana"
         "ANALYSE_DATA" -> "Sheet analyse karna"
         "CONTACTS" -> "Contact dhoondhna"
+        "PACKAGE_TRACKING" -> "Parcel track karna"
+        "PODCAST_PLAY" -> "Podcast chalana"
         "FLASHLIGHT" -> "Torch ${if (d.enableFlag) "on" else "off"} karna"
         "VOLUME" -> "Volume set karna"
         "WAIT" -> "Intezaar karna"
@@ -11519,6 +11524,229 @@ class JarvisAgentEngine(
                             JarvisStateRepository.addChatMessage("Jarvis", line)
                             persistChat()
                             ActionResult(true, "CONTACTS(birthdays ${query.days}d) -> ${list.size} found")
+                        }
+                    }
+                }
+            }
+            // 1.49.0 (P3, N11 package-tracking): the
+            // cat-package-tracking executor. AWB resolution:
+            // skillArgs/text (EXECUTE_SKILL copies skillArgs into
+            // text) → stored parcel → shipment-SMS scan. The
+            // status is ALWAYS the last shipment SMS — the model
+            // has no inbox tool, so a playbook-only tracking skill
+            // could only hallucinate. No carrier API in v1 (keys/
+            // accounts needed) — live status means opening the
+            // carrier's tracking page, only when the user asks.
+            // SMS permission mirrors UPI_HELPER: asked once, then
+            // the turn fails honestly until granted.
+            "PACKAGE_TRACKING" -> {
+                val store = PackageStore(context)
+                val input = (d.skillArgs.ifBlank { d.text }).trim()
+                val awb = PackageTrackingPolicy.extractAwb(input)
+                val lower = input.lowercase()
+                if (awb != null) {
+                    val (carrier, confidence) = PackageTrackingPolicy.detectCarrier(awb)!!
+                    val stored = store.load().firstOrNull { it.awb == awb }
+                    if (stored != null) {
+                        val line = PackageTrackingPolicy.formatParcel(
+                            stored.awb, stored.carrierName, stored.status, stored.mediumConfidence
+                        )
+                        JarvisStateRepository.addChatMessage("Jarvis", line)
+                        persistChat()
+                        ActionResult(true, "PACKAGE_TRACKING('$awb') -> ${stored.status}")
+                    } else {
+                        store.upsert(
+                            PackageStore.TrackedParcel(
+                                awb = awb,
+                                carrierId = carrier.id,
+                                carrierName = carrier.name,
+                                mediumConfidence = confidence == PackageTrackingPolicy.Confidence.MEDIUM,
+                                status = PackageTrackingPolicy.ParcelStatus.UNKNOWN,
+                                statusText = "",
+                                lastSeenMs = System.currentTimeMillis(),
+                                source = "manual"
+                            )
+                        )
+                        val maybe = if (confidence == PackageTrackingPolicy.Confidence.MEDIUM) " lag raha hai" else ""
+                        val line = "AWB $awb (${carrier.name}$maybe) note kar liya — abhi tak iska koi shipment SMS nahi mila. Jaise hi SMS aayega, status bata dunga. Live status ke liye ${carrier.name} ki tracking page kholni ho to bolo."
+                        JarvisStateRepository.addChatMessage("Jarvis", line)
+                        persistChat()
+                        ActionResult(true, "PACKAGE_TRACKING('$awb') -> noted, no SMS yet")
+                    }
+                } else if (lower.contains("list") || lower.contains("dikhao") || lower.contains("sab")) {
+                    val parcels = store.load()
+                    if (parcels.isEmpty()) {
+                        val line = "Abhi koi parcel track nahi ho raha — AWB bolo ya shipment SMS ka intezaar karo."
+                        JarvisStateRepository.addChatMessage("Jarvis", line)
+                        persistChat()
+                        ActionResult(false, "PACKAGE_TRACKING(list) -> none tracked")
+                    } else {
+                        val lines = parcels.take(10).joinToString("\n") {
+                            PackageTrackingPolicy.formatParcel(it.awb, it.carrierName, it.status, it.mediumConfidence)
+                        }
+                        val extra = if (parcels.size > 10) "\n...aur ${parcels.size - 10} parcel." else ""
+                        val line = "Tumhare parcel:\n$lines$extra"
+                        JarvisStateRepository.addChatMessage("Jarvis", line)
+                        persistChat()
+                        ActionResult(true, "PACKAGE_TRACKING(list) -> ${parcels.size} parcels")
+                    }
+                } else {
+                    if (!UpiSmsReader.hasSmsPermission(context)) {
+                        JarvisStateRepository.requestPermission(
+                            JarvisStateRepository.PermissionKind.SMS
+                        )
+                        val line = "Parcel track karne ke liye SMS permission chahiye — upar permission maangi hai, allow karo to dobara poochho."
+                        JarvisStateRepository.addChatMessage("Jarvis", line)
+                        persistChat()
+                        ActionResult(false, "PACKAGE_TRACKING(scan) -> permission not granted, asked once")
+                    } else {
+                        val now = System.currentTimeMillis()
+                        val hits = withContext(Dispatchers.IO) {
+                            UpiSmsReader.readSmsRows(context, now - 90L * 24 * 60 * 60 * 1000, now, 2000)
+                                .flatMap { (body, date, sender) ->
+                                    PackageTrackingPolicy.parseShipmentSms(body, date, sender)
+                                }
+                        }
+                        for (hit in hits) {
+                            store.upsert(
+                                PackageStore.TrackedParcel(
+                                    awb = hit.awb,
+                                    carrierId = hit.carrier.id,
+                                    carrierName = hit.carrier.name,
+                                    mediumConfidence = hit.confidence == PackageTrackingPolicy.Confidence.MEDIUM,
+                                    status = hit.status,
+                                    statusText = hit.statusText,
+                                    lastSeenMs = hit.smsDateMs,
+                                    source = "sms"
+                                )
+                            )
+                        }
+                        val parcels = store.load()
+                        if (parcels.isEmpty()) {
+                            val line = "Pichle 90 din me koi shipment SMS nahi mila — koi parcel track nahi ho raha. AWB bolo to use note kar lunga."
+                            JarvisStateRepository.addChatMessage("Jarvis", line)
+                            persistChat()
+                            ActionResult(false, "PACKAGE_TRACKING(scan) -> no shipment SMS in 90d")
+                        } else {
+                            val lines = parcels.take(10).joinToString("\n") {
+                                PackageTrackingPolicy.formatParcel(it.awb, it.carrierName, it.status, it.mediumConfidence)
+                            }
+                            val extra = if (parcels.size > 10) "\n...aur ${parcels.size - 10} parcel." else ""
+                            val line = "Tumhare parcel (shipment SMS se):\n$lines$extra"
+                            JarvisStateRepository.addChatMessage("Jarvis", line)
+                            persistChat()
+                            ActionResult(true, "PACKAGE_TRACKING(scan) -> ${hits.size} SMS hits, ${parcels.size} parcels")
+                        }
+                    }
+                }
+            }
+
+            // 1.49.0 (P3, N12 podcasts-audiobooks): the
+            // cat-podcasts-audiobooks executor. Resume prefers a
+            // PAUSED active session (true resume, position kept);
+            // otherwise the last podcast re-opens by name; play
+            // by name uses the platform media-search intent (the
+            // user's own podcast app / YouTube Music handles it).
+            // Transport (pause/next/previous) tries MediaSession
+            // first, Accessibility media keys second — the same
+            // ladder as MEDIA_CONTROL. Never claims playback when
+            // no app opened.
+            "PODCAST_PLAY" -> {
+                val transport = d.text.trim().uppercase()
+                val parsed = when (transport) {
+                    "PAUSE" -> PodcastPolicy.ParsedCommand(PodcastPolicy.PodcastCommand.PAUSE)
+                    "NEXT" -> PodcastPolicy.ParsedCommand(PodcastPolicy.PodcastCommand.NEXT)
+                    "PREVIOUS", "PREV" -> PodcastPolicy.ParsedCommand(PodcastPolicy.PodcastCommand.PREVIOUS)
+                    "WHAT_IS_PLAYING" -> PodcastPolicy.ParsedCommand(PodcastPolicy.PodcastCommand.WHAT_IS_PLAYING)
+                    else -> PodcastPolicy.parse(d.skillArgs.ifBlank { d.text })
+                }
+                when (parsed.command) {
+                    PodcastPolicy.PodcastCommand.RESUME -> {
+                        val np = MediaSessionControl.nowPlaying(context)
+                        if (np != null && !np.isPlaying) {
+                            val ok = MediaSessionControl.transport(context, "PLAY")
+                            if (ok) {
+                                val who = if (np.artist.isNotBlank()) " — ${np.artist}" else ""
+                                val line = "Podcast dobara chala diya: ${np.title}$who"
+                                JarvisStateRepository.addChatMessage("Jarvis", line)
+                                persistChat()
+                                ActionResult(true, "PODCAST_PLAY(resume) -> ${np.title}")
+                            } else {
+                                ActionResult(false, "PODCAST_PLAY(resume) -> session would not play")
+                            }
+                        } else if (np != null && np.isPlaying) {
+                            val who = if (np.artist.isNotBlank()) " — ${np.artist}" else ""
+                            val line = "Podcast pehle se hi baj raha hai: ${np.title}$who"
+                            JarvisStateRepository.addChatMessage("Jarvis", line)
+                            persistChat()
+                            ActionResult(true, "PODCAST_PLAY(resume) -> already playing")
+                        } else {
+                            val last = prefs.lastPodcastQuery.trim()
+                            if (last.isBlank()) {
+                                val line = "Koi ruka hua podcast nahi mila — kaunsa podcast bajau, naam bolo."
+                                JarvisStateRepository.addChatMessage("Jarvis", line)
+                                persistChat()
+                                ActionResult(false, "PODCAST_PLAY(resume) -> nothing to resume")
+                            } else {
+                                val launched = MediaSessionControl.playQuery(context, last)
+                                if (launched) {
+                                    val line = "'$last' podcast dobara khol diya."
+                                    JarvisStateRepository.addChatMessage("Jarvis", line)
+                                    persistChat()
+                                    ActionResult(true, "PODCAST_PLAY(resume) -> reopened '$last'")
+                                } else {
+                                    val line = "'$last' kholne ke liye phone me koi podcast/music app nahi mili."
+                                    JarvisStateRepository.addChatMessage("Jarvis", line)
+                                    persistChat()
+                                    ActionResult(false, "PODCAST_PLAY(resume) -> no app handles the search")
+                                }
+                            }
+                        }
+                    }
+                    PodcastPolicy.PodcastCommand.PLAY_SHOW -> {
+                        val query = parsed.query
+                        val launched = MediaSessionControl.playQuery(context, query)
+                        if (launched) {
+                            if (PodcastPolicy.isRememberableQuery(query)) prefs.lastPodcastQuery = query
+                            val line = "'$query' podcast khol diya — tumhara podcast app chalega."
+                            JarvisStateRepository.addChatMessage("Jarvis", line)
+                            persistChat()
+                            ActionResult(true, "PODCAST_PLAY('$query') -> podcast app search opened")
+                        } else {
+                            val line = "'$query' bajane ke liye phone me koi podcast/music app nahi mili."
+                            JarvisStateRepository.addChatMessage("Jarvis", line)
+                            persistChat()
+                            ActionResult(false, "PODCAST_PLAY('$query') -> no app handles the search")
+                        }
+                    }
+                    PodcastPolicy.PodcastCommand.WHAT_IS_PLAYING -> {
+                        val np = MediaSessionControl.nowPlaying(context)
+                        if (np == null) {
+                            val line = "Abhi kuch baj nahi raha hai."
+                            JarvisStateRepository.addChatMessage("Jarvis", line)
+                            persistChat()
+                            ActionResult(false, "PODCAST_PLAY(WHAT_IS_PLAYING) -> nothing playing")
+                        } else {
+                            val who = if (np.artist.isNotBlank()) " — ${np.artist}" else ""
+                            val state = if (np.isPlaying) "baj raha hai" else "ruka hua hai"
+                            val line = "Abhi $state: ${np.title}$who"
+                            JarvisStateRepository.addChatMessage("Jarvis", line)
+                            persistChat()
+                            ActionResult(true, "PODCAST_PLAY(WHAT_IS_PLAYING) -> ${np.title}$who ($state)")
+                        }
+                    }
+                    else -> {
+                        val cmd = when (parsed.command) {
+                            PodcastPolicy.PodcastCommand.PAUSE -> "PAUSE"
+                            PodcastPolicy.PodcastCommand.NEXT -> "NEXT"
+                            else -> "PREVIOUS"
+                        }
+                        val viaSession = MediaSessionControl.transport(context, cmd)
+                        if (viaSession) {
+                            ActionResult(true, "PODCAST_PLAY($cmd) -> via MediaSession")
+                        } else {
+                            val ok = acc?.controlMediaPlayback(cmd) ?: false
+                            ActionResult(ok, "PODCAST_PLAY($cmd) -> via Accessibility keys success=$ok")
                         }
                     }
                 }

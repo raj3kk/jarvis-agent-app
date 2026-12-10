@@ -85,6 +85,15 @@ object SkillStepExecutor {
      *   existing media action — MediaSession first, Accessibility
      *   keys as fallback; PLAY:/SPOTIFY:/WHAT_IS_PLAYING ride
      *   the same action via the skillArgs → text handoff.
+     * - cat-package-tracking → PACKAGE_TRACKING (1.49.0 P3,
+     *   N11): the parcel action — deterministic SMS parsing,
+     *   never a playbook improvisation (the model has no inbox
+     *   tool, so a playbook-only tracking skill could only
+     *   hallucinate a status).
+     * - cat-podcasts-audiobooks → PODCAST_PLAY (1.49.0 P3,
+     *   N12): the podcast action — MediaSession transport +
+     *   media-search intent for play-by-name (the same path as
+     *   N2's PLAY:, scoped to podcasts).
      *
      * Every other skill keeps its manifest steps. Skills whose
      * work maps to NO planner action (email, scheduling, cron,
@@ -105,7 +114,9 @@ object SkillStepExecutor {
         // could only hallucinate totals, figures or numbers).
         "cat-expense-tracker" to listOf("EXPENSE_TRACKER"),
         "cat-data-analysis" to listOf("ANALYSE_DATA"),
-        "cat-contacts-relationships" to listOf("CONTACTS")
+        "cat-contacts-relationships" to listOf("CONTACTS"),
+        "cat-package-tracking" to listOf("PACKAGE_TRACKING"),
+        "cat-podcasts-audiobooks" to listOf("PODCAST_PLAY")
     )
 
     /** The manifest steps for [skillId], or its deterministic

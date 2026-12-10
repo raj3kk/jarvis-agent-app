@@ -145,6 +145,14 @@ class SkillStepExecutorTest {
             listOf("MEDIA_CONTROL"),
             SkillStepExecutor.stepsForSkill("cat-music-media", listOf("follow-skill-instructions"))
         )
+        assertEquals(
+            listOf("PACKAGE_TRACKING"),
+            SkillStepExecutor.stepsForSkill("cat-package-tracking", listOf("follow-skill-instructions"))
+        )
+        assertEquals(
+            listOf("PODCAST_PLAY"),
+            SkillStepExecutor.stepsForSkill("cat-podcasts-audiobooks", listOf("follow-skill-instructions"))
+        )
     }
 
     // ---- 1.48.0 (P2, N8/N9/N10): expense, data-analysis,

@@ -19,7 +19,7 @@ import org.json.JSONObject
  *
  * The schema MIRRORS the prompt's OUTPUT FORMAT field-for-field
  * (same names, same types, same action enum as
- * [LlmClient.parseDecisionJson]'s knownActions allowlist — 51
+ * [LlmClient.parseDecisionJson]'s knownActions allowlist — 53
  * values). If a field is ever added to the prompt or the
  * parser, it MUST be added here too, or the model will be
  * forbidden from emitting it and the parser's optString/optInt
@@ -41,7 +41,7 @@ import org.json.JSONObject
  */
 object DecisionSchema {
 
-    /** The 51 actions parseDecisionJson accepts (exact strings). */
+    /** The 53 actions parseDecisionJson accepts (exact strings). */
     val ACTIONS: List<String> = listOf(
         "NONE", "OPEN_APP", "YOUTUBE_SEARCH", "YOUTUBE_PLAY",
         "WHATSAPP_SEND", "OPEN_URL", "OPEN_BROWSER", "BROWSER_CLICK",
@@ -110,7 +110,20 @@ object DecisionSchema {
         // upcoming birthdays, per-contact notes; the query rides
         // `skillArgs`). All three are pre-installed via the
         // 1.36.18 seed — no second seed.
-        "EXPENSE_TRACKER", "ANALYSE_DATA", "CONTACTS"
+        "EXPENSE_TRACKER", "ANALYSE_DATA", "CONTACTS",
+        // 1.49.0 (P3, N11 package-tracking): PACKAGE_TRACKING —
+        // the cat-package-tracking executor. The AWB (or blank =
+        // scan shipment SMS) rides `skillArgs`; the engine
+        // parses SMS deterministically — the model has no inbox
+        // tool, so a playbook-only tracking skill could only
+        // hallucinate a status.
+        "PACKAGE_TRACKING",
+        // 1.49.0 (P3, N12 podcasts-audiobooks): PODCAST_PLAY —
+        // the cat-podcasts-audiobooks executor. The show name
+        // (or blank = resume the last podcast) rides `skillArgs`;
+        // playback rides MediaSession + the platform media-search
+        // intent — no account, no key.
+        "PODCAST_PLAY"
     )
 
     private fun stringProp(): JSONObject = JSONObject().put("type", "STRING")

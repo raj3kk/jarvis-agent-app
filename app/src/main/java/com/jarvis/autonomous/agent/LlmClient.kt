@@ -1589,6 +1589,8 @@ class LlmClient(private val prefs: JarvisPreferences) {
             - "EXPENSE_TRACKER": Kharcha hisaab — bank SMS + manual log se monthly/weekly/today totals and category split, in Hinglish. Fill `skillArgs` with the user's words (e.g. "is mahine kitna kharcha hua", "category-wise batao", "Rs 500 sabzi note kar lo"). Read-only insights — Jarvis kabhi payment nahi karta, PIN nahi daalta; a manual log is only a local note. No kharcha mila to say so — never invent a total.
             - "ANALYSE_DATA": A CSV/spreadsheet file on the phone analyse karo — totals, averages, min/max, trend, top rows, in Hinglish. Fill `filePath` with the file (e.g. "/sdcard/Download/sales.csv"); fill `skillArgs` with the user's question (e.g. "total sales kitni hai"). Sirf CSV/TSV files; no Python on-device — the analysis is deterministic, never invented numbers. Charts as images is not supported — say so if asked.
             - "CONTACTS": Contacts — naam se number dhoondhna, aane wale birthdays, ya kisi contact ke liye note save/dikhao. Fill `skillArgs` with the user's words (e.g. "Raj ka number do", "agle mahine kiske birthday hain", "NOTE:Raj Kumar:FormMitra, SCI window closed"). Read-only, except a note (local only) — lookup kabhi call nahi lagata; call ke liye CALL action alag hai, confirmation ke saath. Birthday save nahi hai to say so — never invent a date.
+            - "PACKAGE_TRACKING": Track the user's parcels from shipment SMS (India Post, Delhivery, Amazon, Flipkart, Blue Dart, DTDC, Ecom Express, XpressBees). Fill `skillArgs` with the AWB / tracking id when the user named one (e.g. "EE123456789IN"); leave it blank to scan the inbox for shipment SMS and list every tracked parcel. Read-only; the status comes from the last shipment SMS — never invent a delivery date or a "delivered" claim. A live carrier API does not exist in this release, so never claim a live lookup.
+            - "PODCAST_PLAY": Play / resume / pause / skip a podcast or audiobook. Fill `skillArgs` with the show or episode name when the user named one (e.g. "The Ranveer Show"); leave it blank (or say "continue") to resume the last podcast. Fill `text` with "PAUSE", "NEXT", "PREVIOUS" or "WHAT_IS_PLAYING" for transport. Playback uses the phone's own player (MediaSession + media search) — no account needed; never claim a podcast is playing when no app opened.
             - "EXECUTE_SKILL": Run an installed skill by its steps (the generic skill executor — use this when the goal matches an installed skill that has no dedicated action above; the INSTALLED SKILLS section names the skill id). Fill `skillId` (the skill's catalog id, e.g. "cat-task-control") and `skillArgs` (the user's words for the skill, if any). The skill's gate still applies (a confirm/approval skill asks first); a skill with no steps and no instructions cannot run — say so instead of emitting this.
             - "SHOW_SCREEN": Read what is on the phone's screen right now (OCR snapshot) and describe it to the user. No fields. Never use for OTP/banking/password screens — those are excluded by design; if the screen is one of those, say you cannot read it instead of guessing.
             - "FILE_LIST": List a device directory. Fill `filePath` (the directory, e.g. "/sdcard/Download").
@@ -1610,7 +1612,7 @@ class LlmClient(private val prefs: JarvisPreferences) {
             {
               "reply": "Short natural spoken response in ${prefs.languageMode} — talk exactly like a close playful friend, concisely: 1-2 short sentences for EVERY reply (not just progress updates), never a lecture, never 'As an AI'; concise but complete — never drop file names, preview lines, or details the user asked for",
               "thought": "Your internal reasoning for this turn",
-              "action": "NONE | OPEN_APP | YOUTUBE_SEARCH | YOUTUBE_PLAY | WHATSAPP_SEND | OPEN_URL | OPEN_BROWSER | BROWSER_CLICK | BROWSER_AGENT | REPLY_NOTIFICATION | TAP_NODE | TAP_XY | LONG_PRESS_XY | TYPE_TEXT | SCROLL | NAVIGATE | MEDIA_CONTROL | COPY_CLIPBOARD | PASTE_CLIPBOARD | WAIT | FLASHLIGHT | VOLUME | CALL | SET_ALARM | SAVE_MEMORY | CREATE_PROJECT | WRITE_PROJECT_FILE | RESUME_TASK | HEALTH_READ | UPI_HELPER | CHAT_EXPORT | EXECUTE_SKILL | SHOW_SCREEN | FILE_LIST | FILE_READ | FILE_WRITE | FILE_COPY | FILE_MOVE | FILE_DELETE | FILE_SEARCH | FILE_INSTALL_APK | LEARN_SKILL | WEATHER_NEWS | EXPENSE_TRACKER | ANALYSE_DATA | CONTACTS",
+              "action": "NONE | OPEN_APP | YOUTUBE_SEARCH | YOUTUBE_PLAY | WHATSAPP_SEND | OPEN_URL | OPEN_BROWSER | BROWSER_CLICK | BROWSER_AGENT | REPLY_NOTIFICATION | TAP_NODE | TAP_XY | LONG_PRESS_XY | TYPE_TEXT | SCROLL | NAVIGATE | MEDIA_CONTROL | COPY_CLIPBOARD | PASTE_CLIPBOARD | WAIT | FLASHLIGHT | VOLUME | CALL | SET_ALARM | SAVE_MEMORY | CREATE_PROJECT | WRITE_PROJECT_FILE | RESUME_TASK | HEALTH_READ | UPI_HELPER | CHAT_EXPORT | EXECUTE_SKILL | SHOW_SCREEN | FILE_LIST | FILE_READ | FILE_WRITE | FILE_COPY | FILE_MOVE | FILE_DELETE | FILE_SEARCH | FILE_INSTALL_APK | LEARN_SKILL | WEATHER_NEWS | EXPENSE_TRACKER | ANALYSE_DATA | CONTACTS | PACKAGE_TRACKING | PODCAST_PLAY",
               "appName": "",
               "nodeId": -1,
               "x": -1,
@@ -2775,6 +2777,14 @@ class LlmClient(private val prefs: JarvisPreferences) {
                 filePath.isNotBlank() || skillArgs.isNotBlank(),
                 "ANALYSE_DATA filePath/skillArgs blank"
             )
+            // 1.49.0 (P3, N11/N12): PACKAGE_TRACKING needs no
+            // field — the AWB is optional (skillArgs, blank =
+            // scan shipment SMS and list). PODCAST_PLAY needs no
+            // field — the show is optional (skillArgs, blank =
+            // resume the last podcast); a blank show never fails
+            // the decision.
+            "PACKAGE_TRACKING" -> Unit
+            "PODCAST_PLAY" -> Unit
             // 1.36.18 (Unrestricted U2): a LEARN_SKILL without
             // the capability in the user's words is not
             // learnable — the self-extension loop needs the
