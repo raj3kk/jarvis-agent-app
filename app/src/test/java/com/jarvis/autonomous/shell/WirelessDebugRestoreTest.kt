@@ -29,10 +29,16 @@ class WirelessDebugRestoreTest {
 
     /** A non-null Context with no runtime behind it (see the class doc). */
     private fun jvmContext(): Context {
-        val field = sun.misc.Unsafe::class.java.getDeclaredField("theUnsafe")
+        // sun.misc.Unsafe is reached by name only: the Android
+        // unit-test compile does not expose the sun package
+        // (CI: "Unresolved reference 'sun'"), but the class is
+        // present at runtime on the test JVM (jdk.unsupported).
+        val unsafeClass = Class.forName("sun.misc.Unsafe")
+        val field = unsafeClass.getDeclaredField("theUnsafe")
         field.isAccessible = true
-        val unsafe = field.get(null) as sun.misc.Unsafe
-        return unsafe.allocateInstance(android.app.Application::class.java) as Context
+        val unsafe = field.get(null)
+        val allocate = unsafeClass.getMethod("allocateInstance", Class::class.java)
+        return allocate.invoke(unsafe, android.app.Application::class.java) as Context
     }
 
     @Test fun `setting names are the hidden Global keys`() {
