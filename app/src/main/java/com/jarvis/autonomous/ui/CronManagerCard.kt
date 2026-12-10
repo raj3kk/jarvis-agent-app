@@ -96,7 +96,7 @@ fun CronManagerCard() {
 
     Card(
         modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFFEAF3EC))
+        colors = CardDefaults.cardColors(containerColor = JarvisTheme.SuccessTint)
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Scheduled Jobs — Cron Manager", fontWeight = FontWeight.Bold, fontSize = 13.sp)
@@ -149,7 +149,7 @@ fun CronManagerCard() {
                                     statusText = "Edit kar rahe ho: ${job.command} — purana time ${job.cronExpr} rakha hai. Naya time likh kar 'Time samjho' dabao, ya waise hi 'Save edit' dabao."
                                 },
                                 modifier = Modifier.weight(1f),
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF8A7A70))
+                                colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Muted)
                             ) {
                                 Text("Edit", color = Color.White, fontWeight = FontWeight.Bold)
                             }
@@ -172,7 +172,7 @@ fun CronManagerCard() {
                                     }
                                 },
                                 modifier = Modifier.weight(1f),
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D5B))
+                                colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
                             ) {
                                 Text(if (job.enabled) "Band karo" else "Chalu karo", color = Color.White, fontWeight = FontWeight.Bold)
                             }
@@ -199,7 +199,7 @@ fun CronManagerCard() {
                                     }
                                 },
                                 modifier = Modifier.weight(1f),
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB85C38))
+                                colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
                             ) {
                                 Text(
                                     if (confirmDeleteId == job.id) "Pakka delete?" else "Delete",
@@ -258,7 +258,7 @@ fun CronManagerCard() {
                     }
                 },
                 modifier = Modifier.fillMaxWidth(),
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D5B))
+                colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
             ) {
                 Text("Time samjho", color = Color.White, fontWeight = FontWeight.Bold)
             }
@@ -309,7 +309,7 @@ fun CronManagerCard() {
                     }
                 },
                 modifier = Modifier.fillMaxWidth(),
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D5B))
+                colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
             ) {
                 Text(
                     if (editingJobId != null) "Save edit" else "Schedule karo",
@@ -330,7 +330,7 @@ fun CronManagerCard() {
                         statusText = "Edit cancel — job waisa ka waisa hai."
                     },
                     modifier = Modifier.fillMaxWidth(),
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF8A7A70))
+                    colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Muted)
                 ) {
                     Text("Edit cancel karo", color = Color.White, fontWeight = FontWeight.Bold)
                 }
@@ -339,7 +339,7 @@ fun CronManagerCard() {
                 enabled = !busy,
                 onClick = { refresh() },
                 modifier = Modifier.fillMaxWidth(),
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF8A7A70))
+                colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Muted)
             ) {
                 Text("Refresh jobs", color = Color.White, fontWeight = FontWeight.Bold)
             }

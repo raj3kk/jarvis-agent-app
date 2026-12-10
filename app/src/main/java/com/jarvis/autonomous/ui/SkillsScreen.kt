@@ -420,7 +420,7 @@ fun SkillsScreen() {
         val disabled = skill.id in disabledCatalogIds
         val cardError = cardErrors[skill.id]
         Card(
-            colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF8F0)),
+            colors = CardDefaults.cardColors(containerColor = JarvisTheme.Cream),
             modifier = Modifier
                 .fillMaxWidth()
                 .clickable { detailSkill = skill }
@@ -444,9 +444,9 @@ fun SkillsScreen() {
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
                         color = if (skill.tier.equals("free", ignoreCase = true)) {
-                            Color(0xFF5C7A4A)
+                            JarvisTheme.Success
                         } else {
-                            Color(0xFFB85C38)
+                            JarvisTheme.Primary
                         }
                     )
                 }
@@ -454,14 +454,14 @@ fun SkillsScreen() {
                     Text(
                         text = skill.description,
                         fontSize = 13.sp,
-                        color = Color(0xFF5C4A3A)
+                        color = JarvisTheme.Ink
                     )
                 }
                 if (skill.category.isNotBlank()) {
                     Text(
                         text = skill.category,
                         fontSize = 12.sp,
-                        color = Color(0xFF8A7A70)
+                        color = JarvisTheme.Muted
                     )
                 }
                 if (skill.installed) {
@@ -474,7 +474,7 @@ fun SkillsScreen() {
                             text = "Say: \"${skill.trigger}\"",
                             fontWeight = FontWeight.Bold,
                             fontSize = 13.sp,
-                            color = Color(0xFFB85C38)
+                            color = JarvisTheme.Primary
                         )
                     }
                     val argNames = SkillsClient.argNames(skill)
@@ -482,7 +482,7 @@ fun SkillsScreen() {
                         Text(
                             text = "Args: ${argNames.joinToString(", ")}",
                             fontSize = 12.sp,
-                            color = Color(0xFF8A7A70)
+                            color = JarvisTheme.Muted
                         )
                     }
                     Text(
@@ -492,13 +492,13 @@ fun SkillsScreen() {
                             else -> "Gate: none — seedha chalegi (read-only)."
                         },
                         fontSize = 12.sp,
-                        color = Color(0xFF8A7A70)
+                        color = JarvisTheme.Muted
                     )
                     if (skill.allowedTools.isNotEmpty()) {
                         Text(
                             text = "Tools: ${skill.allowedTools.joinToString(", ")}",
                             fontSize = 12.sp,
-                            color = Color(0xFF8A7A70)
+                            color = JarvisTheme.Muted
                         )
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -506,7 +506,7 @@ fun SkillsScreen() {
                             text = if (disabled) "Band hai" else "Installed ✓",
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold,
-                            color = if (disabled) Color(0xFF8A7A70) else Color(0xFF5C7A4A)
+                            color = if (disabled) JarvisTheme.Muted else JarvisTheme.Success
                         )
                         // 1.31.0 (S6): the installed version is
                         // the persisted manifest's, not the
@@ -515,7 +515,7 @@ fun SkillsScreen() {
                         Text(
                             text = "v${installedVersions[skill.id] ?: skill.version}",
                             fontSize = 13.sp,
-                            color = Color(0xFF8A7A70)
+                            color = JarvisTheme.Muted
                         )
                     }
                     // 1.31.0 (S6): update available — the new
@@ -526,7 +526,7 @@ fun SkillsScreen() {
                             text = "Update available — v${pendingUpdate.latestVersion.ifBlank { skill.version }}",
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold,
-                            color = Color(0xFFB85C38)
+                            color = JarvisTheme.Primary
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
@@ -570,13 +570,13 @@ fun SkillsScreen() {
                         text = cardError,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
-                        color = Color(0xFFB3261E)
+                        color = JarvisTheme.Error
                     )
                 }
                 Text(
                     text = "Detail ke liye card dabao",
                     fontSize = 11.sp,
-                    color = Color(0xFF8A7A70)
+                    color = JarvisTheme.Muted
                 )
             }
         }
@@ -603,16 +603,11 @@ fun SkillsScreen() {
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Text(
-            text = "Skills",
-            fontSize = 20.sp,
-            fontWeight = FontWeight.Bold,
-            color = Color(0xFFB85C38)
-        )
+        SectionTitle("Skills")
         Text(
             text = "Hub ki skills library — jo chahiye, install karo. Installed skill hub par record hoti hai.",
             fontSize = 13.sp,
-            color = Color(0xFF8A7A70)
+            color = JarvisTheme.Muted
         )
         if (planTier.isNotBlank()) {
             Text(
@@ -629,7 +624,7 @@ fun SkillsScreen() {
             }
         }
         if (status.isNotBlank()) {
-            Text(text = status, fontSize = 13.sp, color = Color(0xFF5C4A3A))
+            Text(text = status, fontSize = 13.sp, color = JarvisTheme.Ink)
         }
 
         // 1.36.9 — filter: search + category chips + tier chips.
@@ -697,7 +692,7 @@ fun SkillsScreen() {
             Text(
                 text = "Abhi koi skill nahi dikhi — pairing ya network check karke 'Dobara lao' dabao.",
                 fontSize = 13.sp,
-                color = Color(0xFF8A7A70)
+                color = JarvisTheme.Muted
             )
         }
 
@@ -707,7 +702,8 @@ fun SkillsScreen() {
             text = "Installed ✓ (${installedShown.size})",
             fontSize = 16.sp,
             fontWeight = FontWeight.Bold,
-            color = Color(0xFFB85C38)
+            fontFamily = JarvisTheme.DisplayFont,
+            color = JarvisTheme.Primary
         )
         if (loaded && installedShown.isEmpty()) {
             Text(
@@ -717,7 +713,7 @@ fun SkillsScreen() {
                     "Abhi koi skill installed nahi — neeche se install karo."
                 },
                 fontSize = 13.sp,
-                color = Color(0xFF8A7A70)
+                color = JarvisTheme.Muted
             )
         }
         for (skill in installedShown) {
@@ -729,7 +725,8 @@ fun SkillsScreen() {
             text = "Not installed (${notInstalledShown.size})",
             fontSize = 16.sp,
             fontWeight = FontWeight.Bold,
-            color = Color(0xFFB85C38)
+            fontFamily = JarvisTheme.DisplayFont,
+            color = JarvisTheme.Primary
         )
         if (loaded && notInstalledShown.isEmpty()) {
             Text(
@@ -739,7 +736,7 @@ fun SkillsScreen() {
                     "Sabhi skills installed hain."
                 },
                 fontSize = 13.sp,
-                color = Color(0xFF8A7A70)
+                color = JarvisTheme.Muted
             )
         }
         for (skill in notInstalledShown) {
@@ -755,24 +752,24 @@ fun SkillsScreen() {
             text = "Phone par seekhi hui skills",
             fontSize = 16.sp,
             fontWeight = FontWeight.Bold,
-            color = Color(0xFFB85C38)
+            color = JarvisTheme.Primary
         )
         Text(
             text = "Ye skills sirf is phone par rehti hain — kahin upload nahi hoti. " +
                 "Yehi list Memory & Logs tab me bhi hai — dono jagah se band/delete kar sakte ho.",
             fontSize = 12.sp,
-            color = Color(0xFF8A7A70)
+            color = JarvisTheme.Muted
         )
         if (localSkills.isEmpty()) {
             Text(
                 text = "Abhi koi skill seekhi nahi — koi kaam dobara karne par Jarvis use seekh lega.",
                 fontSize = 13.sp,
-                color = Color(0xFF8A7A70)
+                color = JarvisTheme.Muted
             )
         }
         for (local in localSkills) {
             Card(
-                colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF8F0)),
+                colors = CardDefaults.cardColors(containerColor = JarvisTheme.Cream),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
@@ -789,19 +786,19 @@ fun SkillsScreen() {
                             text = "Say: \"${local.displayName}\"",
                             fontWeight = FontWeight.Bold,
                             fontSize = 13.sp,
-                            color = Color(0xFFB85C38)
+                            color = JarvisTheme.Primary
                         )
                         if (local.origin == "self_extended") {
                             Text(
                                 text = "Jarvis ne khud joda",
                                 fontSize = 11.sp,
-                                color = Color(0xFF2E7D5B)
+                                color = JarvisTheme.Success
                             )
                         }
                         Text(
                             text = "Used ${local.useCount} times",
                             fontSize = 11.sp,
-                            color = Color(0xFF8A7A70)
+                            color = JarvisTheme.Muted
                         )
                     }
                     Switch(
@@ -815,7 +812,7 @@ fun SkillsScreen() {
                         routineStore.deleteSkill(local.id)
                         localSkills = routineStore.loadSkillManifests()
                     }) {
-                        Icon(Icons.Default.Delete, contentDescription = "Delete", tint = Color(0xFFFF5252))
+                        Icon(Icons.Default.Delete, contentDescription = "Delete", tint = JarvisTheme.Error)
                     }
                 }
             }
@@ -844,10 +841,10 @@ fun SkillsScreen() {
                         text = "${detail.tier.replaceFirstChar { it.uppercaseChar() }} · ${detail.category} · v${installedVersions[detail.id] ?: detail.version}",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
-                        color = Color(0xFFB85C38)
+                        color = JarvisTheme.Primary
                     )
                     if (detail.description.isNotBlank()) {
-                        Text(text = detail.description, fontSize = 13.sp, color = Color(0xFF5C4A3A))
+                        Text(text = detail.description, fontSize = 13.sp, color = JarvisTheme.Ink)
                     }
                     Text(
                         text = if (detail.installed) {
@@ -857,26 +854,26 @@ fun SkillsScreen() {
                         },
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
-                        color = if (detail.installed && !detailDisabled) Color(0xFF5C7A4A) else Color(0xFF5C4A3A)
+                        color = if (detail.installed && !detailDisabled) JarvisTheme.Success else JarvisTheme.Ink
                     )
                     if (detail.trigger.isNotBlank()) {
                         Text(
                             text = "Say: \"${detail.trigger}\"",
                             fontWeight = FontWeight.Bold,
                             fontSize = 13.sp,
-                            color = Color(0xFFB85C38)
+                            color = JarvisTheme.Primary
                         )
                     }
                     if (detail.instructions.isNotBlank()) {
                         Text(text = "Kya karta hai:", fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                        Text(text = detail.instructions, fontSize = 13.sp, color = Color(0xFF5C4A3A))
+                        Text(text = detail.instructions, fontSize = 13.sp, color = JarvisTheme.Ink)
                     }
                     if (detail.allowedTools.isNotEmpty()) {
                         Text(text = "Tools:", fontWeight = FontWeight.Bold, fontSize = 13.sp)
                         Text(
                             text = detail.allowedTools.joinToString(", "),
                             fontSize = 13.sp,
-                            color = Color(0xFF5C4A3A)
+                            color = JarvisTheme.Ink
                         )
                     }
                     if (detail.steps.isNotEmpty()) {
@@ -884,7 +881,7 @@ fun SkillsScreen() {
                         Text(
                             text = detail.steps.joinToString(" → "),
                             fontSize = 13.sp,
-                            color = Color(0xFF5C4A3A)
+                            color = JarvisTheme.Ink
                         )
                     }
                     Text(
@@ -894,7 +891,7 @@ fun SkillsScreen() {
                             else -> "Gate: none — seedha chalegi (read-only)."
                         },
                         fontSize = 13.sp,
-                        color = Color(0xFF8A7A70)
+                        color = JarvisTheme.Muted
                     )
                     val args = SkillsClient.argDetails(detail)
                     if (args.isNotEmpty()) {
@@ -908,7 +905,7 @@ fun SkillsScreen() {
                             Text(
                                 text = "${arg.name}: ${arg.type}$enumPart",
                                 fontSize = 13.sp,
-                                color = Color(0xFF5C4A3A)
+                                color = JarvisTheme.Ink
                             )
                         }
                     }
@@ -918,7 +915,7 @@ fun SkillsScreen() {
                             text = "Update available — v${pendingUpdate.latestVersion.ifBlank { detail.version }}",
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold,
-                            color = Color(0xFFB85C38)
+                            color = JarvisTheme.Primary
                         )
                     }
                     if (!detailError.isNullOrBlank()) {
@@ -926,7 +923,7 @@ fun SkillsScreen() {
                             text = detailError,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
-                            color = Color(0xFFB3261E)
+                            color = JarvisTheme.Error
                         )
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

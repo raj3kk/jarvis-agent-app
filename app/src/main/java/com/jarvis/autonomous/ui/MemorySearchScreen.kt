@@ -252,13 +252,14 @@ fun MemorySearchScreen(
                 text = "Yaadein dhoondo",
                 fontSize = 20.sp,
                 fontWeight = FontWeight.Bold,
-                color = Color(0xFFB85C38)
+                fontFamily = JarvisTheme.DisplayFont,
+                color = JarvisTheme.Primary
             )
         }
         Text(
             text = "Jo kuch Jarvis ne padha ya yaad rakha — yahan dhoondo. Pinned docs hamesha upar rehte hain; archive hue docs bhi milte hain.",
             fontSize = 13.sp,
-            color = Color(0xFF8A7A70)
+            color = JarvisTheme.Muted
         )
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -281,7 +282,7 @@ fun MemorySearchScreen(
             }
         }
         if (status.isNotBlank()) {
-            Text(text = status, fontSize = 13.sp, color = Color(0xFF5C4A3A))
+            Text(text = status, fontSize = 13.sp, color = JarvisTheme.Ink)
         }
 
         val res = results
@@ -291,7 +292,7 @@ fun MemorySearchScreen(
                 Text(
                     text = "Abhi koi document nahi — Trained Jarvis se kuch do, Jarvis padh lega.",
                     fontSize = 13.sp,
-                    color = Color(0xFF8A7A70)
+                    color = JarvisTheme.Muted
                 )
             }
             for (doc in browseDocs) {
@@ -327,7 +328,7 @@ fun MemorySearchScreen(
                 Text(
                     text = "Is khoj se exact kuch nahi mila.",
                     fontSize = 13.sp,
-                    color = Color(0xFF8A7A70)
+                    color = JarvisTheme.Muted
                 )
             }
             for (hit in res.keywordHits) {
@@ -368,7 +369,7 @@ fun MemorySearchScreen(
                 Text(
                     text = "Matlab se milta kuch nahi mila.",
                     fontSize = 13.sp,
-                    color = Color(0xFF8A7A70)
+                    color = JarvisTheme.Muted
                 )
             }
             for (hit in semanticDisplay) {
@@ -397,7 +398,7 @@ fun MemorySearchScreen(
                 )
                 for (field in res.fieldHits) {
                     Card(
-                        colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF8F0)),
+                        colors = CardDefaults.cardColors(containerColor = JarvisTheme.Cream),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
@@ -409,7 +410,7 @@ fun MemorySearchScreen(
                             Text(
                                 text = field.sourceLabel,
                                 fontSize = 12.sp,
-                                color = Color(0xFF8A7A70)
+                                color = JarvisTheme.Muted
                             )
                         }
                     }
@@ -424,7 +425,7 @@ fun MemorySearchScreen(
                 )
                 for (archived in res.archivedHits) {
                     Card(
-                        colors = CardDefaults.cardColors(containerColor = Color(0xFFF0EBE6)),
+                        colors = CardDefaults.cardColors(containerColor = JarvisTheme.Cream),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
@@ -437,7 +438,7 @@ fun MemorySearchScreen(
                                     "archive ${formatDate(archived.archivedAtMs)}" +
                                     if (archived.hubPushed) " · hub par bhi hai" else " · sirf yahan darj hai",
                                 fontSize = 12.sp,
-                                color = Color(0xFF8A7A70)
+                                color = JarvisTheme.Muted
                             )
                         }
                     }
@@ -474,7 +475,7 @@ private fun MemoryDocCard(
     showPinDelete: Boolean = true
 ) {
     Card(
-        colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF8F0)),
+        colors = CardDefaults.cardColors(containerColor = JarvisTheme.Cream),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -484,7 +485,7 @@ private fun MemoryDocCard(
                 fontSize = 14.sp
             )
             if (line2.isNotBlank()) {
-                Text(text = line2, fontSize = 12.sp, color = Color(0xFF8A7A70))
+                Text(text = line2, fontSize = 12.sp, color = JarvisTheme.Muted)
             }
             if (snippet.isNotBlank()) {
                 Text(text = snippet, fontSize = 13.sp)

@@ -37,14 +37,15 @@ fun CaptchaAutoSolvePermissionCard(
 ) {
     Card(
         modifier = modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF3D6))
+        colors = CardDefaults.cardColors(containerColor = JarvisTheme.AmberTint)
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(
                 text = "Captcha auto-solve chalu karein?",
                 fontWeight = FontWeight.Bold,
                 fontSize = 16.sp,
-                color = Color(0xFF7A5A00)
+                fontFamily = JarvisTheme.DisplayFont,
+                color = JarvisTheme.GoldDark
             )
             Text(
                 text = "Jab Jarvis ke browser task me captcha aayega, Jarvis pehle khud solve " +
@@ -53,7 +54,7 @@ fun CaptchaAutoSolvePermissionCard(
                     "nahi. Agar Jarvis solve na kar paye, to wahi purana human-assist card " +
                     "khulega — aap khud solve karenge.",
                 fontSize = 13.sp,
-                color = Color(0xFF3B2F2A)
+                color = JarvisTheme.Ink
             )
             Text(
                 text = "⚠️ hCaptcha aur Google reCAPTCHA ki terms automated solving mana karti " +
@@ -61,12 +62,12 @@ fun CaptchaAutoSolvePermissionCard(
                     "risk aap le rahe hain.",
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Bold,
-                color = Color(0xFF8A2F2F)
+                color = JarvisTheme.Error
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
                     onClick = onAllow,
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB85C38))
+                    colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
                 ) { Text("Samajh gaya — hamesha allow karo", color = Color.White, fontWeight = FontWeight.Bold) }
                 OutlinedButton(onClick = onKeepHuman) { Text("Nahi — human-assist hi rakho") }
             }
@@ -74,7 +75,7 @@ fun CaptchaAutoSolvePermissionCard(
                 text = "Kabhi bhi band kar sakte hain: Settings → AI Brain → Captcha auto-solve OFF. " +
                     "Audio captcha kabhi auto-solve nahi hoga.",
                 fontSize = 12.sp,
-                color = Color(0xFF8A7A70)
+                color = JarvisTheme.Muted
             )
         }
     }

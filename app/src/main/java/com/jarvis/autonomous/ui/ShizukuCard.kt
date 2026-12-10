@@ -86,7 +86,7 @@ fun ShizukuCard(onApplied: () -> Unit = {}) {
 
     Card(
         modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF1A1423)),
+        colors = CardDefaults.cardColors(containerColor = JarvisTheme.Ink),
         shape = RoundedCornerShape(14.dp)
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
@@ -100,13 +100,13 @@ fun ShizukuCard(onApplied: () -> Unit = {}) {
             Text(
                 text = "Shizuku ek alag app hai (aapke phone me pehle se hai) — Jarvis usse judkar apni Accessibility + battery whitelist khud ON kar leta hai. Shizuku Jarvis ke andar nahi hota; uska server har reboot ke baad dobara start karna padta hai (wireless debugging se).",
                 fontSize = 12.sp,
-                color = Color(0xFFCFD8DC)
+                color = JarvisTheme.Border
             )
             Spacer(modifier = Modifier.height(6.dp))
             Text(
                 text = "Notification listener se Jarvis notification padh sakta hai — content phone par hi rehta hai, kabhi upload nahi hota.",
                 fontSize = 12.sp,
-                color = Color(0xFFCFD8DC)
+                color = JarvisTheme.Border
             )
             Spacer(modifier = Modifier.height(10.dp))
             // ---- Accessibility guard (1.28.0, Batch 8, §3.3) ----
@@ -134,7 +134,7 @@ fun ShizukuCard(onApplied: () -> Unit = {}) {
                 Text(
                     text = ShizukuGuard.GUARD_PAUSED_NOTE,
                     fontSize = 12.sp,
-                    color = Color(0xFFFFAB00)
+                    color = JarvisTheme.Executing
                 )
             }
             if (guardLastReapply > 0L) {
@@ -144,7 +144,7 @@ fun ShizukuCard(onApplied: () -> Unit = {}) {
                         SimpleDateFormat("dd MMM, HH:mm", Locale.getDefault())
                             .format(Date(guardLastReapply)) + ")",
                     fontSize = 12.sp,
-                    color = Color(0xFF2E7D5B)
+                    color = JarvisTheme.Success
                 )
             }
             when (guardCheck.state) {
@@ -153,7 +153,7 @@ fun ShizukuCard(onApplied: () -> Unit = {}) {
                     Text(
                         text = "Accessibility OFF hai — Guard do tick (lagbhag 30 min) ke baad dobara ON karega, ya neeche wala button dabao.",
                         fontSize = 12.sp,
-                        color = Color(0xFFFFAB00)
+                        color = JarvisTheme.Executing
                     )
                 }
                 ShizukuGuard.GuardState.SERVICE_ABSENT -> {
@@ -161,7 +161,7 @@ fun ShizukuCard(onApplied: () -> Unit = {}) {
                     Text(
                         text = "Accessibility ON hai, lekin service chal nahi rahi — phone restart karke dekho.",
                         fontSize = 12.sp,
-                        color = Color(0xFFFFAB00)
+                        color = JarvisTheme.Executing
                     )
                 }
                 else -> Unit
@@ -172,12 +172,12 @@ fun ShizukuCard(onApplied: () -> Unit = {}) {
                     Text(
                         text = "Shizuku installed nahi hai.",
                         fontSize = 12.sp,
-                        color = Color(0xFFFFAB00)
+                        color = JarvisTheme.Executing
                     )
                     Spacer(modifier = Modifier.height(10.dp))
                     Button(
                         onClick = { openPlayStore(context) },
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB85C38))
+                        colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
                     ) {
                         Text(
                             text = "Shizuku install karo",
@@ -191,14 +191,14 @@ fun ShizukuCard(onApplied: () -> Unit = {}) {
                     Text(
                         text = "Shizuku server band hai. Shizuku app kholo → Start karo (wireless debugging). Har reboot ke baad dobara start karna padta hai.",
                         fontSize = 12.sp,
-                        color = Color(0xFFFFAB00)
+                        color = JarvisTheme.Executing
                     )
                     Spacer(modifier = Modifier.height(10.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Button(
                             onClick = { openShizukuApp(context) },
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = Color(0xFFB85C38)
+                                containerColor = JarvisTheme.Primary
                             )
                         ) {
                             Text(
@@ -212,7 +212,7 @@ fun ShizukuCard(onApplied: () -> Unit = {}) {
                         TextButton(onClick = { ShizukuManager.refreshState() }) {
                             Text(
                                 text = "Dobara check karo",
-                                color = Color(0xFFB85C38),
+                                color = JarvisTheme.Primary,
                                 fontSize = 12.sp
                             )
                         }
@@ -222,12 +222,12 @@ fun ShizukuCard(onApplied: () -> Unit = {}) {
                     Text(
                         text = "Shizuku bahut purana hai (v${s.version}) — v11+ chahiye. Shizuku update karo.",
                         fontSize = 12.sp,
-                        color = Color(0xFFFFAB00)
+                        color = JarvisTheme.Executing
                     )
                     Spacer(modifier = Modifier.height(10.dp))
                     Button(
                         onClick = { openShizukuApp(context) },
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB85C38))
+                        colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
                     ) {
                         Text(
                             text = "Shizuku kholo",
@@ -242,13 +242,13 @@ fun ShizukuCard(onApplied: () -> Unit = {}) {
                         Text(
                             text = "Permission 'don't ask again' ke saath deny hui hai. Shizuku app kholo → Authorized apps → Jarvis ko allow karo.",
                             fontSize = 12.sp,
-                            color = Color(0xFFFFAB00)
+                            color = JarvisTheme.Executing
                         )
                         Spacer(modifier = Modifier.height(10.dp))
                         Button(
                             onClick = { openShizukuApp(context) },
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = Color(0xFFB85C38)
+                                containerColor = JarvisTheme.Primary
                             )
                         ) {
                             Text(
@@ -262,7 +262,7 @@ fun ShizukuCard(onApplied: () -> Unit = {}) {
                         Text(
                             text = "Shizuku se judne ki permission do — ek baar allow karo, phir Jarvis khud kaam karega.",
                             fontSize = 12.sp,
-                            color = Color(0xFFCFD8DC)
+                            color = JarvisTheme.Border
                         )
                         Spacer(modifier = Modifier.height(10.dp))
                         Button(
@@ -270,7 +270,7 @@ fun ShizukuCard(onApplied: () -> Unit = {}) {
                                 scope.launch { ShizukuManager.requestPermission() }
                             },
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = Color(0xFFB85C38)
+                                containerColor = JarvisTheme.Primary
                             )
                         ) {
                             Text(
@@ -288,7 +288,7 @@ fun ShizukuCard(onApplied: () -> Unit = {}) {
                             (if (s.uid == 0) "root (UID 0)" else "shell (UID 2000)") +
                             ", server v${s.version}.",
                         fontSize = 12.sp,
-                        color = Color(0xFF2E7D5B)
+                        color = JarvisTheme.Success
                     )
                     Spacer(modifier = Modifier.height(10.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -313,7 +313,7 @@ fun ShizukuCard(onApplied: () -> Unit = {}) {
                             },
                             enabled = !running,
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = Color(0xFFB85C38)
+                                containerColor = JarvisTheme.Primary
                             )
                         ) {
                             Text(
@@ -331,7 +331,7 @@ fun ShizukuCard(onApplied: () -> Unit = {}) {
                             Spacer(modifier = Modifier.width(10.dp))
                             CircularProgressIndicator(
                                 modifier = Modifier.size(20.dp),
-                                color = Color(0xFFB85C38),
+                                color = JarvisTheme.Primary,
                                 strokeWidth = 2.dp
                             )
                         }
@@ -343,7 +343,7 @@ fun ShizukuCard(onApplied: () -> Unit = {}) {
                 Text(
                     text = "✗ $error",
                     fontSize = 12.sp,
-                    color = Color(0xFFFFAB00)
+                    color = JarvisTheme.Executing
                 )
             }
             lastSteps?.let { steps ->
@@ -382,7 +382,7 @@ fun ShizukuCard(onApplied: () -> Unit = {}) {
                     Text(
                         text = "Shizuku se grant nahi hua — Settings se ek baar allow karo, phir upar wala button dobara dabao.",
                         fontSize = 12.sp,
-                        color = Color(0xFFFFAB00)
+                        color = JarvisTheme.Executing
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     for (fb in fallbacks) {
@@ -403,7 +403,7 @@ fun ShizukuCard(onApplied: () -> Unit = {}) {
                                 runCatching { context.startActivity(intent) }
                             },
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = Color(0xFFB85C38)
+                                containerColor = JarvisTheme.Primary
                             )
                         ) {
                             Text(
@@ -421,7 +421,7 @@ fun ShizukuCard(onApplied: () -> Unit = {}) {
             Text(
                 text = "Vivo par aur bhi (ye aapke taps hain — Shizuku se nahi hote): Settings → Battery → Background power consumption management → Jarvis → allow; Settings me Autostart → Jarvis ON; recents me Jarvis card ko lock karo. Force Stop ko koi nahi rok sakta — uske baad Jarvis khud kholna padta hai.",
                 fontSize = 12.sp,
-                color = Color(0xFFCFD8DC)
+                color = JarvisTheme.Border
             )
         }
     }
@@ -433,7 +433,7 @@ private fun ProtectionStepLine(step: ShizukuManager.ProtectionStep) {
         text = (if (step.ok) "✓ " else "✗ ") + step.title +
             " — " + step.detail,
         fontSize = 12.sp,
-        color = if (step.ok) Color(0xFF2E7D5B) else Color(0xFFFFAB00)
+        color = if (step.ok) JarvisTheme.Success else JarvisTheme.Executing
     )
     Spacer(modifier = Modifier.height(2.dp))
 }

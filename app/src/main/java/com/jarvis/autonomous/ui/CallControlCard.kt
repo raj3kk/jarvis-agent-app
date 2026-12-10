@@ -51,24 +51,24 @@ fun CallControlCard() {
 
     Card(
         modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFFFFFFFF))
+        colors = CardDefaults.cardColors(containerColor = JarvisTheme.Surface)
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Call companion (Jarvis calls)", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = Color(0xFFB85C38))
+            Text("Call companion (Jarvis calls)", fontWeight = FontWeight.Bold, fontSize = 14.sp, fontFamily = JarvisTheme.DisplayFont, color = JarvisTheme.Primary)
             Text(
                 text = "Jarvis ko call dial / answer / end karne do — bina default phone app bane. " +
                     "Setup Shizuku se hota hai: appops + Telecom override. " +
                     "Override reboot par khatm ho jata hai, app start par dobara lagta hai.",
                 fontSize = 12.sp,
-                color = Color(0xFF8A7A70)
+                color = JarvisTheme.Muted
             )
             Text(
                 text = "Caller ka naam/number Jarvis kabhi nahi padhta — incoming call par sirf \"Incoming call\" dikhega.",
                 fontSize = 12.sp,
-                color = Color(0xFF8A7A70)
+                color = JarvisTheme.Muted
             )
             if (status.isNotBlank()) {
-                Text(status, fontSize = 12.sp, color = Color(0xFF3B2F2A))
+                Text(status, fontSize = 12.sp, color = JarvisTheme.Ink)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
@@ -84,7 +84,7 @@ fun CallControlCard() {
                         }
                     },
                     enabled = !busy && shizukuState is ShizukuManager.ShizukuState.Ready,
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D5B))
+                    colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
                 ) { Text("Companion setup karo", color = Color.White, fontSize = 12.sp) }
                 Button(
                     onClick = {
@@ -96,14 +96,14 @@ fun CallControlCard() {
                         }
                     },
                     enabled = !busy && shizukuState is ShizukuManager.ShizukuState.Ready,
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF8A7A70))
+                    colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Muted)
                 ) { Text("Status check karo", color = Color.White, fontSize = 12.sp) }
             }
             if (shizukuState !is ShizukuManager.ShizukuState.Ready) {
                 Text(
                     text = "Shizuku ready nahi hai — pehle Shizuku server start karo (upar Shizuku card).",
                     fontSize = 12.sp,
-                    color = Color(0xFFB85C38)
+                    color = JarvisTheme.Primary
                 )
             }
         }

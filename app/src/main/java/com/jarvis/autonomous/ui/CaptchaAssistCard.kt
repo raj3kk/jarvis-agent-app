@@ -105,25 +105,25 @@ fun CaptchaAssistCard(
 
     Card(
         modifier = modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF3D6))
+        colors = CardDefaults.cardColors(containerColor = JarvisTheme.AmberTint)
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(
                 text = "Jarvis ko madad chahiye — captcha aaya hai",
                 fontWeight = FontWeight.Bold,
                 fontSize = 15.sp,
-                color = Color(0xFF7A5A00)
+                color = JarvisTheme.GoldDark
             )
             Text(
                 text = "Site: ${state.site.ifBlank { "unknown" }}",
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = Color(0xFF3B2F2A)
+                color = JarvisTheme.Ink
             )
             Text(
                 text = "Task: ${state.taskName}",
                 fontSize = 13.sp,
-                color = Color(0xFF3B2F2A)
+                color = JarvisTheme.Ink
             )
             // R3.7: show what was detected. Slider / GeeTest /
             // Turnstile are human-only (D3 lock — never auto-solved):
@@ -144,13 +144,13 @@ fun CaptchaAssistCard(
                     text = "Captcha type: $typeLabel",
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = Color(0xFF3B2F2A)
+                    color = JarvisTheme.Ink
                 )
                 if (!CaptchaSolvePolicy.isAutoSolvableType(state.challengeType)) {
                     Text(
                         text = "Ye auto-solve nahi hota — khud solve karo, main intezaar kar raha hoon.",
                         fontSize = 13.sp,
-                        color = Color(0xFF7A5A00)
+                        color = JarvisTheme.GoldDark
                     )
                 }
             }
@@ -161,7 +161,7 @@ fun CaptchaAssistCard(
                         text = "✓ Ho gaya — task dobara shuru ho raha hai",
                         fontWeight = FontWeight.Bold,
                         fontSize = 14.sp,
-                        color = Color(0xFF2E7D5B)
+                        color = JarvisTheme.Success
                     )
                     OutlinedButton(onClick = onDismiss) { Text("Band karo") }
                 }
@@ -169,7 +169,7 @@ fun CaptchaAssistCard(
                     Text(
                         text = "Task rok diya gaya.",
                         fontSize = 14.sp,
-                        color = Color(0xFF3B2F2A)
+                        color = JarvisTheme.Ink
                     )
                     OutlinedButton(onClick = onDismiss) { Text("Band karo") }
                 }
@@ -177,12 +177,12 @@ fun CaptchaAssistCard(
                     Text(
                         text = "Time khatam — task ruka hua hai. Jab time ho, yahan se dobara kholo.",
                         fontSize = 14.sp,
-                        color = Color(0xFF3B2F2A)
+                        color = JarvisTheme.Ink
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
                             onClick = onReopenClick,
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB85C38))
+                            colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
                         ) { Text("Abhi solve karo", color = Color.White, fontWeight = FontWeight.Bold) }
                         OutlinedButton(onClick = onDismiss) { Text("Baad me") }
                     }
@@ -198,18 +198,18 @@ fun CaptchaAssistCard(
                     // for ACTIVE), so the auto phase never consumes
                     // the human-assist window.
                     androidx.compose.material3.CircularProgressIndicator(
-                        color = Color(0xFFB85C38)
+                        color = JarvisTheme.Primary
                     )
                     Text(
                         text = "Auto-solve kar raha hun… koshish ${state.autoSolveAttempts.coerceAtLeast(1)}/3",
                         fontWeight = FontWeight.Bold,
                         fontSize = 14.sp,
-                        color = Color(0xFF3B2F2A)
+                        color = JarvisTheme.Ink
                     )
                     Text(
                         text = "Agar solve na hua, to aap khud solve karenge — wahi purana card khulega.",
                         fontSize = 13.sp,
-                        color = Color(0xFF3B2F2A)
+                        color = JarvisTheme.Ink
                     )
                 }
                 CaptchaStatus.ACTIVE -> {
@@ -245,7 +245,7 @@ fun CaptchaAssistCard(
                             Text(
                                 text = "Screenshot nahi mila — Browser tab me captcha khud dekho.",
                                 fontSize = 13.sp,
-                                color = Color(0xFF3B2F2A)
+                                color = JarvisTheme.Ink
                             )
                         }
                     }
@@ -257,9 +257,9 @@ fun CaptchaAssistCard(
                     ) {
                         val fraction = (remainingMs / 60_000f).coerceIn(0f, 1f)
                         Canvas(modifier = Modifier.size(44.dp)) {
-                            drawCircle(color = Color(0xFFE8DCC8), style = Stroke(width = 6f))
+                            drawCircle(color = JarvisTheme.Border, style = Stroke(width = 6f))
                             drawArc(
-                                color = Color(0xFFB85C38),
+                                color = JarvisTheme.Primary,
                                 startAngle = -90f,
                                 sweepAngle = 360f * fraction,
                                 useCenter = false,
@@ -270,7 +270,7 @@ fun CaptchaAssistCard(
                             text = "${(remainingMs + 999L) / 1000L}s bache hain",
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Bold,
-                            color = Color(0xFF3B2F2A)
+                            color = JarvisTheme.Ink
                         )
                     }
 
@@ -279,12 +279,12 @@ fun CaptchaAssistCard(
                             text = "Ye task ruk jayega — theek hai?",
                             fontSize = 14.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = Color(0xFF3B2F2A)
+                            color = JarvisTheme.Ink
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
                                 onClick = onAbortClick,
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF8A2F2F))
+                                colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Error)
                             ) { Text("Haan, rok do", color = Color.White, fontWeight = FontWeight.Bold) }
                             OutlinedButton(onClick = { confirmAbort = false }) { Text("Wapas") }
                         }
@@ -292,7 +292,7 @@ fun CaptchaAssistCard(
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
                                 onClick = onSolveClick,
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB85C38))
+                                colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
                             ) { Text("Main solve karta hun", color = Color.White, fontWeight = FontWeight.Bold) }
                             OutlinedButton(onClick = { confirmAbort = true }) { Text("Task rok do") }
                         }

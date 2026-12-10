@@ -122,7 +122,7 @@ fun AutomationScreen(
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Text("Automation", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+        Text("Automation", fontWeight = FontWeight.Bold, fontSize = 16.sp, fontFamily = JarvisTheme.DisplayFont)
         Text(
             text = "Ek baar set karo — Jarvis roz, background me, khud chalata hai. " +
                 "Flow video → post wali automation pehle video banati hai, phir post ke liye " +
@@ -146,7 +146,7 @@ fun AutomationScreen(
             for (post in pendingPosts) {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF1DC))
+                    colors = CardDefaults.cardColors(containerColor = JarvisTheme.Cream)
                 ) {
                     Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
@@ -179,7 +179,7 @@ fun AutomationScreen(
                                         refresh()
                                     }
                                 },
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF8A7A70))
+                                colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Muted)
                             ) { Text("Discard") }
                         }
                     }
@@ -273,7 +273,7 @@ fun AutomationScreen(
                                 )
                                 statusText = "${automation.name} abhi chala raha hoon."
                             },
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D5B))
+                            colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
                         ) { Text("Abhi chalao") }
                         if (confirmDeleteId == automation.id) {
                             Button(
@@ -287,13 +287,13 @@ fun AutomationScreen(
                                         refresh()
                                     }
                                 },
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB3261E))
+                                colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Error)
                             ) { Text("Pakka hatao") }
                         } else {
                             Button(
                                 enabled = !busy,
                                 onClick = { confirmDeleteId = automation.id },
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF8A7A70))
+                                colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Muted)
                             ) { Text("Hatao") }
                         }
                     }
@@ -307,13 +307,13 @@ fun AutomationScreen(
             Button(
                 onClick = { kindFlowPost = false },
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = if (!kindFlowPost) Color(0xFF2E7D5B) else Color(0xFF8A7A70)
+                    containerColor = if (!kindFlowPost) JarvisTheme.Success else JarvisTheme.Muted
                 )
             ) { Text("Roz ka kaam") }
             Button(
                 onClick = { kindFlowPost = true },
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = if (kindFlowPost) Color(0xFF2E7D5B) else Color(0xFF8A7A70)
+                    containerColor = if (kindFlowPost) JarvisTheme.Success else JarvisTheme.Muted
                 )
             ) { Text("Flow video → post") }
         }

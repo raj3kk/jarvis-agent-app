@@ -60,18 +60,18 @@ fun TerminalScreen() {
             text = "Terminal — phone shell",
             fontSize = 16.sp,
             fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
-            color = Color(0xFFB85C38)
+            color = JarvisTheme.Primary
         )
         Text(
             text = "App storage ke andar hi kaam hota hai (ls, cat, grep) — no root, no git, no compilers. Poora shell Main Executor (server) par hai.",
             fontSize = 12.sp,
-            color = Color(0xFF8A7A70)
+            color = JarvisTheme.Muted
         )
         Spacer(modifier = Modifier.height(8.dp))
         Row(modifier = Modifier.fillMaxWidth()) {
             Button(
                 onClick = { webViewRef?.evaluateJavascript("window.clearTerminal()", null) },
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D5B))
+                colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
             ) { Text("Clear", color = Color.White, fontSize = 12.sp) }
             Spacer(modifier = Modifier.width(8.dp))
             Button(
@@ -79,7 +79,7 @@ fun TerminalScreen() {
                     session.stop()
                     startError = session.start()
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB85C38))
+                colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
             ) { Text("Restart shell", color = Color.White, fontSize = 12.sp) }
         }
         Spacer(modifier = Modifier.height(8.dp))
@@ -87,7 +87,7 @@ fun TerminalScreen() {
             Text(
                 text = startError!!,
                 fontSize = 13.sp,
-                color = Color(0xFFB3261E)
+                color = JarvisTheme.Error
             )
             Spacer(modifier = Modifier.height(8.dp))
         }

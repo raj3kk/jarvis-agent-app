@@ -148,17 +148,12 @@ fun LiveScreen() {
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text(
-            text = "Jarvis LIVE",
-            fontSize = 20.sp,
-            fontWeight = FontWeight.Bold,
-            color = Color(0xFF3B2F2A)
-        )
+        SectionTitle("Jarvis LIVE")
         Text(
             text = "YouTube (main) + Facebook + Instagram — Jarvis ki screen ya camera live jata hai. " +
                 "Browser tab kholo — jo screen par dikhega, wahi live jayega (screen mode).",
             fontSize = 13.sp,
-            color = Color(0xFF8A7A70)
+            color = JarvisTheme.Muted
         )
 
         // ---- SL-17 indicator (required while live) ----
@@ -170,14 +165,14 @@ fun LiveScreen() {
                     else " (auto-pause OFF — Accessibility band hai; Pause button se khud roko).",
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Bold,
-                color = Color(0xFFC62828)
+                color = JarvisTheme.Error
             )
         }
 
         // ---- Status card ----
         Card(
             modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF1DC))
+            colors = CardDefaults.cardColors(containerColor = JarvisTheme.Cream)
         ) {
             Column(modifier = Modifier.padding(12.dp)) {
                 Text(
@@ -191,13 +186,13 @@ fun LiveScreen() {
                     },
                     fontSize = 16.sp,
                     fontWeight = FontWeight.Bold,
-                    color = if (status.state == LiveState.LIVE) Color(0xFFC62828)
-                    else Color(0xFF3B2F2A)
+                    color = if (status.state == LiveState.LIVE) JarvisTheme.Error
+                    else JarvisTheme.Ink
                 )
                 Text(
                     text = LiveStreamConfig.describe(status, nowMs),
                     fontSize = 13.sp,
-                    color = Color(0xFF3B2F2A)
+                    color = JarvisTheme.Ink
                 )
                 // Per-destination lines (multistream).
                 for ((dest, destStatus) in status.destinations) {
@@ -210,13 +205,13 @@ fun LiveScreen() {
                         LiveState.PRIVACY_PAUSED -> "$label: pause hai"
                         else -> "$label: ${destStatus.state.name.lowercase()}"
                     }
-                    Text(text = line, fontSize = 13.sp, color = Color(0xFF3B2F2A))
+                    Text(text = line, fontSize = 13.sp, color = JarvisTheme.Ink)
                 }
                 if (status.micActive) {
                     Text(
                         text = "Mic stream me aa raha hai.",
                         fontSize = 12.sp,
-                        color = Color(0xFF8A7A70)
+                        color = JarvisTheme.Muted
                     )
                 }
                 if (!status.lastError.isNullOrBlank() && status.state == LiveState.ERROR) {
@@ -224,7 +219,7 @@ fun LiveScreen() {
                     Text(
                         text = status.lastError,
                         fontSize = 13.sp,
-                        color = Color(0xFFC62828)
+                        color = JarvisTheme.Error
                     )
                 }
             }
@@ -238,7 +233,7 @@ fun LiveScreen() {
                     message = "Live band ho raha hai…"
                 },
                 modifier = Modifier.fillMaxWidth(),
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF8A7A70))
+                colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Muted)
             ) { Text("Stop Live") }
             if (status.state == LiveState.LIVE) {
                 OutlinedButton(
@@ -263,7 +258,7 @@ fun LiveScreen() {
             Button(
                 onClick = { showResumeConfirm = true },
                 modifier = Modifier.fillMaxWidth(),
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFC62828))
+                colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Error)
             ) { Text("Resume Live") }
             OutlinedButton(
                 onClick = {
@@ -288,18 +283,18 @@ fun LiveScreen() {
                     }
                 },
                 modifier = Modifier.fillMaxWidth(),
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFC62828))
+                colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Error)
             ) { Text("Go Live") }
         }
 
         message?.let {
-            Text(text = it, fontSize = 13.sp, color = Color(0xFF3B2F2A))
+            Text(text = it, fontSize = 13.sp, color = JarvisTheme.Ink)
         }
 
         // ---- Source + picture settings ----
         Card(
             modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = Color(0xFFFFFFFF))
+            colors = CardDefaults.cardColors(containerColor = JarvisTheme.Surface)
         ) {
             Column(
                 modifier = Modifier.padding(12.dp),
@@ -309,7 +304,7 @@ fun LiveScreen() {
                     text = "Source aur picture",
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Bold,
-                    color = Color(0xFF3B2F2A)
+                    color = JarvisTheme.Ink
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
@@ -319,7 +314,7 @@ fun LiveScreen() {
                         },
                         colors = ButtonDefaults.buttonColors(
                             containerColor = if (settings.source == LiveVideoSource.SCREEN)
-                                Color(0xFFB85C38) else Color(0xFF8A7A70)
+                                JarvisTheme.Primary else JarvisTheme.Muted
                         )
                     ) { Text("Screen") }
                     Button(
@@ -329,7 +324,7 @@ fun LiveScreen() {
                         },
                         colors = ButtonDefaults.buttonColors(
                             containerColor = if (settings.source == LiveVideoSource.CAMERA)
-                                Color(0xFFB85C38) else Color(0xFF8A7A70)
+                                JarvisTheme.Primary else JarvisTheme.Muted
                         )
                     ) { Text("Camera") }
                 }
@@ -339,7 +334,7 @@ fun LiveScreen() {
                             "Mic hamesha on rehta hai — tum bhi sunai doge. " +
                             "Landscape me phone pakdo (720p); front camera default hai.",
                         fontSize = 12.sp,
-                        color = Color(0xFF8A7A70)
+                        color = JarvisTheme.Muted
                     )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -349,7 +344,7 @@ fun LiveScreen() {
                         Text(
                             text = "Front camera (off = back)",
                             fontSize = 13.sp,
-                            color = Color(0xFF3B2F2A)
+                            color = JarvisTheme.Ink
                         )
                         Switch(
                             checked = settings.frontCamera,
@@ -364,7 +359,7 @@ fun LiveScreen() {
                         text = "Screen mode: Browser tab (5) kholo — jo screen par dikhega wahi live jayega. " +
                             "Landscape me phone ghumao to 720p view sahi rahega.",
                         fontSize = 12.sp,
-                        color = Color(0xFF8A7A70)
+                        color = JarvisTheme.Muted
                     )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -374,7 +369,7 @@ fun LiveScreen() {
                         Text(
                             text = "Mic bhi stream me (screen mode)",
                             fontSize = 13.sp,
-                            color = Color(0xFF3B2F2A)
+                            color = JarvisTheme.Ink
                         )
                         Switch(
                             checked = settings.micInStream,
@@ -393,7 +388,7 @@ fun LiveScreen() {
                     Text(
                         text = "1080p (default 720p)",
                         fontSize = 13.sp,
-                        color = Color(0xFF3B2F2A)
+                        color = JarvisTheme.Ink
                     )
                     Switch(
                         checked = settings.use1080p,
@@ -407,7 +402,7 @@ fun LiveScreen() {
                     text = "720p default hai (battery/thermal sane). 1080p sirf YouTube-only " +
                         "live ke liye — zyada battery aur garam phone.",
                     fontSize = 12.sp,
-                    color = Color(0xFF8A7A70)
+                    color = JarvisTheme.Muted
                 )
             }
         }
@@ -415,7 +410,7 @@ fun LiveScreen() {
         // ---- Destinations (multistream) ----
         Card(
             modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = Color(0xFFFFFFFF))
+            colors = CardDefaults.cardColors(containerColor = JarvisTheme.Surface)
         ) {
             Column(
                 modifier = Modifier.padding(12.dp),
@@ -425,19 +420,19 @@ fun LiveScreen() {
                     text = "Destinations",
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Bold,
-                    color = Color(0xFF3B2F2A)
+                    color = JarvisTheme.Ink
                 )
                 Text(
                     text = MultiStreamPolicy.uploadEstimateLine(allowedPreview, settings),
                     fontSize = 13.sp,
-                    color = Color(0xFF3B2F2A)
+                    color = JarvisTheme.Ink
                 )
                 // YouTube (main, always on).
                 Text(
                     text = "YouTube (main) — ${if (ytKeySaved) "key save hai (encrypted)" else "key nahi hai"}",
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Bold,
-                    color = Color(0xFF3B2F2A)
+                    color = JarvisTheme.Ink
                 )
                 OutlinedTextField(
                     value = ytKeyInput,
@@ -482,7 +477,7 @@ fun LiveScreen() {
                     Text(
                         text = "Facebook bhi live karo",
                         fontSize = 13.sp,
-                        color = Color(0xFF3B2F2A)
+                        color = JarvisTheme.Ink
                     )
                     Switch(
                         checked = LiveDestination.FACEBOOK in destinations,
@@ -499,7 +494,7 @@ fun LiveScreen() {
                             "Live Producer me persistent stream key ON — ye sab check karke neeche confirm karo. " +
                             "Max 8 ghante per live. ${if (fbKeySaved) "Key save hai (encrypted)." else "Key nahi hai."}",
                         fontSize = 12.sp,
-                        color = Color(0xFF8A7A70)
+                        color = JarvisTheme.Muted
                     )
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(
@@ -513,7 +508,7 @@ fun LiveScreen() {
                         Text(
                             text = "Facebook eligibility confirm hai (100+ followers, persistent key)",
                             fontSize = 12.sp,
-                            color = Color(0xFF3B2F2A)
+                            color = JarvisTheme.Ink
                         )
                     }
                     OutlinedTextField(
@@ -560,7 +555,7 @@ fun LiveScreen() {
                     Text(
                         text = "Instagram bhi live karo",
                         fontSize = 13.sp,
-                        color = Color(0xFF3B2F2A)
+                        color = JarvisTheme.Ink
                     )
                     Switch(
                         checked = LiveDestination.INSTAGRAM in destinations,
@@ -579,7 +574,7 @@ fun LiveScreen() {
                             "Vertical (9:16) — sirf CAMERA source se; screen source se nahi. " +
                             "Camera mode me ek hi destination live hota hai.",
                         fontSize = 12.sp,
-                        color = Color(0xFF8A7A70)
+                        color = JarvisTheme.Muted
                     )
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(
@@ -593,7 +588,7 @@ fun LiveScreen() {
                         Text(
                             text = "Instagram eligibility confirm hai (Professional + Live Producer dikhta hai)",
                             fontSize = 12.sp,
-                            color = Color(0xFF3B2F2A)
+                            color = JarvisTheme.Ink
                         )
                     }
                     OutlinedTextField(
@@ -648,7 +643,7 @@ fun LiveScreen() {
                         "Sirf tum ek baar daalte ho — phir har Go Live par wahi key use hoti hai " +
                         "(Instagram key har live ke liye nayi).",
                     fontSize = 12.sp,
-                    color = Color(0xFF8A7A70)
+                    color = JarvisTheme.Muted
                 )
             }
         }
@@ -656,7 +651,7 @@ fun LiveScreen() {
         // ---- Live Chat (L2) ----
         Card(
             modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = Color(0xFFFFFFFF))
+            colors = CardDefaults.cardColors(containerColor = JarvisTheme.Surface)
         ) {
             Column(
                 modifier = Modifier.padding(12.dp),
@@ -666,7 +661,7 @@ fun LiveScreen() {
                     text = "Live Chat (YouTube)",
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Bold,
-                    color = Color(0xFF3B2F2A)
+                    color = JarvisTheme.Ink
                 )
                 Text(
                     text = when (chatStatus.state) {
@@ -680,7 +675,7 @@ fun LiveScreen() {
                         LiveChatCoordinator.ChatState.IDLE -> "Chat band hai — live chalu hote hi polling shuru hogi."
                     },
                     fontSize = 12.sp,
-                    color = Color(0xFF8A7A70)
+                    color = JarvisTheme.Muted
                 )
                 OutlinedTextField(
                     value = chatIdInput,
@@ -702,7 +697,7 @@ fun LiveScreen() {
                     Text(
                         text = "Auto voice reply (sawaal / Jarvis ko bulao)",
                         fontSize = 13.sp,
-                        color = Color(0xFF3B2F2A)
+                        color = JarvisTheme.Ink
                     )
                     Switch(
                         checked = autoReply,
@@ -717,25 +712,25 @@ fun LiveScreen() {
                         "(zyada se zyada 15 sec me ek). Chat me TEXT likhne ke liye har message par " +
                         "khud confirm karna hoga.",
                     fontSize = 12.sp,
-                    color = Color(0xFF8A7A70)
+                    color = JarvisTheme.Muted
                 )
                 for (msg in chatMessages.takeLast(10)) {
                     Card(
                         modifier = Modifier.fillMaxWidth(),
-                        colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF1DC))
+                        colors = CardDefaults.cardColors(containerColor = JarvisTheme.Cream)
                     ) {
                         Column(modifier = Modifier.padding(8.dp)) {
                             Text(
                                 text = "${msg.author}: ${msg.text}",
                                 fontSize = 13.sp,
-                                color = Color(0xFF3B2F2A)
+                                color = JarvisTheme.Ink
                             )
                             Text(
                                 text = if (msg.voiceAnswered) "✓ Voice jawab diya gaya"
                                 else if (msg.chatAnswered) "✓ Chat me jawab likha gaya"
                                 else "",
                                 fontSize = 11.sp,
-                                color = Color(0xFF8A7A70)
+                                color = JarvisTheme.Muted
                             )
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedButton(
@@ -770,7 +765,7 @@ fun LiveScreen() {
                 "5. OTP / banking / password / health / private message dikhe to stream khud pause ho jayega — Resume se dobara live karo.\n" +
                 "6. Network tutne par har destination khud dobara judta hai (10 koshish tak).",
             fontSize = 12.sp,
-            color = Color(0xFF8A7A70)
+            color = JarvisTheme.Muted
         )
     }
 
@@ -864,7 +859,7 @@ fun LiveScreen() {
                     Text(
                         text = "${target.author}: ${target.text}",
                         fontSize = 13.sp,
-                        color = Color(0xFF3B2F2A)
+                        color = JarvisTheme.Ink
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     OutlinedTextField(
@@ -877,7 +872,7 @@ fun LiveScreen() {
                     Text(
                         text = "Ye PUBLIC chat message hoga — ek baar likha to sab dekhenge.",
                         fontSize = 12.sp,
-                        color = Color(0xFF8A7A70)
+                        color = JarvisTheme.Muted
                     )
                 }
             },

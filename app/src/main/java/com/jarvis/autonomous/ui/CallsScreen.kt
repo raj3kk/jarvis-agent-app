@@ -164,12 +164,12 @@ fun CallsScreen() {
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         item {
-            Text("Calls", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = Color(0xFFB85C38))
+            Text("Calls", fontWeight = FontWeight.Bold, fontSize = 16.sp, fontFamily = JarvisTheme.DisplayFont, color = JarvisTheme.Primary)
             Text(
                 text = "Jarvis se call karo, uthao, band karo — bina default phone app bane. " +
                     "Incoming call par sirf \"Incoming call\" dikhega — caller ka number Jarvis kabhi nahi padhta.",
                 fontSize = 12.sp,
-                color = Color(0xFF8A7A70)
+                color = JarvisTheme.Muted
             )
         }
 
@@ -177,16 +177,16 @@ fun CallsScreen() {
         item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = Color(0xFFFFFFFF))
+                colors = CardDefaults.cardColors(containerColor = JarvisTheme.Surface)
             ) {
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Call companion", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = Color(0xFFB85C38))
-                    Text(companionStatus.ifBlank { "Status check ho raha hai…" }, fontSize = 12.sp, color = Color(0xFF3B2F2A))
+                    Text("Call companion", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = JarvisTheme.Primary)
+                    Text(companionStatus.ifBlank { "Status check ho raha hai…" }, fontSize = 12.sp, color = JarvisTheme.Ink)
                     Text(
                         text = "Setup Permissions tab (Shizuku card ke neeche, Call companion card) me hota hai. " +
                             "Override reboot par khatm ho jata hai — app start par dobara lagta hai.",
                         fontSize = 12.sp,
-                        color = Color(0xFF8A7A70)
+                        color = JarvisTheme.Muted
                     )
                 }
             }
@@ -196,7 +196,7 @@ fun CallsScreen() {
         item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF1DC))
+                colors = CardDefaults.cardColors(containerColor = JarvisTheme.Cream)
             ) {
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -204,7 +204,7 @@ fun CallsScreen() {
                             text = "Jarvis talks (caller se baat kare)",
                             fontWeight = FontWeight.Bold,
                             fontSize = 13.sp,
-                            color = Color(0xFF3B2F2A),
+                            color = JarvisTheme.Ink,
                             modifier = Modifier.weight(1f)
                         )
                         Switch(
@@ -227,14 +227,14 @@ fun CallsScreen() {
                                 "Phone Health card (Memory & Logs, tab 3) me probe chalao. " +
                                 "Unlock ke baad bhi awaaz speaker se jayegi — clean tap 1.29.0 me aayega.",
                             fontSize = 12.sp,
-                            color = Color(0xFFB85C38)
+                            color = JarvisTheme.Primary
                         )
                     } else {
                         Text(
                             text = "Unlocked (M0 gate pass). Awaaz abhi bhi speaker se jayegi — " +
                                 "saaf nahi hogi. Clean tap ke liye 1.29.0 ka audio engine chahiye.",
                             fontSize = 12.sp,
-                            color = Color(0xFF8A7A70)
+                            color = JarvisTheme.Muted
                         )
                     }
                 }
@@ -246,7 +246,7 @@ fun CallsScreen() {
             item {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFF2E7D5B))
+                    colors = CardDefaults.cardColors(containerColor = JarvisTheme.Success)
                 ) {
                     Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
@@ -287,10 +287,10 @@ fun CallsScreen() {
                                     },
                                     enabled = talksEnabled,
                                     colors = ButtonDefaults.buttonColors(containerColor = Color.White)
-                                ) { Text("Jarvis uthaye", color = Color(0xFF2E7D5B), fontSize = 12.sp) }
+                                ) { Text("Jarvis uthaye", color = JarvisTheme.Success, fontSize = 12.sp) }
                                 Button(
                                     onClick = { JarvisCallCompanionService.endCurrent() },
-                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB85C38))
+                                    colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
                                 ) { Text("Reject", color = Color.White, fontSize = 12.sp) }
                             }
                         } else {
@@ -304,7 +304,7 @@ fun CallsScreen() {
                                 ) {
                                     Text(
                                         if (callState.muted) "Unmute" else "Mute",
-                                        color = Color(0xFF2E7D5B), fontSize = 12.sp
+                                        color = JarvisTheme.Success, fontSize = 12.sp
                                     )
                                 }
                                 // 1.28.0 (Batch 8, C-A): Hold / Unhold on
@@ -335,7 +335,7 @@ fun CallsScreen() {
                                     ) {
                                         Text(
                                             if (held) "Unhold" else "Hold",
-                                            color = Color(0xFF2E7D5B), fontSize = 12.sp
+                                            color = JarvisTheme.Success, fontSize = 12.sp
                                         )
                                     }
                                 }
@@ -348,12 +348,12 @@ fun CallsScreen() {
                                 ) {
                                     Text(
                                         if (callState.speaker) "Earpiece" else "Speaker",
-                                        color = Color(0xFF2E7D5B), fontSize = 12.sp
+                                        color = JarvisTheme.Success, fontSize = 12.sp
                                     )
                                 }
                                 Button(
                                     onClick = { JarvisCallCompanionService.endCurrent() },
-                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB85C38))
+                                    colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
                                 ) { Text("End", color = Color.White, fontSize = 12.sp) }
                             }
                             if (callState.status == CallPower.CallStatus.ACTIVE) {
@@ -387,7 +387,7 @@ fun CallsScreen() {
         item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = Color(0xFFFFFFFF))
+                colors = CardDefaults.cardColors(containerColor = JarvisTheme.Surface)
             ) {
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
@@ -412,8 +412,8 @@ fun CallsScreen() {
                                 Button(
                                     onClick = { number += k },
                                     modifier = Modifier.weight(1f),
-                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFFF1DC))
-                                ) { Text(k, fontSize = 16.sp, color = Color(0xFF3B2F2A)) }
+                                    colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Cream)
+                                ) { Text(k, fontSize = 16.sp, color = JarvisTheme.Ink) }
                             }
                         }
                     }
@@ -421,29 +421,29 @@ fun CallsScreen() {
                         Button(
                             onClick = { number = number.dropLast(1) },
                             modifier = Modifier.weight(1f),
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF8A7A70))
+                            colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Muted)
                         ) { Text("⌫", color = Color.White, fontSize = 14.sp) }
                         Button(
                             onClick = { dial() },
                             modifier = Modifier.weight(1f),
                             enabled = !inCall,
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D5B))
+                            colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
                         ) { Text("Call karo", color = Color.White, fontSize = 12.sp) }
                         Button(
                             onClick = { whatsappCall() },
                             modifier = Modifier.weight(1f),
                             enabled = !inCall,
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D5B))
+                            colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
                         ) { Text("WhatsApp call", color = Color.White, fontSize = 12.sp) }
                     }
                     Text(
                         text = "WhatsApp call speaker se hogi — awaaz saaf nahi hogi (acoustic path). " +
                             "Emergency number Jarvis kabhi nahi dial karta.",
                         fontSize = 12.sp,
-                        color = Color(0xFF8A7A70)
+                        color = JarvisTheme.Muted
                     )
                     if (message.isNotBlank()) {
-                        Text(message, fontSize = 12.sp, color = Color(0xFF3B2F2A))
+                        Text(message, fontSize = 12.sp, color = JarvisTheme.Ink)
                     }
                 }
             }
@@ -455,34 +455,34 @@ fun CallsScreen() {
                 "Jarvis call log",
                 fontWeight = FontWeight.Bold,
                 fontSize = 14.sp,
-                color = Color(0xFFB85C38)
+                color = JarvisTheme.Primary
             )
             Text(
                 text = "Sirf wo calls jo Jarvis ne ki ya uthayi — system call log kabhi nahi padha jata.",
                 fontSize = 12.sp,
-                color = Color(0xFF8A7A70)
+                color = JarvisTheme.Muted
             )
         }
         if (callLog.isEmpty()) {
-            item { Text("Abhi koi call nahi hai.", fontSize = 12.sp, color = Color(0xFF8A7A70)) }
+            item { Text("Abhi koi call nahi hai.", fontSize = 12.sp, color = JarvisTheme.Muted) }
         } else {
             items(callLog, key = { it.timeMs }) { entry ->
                 Card(
                     modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFFFFFFFF))
+                    colors = CardDefaults.cardColors(containerColor = JarvisTheme.Surface)
                 ) {
                     Column(modifier = Modifier.padding(10.dp)) {
                         Text(
                             text = "${if (entry.direction == CallPower.CallDirection.OUTGOING) "Outgoing" else "Incoming"} · ${entry.label}",
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold,
-                            color = Color(0xFF3B2F2A)
+                            color = JarvisTheme.Ink
                         )
                         Text(
                             text = SimpleDateFormat("dd MMM, HH:mm", Locale.getDefault()).format(Date(entry.timeMs)) +
                                 " · ${entry.durationSec}s · ${entry.mode.name.lowercase()}",
                             fontSize = 11.sp,
-                            color = Color(0xFF8A7A70)
+                            color = JarvisTheme.Muted
                         )
                     }
                 }

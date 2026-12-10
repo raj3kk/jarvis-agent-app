@@ -360,12 +360,12 @@ fun FilesScreen() {
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Text("Files", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = Color(0xFFB85C38))
+        Text("Files", fontWeight = FontWeight.Bold, fontSize = 16.sp, fontFamily = JarvisTheme.DisplayFont, color = JarvisTheme.Primary)
         Text(
             text = "Shizuku se /sdcard, Android/data aur obb — read, edit, copy, delete. " +
                 "/data/data band hai (neeche dekho). Delete hamesha pooch kar hota hai.",
             fontSize = 12.sp,
-            color = Color(0xFF8A7A70)
+            color = JarvisTheme.Muted
         )
 
         // 1.28.4 (G6): browser downloads (Downloads/Jarvis/).
@@ -373,7 +373,7 @@ fun FilesScreen() {
         // plays/views the finished file; Delete asks first.
         Card(
             modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF1DC))
+            colors = CardDefaults.cardColors(containerColor = JarvisTheme.Cream)
         ) {
             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -381,7 +381,7 @@ fun FilesScreen() {
                         "Downloads (${downloads.size})",
                         fontWeight = FontWeight.Bold,
                         fontSize = 13.sp,
-                        color = Color(0xFFB85C38),
+                        color = JarvisTheme.Primary,
                         modifier = Modifier.weight(1f).padding(top = 10.dp)
                     )
                     TextButton(onClick = {
@@ -393,17 +393,17 @@ fun FilesScreen() {
                 Text(
                     text = "Browser se download ki hui files (Downloads/Jarvis/).",
                     fontSize = 12.sp,
-                    color = Color(0xFF8A7A70)
+                    color = JarvisTheme.Muted
                 )
                 if (downloadsError.isNotBlank()) {
-                    Text(downloadsError, fontSize = 12.sp, color = Color(0xFFB85C38))
+                    Text(downloadsError, fontSize = 12.sp, color = JarvisTheme.Primary)
                 }
                 if (showDownloads) {
                     if (downloads.isEmpty()) {
                         Text(
                             "Abhi koi download nahi hai — Browser tab se koi file download karo.",
                             fontSize = 12.sp,
-                            color = Color(0xFF8A7A70)
+                            color = JarvisTheme.Muted
                         )
                     }
                     downloads.forEach { dl ->
@@ -413,9 +413,9 @@ fun FilesScreen() {
                                     dl.title,
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = Color(0xFF3B2F2A)
+                                    color = JarvisTheme.Ink
                                 )
-                                Text(dl.statusLabel, fontSize = 11.sp, color = Color(0xFF8A7A70))
+                                Text(dl.statusLabel, fontSize = 11.sp, color = JarvisTheme.Muted)
                             }
                             if (dl.status == BrowserDownloadStatus.SUCCESSFUL) {
                                 TextButton(onClick = {
@@ -438,13 +438,13 @@ fun FilesScreen() {
             Button(
                 onClick = { load(FilePower.parentPath(path)) },
                 enabled = !loading && path != "/sdcard" && path != "/",
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF8A7A70))
+                colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Muted)
             ) { Text("Up", color = Color.White, fontSize = 12.sp) }
             Text(
                 text = path,
                 fontSize = 12.sp,
                 fontFamily = FontFamily.Monospace,
-                color = Color(0xFF3B2F2A),
+                color = JarvisTheme.Ink,
                 modifier = Modifier.padding(top = 10.dp)
             )
         }
@@ -465,15 +465,15 @@ fun FilesScreen() {
                 text = "Shizuku ready nahi hai — Files tab ke liye Shizuku server start karo " +
                     "(Permissions tab, Shizuku card).",
                 fontSize = 12.sp,
-                color = Color(0xFFB85C38)
+                color = JarvisTheme.Primary
             )
         }
         if (loading) CircularProgressIndicator()
         if (error.isNotBlank()) {
-            Text(error, fontSize = 12.sp, color = Color(0xFFB85C38))
+            Text(error, fontSize = 12.sp, color = JarvisTheme.Primary)
         }
         if (info.isNotBlank()) {
-            Text(info, fontSize = 12.sp, color = Color(0xFF2E7D5B))
+            Text(info, fontSize = 12.sp, color = JarvisTheme.Success)
         }
 
         LazyColumn(
@@ -483,7 +483,7 @@ fun FilesScreen() {
             items(entries, key = { "$path/${it.name}" }) { entry ->
                 Card(
                     modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFFFFFFFF))
+                    colors = CardDefaults.cardColors(containerColor = JarvisTheme.Surface)
                 ) {
                     Column(modifier = Modifier.padding(10.dp)) {
                         Row {
@@ -491,13 +491,13 @@ fun FilesScreen() {
                                 text = (if (entry.isDir) "📁 " else "📄 ") + entry.name,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = Color(0xFF3B2F2A),
+                                color = JarvisTheme.Ink,
                                 modifier = Modifier.weight(1f)
                             )
                             Text(
                                 text = if (entry.isDir) "" else FilePower.humanSize(entry.sizeBytes),
                                 fontSize = 11.sp,
-                                color = Color(0xFF8A7A70)
+                                color = JarvisTheme.Muted
                             )
                         }
                         if (entry.isLink && entry.linkTarget != null) {
@@ -505,7 +505,7 @@ fun FilesScreen() {
                                 text = "→ ${entry.linkTarget}",
                                 fontSize = 11.sp,
                                 fontFamily = FontFamily.Monospace,
-                                color = Color(0xFF8A7A70)
+                                color = JarvisTheme.Muted
                             )
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -529,14 +529,14 @@ fun FilesScreen() {
         // APK backup.
         Card(
             modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF1DC))
+            colors = CardDefaults.cardColors(containerColor = JarvisTheme.Cream)
         ) {
             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("APK backup", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = Color(0xFFB85C38))
+                Text("APK backup", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = JarvisTheme.Primary)
                 Text(
                     text = "Kisi installed app ka APK /sdcard/Jarvis/apks/ me backup karo.",
                     fontSize = 12.sp,
-                    color = Color(0xFF8A7A70)
+                    color = JarvisTheme.Muted
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
@@ -549,11 +549,11 @@ fun FilesScreen() {
                     Button(
                         onClick = { backupApk() },
                         enabled = !loading,
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D5B))
+                        colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
                     ) { Text("Backup", color = Color.White, fontSize = 12.sp) }
                 }
                 if (apkResult.isNotBlank()) {
-                    Text(apkResult, fontSize = 12.sp, color = Color(0xFF3B2F2A))
+                    Text(apkResult, fontSize = 12.sp, color = JarvisTheme.Ink)
                 }
             }
         }
@@ -603,7 +603,7 @@ fun FilesScreen() {
             confirmButton = {
                 Button(
                     onClick = { confirmInstall = null; installApk(installTarget) },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D5B))
+                    colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
                 ) { Text("Install", color = Color.White, fontSize = 12.sp) }
             },
             dismissButton = {
@@ -628,7 +628,7 @@ fun FilesScreen() {
             confirmButton = {
                 Button(
                     onClick = { confirmDelete = null; delete(deleteTarget) },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB85C38))
+                    colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
                 ) { Text("Delete", color = Color.White, fontSize = 12.sp) }
             },
             dismissButton = {
@@ -687,7 +687,7 @@ fun FilesScreen() {
                         removeDownload(context, dlDeleteTarget.id)
                         loadDownloads()
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB85C38))
+                    colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
                 ) { Text("Delete", color = Color.White, fontSize = 12.sp) }
             },
             dismissButton = {

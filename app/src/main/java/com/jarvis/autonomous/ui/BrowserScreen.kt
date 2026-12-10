@@ -161,9 +161,9 @@ import org.json.JSONObject
  * never auto-loads an unapproved URL — manual typing is the user
  * asking, by definition. See the integration notes for the exact rule.
  *
- * THEME (miss-analysis item 10): creamy theme, same as the rest of the
- * app — background 0xFFFFF8ED, terracotta primary 0xFFB85C38, text
- * 0xFF3B2F2A, muted 0xFF8A7A70. No default grey screens.
+ * THEME (miss-analysis item 10): royal theme (1.54.0), same as the rest
+ * of the app — cream background, royal-navy primary, gold accent, ink
+ * text, royal-slate muted. No default grey screens.
  *
  * SHARED RENDERING ENGINE (preview decision 2026-11-02 23:09 IST):
  * the WebView setup here is NOT tab-only. [JarvisWebView] is the
@@ -4262,13 +4262,13 @@ private fun WebViewBrowserScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFFFFF8ED))
+            .background(JarvisTheme.Cream)
     ) {
         // Slim top bar — in flow, never an overlay over the page.
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(Color(0xFFFFF8ED))
+                .background(JarvisTheme.Cream)
                 .padding(8.dp)
         ) {
             Row(
@@ -4471,10 +4471,10 @@ private fun WebViewBrowserScreen(
                     text = "⚠️ Ye page secure nahi hai (http, https nahi) — is par password, OTP ya payment mat daalo.",
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Bold,
-                    color = Color(0xFF8D4A2B),
+                    color = JarvisTheme.Primary,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(Color(0xFFFFE0B2))
+                        .background(JarvisTheme.AmberTint)
                         .padding(8.dp)
                 )
             }
@@ -4486,7 +4486,7 @@ private fun WebViewBrowserScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        errorMessage, fontSize = 13.sp, color = Color(0xFFB3261E),
+                        errorMessage, fontSize = 13.sp, color = JarvisTheme.Error,
                         modifier = Modifier.weight(1f)
                     )
                     OutlinedButton(onClick = { retryBrowser() }) {
@@ -4500,7 +4500,7 @@ private fun WebViewBrowserScreen(
             // watchdog stall error.
             if (consoleErrorMessage.isNotBlank()) {
                 Text(
-                    consoleErrorMessage, fontSize = 12.sp, color = Color(0xFF8D4A2B),
+                    consoleErrorMessage, fontSize = 12.sp, color = JarvisTheme.Primary,
                     modifier = Modifier.fillMaxWidth()
                 )
             }
@@ -4518,17 +4518,17 @@ private fun WebViewBrowserScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(Color(0xFFFDECEA))
+                        .background(JarvisTheme.ErrorTint)
                         .padding(8.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text(
                         "Browser flow — yahin fail hua",
                         fontSize = 13.sp, fontWeight = FontWeight.Bold,
-                        color = Color(0xFFB3261E)
+                        color = JarvisTheme.Error
                     )
                     Text(
-                        flowReason, fontSize = 13.sp, color = Color(0xFFB3261E),
+                        flowReason, fontSize = 13.sp, color = JarvisTheme.Error,
                         modifier = Modifier.fillMaxWidth()
                     )
                     Column(
@@ -4547,7 +4547,7 @@ private fun WebViewBrowserScreen(
                             Text(
                                 "${i + 1}. $mark ${step.name} — ${step.detail}",
                                 fontSize = 12.sp,
-                                color = if (step.status == FlowStepStatus.FAIL) Color(0xFFB3261E) else Color(0xFF3B2F2A),
+                                color = if (step.status == FlowStepStatus.FAIL) JarvisTheme.Error else JarvisTheme.Ink,
                                 modifier = Modifier.fillMaxWidth()
                             )
                         }
@@ -4581,7 +4581,7 @@ private fun WebViewBrowserScreen(
                     statusMessage,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Bold,
-                    color = Color(0xFF2E7D5B)
+                    color = JarvisTheme.Success
                 )
             }
         }
@@ -4598,7 +4598,7 @@ private fun WebViewBrowserScreen(
                 Text(
                     text = "Browser nahi khul paya — WebView load nahi hua. Dobara try karo.",
                     fontSize = 13.sp,
-                    color = Color(0xFFB3261E)
+                    color = JarvisTheme.Error
                 )
                 OutlinedButton(onClick = { retryBrowser() }) {
                     Text("Retry", fontSize = 12.sp)
@@ -4614,7 +4614,7 @@ private fun WebViewBrowserScreen(
                 Text(
                     text = "Browser taiyaar ho raha hai…",
                     fontSize = 13.sp,
-                    color = Color(0xFF3B2F2A)
+                    color = JarvisTheme.Ink
                 )
             }
         } else {
