@@ -118,6 +118,22 @@ object JarvisStore {
     // Replaces the per-process loopRelaunchCounts map (which forgot
     // every relaunch on a process kill).
     const val SEC_LOOP_RELAUNCH = "loop_relaunch"
+    // 1.56.0 (superpowers Phase 3): the skill-embedding cache —
+    // one cached 384-dim vector per installed skill, see
+    // data/SkillEmbeddingCache.kt. JSONObject
+    // {embeddings:[{id,version,vector:[384 floats]}],updatedAtMs}.
+    // Version-stamped per skill; a hub edit re-embeds on the next
+    // refresh. Until warm, the pre-filter is keyword-only.
+    const val SEC_SKILL_EMBEDDINGS = "skill_embeddings"
+    // 1.56.0 (superpowers Phase 3): the durable skill-run record
+    // — one entry per skill run with every step's result, see
+    // agent/SkillRunRecord.kt. JSONObject
+    // {runs:[{id,skillId,goal,startedAtMs,steps:[{step,result,
+    // atMs}],status,truncated,updatedAtMs}],updatedAtMs}. The
+    // journal (SEC_TASK_JOURNAL) stays the resume pointer; this
+    // is the audit trail — a kill mid-skill leaves a RUNNING run
+    // with the steps completed so far.
+    const val SEC_SKILL_RUNS = "skill_runs"
     // 1.44.0 (Browser agent P1 — Screen Map): persisted element
     // maps per site + screen kind, see browser/BrowserScreenMap.kt
     // (BrowserScreenMapStore). JSONObject {entries:[{site,url,title,

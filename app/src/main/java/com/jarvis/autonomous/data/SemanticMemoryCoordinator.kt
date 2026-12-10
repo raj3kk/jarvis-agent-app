@@ -228,6 +228,36 @@ class SemanticMemoryCoordinator(
     ): List<SemanticHit> =
         semanticHits(goal, SemanticMemoryPolicy.KIND_DOC, topK)
 
+    /**
+     * 1.56.0 (superpowers Phase 3): one bounded synchronous
+     * encode for the skill pre-filter — the goal text in, a
+     * 384-dim L2-normalised vector out, or null when the model
+     * is not ready / the text is empty / the encode fails / the
+     * bounded wait (250 ms, [SemanticMemoryPolicy.RECALL_TIMEOUT_MS])
+     * expires. Never throws. Same fail-closed contract as
+     * [semanticHits]: the caller falls back to keyword-only when
+     * this returns null, and a not-ready embedder kicks a
+     * background retry so the next turn may have it.
+     */
+    fun encodeQuery(text: String): FloatArray? {
+        val emb = embedderRef
+        if (emb == null || !emb.isReady) {
+            // Not ready yet — kick a background retry so the next
+            // turn may have it (best-effort, no-op when already running).
+            maybeRetryReady()
+            return null
+        }
+        val query = text.trim()
+        if (query.isEmpty()) return null
+        return runCatching {
+            runBlocking(Dispatchers.Default) {
+                withTimeoutOrNull(SemanticMemoryPolicy.RECALL_TIMEOUT_MS) {
+                    emb.encode(query)
+                }
+            }
+        }.getOrDefault(null)
+    }
+
     /** Semantic turn-summary hits for [goal], best-first. Same
      *  fail-closed contract as [semanticDocHits]. */
     fun semanticTurnHits(
