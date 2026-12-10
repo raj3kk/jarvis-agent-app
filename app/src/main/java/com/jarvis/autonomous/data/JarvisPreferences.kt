@@ -189,6 +189,24 @@ class JarvisPreferences(context: Context) {
         get() = prefs.getString("weather_city", "") ?: ""
         set(value) = prefs.edit().putString("weather_city", value).apply()
 
+    // 1.48.0 (P2, N8 expense-tracker): the manual voice log —
+    // JSON array of {amountPaise, category, note, dateMs}, written
+    // by ExpensePolicy (encode/decode + prune live there). Plain
+    // prefs, not a secret: amounts and notes only, no account
+    // numbers, no SMS bodies. Empty = nothing logged yet.
+    var expenseManualJson: String
+        get() = prefs.getString("expense_manual_json", "") ?: ""
+        set(value) = prefs.edit().putString("expense_manual_json", value).apply()
+
+    // 1.48.0 (P2, N10 contacts-relationships): per-contact notes —
+    // JSON object name-lowercased → note text, written by
+    // ContactsPolicy (encode/decode live there). Plain prefs, not
+    // a secret: the user's own notes about his own contacts.
+    // Empty = no notes yet.
+    var contactNotesJson: String
+        get() = prefs.getString("contact_notes_json", "") ?: ""
+        set(value) = prefs.edit().putString("contact_notes_json", value).apply()
+
     // 1.36.18 (P0, seed): skill ids the user deliberately
     // uninstalled, which the first-sync seed must NEVER
     // re-install. Stored as a comma-separated string (ids never

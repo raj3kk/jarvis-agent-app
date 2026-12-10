@@ -97,7 +97,15 @@ object SkillStepExecutor {
     val STEP_OVERRIDES: Map<String, List<String>> = mapOf(
         "cat-learn-skill" to listOf("LEARN_SKILL"),
         "cat-weather-news" to listOf("WEATHER_NEWS"),
-        "cat-music-media" to listOf("MEDIA_CONTROL")
+        "cat-music-media" to listOf("MEDIA_CONTROL"),
+        // 1.48.0 (P2, N8/N9/N10): the expense ledger, the CSV
+        // analyser and the contacts skill run their dedicated
+        // planner actions instead of arming a playbook (the model
+        // has no SMS/CSV/contacts tool, so a playbook-only run
+        // could only hallucinate totals, figures or numbers).
+        "cat-expense-tracker" to listOf("EXPENSE_TRACKER"),
+        "cat-data-analysis" to listOf("ANALYSE_DATA"),
+        "cat-contacts-relationships" to listOf("CONTACTS")
     )
 
     /** The manifest steps for [skillId], or its deterministic

@@ -19,7 +19,7 @@ import org.json.JSONObject
  *
  * The schema MIRRORS the prompt's OUTPUT FORMAT field-for-field
  * (same names, same types, same action enum as
- * [LlmClient.parseDecisionJson]'s knownActions allowlist — 46
+ * [LlmClient.parseDecisionJson]'s knownActions allowlist — 51
  * values). If a field is ever added to the prompt or the
  * parser, it MUST be added here too, or the model will be
  * forbidden from emitting it and the parser's optString/optInt
@@ -41,7 +41,7 @@ import org.json.JSONObject
  */
 object DecisionSchema {
 
-    /** The 48 actions parseDecisionJson accepts (exact strings). */
+    /** The 51 actions parseDecisionJson accepts (exact strings). */
     val ACTIONS: List<String> = listOf(
         "NONE", "OPEN_APP", "YOUTUBE_SEARCH", "YOUTUBE_PLAY",
         "WHATSAPP_SEND", "OPEN_URL", "OPEN_BROWSER", "BROWSER_CLICK",
@@ -98,7 +98,19 @@ object DecisionSchema {
         // half — the catalogue manifests name these same actions
         // as their steps, so the generic executor runs them too.
         "ROUTINE", "NAVIGATE_MAPS", "GENERATE_IMAGE", "TRANSLATE",
-        "SMART_HOME"
+        "SMART_HOME",
+        // 1.48.0 (P2, N8/N9/N10): EXPENSE_TRACKER — the
+        // cat-expense-tracker executor (bank-SMS ledger +
+        // manual voice log, read-only insights, never moves
+        // money; the query rides `skillArgs`); ANALYSE_DATA —
+        // the cat-data-analysis executor (deterministic on-device
+        // CSV summary; the file rides `filePath`, the question
+        // rides `skillArgs`); CONTACTS — the
+        // cat-contacts-relationships executor (name lookup,
+        // upcoming birthdays, per-contact notes; the query rides
+        // `skillArgs`). All three are pre-installed via the
+        // 1.36.18 seed — no second seed.
+        "EXPENSE_TRACKER", "ANALYSE_DATA", "CONTACTS"
     )
 
     private fun stringProp(): JSONObject = JSONObject().put("type", "STRING")

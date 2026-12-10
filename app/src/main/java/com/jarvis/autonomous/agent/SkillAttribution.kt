@@ -4,7 +4,7 @@ package com.jarvis.autonomous.agent
  * 1.36.14 (F1/F4): which hub skill a planner action belongs to.
  * Pure Kotlin — zero Android imports — so it unit-tests on a plain JVM.
  *
- * The catalog has 50 skills but the planner can emit only 46 actions
+ * The catalog has 59 skills but the planner can emit only 51 actions
  * (DecisionSchema.kt); most skills have no dedicated action and reach
  * the agent only as prompt guidance — 1.36.16 (D1/S3-2) adds the
  * generic EXECUTE_SKILL action for those (it is deliberately NOT in
@@ -83,7 +83,14 @@ object SkillAttribution {
         "NAVIGATE_MAPS" to SkillRef("cat-navigation", "Navigation"),
         "GENERATE_IMAGE" to SkillRef("cat-image-generation", "Image Generation"),
         "TRANSLATE" to SkillRef("cat-translation", "Translation"),
-        "SMART_HOME" to SkillRef("cat-smart-home", "Smart Home")
+        "SMART_HOME" to SkillRef("cat-smart-home", "Smart Home"),
+        // 1.48.0 (P2, N8/N9/N10): the expense ledger, the CSV
+        // analyser and the contacts skill — each with a dedicated
+        // planner action, so the progress card + prompt line name
+        // them (same pattern as WEATHER_NEWS above).
+        "EXPENSE_TRACKER" to SkillRef("cat-expense-tracker", "Expense Tracker"),
+        "ANALYSE_DATA" to SkillRef("cat-data-analysis", "Data Analysis"),
+        "CONTACTS" to SkillRef("cat-contacts-relationships", "Contacts")
     )
 
     /** The skill behind a planner action, or null when it has none. */

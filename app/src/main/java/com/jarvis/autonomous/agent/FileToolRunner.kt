@@ -134,6 +134,41 @@ object FileToolRunner {
         return Result.success("'$p' (${formatSize(stat.sizeBytes)}, bytes $from–$next):\n${out.take(READ_PREVIEW_CHARS)}$more")
     }
 
+    /**
+     * 1.48.0 (P2, N9 data-analysis) — raw file content for
+     * analysis, WITHOUT the chat preview wrapper [read] adds
+     * (header line + 4000-char truncation would corrupt the CSV
+     * the analyser parses). Reads in 64 KB windows up to
+     * [maxBytes] and returns the raw text; the caller reports the
+     * cap honestly. Same Shizuku gate and blocked-path rule as
+     * [read] — a file the user cannot FILE_READ cannot be
+     * analysed either.
+     */
+    suspend fun readRaw(path: String, maxBytes: Long = 262_144L): Result<String> {
+        if (!shizukuReady()) return notReady()
+        val p = FilePower.normalizePath(path)
+        if (p.isBlank()) return Result.failure(IllegalStateException("FILE_READ path khali hai"))
+        if (FilePower.isBlockedPath(p)) {
+            return Result.failure(IllegalStateException("Ye path padha nahi ja sakta — dusre app ka private data hai."))
+        }
+        val stat = exec(FilePower.statCommand(p)).getOrNull()?.let { FilePower.parseStat(it) }
+            ?: return Result.failure(IllegalStateException("File nahi mili: '$p'"))
+        if (stat.sizeBytes <= 0L) return Result.failure(IllegalStateException("File khali hai: '$p'"))
+        val out = StringBuilder()
+        var offset = 0L
+        val cap = minOf(stat.sizeBytes, maxBytes)
+        while (offset < cap) {
+            val want = minOf(FilePower.READ_WINDOW_BYTES, cap - offset)
+            val chunk = exec(FilePower.readRangeCommand(p, offset, want)).getOrElse {
+                return Result.failure(IllegalStateException("File padhi nahi gayi: ${it.message ?: "shell error"}"))
+            }
+            if (chunk.isEmpty()) break
+            out.append(chunk)
+            offset += chunk.toByteArray(Charsets.UTF_8).size
+        }
+        return Result.success(out.toString())
+    }
+
     /** Write a file (gated by the caller). Verifies by stat afterwards. */
     suspend fun write(path: String, content: String): Result<String> {
         if (!shizukuReady()) return notReady()
