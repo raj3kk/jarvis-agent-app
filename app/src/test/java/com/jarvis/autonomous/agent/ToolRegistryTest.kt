@@ -29,7 +29,10 @@ class ToolRegistryTest {
             // 1.36.16 (Audit 1 D2 + Audit 3 S3-4): the eight
             // files-on-device tools.
             "FILE_LIST", "FILE_READ", "FILE_WRITE", "FILE_COPY",
-            "FILE_MOVE", "FILE_DELETE", "FILE_SEARCH", "FILE_INSTALL_APK"
+            "FILE_MOVE", "FILE_DELETE", "FILE_SEARCH", "FILE_INSTALL_APK",
+            // 1.65.0 (OPU loop): the three new loop actions as plan
+            // tools + the hidden-display execution tool.
+            "HAND_TO_USER", "DELEGATE", "UPDATE_PLAN", "HIDDEN_DISPLAY_RUN"
         )
         for (kind in kinds) {
             val entry = ToolRegistry.resolve(kind)
@@ -40,7 +43,7 @@ class ToolRegistryTest {
             // other tool names at least one arg.
             if (kind != "SCHEDULE_LIST") assertTrue(entry.args.isNotEmpty())
         }
-        assertEquals(28, ToolRegistry.all().size)
+        assertEquals(32, ToolRegistry.all().size)
     }
 
     @Test

@@ -111,7 +111,8 @@ class SkillsPromptContextTest {
     @Test
     fun `prompt line carries name trigger tools gate`() {
         val line = SkillsClient.promptLineForSkill(whatsapp)
-        assertTrue(line.startsWith("- WhatsApp Messaging: whatsapp message bhejo."))
+        // 1.65.0 (§4.2): the skill index line carries id + name.
+        assertTrue(line.startsWith("- cat-whatsapp-messaging (WhatsApp Messaging): whatsapp message bhejo."))
         assertTrue(line.contains("Tools: WHATSAPP_SEND."))
         assertTrue(line.contains("Gate: approval."))
         assertTrue(line.contains("Instructions: Confirm the recipient, then send."))

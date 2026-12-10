@@ -56,7 +56,12 @@ class DecisionSchemaTest {
             // 1.52.0: AUTOMATION / FLOW_VIDEO / POST_SOCIAL fields.
             "automationOp", "automationName", "automationSchedule",
             "automationCommand", "videoPrompt", "videoDurationSec",
-            "postPlatforms", "postCaption"
+            "postPlatforms", "postCaption",
+            // 1.65.0: OPU loop — the model's own risk declaration,
+            // effect, delete scope, hand-off reason, delegated job,
+            // rewritten plan checklist.
+            "risk", "effect", "deleteScope",
+            "handReason", "delegateTask", "planText"
         )
         assertEquals(expected.size, props.length())
         for (field in expected) {
@@ -119,12 +124,19 @@ class DecisionSchemaTest {
         assertEquals("INTEGER", props.getJSONObject("videoDurationSec").getString("type"))
         assertEquals("STRING", props.getJSONObject("postPlatforms").getString("type"))
         assertEquals("STRING", props.getJSONObject("postCaption").getString("type"))
+        // 1.65.0: the OPU-loop fields are all strings.
+        assertEquals("STRING", props.getJSONObject("risk").getString("type"))
+        assertEquals("STRING", props.getJSONObject("effect").getString("type"))
+        assertEquals("STRING", props.getJSONObject("deleteScope").getString("type"))
+        assertEquals("STRING", props.getJSONObject("handReason").getString("type"))
+        assertEquals("STRING", props.getJSONObject("delegateTask").getString("type"))
+        assertEquals("STRING", props.getJSONObject("planText").getString("type"))
     }
 
     @Test
-    fun actionEnumHasAll56ParserActions() {
-        assertEquals(56, DecisionSchema.ACTIONS.size)
-        assertEquals(56, DecisionSchema.ACTIONS.toSet().size) // no duplicates
+    fun actionEnumHasAll59ParserActions() {
+        assertEquals(59, DecisionSchema.ACTIONS.size)
+        assertEquals(59, DecisionSchema.ACTIONS.toSet().size) // no duplicates
         val expected = listOf(
             "NONE", "OPEN_APP", "YOUTUBE_SEARCH", "YOUTUBE_PLAY",
             "WHATSAPP_SEND", "OPEN_URL", "OPEN_BROWSER", "BROWSER_CLICK",
@@ -152,12 +164,16 @@ class DecisionSchemaTest {
             // 1.49.0 (P3): N11 package-tracking + N12 podcasts.
             "PACKAGE_TRACKING", "PODCAST_PLAY",
             // 1.52.0: AUTOMATION + FLOW_VIDEO + POST_SOCIAL.
-            "AUTOMATION", "FLOW_VIDEO", "POST_SOCIAL"
+            "AUTOMATION", "FLOW_VIDEO", "POST_SOCIAL",
+            // 1.65.0: the OPU-loop actions (HAND_TO_USER parks the
+            // run, DELEGATE hands a bounded job to the fast-model
+            // sub-loop, UPDATE_PLAN rewrites the plan checklist).
+            "HAND_TO_USER", "DELEGATE", "UPDATE_PLAN"
         )
         assertEquals(expected, DecisionSchema.ACTIONS)
         val enumJson = schema().getJSONObject("properties")
             .getJSONObject("action").getJSONArray("enum")
-        assertEquals(56, enumJson.length())
+        assertEquals(59, enumJson.length())
         for (i in expected.indices) {
             assertEquals(expected[i], enumJson.getString(i))
         }

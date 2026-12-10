@@ -90,10 +90,22 @@ class WirelessDebugRestoreTest {
             WirelessDebugRestore.isOnWifi(jvmContext())
             error("isOnWifi must not return a value without a ConnectivityManager")
         } catch (e: RuntimeException) {
-            // Expected on the JVM: getSystemService is a platform
-            // stub and throws "Stub!" — the function does not
-            // swallow that into a false "no Wi-Fi".
-            assertTrue(e.message?.contains("Stub!") == true)
+            // Expected on the JVM: the function does not swallow
+            // the missing runtime into a false "no Wi-Fi". Which
+            // RuntimeException surfaces depends on the android.jar
+            // the tests compile against: API-34's stub throws
+            // "Stub!" from getSystemService, while the API-36 jar
+            // (compileSdk 36, CI) keeps ContextWrapper's delegation
+            // and the uninitialised Application dereferences its
+            // null base (NullPointerException). Either way the call
+            // must not return normally. (The API-36 stub behaviour
+            // could not be verified locally — sdkmanager cannot
+            // fetch the platform manifest from this VM — so both
+            // known mechanisms are accepted here, not just one.)
+            assertTrue(
+                e.message?.contains("Stub!") == true ||
+                    e is NullPointerException
+            )
         }
     }
 
