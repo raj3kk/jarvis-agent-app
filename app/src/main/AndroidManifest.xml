@@ -47,6 +47,9 @@
          type). Android 14+ requires this permission for
          startForeground(FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION). -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <!-- 1.53.0 (camera source): camera mode runs the same
+         service with the camera foreground type (SDK 34+). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
@@ -219,12 +222,16 @@
              voice service never carries the projection type and
              the live service never carries the microphone type.
              The service is started only from the Live tab's
-             confirm gate, after the user's screen-capture consent. -->
+             confirm gate, after the user's screen-capture consent.
+             1.53.0: one GenericStream per destination (YouTube +
+             Facebook fan-out); camera source is a Camera2Source
+             inside the same service (camera foreground type on
+             SDK 34+, mediaProjection below). -->
         <service
             android:name=".live.LiveStreamService"
             android:enabled="true"
             android:exported="false"
-            android:foregroundServiceType="mediaProjection" />
+            android:foregroundServiceType="mediaProjection|camera" />
 
         <!-- 1.26.0 (power features): the Telecom call companion.
              BIND_INCALL_SERVICE + the CALL_COMPANION_APP manifest

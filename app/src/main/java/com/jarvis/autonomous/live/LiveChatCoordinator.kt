@@ -1,0 +1,242 @@
+package com.jarvis.autonomous.live
+
+import android.content.Context
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import com.jarvis.autonomous.agent.LlmClient
+import com.jarvis.autonomous.data.JarvisPreferences
+import com.jarvis.autonomous.voice.SwaraTtsClient
+
+/**
+ * 1.53.0 (Live L2 — Jarvis speaks + listens) — the live-chat
+ * hub. The Live tab collects [messages]; [LiveStreamService]
+ * starts/stops the poller with the stream.
+ *
+ * Flow: poll `liveChatMessages.list` every 10 s while LIVE →
+ * dedupe by id → show in the Live tab → worth-answering messages
+ * (a question, or addressed to Jarvis) get a VOICE reply spoken
+ * into the stream (LLM short answer → Swara TTS → the v1 tap).
+ * A TEXT reply to the chat is never automatic: the Live tab's
+ * "Chat me jawab do" button + confirm dialog is the SL-13
+ * per-message approval, and only then does [postChatReply] call
+ * `liveChatMessages.insert`.
+ *
+ * Token (deferred, honest): [tokenProvider] is null today — the
+ * hub has no YouTube OAuth scope and the GCP project has no
+ * YouTube Data API v3 enabled (research L0 step 2b). Until that
+ * lands, [startPolling] reports NOT_CONFIGURED and no network
+ * call is made. The poller, parser, dedupe, throttle and reply
+ * code are real; only the credential is missing.
+ */
+object LiveChatCoordinator {
+
+    enum class ChatState {
+        /** No YouTube OAuth token (API not set up yet). */
+        NOT_CONFIGURED,
+        IDLE,
+        POLLING,
+        ERROR
+    }
+
+    data class ChatStatus(
+        val state: ChatState,
+        val lastError: String = "",
+    )
+
+    private val _messages = MutableStateFlow<List<LiveChatMessage>>(emptyList())
+    val messages: StateFlow<List<LiveChatMessage>> = _messages.asStateFlow()
+
+    private val _status = MutableStateFlow(ChatStatus(ChatState.NOT_CONFIGURED))
+    val status: StateFlow<ChatStatus> = _status.asStateFlow()
+
+    /** Set by the app when a YouTube OAuth token exists. Null
+     *  today (no `youtube` scope anywhere yet — see the file
+     *  header). The client calls it fresh on every request. */
+    var tokenProvider: (() -> String?)? = null
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var pollJob: Job? = null
+    private var replyJob: Job? = null
+    private var lastReplyAtMs: Long = 0L
+    private var consecutiveNetFailures: Int = 0
+
+    /** Starts polling [chatId] while the stream is live.
+     *  [autoReply] is the Live tab toggle (default ON). No token
+     *  → NOT_CONFIGURED, no network call. */
+    fun startPolling(chatId: String, autoReply: Boolean, context: Context) {
+        stopPolling()
+        if (!LiveChatPolicy.isValidChatId(chatId)) {
+            _status.value = ChatStatus(
+                ChatState.ERROR, "Live Chat ID galat hai — YouTube Studio se sahi ID daalo."
+            )
+            return
+        }
+        if (tokenProvider?.invoke().isNullOrBlank()) {
+            _status.value = ChatStatus(
+                ChatState.NOT_CONFIGURED,
+                "YouTube Live Chat API setup nahi hai — GCP me YouTube Data API v3 " +
+                    "enable karo aur `youtube` scope se sign-in karo (L0 step 2b)."
+            )
+            return
+        }
+        _status.value = ChatStatus(ChatState.POLLING)
+        val appContext = context.applicationContext
+        pollJob = scope.launch {
+            val client = LiveChatClient(tokenProvider ?: { null })
+            while (isActive) {
+                when (val result = client.listMessages(chatId)) {
+                    is LiveChatClient.ListResult.Success -> {
+                        consecutiveNetFailures = 0
+                        onNewMessages(result.messages, autoReply, appContext)
+                    }
+                    is LiveChatClient.ListResult.NoToken -> {
+                        _status.value = ChatStatus(
+                            ChatState.NOT_CONFIGURED,
+                            "YouTube token nahi mila — dobara sign-in karo."
+                        )
+                        break
+                    }
+                    is LiveChatClient.ListResult.HttpError -> {
+                        _status.value = ChatStatus(
+                            ChatState.ERROR,
+                            "YouTube Chat API error (${result.code}) — scope/key check karo."
+                        )
+                        break
+                    }
+                    is LiveChatClient.ListResult.NetworkError -> {
+                        consecutiveNetFailures++
+                        if (consecutiveNetFailures >= 3) {
+                            _status.value = ChatStatus(
+                                ChatState.ERROR,
+                                "Chat se jud nahi paya (network) — polling ruk gaya."
+                            )
+                            break
+                        }
+                    }
+                }
+                delay(LiveChatPolicy.POLL_INTERVAL_MS)
+            }
+        }
+    }
+
+    fun stopPolling() {
+        pollJob?.cancel()
+        pollJob = null
+        replyJob?.cancel()
+        replyJob = null
+        if (_status.value.state == ChatState.POLLING) {
+            _status.value = ChatStatus(ChatState.IDLE)
+        }
+    }
+
+    fun clearMessages() {
+        _messages.value = emptyList()
+    }
+
+    private fun onNewMessages(
+        incoming: List<LiveChatMessage>,
+        autoReply: Boolean,
+        context: Context,
+    ) {
+        val fresh = LiveChatPolicy.dedupe(
+            _messages.value.map { it.id }.toSet(), incoming
+        )
+        if (fresh.isEmpty()) return
+        _messages.update { current ->
+            (current + fresh).takeLast(LiveChatPolicy.MAX_MESSAGES)
+        }
+        if (!autoReply) return
+        // At most one auto-reply per poll round (the throttle in
+        // the policy caps it further to one per 15 s).
+        val candidate = fresh.firstOrNull {
+            LiveChatPolicy.shouldAutoReply(it.text, lastReplyAtMs, System.currentTimeMillis())
+        } ?: return
+        if (LiveStreamCoordinator.status.value.state != LiveState.LIVE) return
+        replyJob = scope.launch {
+            answerMessage(candidate, context)
+        }
+    }
+
+    /** Voice reply for one chat message (auto or the Live tab's
+     *  "Jawab do" button). The answer is spoken into the stream
+     *  via the TTS tap — nothing is posted to the chat. Returns
+     *  true when at least one sentence was spoken. The throttle
+     *  lives in the AUTO path (onNewMessages); a manual tap
+     *  answers immediately. One reply at a time — a second
+     *  request while one is speaking returns false. */
+    @Volatile
+    private var answering: Boolean = false
+
+    suspend fun answerMessage(message: LiveChatMessage, context: Context): Boolean {
+        if (!LiveChatPolicy.worthAnswering(message.text)) return false
+        if (answering) return false
+        answering = true
+        try {
+            lastReplyAtMs = System.currentTimeMillis()
+            val prompt = "You are Jarvis, live on YouTube. A viewer named ${message.author} " +
+                "asked in the live chat: \"${message.text}\". Answer in 1-2 short sentences " +
+                "in Hinglish, under 200 characters. No links, no JSON, no process talk."
+            var spokenAny = false
+            var spokenChars = 0
+            runCatching {
+                val llm = LlmClient(JarvisPreferences(context))
+                llm.streamChatReply(prompt, 20_000L) { sentence ->
+                    if (spokenChars >= LiveChatPolicy.MAX_REPLY_CHARS) return@streamChatReply
+                    val clean = LiveChatPolicy.sanitizeReply(sentence)
+                    if (clean.isEmpty()) return@streamChatReply
+                    val ok = SwaraTtsClient.speak(context, clean)
+                    if (ok) {
+                        spokenAny = true
+                        spokenChars += clean.length
+                    }
+                }
+            }.onFailure {
+                // LLM/speak failure is silent in the stream — the
+                // message stays visible in the Live tab for a manual
+                // answer. Never speak an error into a live.
+            }
+            if (spokenAny) {
+                _messages.update { current ->
+                    current.map {
+                        if (it.id == message.id) it.copy(voiceAnswered = true) else it
+                    }
+                }
+            }
+            return spokenAny
+        } finally {
+            answering = false
+        }
+    }
+
+    /** Posts [text] as a chat reply (SL-13: call ONLY after the
+     *  user's per-message approval in the Live tab). Returns true
+     *  on success and marks the message chatAnswered. */
+    suspend fun postChatReply(
+        message: LiveChatMessage,
+        text: String,
+        chatId: String,
+    ): Boolean {
+        val client = LiveChatClient(tokenProvider ?: { null })
+        val ok = when (client.postReply(chatId, text)) {
+            is LiveChatClient.PostResult.Success -> true
+            else -> false
+        }
+        if (ok) {
+            _messages.update { current ->
+                current.map {
+                    if (it.id == message.id) it.copy(chatAnswered = true) else it
+                }
+            }
+        }
+        return ok
+    }
+}

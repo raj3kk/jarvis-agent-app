@@ -329,6 +329,9 @@ object SwaraTtsClient {
      * bytes and returns). Live-mode TTS (FGS createLiveTrack) and
      * the SystemTtsFallbackSpeaker do NOT flow through writePcm,
      * so they are not in the stream (honest limit, v1).
+     * 1.53.0: the same tap fans out to every live destination
+     * (YouTube + Facebook) and, when the mic is on, into the
+     * live audio mixer (half-duplex ducking — see LiveAudioMixer).
      */
     @Volatile
     private var liveStreamListener: FarEndListener? = null

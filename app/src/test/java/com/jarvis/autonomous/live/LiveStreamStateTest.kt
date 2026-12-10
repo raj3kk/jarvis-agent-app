@@ -104,4 +104,65 @@ class LiveStreamStateTest {
     fun `max reconnect attempts is 10`() {
         assertEquals(10, LiveStreamConfig.MAX_RECONNECT_ATTEMPTS)
     }
+
+    // ---- 1.53.0 (L2/L3 + camera + SL-17) ----
+
+    @Test
+    fun `default source is screen and front camera`() {
+        val s = LiveSettings()
+        assertEquals(LiveVideoSource.SCREEN, s.source)
+        assertTrue(s.frontCamera)
+        assertFalse(s.micInStream)
+    }
+
+    @Test
+    fun `instagram vertical picture is 720x1280 at 4 Mbps`() {
+        val s = LiveSettings()
+        assertEquals(720, s.verticalWidth)
+        assertEquals(1280, s.verticalHeight)
+        assertEquals(4_000_000, s.verticalBitrate)
+    }
+
+    @Test
+    fun `privacy paused status names the kind and the resume step`() {
+        val status = LiveStatus(
+            state = LiveState.PRIVACY_PAUSED,
+            privacyKind = "otp",
+        )
+        val line = LiveStreamConfig.describe(status, 1_000L)
+        assertTrue(line.contains("pause"))
+        assertTrue(line.contains("otp"))
+        assertTrue(line.contains("Resume"))
+    }
+
+    @Test
+    fun `live status with facebook lists it after youtube`() {
+        val status = LiveStatus(
+            state = LiveState.LIVE,
+            startedAtMs = 1_000L,
+            bitrateKbps = 4_000L,
+            settings = LiveSettings(use1080p = false),
+            destinations = mapOf(
+                LiveDestination.YOUTUBE to DestStatus(LiveState.LIVE, 4_000L),
+                LiveDestination.FACEBOOK to DestStatus(LiveState.LIVE, 4_000L),
+            ),
+        )
+        val line = LiveStreamConfig.describe(status, 1_000L + 60_000L)
+        assertTrue(line.contains("YouTube"))
+        assertTrue(line.contains("Facebook"))
+        assertTrue(line.contains("01:00"))
+    }
+
+    @Test
+    fun `live status without destinations still reads as youtube only`() {
+        val status = LiveStatus(
+            state = LiveState.LIVE,
+            startedAtMs = 1_000L,
+            bitrateKbps = 4_000L,
+            settings = LiveSettings(use1080p = false),
+        )
+        val line = LiveStreamConfig.describe(status, 1_000L + 60_000L)
+        assertTrue(line.contains("YouTube"))
+        assertFalse(line.contains("Facebook"))
+    }
 }

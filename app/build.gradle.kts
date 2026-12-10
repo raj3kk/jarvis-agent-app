@@ -49,8 +49,8 @@ android {
         applicationId = "com.jarvis.autonomous"
         minSdk = 26
         targetSdk = 34
-        versionCode = 117
-        versionName = "1.52.0-PRO"
+        versionCode = 118
+        versionName = "1.53.0-PRO"
 
         // 1.19.0 (R4.4 AppAuth plumbing): AppAuth's
         // RedirectUriReceiverActivity needs a redirect scheme at
@@ -207,8 +207,11 @@ dependencies {
     // JitPack (already configured in settings.gradle.kts); the
     // JitPack POM resolves and lists the transitive encoder/rtmp/
     // rtsp/srt/udp/whip/common 2.8.2 modules. Only the library
-    // module is used (GenericStream + ScreenSource +
+    // module is used (GenericStream + ScreenSource/Camera2Source +
     // BufferAudioSource) — no sample app, no RTSP/SRT server.
+    // 1.53.0 (L2/L3 + camera): the same GenericStream is started
+    // once per destination (YouTube + Facebook fan-out) and the
+    // camera source is Camera2Source.
     // NOTE: its POM pulls kotlinx-coroutines-android 1.11.0, newer
     // than the app's 1.8.1 — Gradle resolves to the newest (1.11.0),
     // which is backward-compatible for the app's coroutines use;
