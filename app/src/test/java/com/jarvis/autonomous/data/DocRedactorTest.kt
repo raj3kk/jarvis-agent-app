@@ -170,4 +170,58 @@ class DocRedactorTest {
         val clean = "Hello world, kaam ho gaya — koi number nahi hai."
         assertEquals(clean, DocRedactor.redactForHub(clean))
     }
+
+    // ---- 1.45.0 (M2): extractStructuredIdentifiers ---------------
+
+    @Test
+    fun extractFindsEmailPhoneAadhaarPanWithOffsets() {
+        val text = "Mail a@b.com, call 98765 43210, Aadhaar 1234 5678 9012, PAN ABCDE1234F."
+        val hits = DocRedactor.extractStructuredIdentifiers(text)
+        val byKind = hits.associateBy { it.kind }
+        assertEquals("a@b.com", byKind["email"]?.value)
+        assertEquals("98765 43210", byKind["phone"]?.value)
+        assertEquals("1234 5678 9012", byKind["aadhaar"]?.value)
+        assertEquals("ABCDE1234F", byKind["pan"]?.value)
+        assertEquals(text.indexOf("a@b.com"), byKind["email"]?.offset)
+        assertEquals(text.indexOf("98765 43210"), byKind["phone"]?.offset)
+    }
+
+    @Test
+    fun extractGstinHasNoPanInsideIt() {
+        val hits = DocRedactor.extractStructuredIdentifiers("GSTIN 22AAAAA0000A1Z5.")
+        assertEquals(listOf("gstin"), hits.map { it.kind })
+        assertEquals("22AAAAA0000A1Z5", hits[0].value)
+    }
+
+    @Test
+    fun extractCardHasNoAadhaarOrPhoneInsideIt() {
+        val hits = DocRedactor.extractStructuredIdentifiers("Card 4111 1111 1111 1111.")
+        assertEquals(listOf("card"), hits.map { it.kind })
+    }
+
+    @Test
+    fun extractAccountKeepsDigitsOnly() {
+        val hits = DocRedactor.extractStructuredIdentifiers("Account No: 12345678901.")
+        assertEquals(1, hits.size)
+        assertEquals("account", hits[0].kind)
+        assertEquals("12345678901", hits[0].value)
+    }
+
+    @Test
+    fun extractSecretsAreNotExtracted() {
+        // OTP / password / PIN / CVV have no extractor — the
+        // FieldStore must never see them.
+        val hits = DocRedactor.extractStructuredIdentifiers(
+            "OTP: 123456, password hunter2, ATM PIN 1234, CVV 999."
+        )
+        assertTrue(hits.isEmpty())
+    }
+
+    @Test
+    fun extractEmptyTextIsEmpty() {
+        assertTrue(DocRedactor.extractStructuredIdentifiers("").isEmpty())
+        assertTrue(
+            DocRedactor.extractStructuredIdentifiers("Hello world, no numbers here.").isEmpty()
+        )
+    }
 }

@@ -17,6 +17,9 @@ import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import com.jarvis.autonomous.data.FieldFillPolicy
+import com.jarvis.autonomous.data.FieldStore
+import com.jarvis.autonomous.data.FileFieldStorage
 import com.jarvis.autonomous.data.JarvisStateRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -125,6 +128,14 @@ import kotlin.coroutines.resumeWithException
 class JarvisJobEngine(private val ctx: Context) {
 
     private val TAG = "JarvisJobEngine"
+
+    // 1.45.0 (M2): the on-device FieldStore, for the deterministic
+    // fill_form lookup (lazy — built only when a job actually runs a
+    // fill). Same file as the engine/UI instances (no in-memory
+    // cache, so all instances see the same data). NEVER hub-synced.
+    private val fieldStore: FieldStore by lazy {
+        FieldStore(FileFieldStorage(ctx.applicationContext))
+    }
 
     class JobFailed(msg: String) : Exception(msg)
 
@@ -1704,7 +1715,40 @@ class JarvisJobEngine(private val ctx: Context) {
                             // <select> is set by value (verified it
                             // stuck); text inputs use execCommand
                             // insertText like the `type` step.
-                            val fieldsJson = s.getJSONArray("fields").toString()
+                            // 1.45.0 (M2): deterministic fill — each
+                            // field's value is resolved against the
+                            // on-device FieldStore BEFORE filling (a
+                            // confirmed field always wins; an
+                            // extracted field wins when the job left
+                            // the value blank or already matches;
+                            // secrets are never filled from memory).
+                            // A lookup failure keeps the job's value
+                            // — the step never fails on the store.
+                            val rawFields = s.getJSONArray("fields")
+                            val inputs = (0 until rawFields.length()).mapNotNull { i ->
+                                val f = rawFields.optJSONObject(i) ?: return@mapNotNull null
+                                FieldFillPolicy.FieldInput(
+                                    f.optString("match", ""),
+                                    f.optString("value", "")
+                                )
+                            }
+                            val resolved = runCatching {
+                                FieldFillPolicy.resolveFillFields(inputs) { match ->
+                                    fieldStore.lookup(match)
+                                }
+                            }.getOrNull()
+                            val fieldsJson = if (resolved != null) {
+                                JSONArray().apply {
+                                    for (f in resolved.fields) {
+                                        put(JSONObject().apply {
+                                            put("match", f.match)
+                                            put("value", f.value)
+                                        })
+                                    }
+                                }.toString()
+                            } else {
+                                rawFields.toString()
+                            }
                             val submit = s.optBoolean("submit", false)
                             // 1.43.0 (F-7): baseline for the post-submit change probe.
                             val beforeFill = pageFingerprint(wv)
@@ -1762,6 +1806,13 @@ class JarvisJobEngine(private val ctx: Context) {
                                 throw JobFailed("fill_form failed: $r")
                             }
                             extracted.put("fields_filled", r.removePrefix("ok:").toIntOrNull() ?: 0)
+                            // 1.45.0 (M2): how many of the filled
+                            // fields came from the remembered
+                            // FieldStore — the agent loop's card says
+                            // "yaad se bhara" when this is > 0.
+                            if (resolved != null && resolved.fromMemoryCount > 0) {
+                                extracted.put("fields_from_memory", resolved.fromMemoryCount)
+                            }
                             if (submit) {
                                 val sub = decodeJsResult(
                                     evalJs(

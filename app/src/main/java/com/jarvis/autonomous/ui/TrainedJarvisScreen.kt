@@ -41,7 +41,9 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import com.jarvis.autonomous.data.DocumentMemoryStore
 import com.jarvis.autonomous.data.DocumentMeta
+import com.jarvis.autonomous.data.FieldStore
 import com.jarvis.autonomous.data.FileDocumentStorage
+import com.jarvis.autonomous.data.FileFieldStorage
 import com.jarvis.autonomous.data.FilePatternStorage
 import com.jarvis.autonomous.data.JarvisStateRepository
 import com.jarvis.autonomous.data.JarvisStore
@@ -53,7 +55,9 @@ import com.jarvis.autonomous.data.TrainedIngestion
 import com.jarvis.autonomous.service.JarvisForegroundService
 import com.jarvis.autonomous.ui.overlay.HudMemoryPolicy
 import java.io.File
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * R2.1 (1.17.0-PRO) — Trained Jarvis tab (tab 9).
@@ -90,6 +94,9 @@ fun TrainedJarvisScreen() {
         )
     }
     val memoryClient = remember { MemoryClient(context.applicationContext) }
+    // 1.45.0 (M2): the on-device FieldStore for the detail-fill card
+    // below (same file as the engine/ingestion instances).
+    val fieldStore = remember { FieldStore(FileFieldStorage(context.applicationContext)) }
     val scope = rememberCoroutineScope()
     // 1.40.0 (M1): local semantic memory — shared singleton with
     // the engine (ingest embeds + delete prunes vectors).
@@ -104,6 +111,10 @@ fun TrainedJarvisScreen() {
     var busy by remember { mutableStateOf(false) }
     var pasteTitle by remember { mutableStateOf("") }
     var pasteText by remember { mutableStateOf("") }
+    // 1.45.0 (M2): HUD detail-fill input (same write the 1.38.0 HUD
+    // will make) — a typed detail is a FIELD, not a document.
+    var detailName by remember { mutableStateOf("") }
+    var detailValue by remember { mutableStateOf("") }
     var linkUrl by remember { mutableStateOf("") }
     var deleteArmedId by remember { mutableStateOf<String?>(null) }
     var photoUri by remember { mutableStateOf<Uri?>(null) }
@@ -155,7 +166,8 @@ fun TrainedJarvisScreen() {
             busy = false
             when (result) {
                 is TrainedIngestion.IngestResult.Ok -> {
-                    status = "✓ ${result.title} — ${result.chars} akshar padhe. ${result.d1Note}"
+                    status = "✓ ${result.title} — ${result.chars} akshar padhe. ${result.d1Note}" +
+                        if (result.fieldsSaved > 0) " ${result.fieldsSaved} details bhi yaad rakhe." else ""
                     pasteTitle = ""
                     pasteText = ""
                     linkUrl = ""
@@ -378,6 +390,50 @@ fun TrainedJarvisScreen() {
                     },
                     enabled = !busy && pasteText.isNotBlank()
                 ) { Text("Yaad rakho") }
+            }
+        }
+
+        // 1.45.0 (M2): detail-fill — a typed detail is a FIELD, not a
+        // document. Writes straight to the on-device FieldStore
+        // (confirmed, never hub-synced); no doc round-trip. This is
+        // the same write the 1.38.0 HUD detail-fill input will make.
+        Card(colors = CardDefaults.cardColors(containerColor = Color(0xFFEAF3E4))) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = detailName,
+                    onValueChange = { detailName = it },
+                    label = { Text("Detail ka naam (jaise: Phone, Email)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = detailValue,
+                    onValueChange = { detailValue = it },
+                    label = { Text("Value") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Button(
+                    onClick = {
+                        scope.launch {
+                            val ok = runCatching {
+                                withContext(Dispatchers.IO) {
+                                    fieldStore.saveDetailField(detailName, detailValue)
+                                }
+                            }.getOrDefault(false)
+                            status = if (ok) {
+                                "✓ '${detailName.trim()}' yaad rakha — form bharte waqt istemal hoga."
+                            } else {
+                                "✗ Detail save nahi hua — naam/value check karo (OTP/password save nahi hote)."
+                            }
+                            if (ok) {
+                                detailName = ""
+                                detailValue = ""
+                            }
+                        }
+                    },
+                    enabled = !busy && detailName.isNotBlank() && detailValue.isNotBlank()
+                ) { Text("Detail yaad rakho") }
             }
         }
 

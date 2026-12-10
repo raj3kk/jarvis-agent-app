@@ -54,6 +54,7 @@ object JarvisStore {
     const val SEC_LEARNED_PATTERNS = "learned_patterns" // JSONObject {patterns:{id:obj},pattern_index:{...}}
     const val SEC_INSTRUCTIONS = "instructions" // JSONObject {instructions:{id:obj},instruction_index:{...}}
     const val SEC_DOCS_INDEX = "docs_index" // JSONObject (device-memory/index.json content)
+    const val SEC_FIELDS = "fields" // JSONObject (fields.json content — M2 FieldStore, on-device only)
     const val SEC_DIAGNOSTICS_CURSOR = "diagnostics_cursor" // JSONObject {lines,lastTsMs}
     const val SEC_EVENT_LOG_INDEX = "event_log_index" // JSONObject {count,firstTsMs,lastTsMs,lastEventId}
     const val SEC_WHITEBOARD = "whiteboard" // JSONObject (whiteboard state)
