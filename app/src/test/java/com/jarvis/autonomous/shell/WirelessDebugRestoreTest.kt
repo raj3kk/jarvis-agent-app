@@ -90,27 +90,22 @@ class WirelessDebugRestoreTest {
             WirelessDebugRestore.isOnWifi(jvmContext())
             error("isOnWifi must not return a value without a ConnectivityManager")
         } catch (e: RuntimeException) {
-            // DIAGNOSTIC (temporary — one CI run to identify the
-            // exception CI actually throws; the console + XML show
-            // only the assertTrue failure, not what was caught).
-            println("WIFI-DIAG caught ${e::class.java.name}: ${e.message}")
-            println("WIFI-DIAG frames: " + e.stackTrace.take(5).joinToString(" | ") {
-                "${it.className.substringAfterLast('.')}.${it.methodName}:${it.lineNumber}"
-            })
-            // Expected on the JVM: the function does not swallow
-            // the missing runtime into a false "no Wi-Fi". Which
-            // RuntimeException surfaces depends on the android.jar
-            // the tests compile against: API-34's stub throws
-            // "Stub!" from getSystemService, while the API-36 jar
-            // (compileSdk 36, CI) keeps ContextWrapper's delegation
-            // and the uninitialised Application dereferences its
-            // null base (NullPointerException). Either way the call
-            // must not return normally. (The API-36 stub behaviour
-            // could not be verified locally — sdkmanager cannot
-            // fetch the platform manifest from this VM — so both
-            // known mechanisms are accepted here, not just one.)
+            // Expected without a runtime: the function does not
+            // swallow the missing runtime into a false "no Wi-Fi".
+            // Which RuntimeException surfaces depends on the
+            // android.jar the tests run against — verified in CI
+            // (run 48643561897, test-XML system-out): the Gradle
+            // unit-test runtime uses AGP's mockable android.jar,
+            // whose getSystemService throws "Method getSystemService
+            // in android.content.ContextWrapper not mocked."; the
+            // real platform jar throws "Stub!" instead (plain-JVM
+            // repro against the API-36 jar). A NullPointerException
+            // is also accepted — it is a loud failure, not a
+            // silent false. Either way the call must not return
+            // normally.
             assertTrue(
                 e.message?.contains("Stub!") == true ||
+                    e.message?.contains("not mocked") == true ||
                     e is NullPointerException
             )
         }
