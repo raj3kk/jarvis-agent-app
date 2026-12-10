@@ -114,6 +114,22 @@ data class AgentDecision(
     val smartHomeEntity: String = "",
     val smartHomeService: String = "",
     val smartHomeValue: String = "",
+    // 1.52.0 (Automation + Flow→post): AUTOMATION's op
+    // (create|list|enable|disable|delete|run) + name +
+    // schedule (user's words, e.g. "08:00 daily") + command
+    // (the work to run, or the chain's free-text step);
+    // FLOW_VIDEO's prompt + clip length (4/6/8 s, default 8);
+    // POST_SOCIAL's platforms (comma list:
+    // instagram,youtube,facebook) + caption (the video itself
+    // rides the shared `filePath` field).
+    val automationOp: String = "",
+    val automationName: String = "",
+    val automationSchedule: String = "",
+    val automationCommand: String = "",
+    val videoPrompt: String = "",
+    val videoDurationSec: Int = 8,
+    val postPlatforms: String = "",
+    val postCaption: String = "",
     // 1.28.4 (G1): PASTE_CLIPBOARD target — "BROWSER" (open a copied
     // link), "TYPE" (type the copied text into the focused field),
     // "AUTO" (default: a link opens, other text is typed). Blank
@@ -1593,6 +1609,9 @@ class LlmClient(private val prefs: JarvisPreferences) {
             - "CONTACTS": Contacts — naam se number dhoondhna, aane wale birthdays, ya kisi contact ke liye note save/dikhao. Fill `skillArgs` with the user's words (e.g. "Raj ka number do", "agle mahine kiske birthday hain", "NOTE:Raj Kumar:FormMitra, SCI window closed"). Read-only, except a note (local only) — lookup kabhi call nahi lagata; call ke liye CALL action alag hai, confirmation ke saath. Birthday save nahi hai to say so — never invent a date.
             - "PACKAGE_TRACKING": Track the user's parcels from shipment SMS (India Post, Delhivery, Amazon, Flipkart, Blue Dart, DTDC, Ecom Express, XpressBees). Fill `skillArgs` with the AWB / tracking id when the user named one (e.g. "EE123456789IN"); leave it blank to scan the inbox for shipment SMS and list every tracked parcel. Read-only; the status comes from the last shipment SMS — never invent a delivery date or a "delivered" claim. A live carrier API does not exist in this release, so never claim a live lookup.
             - "PODCAST_PLAY": Play / resume / pause / skip a podcast or audiobook. Fill `skillArgs` with the show or episode name when the user named one (e.g. "The Ranveer Show"); leave it blank (or say "continue") to resume the last podcast. Fill `text` with "PAUSE", "NEXT", "PREVIOUS" or "WHAT_IS_PLAYING" for transport. Playback uses the phone's own player (MediaSession + media search) — no account needed; never claim a podcast is playing when no app opened.
+            - "AUTOMATION": Manage a durable Automation — something Jarvis does on a schedule, every day, in the background, without being asked again ("har subah 8 baje ye karo", "roz shaam 6 baje video banao aur post karo"). Fill `automationOp` ("create", "list", "enable", "disable", "delete" or "run"), `automationName` (a short name, e.g. "Subah video"), `automationSchedule` ("08:00 daily", "08:00 weekdays", "08:00 once", or a 5-field cron "0 8 * * *"), and `automationCommand` (the work in the user's words — for a Flow→post chain, put the video prompt in `videoPrompt` + platforms in `postPlatforms` instead, and leave `automationCommand` blank). "list" needs no other field. NEVER invent a schedule the user did not give — ask for the time instead of guessing.
+            - "FLOW_VIDEO": Generate a video with Google Flow / Veo in Jarvis's own browser. Fill `videoPrompt` (what the video shows) and `videoDurationSec` (4, 6 or 8 — default 8). Flow needs the user's Google login + Google AI plan (credits spend hote hain) — if Jarvis says login nahi hai, ask the user to log in to flow.google.com in the Browser tab first; never invent a login. The video downloads to Downloads/Jarvis/ and Jarvis names the file.
+            - "POST_SOCIAL": Post a video to Instagram / YouTube / Facebook. Fill `filePath` (the video file, e.g. "/sdcard/Download/Jarvis/video.mp4"), `postPlatforms` (comma list, e.g. "instagram,youtube"), and `postCaption` (may be blank). Posting is PUBLIC — Jarvis always asks first ("post kar dun?") unless the user already gave 'Allow all time' for that platform in the Automation tab. Never post without that approval, and never invent a login — a platform without a session needs the user to log in first in the Browser tab.
             - "EXECUTE_SKILL": Run an installed skill by its steps (the generic skill executor — use this when the goal matches an installed skill that has no dedicated action above; the INSTALLED SKILLS section names the skill id). Fill `skillId` (the skill's catalog id, e.g. "cat-task-control") and `skillArgs` (the user's words for the skill, if any). The skill's gate still applies (a confirm/approval skill asks first); a skill with no steps and no instructions cannot run — say so instead of emitting this.
             - "SHOW_SCREEN": Read what is on the phone's screen right now (OCR snapshot) and describe it to the user. No fields. Never use for OTP/banking/password screens — those are excluded by design; if the screen is one of those, say you cannot read it instead of guessing.
             - "FILE_LIST": List a device directory. Fill `filePath` (the directory, e.g. "/sdcard/Download").
@@ -1614,7 +1633,7 @@ class LlmClient(private val prefs: JarvisPreferences) {
             {
               "reply": "Short natural spoken response in ${prefs.languageMode} — talk exactly like a close playful friend, concisely: 1-2 short sentences for EVERY reply (not just progress updates), never a lecture, never 'As an AI'; concise but complete — never drop file names, preview lines, or details the user asked for",
               "thought": "Your internal reasoning for this turn",
-              "action": "NONE | OPEN_APP | YOUTUBE_SEARCH | YOUTUBE_PLAY | WHATSAPP_SEND | OPEN_URL | OPEN_BROWSER | BROWSER_CLICK | BROWSER_AGENT | REPLY_NOTIFICATION | TAP_NODE | TAP_XY | LONG_PRESS_XY | TYPE_TEXT | SCROLL | NAVIGATE | MEDIA_CONTROL | COPY_CLIPBOARD | PASTE_CLIPBOARD | WAIT | FLASHLIGHT | VOLUME | CALL | SET_ALARM | SAVE_MEMORY | CREATE_PROJECT | WRITE_PROJECT_FILE | RESUME_TASK | HEALTH_READ | UPI_HELPER | CHAT_EXPORT | EXECUTE_SKILL | SHOW_SCREEN | FILE_LIST | FILE_READ | FILE_WRITE | FILE_COPY | FILE_MOVE | FILE_DELETE | FILE_SEARCH | FILE_INSTALL_APK | LEARN_SKILL | WEATHER_NEWS | EXPENSE_TRACKER | ANALYSE_DATA | CONTACTS | PACKAGE_TRACKING | PODCAST_PLAY",
+              "action": "NONE | OPEN_APP | YOUTUBE_SEARCH | YOUTUBE_PLAY | WHATSAPP_SEND | OPEN_URL | OPEN_BROWSER | BROWSER_CLICK | BROWSER_AGENT | REPLY_NOTIFICATION | TAP_NODE | TAP_XY | LONG_PRESS_XY | TYPE_TEXT | SCROLL | NAVIGATE | MEDIA_CONTROL | COPY_CLIPBOARD | PASTE_CLIPBOARD | WAIT | FLASHLIGHT | VOLUME | CALL | SET_ALARM | SAVE_MEMORY | CREATE_PROJECT | WRITE_PROJECT_FILE | RESUME_TASK | HEALTH_READ | UPI_HELPER | CHAT_EXPORT | EXECUTE_SKILL | SHOW_SCREEN | FILE_LIST | FILE_READ | FILE_WRITE | FILE_COPY | FILE_MOVE | FILE_DELETE | FILE_SEARCH | FILE_INSTALL_APK | LEARN_SKILL | WEATHER_NEWS | EXPENSE_TRACKER | ANALYSE_DATA | CONTACTS | PACKAGE_TRACKING | PODCAST_PLAY | AUTOMATION | FLOW_VIDEO | POST_SOCIAL",
               "appName": "",
               "nodeId": -1,
               "x": -1,
@@ -1663,6 +1682,14 @@ class LlmClient(private val prefs: JarvisPreferences) {
               "smartHomeEntity": "",
               "smartHomeService": "",
               "smartHomeValue": "",
+              "automationOp": "",
+              "automationName": "",
+              "automationSchedule": "",
+              "automationCommand": "",
+              "videoPrompt": "",
+              "videoDurationSec": 8,
+              "postPlatforms": "",
+              "postCaption": "",
               "pasteTarget": "AUTO",
               "askUser": false,
               "isCompleted": false
@@ -2656,6 +2683,18 @@ class LlmClient(private val prefs: JarvisPreferences) {
         val smartHomeEntity = obj.optString("smartHomeEntity", "")
         val smartHomeService = obj.optString("smartHomeService", "").uppercase()
         val smartHomeValue = obj.optString("smartHomeValue", "")
+        // 1.52.0 (Automation + Flow→post): op + name are
+        // normalised (lowercase op, trimmed name); the schedule
+        // and command ride verbatim (the engine parses the
+        // schedule; the store validates it at creation).
+        val automationOp = obj.optString("automationOp", "").lowercase()
+        val automationName = obj.optString("automationName", "").trim()
+        val automationSchedule = obj.optString("automationSchedule", "").trim()
+        val automationCommand = obj.optString("automationCommand", "")
+        val videoPrompt = obj.optString("videoPrompt", "")
+        val videoDurationSec = obj.optInt("videoDurationSec", 8)
+        val postPlatforms = obj.optString("postPlatforms", "").lowercase()
+        val postCaption = obj.optString("postCaption", "")
         // 1.28.4 (G1): blank from the model means AUTO — the
         // engine resolves it from the clipboard text (a link
         // opens, other text is typed). A stray value fails
@@ -2804,6 +2843,33 @@ class LlmClient(private val prefs: JarvisPreferences) {
                 filePath.isNotBlank() && fileDestPath.isNotBlank(),
                 "$action filePath/fileDestPath blank"
             )
+            // 1.52.0 (Automation + Flow→post): an AUTOMATION
+            // without an op cannot run; a create needs a name, a
+            // schedule and work (a command, or — for a Flow→post
+            // chain — a video prompt + platforms); enable /
+            // disable / delete / run need the name. A FLOW_VIDEO
+            // without a prompt has nothing to generate, and a
+            // duration outside 4/6/8 s is not a Flow clip. A
+            // POST_SOCIAL without platforms or a video file has
+            // nowhere to post what.
+            "AUTOMATION" -> need(
+                automationOp in setOf("create", "list", "enable", "disable", "delete", "run") &&
+                    (automationOp == "list" ||
+                        automationName.isNotBlank()) &&
+                    (automationOp != "create" ||
+                        (automationSchedule.isNotBlank() &&
+                            (automationCommand.isNotBlank() ||
+                                (videoPrompt.isNotBlank() && postPlatforms.isNotBlank())))),
+                "AUTOMATION op/name/schedule/command invalid"
+            )
+            "FLOW_VIDEO" -> need(
+                videoPrompt.isNotBlank() && videoDurationSec in setOf(4, 6, 8),
+                "FLOW_VIDEO prompt/duration invalid"
+            )
+            "POST_SOCIAL" -> need(
+                postPlatforms.isNotBlank() && filePath.isNotBlank(),
+                "POST_SOCIAL platforms/filePath blank"
+            )
             "FILE_SEARCH" -> need(
                 filePath.isNotBlank() && fileQuery.isNotBlank(),
                 "FILE_SEARCH filePath/fileQuery blank"
@@ -2891,6 +2957,14 @@ class LlmClient(private val prefs: JarvisPreferences) {
             smartHomeEntity = smartHomeEntity,
             smartHomeService = smartHomeService,
             smartHomeValue = smartHomeValue,
+            automationOp = automationOp,
+            automationName = automationName,
+            automationSchedule = automationSchedule,
+            automationCommand = automationCommand,
+            videoPrompt = videoPrompt,
+            videoDurationSec = videoDurationSec,
+            postPlatforms = postPlatforms,
+            postCaption = postCaption,
             pasteTarget = pasteTarget,
             askUser = obj.optBoolean("askUser", false),
             // A-H1 (1.4.25-PRO Step 1A): isCompleted defaults FALSE

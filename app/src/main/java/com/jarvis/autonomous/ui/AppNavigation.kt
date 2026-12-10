@@ -18,6 +18,7 @@ import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.School
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Settings
@@ -79,7 +80,13 @@ val APP_SECTIONS: List<AppSection> = listOf(
     // 1.37.0-PRO: Live — YouTube live stream control panel (LiveScreen).
     // Added at the 1.39.0 rebase onto 2cd6dca5; the `when` branch
     // (14 -> LiveScreen()) already came in with the new base.
-    AppSection(14, Icons.Default.Videocam, "Live")
+    AppSection(14, Icons.Default.Videocam, "Live"),
+    // 1.52.0-PRO: Automation — the durable "set once, runs daily"
+    // entity + Flow→post chains (AutomationScreen). Section 15:
+    // on the 5d4c0be0 base this was tab 14, but 1.37.0's Live tab
+    // already takes 14 on the current tip, so the rebase at filing
+    // (onto 054b5070) renumbers Automation to 15.
+    AppSection(15, Icons.Default.Schedule, "Automation")
 )
 
 /** The TopAppBar title for a tab index; "Jarvis" for an unknown index. */

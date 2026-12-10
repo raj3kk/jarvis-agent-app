@@ -68,6 +68,13 @@ class SkillAttribution13614Test {
         // to no single skill, so it maps to nothing here — the
         // progress line for it uses the decision's skillId.
         assertNull(SkillAttribution.skillForAction("EXECUTE_SKILL"))
+        // 1.52.0: AUTOMATION maps to Cron Jobs (its schedule
+        // half); FLOW_VIDEO / POST_SOCIAL have no catalog skill
+        // yet, so they map to nothing — never a guessed skill.
+        assertEquals("cat-cron-jobs", SkillAttribution.skillForAction("AUTOMATION")?.id)
+        assertEquals("Cron Jobs", SkillAttribution.skillForAction("AUTOMATION")?.name)
+        assertNull(SkillAttribution.skillForAction("FLOW_VIDEO"))
+        assertNull(SkillAttribution.skillForAction("POST_SOCIAL"))
     }
 
     @Test
@@ -103,6 +110,9 @@ class SkillAttribution13614Test {
         assertEquals("GENERATE_IMAGE", SkillAttribution.actionForSkill("cat-image-generation"))
         assertEquals("TRANSLATE", SkillAttribution.actionForSkill("cat-translation"))
         assertEquals("SMART_HOME", SkillAttribution.actionForSkill("cat-smart-home"))
+        // 1.52.0: Cron Jobs' primary action is now AUTOMATION
+        // (the Automation entity owns the schedule half).
+        assertEquals("AUTOMATION", SkillAttribution.actionForSkill("cat-cron-jobs"))
     }
 
     @Test
