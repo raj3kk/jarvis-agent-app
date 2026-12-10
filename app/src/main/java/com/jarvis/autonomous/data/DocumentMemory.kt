@@ -21,11 +21,20 @@ import java.util.UUID
  *
  * Storage (see expansion/device-memory/DESIGN.md §2): app-private
  * `filesDir/device-memory/` — one JSON file per document + one small
- * `index.json` (metadata + per-doc keywords + order). Same atomic
+ * `index.json` (metadata + per-doc keywords + order) + one
+ * `archive-index.json` (M4: evicted docs, title/source/timestamp
+ * only — the hub holds the redacted summary). Same atomic
  * tmp+rename writes and fail-closed parsing as `AgentPlanStore`;
  * same inverted-index search shape as `MemoryIndex` (keyword
  * extraction reused verbatim), without the SharedPreferences
  * whole-value rewrite that breaks at doc scale.
+ *
+ * Caps (M4, 1.47.0-PRO — "Jarvis never forgets"): 500 docs / 20 MB
+ * total (was 50 docs / 4 MB FIFO). Pinned docs are never evicted;
+ * when everything is pinned the cap goes soft and the new doc still
+ * saves. Evicted docs are recorded in the archive index and handed
+ * back in [SaveResult.evictedRecords] so the ingest path can push a
+ * redacted summary to the hub — nothing is silently lost.
  *
  * Every public store call reads from disk (no in-memory cache), so
  * the engine instance and the UI instance always see the same data.
@@ -203,7 +212,10 @@ data class DocumentRecord(
     val text: String,
     val chunks: List<String>,
     val charCount: Int,
-    val byteSize: Long
+    val byteSize: Long,
+    /** M4: pinned docs are never FIFO-evicted. Default false; old
+     *  files without the field read as false (tolerant parse). */
+    val pinned: Boolean = false
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("schemaVersion", 1)
@@ -218,6 +230,7 @@ data class DocumentRecord(
         put("chunks", arr)
         put("charCount", charCount)
         put("byteSize", byteSize)
+        put("pinned", pinned)
     }
 
     companion object {
@@ -247,7 +260,8 @@ data class DocumentRecord(
                     text = text,
                     chunks = chunks,
                     charCount = obj.optInt("charCount", text.length),
-                    byteSize = obj.optLong("byteSize", 0L)
+                    byteSize = obj.optLong("byteSize", 0L),
+                    pinned = obj.optBoolean("pinned", false)
                 )
             } catch (e: Exception) {
                 null
@@ -270,7 +284,9 @@ data class DocumentMeta(
     val updatedAtMs: Long,
     val charCount: Int,
     val byteSize: Long,
-    val keywords: List<String>
+    val keywords: List<String>,
+    /** M4: mirrors [DocumentRecord.pinned]; eviction reads this. */
+    val pinned: Boolean = false
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("title", title)
@@ -282,6 +298,7 @@ data class DocumentMeta(
         val arr = JSONArray()
         for (kw in keywords) arr.put(kw)
         put("keywords", arr)
+        put("pinned", pinned)
     }
 
     companion object {
@@ -303,7 +320,8 @@ data class DocumentMeta(
                     updatedAtMs = obj.optLong("updatedAtMs", 0L),
                     charCount = obj.optInt("charCount", 0),
                     byteSize = obj.optLong("byteSize", 0L),
-                    keywords = keywords
+                    keywords = keywords,
+                    pinned = obj.optBoolean("pinned", false)
                 ).takeIf { it.title.isNotBlank() }
             } catch (e: Exception) {
                 null
@@ -330,6 +348,10 @@ data class SaveResult(
     val chunkCount: Int = 0,
     val charCount: Int = 0,
     val evictedIds: List<String> = emptyList(),
+    /** M4: the full evicted records (text included) so the caller can
+     *  archive them to the hub (redacted summary). Empty when nothing
+     *  was evicted. */
+    val evictedRecords: List<DocumentRecord> = emptyList(),
     val reason: String = ""
 )
 
@@ -350,17 +372,25 @@ interface DocumentStorage {
     fun readIndex(): String?
     fun writeIndex(json: String): Boolean
     fun deleteAll()
+
+    /** M4: the archive index (`device-memory/archive-index.json`).
+     *  Default no-ops so older in-memory fakes keep compiling; the
+     *  file implementation stores it for real. */
+    fun readArchiveIndex(): String? = null
+    fun writeArchiveIndex(json: String): Boolean = true
 }
 
 /** File-backed storage: `filesDir/device-memory/docs/<id>.json` +
- *  `filesDir/device-memory/index.json`. Writes are atomic (tmp file +
- *  rename); a failed write leaves the previous file untouched. */
+ *  `filesDir/device-memory/index.json` (+ M4 `archive-index.json`).
+ *  Writes are atomic (tmp file + rename); a failed write leaves the
+ *  previous file untouched. */
 class FileDocumentStorage(context: Context) : DocumentStorage {
 
     private val rootDir: File =
         File(context.applicationContext.filesDir, "device-memory").apply { mkdirs() }
     private val docsDir: File = File(rootDir, "docs").apply { mkdirs() }
     private val indexFile: File = File(rootDir, "index.json")
+    private val archiveIndexFile: File = File(rootDir, "archive-index.json")
 
     override fun listDocIds(): List<String> {
         val files = docsDir.listFiles() ?: return emptyList()
@@ -393,6 +423,14 @@ class FileDocumentStorage(context: Context) : DocumentStorage {
 
     override fun writeIndex(json: String): Boolean = writeAtomic(indexFile, json)
 
+    override fun readArchiveIndex(): String? {
+        if (!archiveIndexFile.isFile) return null
+        return runCatching { archiveIndexFile.readText(Charsets.UTF_8) }.getOrNull()
+    }
+
+    override fun writeArchiveIndex(json: String): Boolean =
+        writeAtomic(archiveIndexFile, json)
+
     override fun deleteAll() {
         runCatching { rootDir.deleteRecursively() }
         runCatching { rootDir.mkdirs() }
@@ -421,15 +459,29 @@ class FileDocumentStorage(context: Context) : DocumentStorage {
         id.matches(Regex("doc-[0-9]+-[0-9a-f]+"))
 }
 
-class DocumentMemoryStore(private val storage: DocumentStorage) {
+/**
+ * M4 note: [maxDocuments] / [maxTotalBytes] are constructor params
+ * (defaults = the M4 caps) only so unit tests can force an eviction
+ * with a 3-doc store. Production call sites pass just the storage.
+ */
+class DocumentMemoryStore(
+    private val storage: DocumentStorage,
+    private val maxDocuments: Int = MAX_DOCUMENTS,
+    private val maxTotalBytes: Long = MAX_TOTAL_BYTES
+) {
 
     private val lock = Any()
 
     /**
      * Saves [text] as a new document. Blank text is refused (never a
      * phantom doc); over-long text is truncated with a visible marker.
-     * Evicts oldest docs first when the count cap or the total-bytes
-     * cap would be exceeded. Returns the new id + evicted ids.
+     * Evicts oldest UNPINNED docs first when the count cap or the
+     * total-bytes cap would be exceeded (M4: pinned docs are never
+     * evicted; when everything is pinned the cap goes soft and the
+     * new doc still saves). Every evicted doc is recorded in the
+     * archive index and returned in full ([SaveResult.evictedRecords])
+     * so the caller can archive it to the hub. Returns the new id +
+     * evicted ids.
      */
     fun saveDocument(rawTitle: String, rawText: String, source: String): SaveResult {
         val text = rawText.trim()
@@ -475,20 +527,25 @@ class DocumentMemoryStore(private val storage: DocumentStorage) {
             rebuildIndexIfNeededLocked()
             val index = loadIndexLocked()
             val evicted = ArrayList<String>()
-            // Count cap (FIFO by createdAtMs, oldest first).
-            while (index.docs.size >= MAX_DOCUMENTS) {
-                val oldest = index.docs.values.minByOrNull { it.createdAtMs } ?: break
-                evictLocked(index, oldest.id)
-                evicted.add(oldest.id)
+            // M4 eviction: oldest UNPINNED first (count cap, then
+            // byte cap — see MemoryCapsPolicy). Pinned docs are never
+            // selected; an all-pinned store evicts nothing and the
+            // new doc still saves (soft cap).
+            val sizes = index.docs.values.map {
+                MemoryCapsPolicy.DocSize(it.id, it.createdAtMs, it.byteSize, it.pinned)
             }
-            // Total-bytes cap (oldest first; a single doc always fits
-            // because of the per-doc char cap).
-            var totalBytes = index.docs.values.sumOf { it.byteSize }
-            while (index.docs.isNotEmpty() && totalBytes + byteSize > MAX_TOTAL_BYTES) {
-                val oldest = index.docs.values.minByOrNull { it.createdAtMs } ?: break
-                totalBytes -= oldest.byteSize
-                evictLocked(index, oldest.id)
-                evicted.add(oldest.id)
+            val evictedRecords = ArrayList<DocumentRecord>()
+            for (evictId in MemoryCapsPolicy.selectEvictions(sizes, byteSize, maxDocuments, maxTotalBytes)) {
+                // Capture the full record BEFORE deleting the file —
+                // the caller archives it to the hub from this copy.
+                getDocumentLocked(evictId)?.let { evictedRecords.add(it) }
+                evictLocked(index, evictId)
+                evicted.add(evictId)
+            }
+            if (evictedRecords.isNotEmpty()) {
+                // Best-effort: a failed archive-index write never
+                // fails the save (the hub push is the second copy).
+                runCatching { writeArchiveEntriesLocked(evictedRecords) }
             }
             if (!storage.writeDoc(id, record.toJson().toString())) {
                 return SaveResult(ok = false, reason = "write_failed")
@@ -508,7 +565,8 @@ class DocumentMemoryStore(private val storage: DocumentStorage) {
                 title = title,
                 chunkCount = chunks.size,
                 charCount = storedText.length,
-                evictedIds = evicted
+                evictedIds = evicted,
+                evictedRecords = evictedRecords
             )
         }
     }
@@ -607,6 +665,62 @@ class DocumentMemoryStore(private val storage: DocumentStorage) {
             storage.deleteDoc(id)
             saveIndexLocked(index)
             return existed
+        }
+    }
+
+    /**
+     * M4 — pinning. A pinned doc is never FIFO-evicted. The flag is
+     * written to BOTH the record file and the index meta: the rebuild
+     * path reconstructs metas from records, so a pin stored only in
+     * the index would be lost on rebuild. Returns false when the doc
+     * does not exist or the record write failed.
+     */
+    fun pinDocument(id: String): Boolean = setPinned(id, true)
+
+    fun unpinDocument(id: String): Boolean = setPinned(id, false)
+
+    private fun setPinned(id: String, pinned: Boolean): Boolean {
+        synchronized(lock) {
+            val record = getDocumentLocked(id) ?: return false
+            if (record.pinned == pinned) return true
+            if (!storage.writeDoc(id, record.copy(pinned = pinned).toJson().toString())) {
+                return false
+            }
+            val index = loadIndexLocked()
+            val meta = index.docs[id] ?: return true // record pinned; index heals on rebuild
+            index.docs[id] = meta.copy(pinned = pinned)
+            saveIndexLocked(index)
+            return true
+        }
+    }
+
+    /** Pinned docs, most recently updated first. */
+    fun listPinned(): List<DocumentMeta> {
+        synchronized(lock) {
+            rebuildIndexIfNeededLocked()
+            val index = loadIndexLocked()
+            return index.docs.values.filter { it.pinned }
+                .sortedByDescending { it.updatedAtMs }
+        }
+    }
+
+    /** M4 — the eviction record: newest first. Empty when nothing
+     *  was ever evicted. */
+    fun listArchived(): List<ArchivedDoc> {
+        synchronized(lock) {
+            return MemoryArchiveIndex.fromJson(storage.readArchiveIndex())
+        }
+    }
+
+    /** M4 — marks archived entries as hub-pushed after the ingest
+     *  path's redacted-summary push. Best-effort; returns false only
+     *  when the index write itself failed. */
+    fun markArchivedPushed(ids: List<String>): Boolean {
+        if (ids.isEmpty()) return true
+        synchronized(lock) {
+            val entries = MemoryArchiveIndex.fromJson(storage.readArchiveIndex())
+            val marked = MemoryArchiveIndex.markPushed(entries, ids.toSet())
+            return storage.writeArchiveIndex(MemoryArchiveIndex.toJson(marked))
         }
     }
 
@@ -709,6 +823,27 @@ class DocumentMemoryStore(private val storage: DocumentStorage) {
         storage.deleteDoc(id)
     }
 
+    /** M4: appends archive entries for [records] (hubPushed=false —
+     *  the caller flips it after the hub push). Caller holds [lock]. */
+    private fun writeArchiveEntriesLocked(records: List<DocumentRecord>) {
+        val now = System.currentTimeMillis()
+        val existing = MemoryArchiveIndex.fromJson(storage.readArchiveIndex())
+        val added = records.map {
+            ArchivedDoc(
+                id = it.id,
+                title = it.title,
+                source = it.source,
+                createdAtMs = it.createdAtMs,
+                archivedAtMs = now,
+                charCount = it.charCount,
+                hubPushed = false
+            )
+        }
+        storage.writeArchiveIndex(
+            MemoryArchiveIndex.toJson(MemoryArchiveIndex.add(existing, added))
+        )
+    }
+
     private fun getDocumentLocked(id: String): DocumentRecord? {
         val raw = storage.readDoc(id) ?: return null
         return DocumentRecord.fromJsonString(raw)
@@ -737,7 +872,8 @@ class DocumentMemoryStore(private val storage: DocumentStorage) {
                 updatedAtMs = record.updatedAtMs,
                 charCount = record.charCount,
                 byteSize = record.byteSize,
-                keywords = keywords
+                keywords = keywords,
+                pinned = record.pinned
             )
             rebuilt.order.add(id)
         }
@@ -747,11 +883,13 @@ class DocumentMemoryStore(private val storage: DocumentStorage) {
     }
 
     companion object {
-        const val MAX_DOCUMENTS = 50
-        const val MAX_TEXT_CHARS = 100_000
-        const val MAX_TOTAL_BYTES = 4L * 1024L * 1024L // 4 MB — reachable:
-        // per-doc cap is 100k chars (~100 KB), so 50 full docs would be
-        // ~5 MB; the byte cap must sit below that or it could never fire.
+        /** M4 caps — single source of truth is [MemoryCapsPolicy]
+         *  (500 docs / 20 MB, was 50 / 4 MB). These aliases keep the
+         *  existing call sites (`DocumentMemoryStore.MAX_DOCUMENTS`)
+         *  working unchanged. */
+        const val MAX_DOCUMENTS = MemoryCapsPolicy.MAX_DOCUMENTS
+        const val MAX_TEXT_CHARS = MemoryCapsPolicy.MAX_TEXT_CHARS
+        const val MAX_TOTAL_BYTES = MemoryCapsPolicy.MAX_TOTAL_BYTES
         const val MAX_KEYWORDS_PER_DOC = 400
         const val TOP_K = 5
     }

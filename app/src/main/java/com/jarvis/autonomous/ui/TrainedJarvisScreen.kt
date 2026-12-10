@@ -44,6 +44,8 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import com.jarvis.autonomous.data.DocumentMemoryStore
 import com.jarvis.autonomous.data.DocumentMeta
+import com.jarvis.autonomous.data.FieldHit
+import com.jarvis.autonomous.data.FieldSearchProvider
 import com.jarvis.autonomous.data.FieldStore
 import com.jarvis.autonomous.data.FileDocumentStorage
 import com.jarvis.autonomous.data.FileFieldStorage
@@ -58,7 +60,9 @@ import com.jarvis.autonomous.data.OssOcrAbRecord
 import com.jarvis.autonomous.data.OssOcrCoordinator
 import com.jarvis.autonomous.data.OssOcrModelDownloader
 import com.jarvis.autonomous.data.OssOcrPolicy
+import com.jarvis.autonomous.data.SemanticDocHit
 import com.jarvis.autonomous.data.SemanticMemoryCoordinator
+import com.jarvis.autonomous.data.SemanticSearchProvider
 import com.jarvis.autonomous.data.TrainedIngestion
 import com.jarvis.autonomous.service.JarvisForegroundService
 import com.jarvis.autonomous.ui.overlay.HudMemoryPolicy
@@ -115,6 +119,9 @@ fun TrainedJarvisScreen() {
 
     var docs by remember { mutableStateOf<List<DocumentMeta>>(emptyList()) }
     var search by remember { mutableStateOf("") }
+    // M4 (1.47.0): the memory search screen ("Yaadein dhoondo") —
+    // shown in place of this tab until the user goes back.
+    var showSearch by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var pasteTitle by remember { mutableStateOf("") }
@@ -183,7 +190,13 @@ fun TrainedJarvisScreen() {
                 is TrainedIngestion.IngestResult.Ok -> {
                     val detailPart = if (result.detail.isNotBlank()) " ${result.detail}" else ""
                     status = "✓ ${result.title} — ${result.chars} akshar padhe.$detailPart ${result.d1Note}" +
-                        if (result.fieldsSaved > 0) " ${result.fieldsSaved} details bhi yaad rakhe." else ""
+                        if (result.fieldsSaved > 0) " ${result.fieldsSaved} details bhi yaad rakhe." else "" +
+                        // M4: this save evicted older docs — say so
+                        // honestly (they are archived, not lost).
+                        if (result.archivedCount > 0) {
+                            " · ${result.archivedCount} purana doc archive hua " +
+                                "(${result.archivedPushed} hub par bhi)."
+                        } else ""
                     pasteTitle = ""
                     pasteText = ""
                     linkUrl = ""
@@ -366,9 +379,39 @@ fun TrainedJarvisScreen() {
     val stats = remember(docs) {
         runCatching { documentMemory.stats() }.getOrNull()
     }
+    val pinnedCount = docs.count { it.pinned }
     val shownDocs = if (search.isBlank()) docs else docs.filter {
         it.title.contains(search, ignoreCase = true) ||
             it.keywords.any { kw -> kw.contains(search, ignoreCase = true) }
+    }
+
+    // M4: the search screen replaces this tab while open (early
+    // return AFTER all remembers/LaunchedEffects above — hooks must
+    // run unconditionally). M1 + M2 legs wired at the 1.47.0
+    // rebase (see BUILD_NOTES rebase notes): semantic via
+    // SemanticMemoryCoordinator, fields via the screen's
+    // FieldStore, delete prunes vectors via deleteForRefAsync.
+    if (showSearch) {
+        MemorySearchScreen(
+            documentMemory = documentMemory,
+            memoryClient = memoryClient,
+            semanticProvider = object : SemanticSearchProvider {
+                override fun semanticDocHits(query: String, topK: Int): List<SemanticDocHit> =
+                    semanticMemory.semanticDocHits(query, topK).map {
+                        SemanticDocHit(it.refId, it.chunkIndex, it.similarity, it.source)
+                    }
+            },
+            fieldProvider = object : FieldSearchProvider {
+                override fun searchFields(query: String): List<FieldHit> =
+                    fieldStore.listFields().filter {
+                        it.name.contains(query, ignoreCase = true) ||
+                            it.value.contains(query, ignoreCase = true)
+                    }.map { FieldHit(it.name, it.value, it.source) }
+            },
+            onDocDeleted = { semanticMemory.deleteForRefAsync(it) },
+            onClose = { showSearch = false }
+        )
+        return
     }
 
     Column(
@@ -390,8 +433,9 @@ fun TrainedJarvisScreen() {
             color = Color(0xFF8A7A70)
         )
         Text(
-            text = "Yaad rakhe documents (${docs.size}/50)" +
-                (stats?.let { " · ${(it.totalBytes / 1024)} KB" } ?: ""),
+            text = "Yaad rakhe documents (${docs.size}/${DocumentMemoryStore.MAX_DOCUMENTS})" +
+                (stats?.let { " · ${(it.totalBytes / 1024)} KB / 20 MB" } ?: "") +
+                if (pinnedCount > 0) " · $pinnedCount pinned" else "",
             fontSize = 13.sp,
             fontWeight = FontWeight.Bold
         )
@@ -618,7 +662,11 @@ fun TrainedJarvisScreen() {
             }
         }
 
-        // Search.
+        // Search (M4: the full search screen lives behind this button).
+        OutlinedButton(
+            onClick = { showSearch = true },
+            enabled = !busy
+        ) { Text("Yaadein dhoondo (search)") }
         OutlinedTextField(
             value = search,
             onValueChange = { search = it },
@@ -642,7 +690,11 @@ fun TrainedJarvisScreen() {
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(text = doc.title, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    Text(
+                        text = doc.title + if (doc.pinned) " · Pinned" else "",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp
+                    )
                     Text(
                         text = "Jarvis ne padha ✓ · yaad hai ✓ · isse kaam kar sakta hai",
                         fontSize = 12.sp,
@@ -654,6 +706,24 @@ fun TrainedJarvisScreen() {
                         color = Color(0xFF8A7A70)
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        // M4: pin — a pinned doc is never evicted.
+                        OutlinedButton(
+                            onClick = {
+                                val id = doc.id
+                                val pinned = doc.pinned
+                                scope.launch {
+                                    val ok = withContext(Dispatchers.IO) {
+                                        runCatching {
+                                            if (pinned) documentMemory.unpinDocument(id)
+                                            else documentMemory.pinDocument(id)
+                                        }.getOrDefault(false)
+                                    }
+                                    if (ok) refresh() else status = "Pin nahi ho paya."
+                                }
+                            }
+                        ) {
+                            Text(if (doc.pinned) "Pinned ✓" else "Pin karo")
+                        }
                         OutlinedButton(
                             onClick = {
                                 if (deleteArmedId == doc.id) {
