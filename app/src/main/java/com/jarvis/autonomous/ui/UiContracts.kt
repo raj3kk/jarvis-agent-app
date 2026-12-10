@@ -19,9 +19,13 @@ package com.jarvis.autonomous.ui
  * where it runs.
  *
  * RELEASE GATE — "no contract, no merge" from 1.41.0 on: every tab
- * 0..14 has a contract here. A PR that adds a tab must add its
+ * 0..16 has a contract here. A PR that adds a tab must add its
  * contract (and extend the expected range in [UiContractsTest]) or
  * the harness fails. [validate] is the check.
+ *
+ * Tab 15 (Automation) had NO contract at the 1.54.0 tip — the
+ * 1.65.0 release retrofits it (spec §10 tip-vs-plan correction
+ * C1). Tab 16 (Phone Control) is new in 1.65.0.
  *
  * Tab 14 (Live) is in 1.37.0 (PR #44, not merged yet — version
  * order). Its contract lands with this release, written from the
@@ -44,7 +48,7 @@ data class UiAction(
 )
 
 data class UiContract(
-    /** Tab index in MainActivity's bottom bar (0..14). */
+    /** Tab id in MainActivity's drawer (0..16). */
     val tabId: Int,
     /** Tab label as the user sees it. */
     val tabName: String,
@@ -60,8 +64,8 @@ data class UiContract(
 
 object UiContracts {
 
-    /** Tabs 0..13 live in this tree; 14 (Live) is the 1.37.0 tab. */
-    val EXPECTED_TAB_IDS: List<Int> = (0..14).toList()
+    /** Tabs 0..16 live in this tree (15 Automation, 16 Phone Control — 1.65.0). */
+    val EXPECTED_TAB_IDS: List<Int> = (0..16).toList()
 
     val ALL: List<UiContract> = listOf(
         UiContract(
@@ -222,10 +226,19 @@ object UiContracts {
                 UiAction("resumeTask", "Resume a parked / stopped task.", "TaskRegistry"),
                 UiAction("restartTask", "Restart a task from the beginning.", "TaskRegistry"),
                 UiAction("discardTask", "Discard a task.", "TaskRegistry", gated = true),
-                UiAction("setTaskInstruction", "Set a per-task instruction.", "TaskRegistry")
+                UiAction("setTaskInstruction", "Set a per-task instruction.", "TaskRegistry"),
+                // 1.65.0 (OPU loop): the hidden-run actions — the
+                // Work tab shows a run's surface (foreground /
+                // hidden), its origin, and its outbox. Stopping a
+                // hidden run is the same HUD STOP as on the
+                // overlay; the run's stop summary is shown here.
+                UiAction("showHiddenRun", "Show a run that is executing on the hidden display (surface + progress).", "TaskRegistry + PhoneControlStore"),
+                UiAction("stopHiddenRun", "Stop a hidden-display run (HUD STOP — the stop summary is shown).", "JarvisAgentEngine"),
+                UiAction("showRunOrigin", "Show a run's origin (UI / channel / trigger / child) and attendance.", "TaskJournal"),
+                UiAction("showOutbox", "Show the delivery ledger (what was sent, what is uncertain).", "OutboxStore")
             ),
-            stateSources = listOf("TaskRegistry"),
-            notes = "The Work tab is the task list. Resume is the durable-continuation path (1.36.19)."
+            stateSources = listOf("TaskRegistry", "TaskJournal", "OutboxStore"),
+            notes = "The Work tab is the task list. Resume is the durable-continuation path (1.36.19). Hidden runs show their surface + origin here; the outbox is the delivery proof."
         ),
         UiContract(
             tabId = 14, tabName = "Live", screenFile = "ui/LiveScreen.kt (1.37.0, PR #44)",
@@ -238,6 +251,50 @@ object UiContracts {
             ),
             stateSources = listOf("LiveStreamService", "Encrypted stream-key vault"),
             notes = "SL-13: a live broadcast is a public act — per-action approval. SL-14: the stream key is a secret (never logged, printed or spoken). SL-17: live pauses/blurs on private content. The tab itself merges with 1.37.0 (PR #44)."
+        ),
+        // 1.65.0 (C1 — retrofit): Automation had NO contract at
+        // the 1.54.0 tip although it is tab 15 in the drawer. The
+        // contract is written from the 1.52.0 Automation behaviour
+        // (durable Automation entity + scheduler + pending posts).
+        UiContract(
+            tabId = 15, tabName = "Automation", screenFile = "ui/AutomationScreen.kt",
+            actions = listOf(
+                UiAction("listAutomations", "List the durable automations (enabled / disabled).", "AutomationStore"),
+                UiAction("createAutomation", "Create an automation (name + schedule + command).", "AutomationStore"),
+                UiAction("enableAutomation", "Enable an automation.", "AutomationStore"),
+                UiAction("disableAutomation", "Disable an automation.", "AutomationStore"),
+                UiAction("deleteAutomation", "Delete an automation.", "AutomationStore", gated = true),
+                UiAction("runAutomationNow", "Run an automation now.", "AutomationScheduler"),
+                UiAction("listRuns", "List an automation's past runs (history).", "AutomationStore"),
+                UiAction("listPendingPosts", "List pending posts (Flow video → post, parked until Approve).", "AutomationStore"),
+                UiAction("approvePendingPost", "Approve a pending post (per-action approval, SL-13).", "AutomationStore", gated = true),
+                UiAction("rejectPendingPost", "Reject a pending post.", "AutomationStore")
+            ),
+            stateSources = listOf("AutomationStore", "AutomationScheduler"),
+            notes = "Per-action approval is ON by default; per-platform 'Allow all time' grants live here. A Flow→post chain parks as a pending post until Approve — it never posts silently."
+        ),
+        // 1.65.0 (Phone Control — the new tab 16): the wizard,
+        // the 9-line self-check, the helper + watchdog state,
+        // the seat queue, the triage whitelist, and the global
+        // pause. Every action that touches the phone's security
+        // posture is gated or needs the user.
+        UiContract(
+            tabId = 16, tabName = "Phone Control", screenFile = "ui/PhoneControlScreen.kt",
+            actions = listOf(
+                UiAction("runWizard", "Run the one-time pairing wizard (Shizuku wireless-debugging pairing + watchdog grant).", "PhoneControlStore + WatchdogBootstrap", needsUser = true),
+                UiAction("runSelfCheck", "Run the 9-line compatibility self-check and show PASS / FAIL per line.", "PhoneControlSelfCheck"),
+                UiAction("restartHelper", "Restart the helper process (re-pairs from the stored pairing).", "HelperProcess", gated = true),
+                UiAction("stopHelper", "Stop the helper process (hidden-display runs stop).", "HelperProcess", gated = true),
+                UiAction("readHelperStatus", "Read the helper status (alive / display id / trusted or degraded).", "PhoneControlStore"),
+                UiAction("grantWatchdog", "Grant WRITE_SECURE_SETTINGS + the restricted-settings app-op (wizard step, verified by read-back).", "WatchdogBootstrap", needsUser = true),
+                UiAction("readSeatQueue", "Read the Phone Seat queue (1 seat — who holds it, who waits).", "PhoneSeats"),
+                UiAction("readTriageWhitelist", "Read the notification-triage whitelist (default: WhatsApp only).", "JarvisPreferences"),
+                UiAction("setTriageWhitelist", "Change the triage whitelist (WhatsApp / Instagram / Telegram / SMS).", "JarvisPreferences", gated = true),
+                UiAction("pauseAll", "Pause everything (global pause — new starts stop, running work halts, helper stops).", "PauseControl", gated = true),
+                UiAction("resumeAll", "Resume after a pause (helper restarts, automations re-arm).", "PauseControl")
+            ),
+            stateSources = listOf("PhoneControlStore", "PhoneControlSelfCheck", "WatchdogBootstrap", "PhoneSeats", "PauseControl"),
+            notes = "Not paired = foreground only, and the tab says so honestly. The watchdog grant is verified by read-back before the tab claims it. Direct in-app ADB pairing is NOT available in 1.65.0 (SPAKE2 needs native BoringSSL) — pairing runs in the Shizuku app."
         )
     )
 

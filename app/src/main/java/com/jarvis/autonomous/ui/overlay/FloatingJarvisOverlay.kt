@@ -125,6 +125,17 @@ class FloatingJarvisOverlay(
     private var storedDocLineView: TextView? = null
     private var storedDocSnippetView: TextView? = null
 
+    // 1.65.0 (Phone Control): a hidden-display run shows its
+    // progress line here + the STOP button in the pill row (the
+    // stop tap already reaches the engine's cancelActiveTask via
+    // onStopTap — the engine posts the stop summary). The
+    // 1-fps still preview of the hidden display rides in the
+    // mini-screen WebView as a data URL (never a live stream —
+    // one JPEG per second, latest frame only).
+    private var hiddenRunLineView: TextView? = null
+    private var hiddenRunLine: String? = null
+    private var hiddenRunFrameBase64: String? = null
+
     @SuppressLint("ClickableViewAccessibility")
     fun show(expanded: Boolean = false) {
         if (rootView != null) {
@@ -457,6 +468,59 @@ class FloatingJarvisOverlay(
     }
 
     /**
+     * 1.65.0 — a hidden-display run's progress line (null = no
+     * hidden run). Shown in the panel AND as the pill label, with
+     * the STOP button forced visible: one tap cancels the run
+     * (onStopTap → engine cancelActiveTask → stop summary). The
+     * line is plain words ("WhatsApp me … kar raha hoon — aapki
+     * screen free hai"), never coordinates or internals.
+     */
+    fun setHiddenRun(line: String?) {
+        hiddenRunLine = line
+        if (line.isNullOrBlank()) {
+            hiddenRunLineView?.visibility = View.GONE
+            hiddenRunFrameBase64 = null
+            // The frame goes away with the run; the mini-screen
+            // returns to whatever URL it was showing, if any.
+            if (miniScreenUrlValue != null) showMiniScreen() else hideMiniScreen()
+            return
+        }
+        hiddenRunLineView?.text = line
+        hiddenRunLineView?.visibility = View.VISIBLE
+        statusTextView?.text = line
+        panelStatusTextView?.text = line
+        stopButton?.visibility = View.VISIBLE
+    }
+
+    /**
+     * 1.65.0 — the latest still frame of the hidden display as a
+     * Base64 JPEG (null = clear). The caller throttles to ~1 fps;
+     * the overlay renders the latest frame only, in the
+     * mini-screen WebView as a data URL — never a live stream,
+     * never a second WebView. A frame implies a hidden run is
+     * active; a real mini-screen URL returns when the run ends.
+     */
+    fun setHiddenRunFrame(base64Jpeg: String?) {
+        if (base64Jpeg.isNullOrBlank()) {
+            hiddenRunFrameBase64 = null
+            return
+        }
+        hiddenRunFrameBase64 = base64Jpeg
+        val webView = ensureMiniScreenWebView() ?: return
+        miniScreenContainer?.visibility = View.VISIBLE
+        miniScreenToggleView?.text = "Chhupao"
+        webView.loadDataWithBaseURL(
+            null,
+            "<html><body style=\"margin:0;background:#000\">" +
+                "<img src=\"data:image/jpeg;base64,$base64Jpeg\" " +
+                "style=\"width:100%;display:block\"/></body></html>",
+            "text/html",
+            "utf-8",
+            null
+        )
+    }
+
+    /**
      * 1.38.0 — the page Jarvis loaded/shows (null = none). Stored
      * here; auto-loaded when the square is open (and when it opens),
      * unless the user hid this URL with the mini-screen toggle.
@@ -628,6 +692,19 @@ class FloatingJarvisOverlay(
         micRow.addView(micLabel)
         micRow.addView(micToggle)
         panel.addView(micRow)
+
+        // ---- 1.65.0: hidden-display run progress line (hidden until a run starts). ----
+        val hiddenRunLine = TextView(context).apply {
+            text = ""
+            setTextColor(Color.parseColor("#FFD54F"))
+            textSize = 13f
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(0, 14, 0, 0)
+            visibility = View.GONE
+        }
+        panel.addView(hiddenRunLine)
+        hiddenRunLineView = hiddenRunLine
 
         // ---- Permission card (hidden until a request arrives). ----
         val permCard = LinearLayout(context).apply {

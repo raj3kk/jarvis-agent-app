@@ -7,15 +7,15 @@ import org.junit.Test
 
 class UiContractsTest {
 
-    /** The release gate: every tab 0..14 has a well-formed contract. */
+    /** The release gate: every tab 0..16 has a well-formed contract. */
     @Test fun `validate passes — no contract, no merge`() {
         val violations = UiContracts.validate()
         assertTrue("UI contract violations: $violations", violations.isEmpty())
     }
 
-    @Test fun `every tab 0 to 14 has a contract`() {
-        assertEquals((0..14).toList(), UiContracts.tabIds())
-        for (tabId in 0..14) {
+    @Test fun `every tab 0 to 16 has a contract`() {
+        assertEquals((0..16).toList(), UiContracts.tabIds())
+        for (tabId in 0..16) {
             assertNotNull("tab $tabId has no contract", UiContracts.contractFor(tabId))
         }
     }
@@ -36,6 +36,8 @@ class UiContractsTest {
         assertEquals("Calls", UiContracts.contractFor(12)?.tabName)
         assertEquals("Work", UiContracts.contractFor(13)?.tabName)
         assertEquals("Live", UiContracts.contractFor(14)?.tabName)
+        assertEquals("Automation", UiContracts.contractFor(15)?.tabName)
+        assertEquals("Phone Control", UiContracts.contractFor(16)?.tabName)
     }
 
     @Test fun `browser contract carries the agent actions`() {
@@ -51,6 +53,31 @@ class UiContractsTest {
         assertTrue(names.contains("resumeTask"))
         assertTrue(names.contains("restartTask"))
         assertTrue(names.contains("discardTask"))
+    }
+
+    @Test fun `work contract carries the hidden-run actions`() {
+        val names = UiContracts.agentActions(13).map { it.name }
+        assertTrue(names.contains("showHiddenRun"))
+        assertTrue(names.contains("stopHiddenRun"))
+        assertTrue(names.contains("showRunOrigin"))
+        assertTrue(names.contains("showOutbox"))
+    }
+
+    @Test fun `automation contract is retrofitted in 1_55_0`() {
+        val names = UiContracts.agentActions(15).map { it.name }
+        assertTrue(names.contains("listAutomations"))
+        assertTrue(names.contains("createAutomation"))
+        assertTrue(names.contains("listPendingPosts"))
+        assertTrue(names.contains("approvePendingPost"))
+    }
+
+    @Test fun `phone control contract carries the wizard and the self-check`() {
+        val names = UiContracts.agentActions(16).map { it.name }
+        assertTrue(names.contains("runWizard"))
+        assertTrue(names.contains("runSelfCheck"))
+        assertTrue(names.contains("restartHelper"))
+        assertTrue(names.contains("grantWatchdog"))
+        assertTrue(names.contains("pauseAll"))
     }
 
     @Test fun `dangerous actions are gated`() {

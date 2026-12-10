@@ -7,14 +7,18 @@ import android.content.IntentFilter
 import android.net.Uri
 import android.media.AudioManager
 import android.net.ConnectivityManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.os.BatteryManager
+import android.util.Base64
+import android.os.PowerManager
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
 import android.net.NetworkCapabilities
-import com.jarvis.autonomous.automation.AutomationSessionGate
+import com.jarvis.autonomous.BuildConfig
 import com.jarvis.autonomous.data.AgentPlanStore
 import com.jarvis.autonomous.data.BackstopResumeMarkers
 import com.jarvis.autonomous.data.AgentRunState
@@ -59,10 +63,14 @@ import com.jarvis.autonomous.skills.smarthome.HomeAssistantClient
 import com.jarvis.autonomous.skills.smarthome.SmartHomePolicy
 import com.jarvis.autonomous.skills.translate.TranslateClient
 import com.jarvis.autonomous.skills.translate.TranslatePolicy
-import com.jarvis.autonomous.data.SkillsClient
+import com.jarvis.autonomous.data.OutboxStore
+import com.jarvis.autonomous.data.RunInboxStore
+import com.jarvis.autonomous.data.SkillLifecycleStore
+import com.jarvis.autonomous.data.TaskCenterQueue
 import com.jarvis.autonomous.data.ContactsReader
 import com.jarvis.autonomous.data.MediaSessionControl
 import com.jarvis.autonomous.data.PackageStore
+import com.jarvis.autonomous.data.PhoneControlStore
 import com.jarvis.autonomous.data.SemanticMemoryCoordinator
 import com.jarvis.autonomous.data.SemanticMemoryPolicy
 import com.jarvis.autonomous.data.WeatherClient
@@ -98,6 +106,8 @@ import com.jarvis.autonomous.skills.dataanalysis.CsvPolicy
 import com.jarvis.autonomous.skills.expense.ExpensePolicy
 import com.jarvis.autonomous.health.HealthConnectReader
 import com.jarvis.autonomous.health.HealthReadPolicy
+import com.jarvis.autonomous.browser.AppScreenMap
+import com.jarvis.autonomous.browser.AppScreenMapStore
 import com.jarvis.autonomous.browser.BrowserAgentPolicy
 import com.jarvis.autonomous.browser.BrowserPageInventory
 import com.jarvis.autonomous.browser.BrowserUrlOpener
@@ -145,6 +155,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import java.text.SimpleDateFormat
@@ -938,6 +949,47 @@ class JarvisAgentEngine(
     private var cachedSnapshotAtMs: Long = 0L
     private var cachedVisionBase64: String? = null
     private var cachedVisionAtMs: Long = 0L
+    // 1.65.0 (Phone Control — §4.1/§4.3): the run's context, set
+    // by the launcher before the loop starts (defaults = a UI run
+    // on the main display). The loop snapshots these into locals
+    // at entry — two runs overlapping in their chat phase must
+    // never flip each other's origin mid-run — and the gate reads
+    // the snapshot passed in, never these fields directly. The
+    // taint is per-run: cleared at loop entry, marked when the
+    // run reads outside text, cleared again at run end.
+    private var runOrigin: RunOrigin.Origin = RunOrigin.Origin.UI
+    private var runAttendance: RunOrigin.Attendance = RunOrigin.Attendance.PRESENT
+    private var runExecutionSurface: String = "foreground"
+    private var runDisplayId: Int = SenseRound.MAIN_DISPLAY_ID
+    private val runTaint = RiskGuard.RunTaint()
+    // 1.65.0 (§4.3): the phone seat — one seat, held from the
+    // first phone touch until the run ends. The state lives here
+    // (in memory — a dead process holds no seat); the store
+    // mirror is display-only for the Phone Control tab.
+    private var seatState = PhoneSeats.SeatState()
+    private val seatLabels = mutableMapOf<String, String>()
+    private var runSeatId: String? = null
+    // 1.65.0 (§3.9): the loop's budget object (the DELEGATE branch
+    // draws its calls from it — never extra) and the per-run
+    // delegate kill-switch (a failed sub-loop disables DELEGATE
+    // for the rest of the run). Both are set at loop entry.
+    private var currentLoopBudget: TaskBudget? = null
+    private var delegateDisabledForRun: Boolean = false
+    // 1.65.0 (§4.2): the current run's trajectory (for the
+    // LEARN_SKILL Eligibility gate) and whether the run is a
+    // resumed/replayed trajectory. Both are set at loop entry /
+    // on every record update.
+    private var currentRunTrajectory: List<String> = emptyList()
+    private var runWasSeeded: Boolean = false
+    // 1.65.0 (§4.1): the current run's inbox record id (null
+    // when no run is in the inbox — chat turns never join it).
+    private var runInboxId: String? = null
+    // 1.65.0 (§4.1): set when the loop dies by user cancel — the
+    // finally closes the inbox record CANCELLED, not FAILED.
+    private var loopCancelled: Boolean = false
+    // 1.65.0 (§4.1): the Outbox delivery sequence for this run
+    // (reset at loop entry; the delivery id is runId|sequence).
+    private var outboxSeq: Int = 0
     private val fixAttempts = mutableMapOf<String, Int>()
     private var lastDeliveredCommand: ExecutorCommand? = null
     private var lastExecutorWorkKind: ExecutorWorkKind? = null
@@ -1149,6 +1201,217 @@ class JarvisAgentEngine(
     // process death mid-task is visible at the next FGS start
     // (which posts one chat line). A superseding turn overwrites
     // it; a terminal exit clears it via clearTaskScopedState().
+    /**
+     * 1.65.0 (§4.1): the launcher names a run's origin /
+     * attendance / execution surface BEFORE starting the loop
+     * (runAutomation does; a UI launch leaves the defaults). A
+     * hidden surface with no helper display is corrected to
+     * foreground HERE — before the journal entry is written — so
+     * the run record never claims a surface it did not use (a
+     * silent downgrade is forbidden; the correction is honest
+     * because the record says "foreground").
+     */
+    fun setRunContext(
+        origin: RunOrigin.Origin,
+        attendance: RunOrigin.Attendance,
+        executionSurface: String
+    ) {
+        runOrigin = origin
+        runAttendance = attendance
+        runExecutionSurface = executionSurface.trim().lowercase()
+        runDisplayId = if (runExecutionSurface == "hidden") {
+            runCatching { PhoneControlStore.load(context).helperDisplayId }
+                .getOrDefault(-1).takeIf { it > 0 } ?: SenseRound.MAIN_DISPLAY_ID
+        } else {
+            SenseRound.MAIN_DISPLAY_ID
+        }
+        if (runExecutionSurface == "hidden" && runDisplayId == SenseRound.MAIN_DISPLAY_ID) {
+            runExecutionSurface = "foreground"
+        }
+    }
+
+    /**
+     * 1.65.0 (§4.3): the phone seat, taken on FIRST phone touch
+     * (not at loop start — a chat-only run never holds the phone)
+     * and held until the run ends. A second run waits FIFO with
+     * the honest line, cancellable, no timeout; a cancelled wait
+     * leaves the queue (never a ghost waiter). Returns false only
+     * when the wait was cancelled.
+     */
+    private suspend fun waitForPhoneSeat(runId: String, label: String): Boolean {
+        seatLabels[runId] = label
+        while (true) {
+            val now = System.currentTimeMillis()
+            val (next, result) = PhoneSeats.take(seatState, runId, label, now)
+            seatState = next
+            when (result) {
+                is PhoneSeats.TakeResult.Held, PhoneSeats.TakeResult.AlreadyHeld -> {
+                    runSeatId = runId
+                    mirrorSeatToStore()
+                    return true
+                }
+                is PhoneSeats.TakeResult.Waiting -> {
+                    JarvisStateRepository.setAgentState(
+                        AgentRunState.THINKING,
+                        PhoneSeats.waitingLine(seatState, runId)
+                    )
+                    try {
+                        var waited = 0L
+                        while (waited < 5_000L) {
+                            delay(250L)
+                            waited += 250L
+                            if (stopRequested || !currentCoroutineContext().isActive) {
+                                seatState = PhoneSeats.cancelWaiting(seatState, runId)
+                                seatLabels.remove(runId)
+                                mirrorSeatToStore()
+                                return false
+                            }
+                        }
+                    } catch (ce: CancellationException) {
+                        seatState = PhoneSeats.cancelWaiting(seatState, runId)
+                        seatLabels.remove(runId)
+                        mirrorSeatToStore()
+                        throw ce
+                    }
+                }
+            }
+        }
+    }
+
+    /** 1.65.0 (§4.1): the stop summary — what was done, what was seen, what is unfinished. Chat-only (the cancel path already speaks "rok diya" once — never twice). */
+    private fun postStopSummary(
+        executor: ActionExecutor,
+        done: List<String>,
+        seen: String,
+        goal: String
+    ) {
+        runCatching {
+            val line = executor.stopSummary(
+                done = done.takeLast(5),
+                seen = seen.ifBlank { "screen" },
+                unfinished = listOf(goal)
+            )
+            JarvisStateRepository.addChatMessage("Jarvis", line)
+            persistChat()
+        }
+    }
+
+    /** 1.65.0 (§4.3): release the seat (idempotent) + clear the run taint. Runs in the loop's finally. */
+    private fun releaseRunSeat() {
+        val held = runSeatId ?: return
+        runSeatId = null
+        val now = System.currentTimeMillis()
+        seatState = PhoneSeats.release(seatState, held, now)
+        seatLabels.remove(held)
+        // A promoted waiter keeps its label (release() clears it
+        // — the label lives in seatLabels, not in the state).
+        val promoted = seatState.holderRunId
+        if (promoted.isNotBlank()) {
+            seatState = seatState.copy(holderLabel = seatLabels[promoted] ?: "")
+        }
+        mirrorSeatToStore()
+        runTaint.clear()
+    }
+
+    /** 1.65.0 (§4.3): the seat mirror for the Phone Control tab (display-only — the engine's memory is authoritative). */
+    // 1.65.0 (§4.1/§4.2): the RunInbox + TaskCenter queue
+    // helpers. All IO is best-effort — a store failure never
+    // breaks the run it records.
+    private fun loadInbox(): RunInbox.Inbox = runCatching {
+        RunInboxStore.fromJson(JarvisStore.getSection(JarvisStore.SEC_RUN_INBOX) as? String)
+    }.getOrDefault(RunInbox.Inbox())
+
+    private fun saveInbox(inbox: RunInbox.Inbox) {
+        runCatching {
+            JarvisStore.setSection(
+                JarvisStore.SEC_RUN_INBOX,
+                RunInboxStore.toJson(RunInboxStore.cap(inbox))
+            )
+        }
+    }
+
+    private fun taskCenterDir(): File = File(context.filesDir, "task_center")
+
+    private fun loadTaskCenterQueue(): TaskCenterQueue.Queue =
+        runCatching { TaskCenterQueue.FileStore.load(taskCenterDir()) }
+            .getOrDefault(TaskCenterQueue.Queue())
+
+    private fun saveTaskCenterQueue(queue: TaskCenterQueue.Queue) {
+        runCatching { TaskCenterQueue.FileStore.save(taskCenterDir(), queue) }
+    }
+
+    /** The oldest queued follow-up for the main conversation (FIFO) — null when none is queued. */
+    private fun dequeueFollowUp(): TaskCenterQueue.FollowUp? {
+        val (queue, item) = TaskCenterQueue.dequeue(
+            loadTaskCenterQueue(), TaskCenterQueue.MAIN_CONVERSATION_ID
+        )
+        if (item != null) saveTaskCenterQueue(queue)
+        return item
+    }
+
+    /** Record a send in the Outbox ledger BEFORE it goes out (null = the same delivery was already sent). */
+    private fun recordOutboxSend(runId: String, kind: String, contact: String, text: String): Outbox.Entry? {
+        // The message id is stable per (run, contact, text) — a
+        // loop retry of the same send is refused as a duplicate,
+        // while a later run (a new runId) may send the same text again.
+        val messageId = "$kind-$runId-$contact-${text.hashCode()}"
+        return OutboxStore.record(
+            context, runId, outboxSeq++, messageId,
+            "$kind: $contact", text
+        )
+    }
+
+    /** True when the main screen is off (the run cannot see or touch the phone). */
+    private fun isScreenOff(): Boolean {
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return false
+        return !pm.isInteractive
+    }
+
+    /** True when the helper's trusted display is up (a hidden run can act with the screen off). */
+    private fun helperDisplayUp(): Boolean {
+        val store = runCatching { PhoneControlStore.load(context) }.getOrNull() ?: return false
+        return store.helperAlive && store.helperDisplayId > 0
+    }
+
+    private fun mirrorSeatToStore() {
+        runCatching {
+            val store = PhoneControlStore.load(context)
+            PhoneControlStore.save(
+                context,
+                store.copy(
+                    seatHolderLabel = seatState.holderLabel,
+                    seatQueueLabels = seatState.queue.mapNotNull { seatLabels[it] }
+                )
+            )
+        }
+    }
+
+    /**
+     * 1.65.0: the confirm key for a decision — the exact key the
+     * gate records when the user says yes, and the executor
+     * consults before its last-line re-check. Extracted from the
+     * gate so the two can never drift: a confirmed payee+amount
+     * (or path, or platform set) must never also confirm a
+     * different one.
+     */
+    private fun sensitiveKeyFor(d: AgentDecision): String {
+        return if (d.action == "UPI_HELPER") {
+            "UPI_HELPER:${d.upiPayee}:${d.upiAmount}"
+        } else if (d.action.startsWith("FILE_")) {
+            "${d.action}:${d.filePath}:${d.fileDestPath}"
+        } else if (d.action == "SMART_HOME") {
+            "SMART_HOME:${d.smartHomeEntity}:${d.smartHomeService}"
+        } else if (d.action == "POST_SOCIAL") {
+            SocialPostPolicy.approvalKey(
+                SocialPostPolicy.parsePlatforms(d.postPlatforms) ?: emptyList()
+            )
+        } else if (d.action == "AUTOMATION") {
+            "AUTOMATION:delete:${d.automationName}"
+        } else {
+            "${d.action}:${d.contact.ifBlank { d.text.take(40) }}"
+        }
+    }
+
     private fun persistLoopTaskRecord(goal: String) {
         // 1.30.0 (P2.1): the record now carries the last step
         // summary + trajectory, updated as the loop progresses
@@ -1191,7 +1454,15 @@ class JarvisAgentEngine(
                     browserUrl = "",
                     createdAtMs = existing?.createdAtMs ?: loopTaskStartedAtMs,
                     updatedAtMs = loopTaskStartedAtMs,
-                    dayKey = dayKey
+                    dayKey = dayKey,
+                    // 1.65.0 (§4.1): the run's origin / attendance /
+                    // surface / seat — set by the launcher before
+                    // the loop starts (defaults: UI / PRESENT /
+                    // foreground / no seat yet).
+                    origin = runOrigin.name,
+                    attendance = runAttendance.name,
+                    executionSurface = runExecutionSurface,
+                    seatId = runSeatId ?: ""
                 )
             )
         }
@@ -1208,6 +1479,9 @@ class JarvisAgentEngine(
      *  (stepIndex = steps completed, trajectory capped at 12) —
      *  a kill mid-task resumes from the journal, not from scratch. */
     private fun updateLoopTaskRecord(goal: String, lastStepSummary: String, trajectory: List<String>) {
+        // 1.65.0 (§4.2): the trajectory feeds the LEARN_SKILL
+        // Eligibility gate (action-verb count + handover check).
+        currentRunTrajectory = trajectory.toList()
         runCatching {
             JarvisStore.setSection(
                 JarvisStore.SEC_LOOP_TASK,
@@ -1241,7 +1515,14 @@ class JarvisAgentEngine(
                     browserUrl = "",
                     createdAtMs = existing?.createdAtMs ?: now,
                     updatedAtMs = now,
-                    dayKey = dayKey
+                    dayKey = dayKey,
+                    // 1.65.0 (§4.1): the origin/surface stay as
+                    // created; the seat refreshes (it is taken
+                    // lazily, on first phone touch, after creation).
+                    origin = existing?.origin?.takeIf { it.isNotBlank() } ?: runOrigin.name,
+                    attendance = existing?.attendance?.takeIf { it.isNotBlank() } ?: runAttendance.name,
+                    executionSurface = existing?.executionSurface?.takeIf { it.isNotBlank() } ?: runExecutionSurface,
+                    seatId = runSeatId ?: existing?.seatId ?: ""
                 )
             )
         }
@@ -1670,7 +1951,12 @@ class JarvisAgentEngine(
      */
     private suspend fun checkExecutionGate(
         d: AgentDecision,
-        snapshotHasPayment: Boolean
+        snapshotHasPayment: Boolean,
+        // 1.65.0 (§4.1/§3.7): the loop passes its snapshotted
+        // run origin + taint; other callers take the engine's
+        // current run context (UI / un-tainted by default).
+        origin: RunOrigin.Origin = runOrigin,
+        taint: RiskGuard.RunTaint = runTaint
     ): Pair<GateOutcome, String> {
         // A-H1 validation blocks (engine side; LlmClient parses too).
         when (d.action) {
@@ -1796,12 +2082,55 @@ class JarvisAgentEngine(
             "POST_SOCIAL" -> if (d.postPlatforms.isBlank() || d.filePath.isBlank()) {
                 return GateOutcome.BLOCK_STEP to "POST_SOCIAL platforms/filePath blank"
             }
+            // 1.65.0 (new actions — same shape as the LlmClient
+            // validation): HAND_TO_USER needs the reason, DELEGATE
+            // needs the sub-task, UPDATE_PLAN needs the plan text.
+            "HAND_TO_USER" -> if (d.handReason.isBlank()) {
+                return GateOutcome.BLOCK_STEP to "HAND_TO_USER handReason blank"
+            }
+            "DELEGATE" -> if (d.delegateTask.isBlank()) {
+                return GateOutcome.BLOCK_STEP to "DELEGATE delegateTask blank"
+            }
+            "UPDATE_PLAN" -> if (d.planText.isBlank()) {
+                return GateOutcome.BLOCK_STEP to "UPDATE_PLAN planText blank"
+            }
         }
+        // 1.65.0 (§4.1): origin capabilities — an unattended run
+        // may not pay, send to a new recipient, delete, change
+        // security settings, or create schedules. It PARKS (the
+        // task waits as a pending confirmation) instead of doing
+        // it — the model re-planning from a BLOCK would just try
+        // again until the budget died.
+        val originNeed = when (d.action) {
+            "UPI_HELPER" -> RunOrigin.NeedKind.PAY
+            "WHATSAPP_SEND", "REPLY_NOTIFICATION" -> RunOrigin.NeedKind.SEND_NEW
+            "FILE_DELETE" -> RunOrigin.NeedKind.DELETE
+            "POST_SOCIAL" -> RunOrigin.NeedKind.POST
+            "AUTOMATION" -> if (d.automationOp == "create") RunOrigin.NeedKind.CREATE_SCHEDULE else null
+            else -> null
+        }
+        if (originNeed != null && !RunOrigin.allowed(origin, originNeed)) {
+            return GateOutcome.PAUSE_TASK to RunOrigin.parkReason(origin, originNeed)
+        }
+        // 1.65.0 (§3.7): RiskGuard combine — the model's own risk
+        // declaration merged with the keyword layer (a strong
+        // keyword always stands; a declaration can only raise).
+        // A flagged step is SENSITIVE: it joins the voice-confirm
+        // flow below (never a silent BLOCK — the user is asked,
+        // and a yes records the confirm key). The dedicated
+        // send/pay/post actions already ask there; the combine
+        // adds the tap/type/delete cases the old gate never saw.
+        val combinedRisk = RiskGuard.combine(
+            RiskGuard.classify("${d.text} ${d.appName} ${d.contact}"),
+            d.risk, d.deleteScope
+        )
         // Sensitive-action confirmation (OPEN_URL excluded here: its
         // branch runs the same browser-approval gate, A-C4).
         val payLike = snapshotHasPayment ||
             PAY_SEND_KEYWORDS.any { (d.text + " " + d.contact).lowercase().contains(it) }
-        val isSensitive = d.action in setOf("WHATSAPP_SEND", "REPLY_NOTIFICATION", "CALL") ||
+        val isSensitive = (combinedRisk.needsConfirm &&
+            d.action !in setOf("HAND_TO_USER", "UPDATE_PLAN", "DELEGATE")) ||
+            d.action in setOf("WHATSAPP_SEND", "REPLY_NOTIFICATION", "CALL") ||
             (payLike && d.action in setOf("TAP_NODE", "TAP_XY", "TYPE_TEXT")) ||
             // 1.36.10: a UPI pay is money leaving the user's
             // account — it always asks first, even though the
@@ -1834,38 +2163,18 @@ class JarvisAgentEngine(
             // schedule too — the gate asks first, naming it.
             (d.action == "AUTOMATION" && d.automationOp == "delete")
         if (!isSensitive) return GateOutcome.ALLOW to ""
-        // 1.36.10: the confirmation key is payee + amount for a
-        // UPI pay — a confirmed ₹250 to ramesh@okhdfc must never
-        // also confirm ₹5,000 to someone else.
-        val key = if (d.action == "UPI_HELPER") {
-            "UPI_HELPER:${d.upiPayee}:${d.upiAmount}"
-        } else if (d.action.startsWith("FILE_")) {
-            // 1.36.16: the key is action + path (destination for
-            // copy/move) — a confirmed write to one file must never
-            // also confirm a write to another.
-            "${d.action}:${d.filePath}:${d.fileDestPath}"
-        } else if (d.action == "SMART_HOME") {
-            // 1.42.0: the key is action + entity + service — a
-            // confirmed light-on must never also confirm a
-            // thermostat change.
-            "SMART_HOME:${d.smartHomeEntity}:${d.smartHomeService}"
-        } else if (d.action == "POST_SOCIAL") {
-            // 1.52.0 (SL-13 / Q6): the key is the platform set —
-            // a confirmed post to Instagram must never also
-            // confirm a post to YouTube.
-            SocialPostPolicy.approvalKey(
-                SocialPostPolicy.parsePlatforms(d.postPlatforms) ?: emptyList()
-            )
-        } else if (d.action == "AUTOMATION") {
-            // 1.52.0 (SL-2): the key is the automation name — a
-            // confirmed delete of one automation must never also
-            // delete another.
-            "AUTOMATION:delete:${d.automationName}"
-        } else {
-            "${d.action}:${d.contact.ifBlank { d.text.take(40) }}"
-        }
+        // 1.65.0: the confirmation key (see sensitiveKeyFor) — a
+        // confirmed payee + amount (or path, or platform set) must
+        // never also confirm a different one.
+        val key = sensitiveKeyFor(d)
         if (confirmedSensitiveKeys.contains(key)) return GateOutcome.ALLOW to ""
-        if (!prefs.confirmSensitiveActions) {
+        // 1.65.0 (§3.7): taint overrides the "confirms OFF" auto-
+        // allow for sends — a run that read outside text ALWAYS
+        // asks before sending, even when the user switched the
+        // confirm pref off. Other actions keep the pref.
+        if (!prefs.confirmSensitiveActions &&
+            !(taint.sendNeedsConfirm() && d.action in setOf("WHATSAPP_SEND", "REPLY_NOTIFICATION"))
+        ) {
             confirmedSensitiveKeys.add(key)
             return GateOutcome.ALLOW to ""
         }
@@ -1903,9 +2212,35 @@ class JarvisAgentEngine(
             // 1.52.0 (SL-2): the delete question names the
             // automation (its schedule goes with it).
             "AUTOMATION" -> "Is automation ko hata dun: ${d.automationName}? Iska schedule bhi band ho jayega."
-            else -> "Ye payment/send wala kaam hai, kar dun?"
+            // 1.65.0 (§3.7): a RiskGuard-flagged tap/type has no
+            // dedicated question — the tier word names the risk in
+            // plain words.
+            else -> if (combinedRisk.needsConfirm) {
+                val tierWord = when (combinedRisk.tier) {
+                    RiskGuard.Tier.MONEY -> "payment"
+                    RiskGuard.Tier.SECURITY -> "security"
+                    RiskGuard.Tier.DELETE -> "delete"
+                    RiskGuard.Tier.SEND -> "send"
+                    RiskGuard.Tier.CHANGE -> "settings change"
+                    RiskGuard.Tier.NONE -> "risky"
+                }
+                "Ye $tierWord wala step hai — kar dun?"
+            } else "Ye payment/send wala kaam hai, kar dun?"
         }
-        val reply = askUserVoice(question) ?: return GateOutcome.PAUSE_TASK to "question not spoken"
+        // 1.65.0 (§3.10): the "needs your OK" notification —
+        // the user can answer by tapping Approve/Deny instead of
+        // speaking (or, for money/security/delete, by opening the
+        // app and reviewing). The notification completes the same
+        // voice-reply wait the gate is already in, so the answer
+        // lands in one place.
+        JarvisStateRepository.setNeedsOk(
+            JarvisStateRepository.NeedsOkRequest(question, combinedRisk.tier.name)
+        )
+        val reply = try {
+            askUserVoice(question)
+        } finally {
+            JarvisStateRepository.setNeedsOk(null)
+        } ?: return GateOutcome.PAUSE_TASK to "question not spoken"
         if (isAffirmativeReply(reply.lowercase()) || isYesReply(reply)) {
             confirmedSensitiveKeys.add(key)
             return GateOutcome.ALLOW to ""
@@ -3295,6 +3630,24 @@ class JarvisAgentEngine(
         val updated = TaskJournalStore.markStatus(entry.id, JournalStatus.PARKED)
         val parked = updated.firstOrNull { it.id == entry.id }?.status == JournalStatus.PARKED
         if (!parked) return
+        // 1.65.0 (§4.1): the parked run joins the inbox as PAUSED
+        // (a steer parks the current run and queues the new one —
+        // the parked run is resumable from the Work tab, never lost).
+        runCatching {
+            val inbox = loadInbox()
+            val record = inbox.findByGoal(runningGoal)
+            if (record != null && record.state == RunInbox.RunState.RUNNING) {
+                saveInbox(
+                    RunInbox.Inbox(inbox.runs.map {
+                        if (it.id == record.id) it.copy(
+                            state = RunInbox.RunState.PAUSED,
+                            updatedAtMs = System.currentTimeMillis(),
+                            reason = "steered: a new command started"
+                        ) else it
+                    })
+                )
+            }
+        }
         val loopRecordGoal = runCatching {
             (JarvisStore.getSection(JarvisStore.SEC_LOOP_TASK) as? JSONObject)?.optString("goal", "")
         }.getOrDefault("") ?: ""
@@ -4399,7 +4752,13 @@ class JarvisAgentEngine(
      *  when no skill matches or the catalog is empty. */
     internal fun planSkillsContext(goal: String): String {
         return runCatching {
-            SkillsClient.promptContextForInstalled(context, goal)
+            // 1.65.0 (§11): archived trial skills are not offered.
+            val archived = runCatching {
+                SkillLifecycleStore.fromJson(
+                    JarvisStore.getSection(JarvisStore.SEC_SKILL_LIFECYCLE) as? String
+                ).archivedIds()
+            }.getOrDefault(emptySet())
+            SkillsClient.promptContextForInstalled(context, goal, archived)
         }.getOrDefault("")
     }
 
@@ -5492,9 +5851,28 @@ class JarvisAgentEngine(
         })
     }
 
-    fun handleUserCommand(rawCommand: String) {
+    /**
+     * 1.65.0 (§4.1): a run's origin / attendance / surface ride in
+     * with the command — and are RESET here on every command, so a
+     * TRIGGER run can never leak its strict (or loose) context into
+     * the next UI turn. UI launches (voice, text, HUD) leave the
+     * defaults (UI / PRESENT / foreground); a channel launcher (a
+     * notification reply action, when one exists) passes CHANNEL /
+     * REACHABLE; runAutomation passes TRIGGER / UNATTENDED + its
+     * surface for COMMAND runs. No launcher passes CHANNEL yet —
+     * the triage shows a count and the user starts the run by
+     * voice/text (UI) — the seam exists so the first channel
+     * launcher does not need an engine change.
+     */
+    fun handleUserCommand(
+        rawCommand: String,
+        origin: RunOrigin.Origin = RunOrigin.Origin.UI,
+        attendance: RunOrigin.Attendance = RunOrigin.Attendance.PRESENT,
+        executionSurface: String = "foreground"
+    ) {
         val trimmed = rawCommand.trim()
         if (trimmed.isEmpty()) return
+        setRunContext(origin, attendance, executionSurface)
         // 1.42.0 (N5 routines): a scheduled / geofence / event
         // firing arrives as a marker command from the FGS
         // (LocalScheduler alarm, GeofenceReceiver,
@@ -5507,6 +5885,30 @@ class JarvisAgentEngine(
         if (trimmed.startsWith(RoutineStore.ROUTINE_RUN_MARKER)) {
             val routineId = trimmed.removePrefix(RoutineStore.ROUTINE_RUN_MARKER).trim()
             if (routineId.isNotEmpty()) runRoutine(routineId)
+            return
+        }
+        // 1.65.0 (§4.2): a follow-up while a run waits on the
+        // user is QUEUED for that conversation — it never starts a
+        // competing run. A short reply (3 words or fewer — "haan",
+        // "500 bhejo") is plausibly the answer to the waiting
+        // question, so it passes through to the normal path; a
+        // longer instruction queues. The queued item is never lost
+        // — the next loop start drains it (FIFO).
+        val waitingRun = loadInbox().runs.firstOrNull {
+            it.state == RunInbox.RunState.WAITING_USER
+        }
+        if (waitingRun != null && trimmed.split(Regex("\\s+")).size > 3) {
+            val (queue, _) = TaskCenterQueue.enqueue(
+                loadTaskCenterQueue(),
+                TaskCenterQueue.MAIN_CONVERSATION_ID,
+                rawCommand, origin.name, System.currentTimeMillis()
+            )
+            saveTaskCenterQueue(queue)
+            JarvisStateRepository.addChatMessage(
+                "Jarvis",
+                "Pehle wale kaam ka jawab chahiye ('${waitingRun.goal.take(60)}') — ye follow-up queue me daal diya, jawab aate hi karunga."
+            )
+            runCatching { persistChat() }
             return
         }
         // 1.36.12 (C1): a fresh user command ends the stop window —
@@ -7348,7 +7750,13 @@ class JarvisAgentEngine(
                 browserUrl = "",
                 createdAtMs = existing?.createdAtMs ?: now,
                 updatedAtMs = now,
-                dayKey = dayKey
+                dayKey = dayKey,
+                // 1.65.0 (§4.1): a continuation is the same run —
+                // its origin / attendance / surface carry over.
+                origin = existing?.origin ?: runOrigin.name,
+                attendance = existing?.attendance ?: runAttendance.name,
+                executionSurface = existing?.executionSurface ?: runExecutionSurface,
+                seatId = existing?.seatId ?: ""
             )
         )
         val line = "Pehla hissa poora hua ($reason) — aage ka hissa continue kar raha hoon, hissa ${chunkIndex + 1}."
@@ -7463,6 +7871,69 @@ class JarvisAgentEngine(
         }
     }
 
+    /**
+     * 1.65.0 (§3.6): start thinking early (speculation). The model
+     * call starts when the screen *looks* settled; while it thinks,
+     * the live screen is polled every 120 ms (lastUiEventMs — a
+     * cheap signal, no re-capture). On a change, the call is
+     * cancelled and re-sent with a FRESH screen (SenseRound tree +
+     * SoM from a new capture — the full OCR/vision path is not
+     * re-run; the tree is the re-plan signal, and the image rides
+     * unchanged). Max 2 restarts per step, then one final direct
+     * decide after a full settle wait. Budget rule: every re-sent
+     * call counts as an LLM call (noteLlmCall); when the budget
+     * refuses a re-send, null is returned and the caller lets the
+     * loop's ceiling logic decide (continue / park / fail).
+     * Kill-switch: prefs.speculationEnabled (default ON).
+     * The receiver scope is the loop's — the async decide and the
+     * poll share it, so a loop cancel kills both together.
+     */
+    private suspend fun CoroutineScope.decideWithSpeculation(
+        budget: TaskBudget,
+        accService: JarvisAccessibilityService?,
+        displayId: Int,
+        initialScreenTree: String,
+        speculate: Boolean,
+        decide: suspend (screenTree: String) -> AgentDecision
+    ): AgentDecision? {
+        if (!speculate || accService == null) return decide(initialScreenTree)
+        var restarts = 0
+        var screenTree = initialScreenTree
+        var lastEventMs = accService.lastUiEventMs()
+        while (true) {
+            val deferred = async { decide(screenTree) }
+            var changed = false
+            while (!deferred.isCompleted) {
+                delay(ScreenSettle.SPECULATION_POLL_MS)
+                if (accService.lastUiEventMs() != lastEventMs) {
+                    changed = true
+                    break
+                }
+            }
+            if (!changed) return deferred.await()
+            deferred.cancel()
+            runCatching { deferred.await() }
+            if (restarts >= ScreenSettle.MAX_SPECULATION_RESTARTS) {
+                // Out of restarts: wait for a full settle (600 ms
+                // quiet, 1.5 s cap), then one final direct decide
+                // on the fresh screen.
+                val waitStarted = System.currentTimeMillis()
+                while (!ScreenSettle.isSettled(accService.lastUiEventMs(), System.currentTimeMillis()) &&
+                    System.currentTimeMillis() - waitStarted < ScreenSettle.CAP_MS
+                ) {
+                    delay(ScreenSettle.SPECULATION_POLL_MS)
+                }
+                val fresh = accService.captureScreenSnapshot(displayId)
+                return decide(SenseRound.toContextText(SenseRound.build(fresh, displayId)))
+            }
+            if (!budget.noteLlmCall()) return null
+            restarts++
+            val fresh = accService.captureScreenSnapshot(displayId)
+            screenTree = SenseRound.toContextText(SenseRound.build(fresh, displayId))
+            lastEventMs = accService.lastUiEventMs()
+        }
+    }
+
     private suspend fun runAutonomousLoop(
         initialGoal: String,
         memoryContext: String = "",
@@ -7527,11 +7998,67 @@ class JarvisAgentEngine(
         persistChat()
         JarvisStateRepository.setCurrentGoal(currentGoal)
 
+        // 1.65.0 (§4.1/§4.3): snapshot the launcher's run context
+        // into loop locals — a second run starting mid-loop must
+        // never flip this run's origin, surface, or display. The
+        // taint starts clean for this run.
+        val loopOrigin = runOrigin
+        val loopAttendance = runAttendance
+        val loopExecutionSurface = runExecutionSurface
+        val loopDisplayId = runDisplayId
+        val loopTaint = runTaint
+        loopTaint.clear()
+        val loopRunId = activeExecutorCommand?.id ?: "loop-${System.currentTimeMillis()}"
+        // The ONE execution entry for this run (§4.1): every
+        // outward act flows through it (live re-check, RiskGuard,
+        // origin, taint, pacing) before the dispatch.
+        val actionExecutor = ActionExecutor(
+            perform = { d, acc -> executeDecisionAction(d, acc) },
+            origin = loopOrigin,
+            taint = loopTaint,
+            isConfirmed = { d -> sensitiveKeyFor(d) in confirmedSensitiveKeys }
+        )
+        // Screen history for the journal digests (§3.8) — one
+        // (skeleton, labels) pair per sense round.
+        var lastHiddenFrameAtMs: Long = 0L
+        val screenHistory = mutableListOf<Pair<String, List<String>>>()
+        // The App Screen Map for native apps (§5) — loaded once,
+        // grown every sense round, saved best-effort.
+        var appScreenMap = runCatching {
+            AppScreenMapStore.fromJson(JarvisStore.getSection(JarvisStore.SEC_APP_SCREEN_MAP) as? String)
+        }.getOrDefault(AppScreenMap.AppMap())
+        // The last screen the run saw (the stop summary's "seen").
+        var lastSeenScreen = ""
+
         val previousActions = mutableListOf<String>()
         // 1.30.0 (P2.1): a resume seeds the trajectory (steps
         // already done + the unanswered question) — the planner
         // sees where the task got to before the kill.
         previousActions.addAll(seededPreviousActions)
+        loopCancelled = false
+        outboxSeq = 0
+        var consecutiveBlankScreens = 0
+        // 1.65.0 (§4.1): the run joins the inbox (RUNNING) — a
+        // steer parks it, a hand-off waits on it, a cancel closes it.
+        val (inboxAfterEnqueue, inboxRecord) = RunInbox.enqueue(
+            loadInbox(), currentGoal, loopOrigin.name, System.currentTimeMillis()
+        )
+        saveInbox(inboxAfterEnqueue)
+        runInboxId = inboxRecord.id
+        // 1.65.0 (§4.2): a follow-up queued while a run was waiting
+        // rides the next loop that starts (same conversation, FIFO)
+        // — it is never lost, and it never starts a competing run.
+        val queuedFollowUp = dequeueFollowUp()
+        if (queuedFollowUp != null) {
+            previousActions.add(
+                "Follow-up (queued while a run was waiting): ${queuedFollowUp.goal}"
+            )
+            JarvisStateRepository.addChatMessage(
+                "Jarvis",
+                "Queued follow-up bhi kar raha hoon: '${queuedFollowUp.goal.take(80)}'"
+            )
+            runCatching { persistChat() }
+        }
         // R1 (N3): the loop is budget-gated, not step-counted. The
         // budget is per-run and in-memory (a LOOP task has no
         // persisted plan file — only PLAN tasks record budget in
@@ -7544,6 +8071,10 @@ class JarvisAgentEngine(
         // is a var — a continuation chunk resets it (fresh 15 min
         // / 20 calls) and the loop continues in place.
         var budget = TaskBudget()
+        currentLoopBudget = budget
+        delegateDisabledForRun = false
+        runWasSeeded = seededPreviousActions.isNotEmpty()
+        currentRunTrajectory = seededPreviousActions.toList()
         var step = 1
         var lastScreenHash = 0
         var consecutiveSameScreenCount = 0
@@ -7583,6 +8114,7 @@ class JarvisAgentEngine(
                     when (tryContinueLoopChunk(currentGoal, reason, step, previousActions)) {
                         LoopCeilingOutcome.CONTINUED -> {
                             budget = TaskBudget()
+                            currentLoopBudget = budget
                             // L4/A1: the continuation re-stamps the
                             // loop record — the 30-min resume window
                             // renews, so an actively-progressing
@@ -7897,9 +8429,228 @@ class JarvisAgentEngine(
                 } else {
                     effectiveTree
                 }
+
+                // 1.65.0 (§3.1/§3.7/§3.8/§5): the display-scoped
+                // sense round. The effective tree above is unchanged
+                // (the main-path prompt is byte-identical to 1.54.0);
+                // the SenseRound view rides ALONGSIDE it — the
+                // numbered tree + SoM list the model taps by number.
+                // Built HERE, before the blank-screen check below
+                // reads it (the declaration used to sit after its
+                // first use — a latent compile error the 1.65.0
+                // harness caught). Pure build from the snapshot;
+                // the same snapshot the rest of the round uses.
+                val senseRound = if (skipSnapshot) null else SenseRound.build(snapshot, loopDisplayId)
+                if (!skipSnapshot) {
+                    // Taint: reading another app's screen is reading
+                    // outside text — the run is tainted from here on
+                    // (its sends always confirm, §3.7). Jarvis's own
+                    // screens are not outside text.
+                    if (snapshot.packageName != BuildConfig.APPLICATION_ID &&
+                        snapshot.packageName !in setOf(
+                            "AccessibilityService_Not_Connected",
+                            "ChatTurn_NoScreenCapture", "unknown"
+                        )
+                    ) {
+                        loopTaint.mark()
+                    }
+                    // Seat heartbeat: the holder heartbeats every
+                    // sense round (a dead holder's seat goes stale
+                    // in 15 min, reclaimed by the backstop tick).
+                    runSeatId?.let {
+                        seatState = PhoneSeats.heartbeat(seatState, it, System.currentTimeMillis())
+                    }
+                    lastSeenScreen = snapshot.packageName
+            // 1.65.0 (§4.2): screen off + no helper display = the
+            // run cannot act — park honestly instead of spinning on
+            // an empty screen. A hidden run with the helper up keeps
+            // going (the hidden display works with the main screen
+            // off); a foreground run always parks (its surface is off).
+            if (!skipSnapshot && isScreenOff() &&
+                (loopExecutionSurface == "foreground" || !helperDisplayUp())
+            ) {
+                markLoopJournalTerminal(currentGoal, JournalStatus.PAUSED)
+                runInboxId?.let { id ->
+                    val inbox = loadInbox()
+                    val updated = RunInbox.Inbox(inbox.runs.map {
+                        if (it.id == id) it.copy(
+                            state = RunInbox.RunState.PAUSED,
+                            updatedAtMs = System.currentTimeMillis(),
+                            reason = "screen off, helper display down"
+                        ) else it
+                    })
+                    saveInbox(updated)
+                }
+                JarvisStateRepository.setAgentState(
+                    AgentRunState.IDLE,
+                    "Screen off hai — kaam ruk gaya. Screen on karke Work tab se resume kar sakte ho."
+                )
+                JarvisStateRepository.setCurrentGoal("")
+                JarvisStateRepository.addChatMessage(
+                    "Jarvis",
+                    "Screen off hai aur helper display bhi nahi hai — isliye ye kaam rok diya. Screen on karke Work tab se dobara shuru kar sakte ho."
+                )
+                runCatching { persistChat() }
+                clearTaskScopedState()
+                return
+            }
+            // 1.65.0 (§3.12): a protected (black/empty) screen
+            // hands over to the user — two consecutive blank sense
+            // rounds (the first may be a transient load), then the
+            // run parks on the main screen for the user to take
+            // over. A disconnected Accessibility service is a
+            // different failure (notConnected) and never parks here.
+            if (!skipSnapshot && senseRound?.isBlank == true && senseRound?.notConnected != true) {
+                consecutiveBlankScreens++
+                if (consecutiveBlankScreens >= 2) {
+                    val reason = "Screen khaali/protected dikh rahi hai — aap khud dekh lo."
+                    markLoopJournalTerminal(currentGoal, JournalStatus.WAITING_USER)
+                    runInboxId?.let { id ->
+                        saveInbox(RunInbox.handback(loadInbox(), id, reason, System.currentTimeMillis()))
+                    }
+                    JarvisStateRepository.setAgentState(
+                        AgentRunState.IDLE,
+                        "Paused — screen protected/khaali hai."
+                    )
+                    JarvisStateRepository.setCurrentGoal("")
+                    JarvisStateRepository.addChatMessage("Jarvis", reason)
+                    runCatching { persistChat() }
+                    clearTaskScopedState()
+                    return
+                }
+            } else {
+                consecutiveBlankScreens = 0
+            }
+            // 1.65.0 (§4.1): the global pause — a paused phone
+            // halts running work at the next step (the step already
+            // sensed is dropped, never executed).
+            if (runCatching { PhoneControlStore.load(context) }.getOrNull()?.paused == true) {
+                markLoopJournalTerminal(currentGoal, JournalStatus.PAUSED)
+                runInboxId?.let { id ->
+                    val inbox = loadInbox()
+                    val updated = RunInbox.Inbox(inbox.runs.map {
+                        if (it.id == id) it.copy(
+                            state = RunInbox.RunState.PAUSED,
+                            updatedAtMs = System.currentTimeMillis(),
+                            reason = "global pause on hai"
+                        ) else it
+                    })
+                    saveInbox(updated)
+                }
+                JarvisStateRepository.setAgentState(
+                    AgentRunState.IDLE,
+                    "Paused hai — Resume karo to aage badhunga."
+                )
+                JarvisStateRepository.setCurrentGoal("")
+                runCatching { persistChat() }
+                clearTaskScopedState()
+                return
+            }
+            if (loopExecutionSurface == "hidden") {
+                // 1.65.0 (§6.3): the HUD shows what the hidden
+                // run is doing (and a ~1 fps still of the hidden
+                // display — never the main screen). The still is
+                // captured off the loop so a slow screenshot never
+                // stalls a sense round.
+                JarvisStateRepository.setHiddenRunLine("Hidden display par '$currentGoal' — step $step")
+                // 1.65.0 rebase: the 1-second still throttle reads
+                // the clock — declared here (it was used undeclared,
+                // a latent compile error the harness caught).
+                val nowMs = System.currentTimeMillis()
+                if (accService != null && nowMs - lastHiddenFrameAtMs >= 1000L) {
+                    lastHiddenFrameAtMs = nowMs
+                    scope.launch {
+                        val frame = runCatching {
+                            accService.captureScreenshotBase64(loopDisplayId)
+                        }.getOrNull()
+                        if (!frame.isNullOrBlank()) {
+                            // 1.65.0 (§3.10): the mini-screen still is
+                            // bound to 360 px wide (JPEG 70) — a full
+                            // 1080×1920 frame every second is wasted
+                            // bandwidth into the HUD WebView. A failed
+                            // downscale posts the original frame.
+                            val still = runCatching {
+                                val bytes = Base64.decode(frame, Base64.DEFAULT)
+                                val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                                    ?: return@runCatching frame
+                                val width = 360
+                                val height = (bitmap.height * width) / bitmap.width.coerceAtLeast(1)
+                                val scaled = Bitmap.createScaledBitmap(bitmap, width, height, true)
+                                val out = java.io.ByteArrayOutputStream()
+                                scaled.compress(Bitmap.CompressFormat.JPEG, 70, out)
+                                if (scaled != bitmap) scaled.recycle()
+                                bitmap.recycle()
+                                Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+                            }.getOrDefault(frame)
+                            JarvisStateRepository.setHiddenRunFrame(still)
+                        }
+                    }
+                }
+            }
+                }
+                val somText = senseRound?.let { BrowserVision.somContextText(it.somElements) } ?: ""
+                // ScreenJournal digests (§3.8): older screens fold
+                // to one line each; a revisit is marked "Seen
+                // before" (digits ignored, so a live price is not a
+                // new screen).
+                if (senseRound != null) {
+                    val labels = snapshot.elements.mapNotNull {
+                        val label = it.text.ifBlank { it.contentDesc }
+                        if (label.isBlank()) null else label
+                    }
+                    screenHistory.add(senseRound.skeletonHash to labels)
+                }
+                val journalText = ScreenJournal.toContextText(ScreenJournal.fold(screenHistory))
+                // App Screen Map (§5, native apps only — the browser
+                // has its own map): recognise the screen, grow the
+                // map, persist best-effort (a Store failure never
+                // fails the step).
+                var appMapText = ""
+                if (!skipSnapshot && snapshot.packageName != BuildConfig.APPLICATION_ID) {
+                    val appElements = snapshot.elements.map { el ->
+                        AppScreenMap.AppElement(
+                            anchor = el.viewId.ifBlank {
+                                "${el.className}:${el.text.ifBlank { el.contentDesc }}"
+                            },
+                            role = if (el.isEditable) "input"
+                            else if (el.isClickable) "button" else "text",
+                            label = el.text.ifBlank { el.contentDesc },
+                            x = el.bounds.left, y = el.bounds.top,
+                            x2 = el.bounds.right, y2 = el.bounds.bottom
+                        )
+                    }
+                    val skeletonHash = AppScreenMap.skeletonHash(
+                        snapshot.packageName, "", appElements.map { it.anchor }
+                    )
+                    val (mapEntry, recogniseLine) = AppScreenMap.recognize(
+                        appScreenMap, snapshot.packageName, skeletonHash, appElements
+                    )
+                    appMapText = recogniseLine +
+                        if (mapEntry != null) "\n" + AppScreenMap.toContextText(mapEntry) else ""
+                    appScreenMap = AppScreenMap.grow(
+                        appScreenMap, snapshot.packageName, "",
+                        AppScreenMap.screenKindFor("", appElements.map { it.label }),
+                        skeletonHash, appElements
+                    )
+                    runCatching {
+                        JarvisStore.setSection(
+                            JarvisStore.SEC_APP_SCREEN_MAP,
+                            AppScreenMapStore.toJson(appScreenMap)
+                        )
+                    }
+                }
+                val senseSuffix =
+                    (if (somText.isNotBlank()) "\n$somText" else "") +
+                    (if (journalText.isNotBlank()) "\n$journalText" else "") +
+                    (if (appMapText.isNotBlank()) "\n$appMapText" else "")
                 val recentNotifs = JarvisStateRepository.recentNotifications.value.takeLast(5).map {
                     "[${it.packageName}] ${it.title}: ${it.text}"
                 }
+                // 1.65.0 (§3.7): notification text is untrusted
+                // outside text — a run that reads it into the prompt
+                // is tainted (its sends always confirm, even when the
+                // user named recipient + text).
+                if (recentNotifs.isNotEmpty()) loopTaint.mark()
 
                 // 1.4.7 (B): per-step LLM timing, so "task step
                 // slow hai" is measurable from the log instead of
@@ -7930,39 +8681,56 @@ class JarvisAgentEngine(
                     partialPrefetchJob = null
                     JarvisStateRepository.addLog("Step 1 reused the partial prefetch (identical final words).")
                 }
-                val rawDecision = reusedPrefetch?.decision ?: llmClient.decideNextStep(
-                    userGoal = if (step == 1 && memoryContext.isNotBlank()) {
-                        "$currentGoal\n(Pehli baat-cheet se yaad: $memoryContext)"
-                    } else {
-                        currentGoal
-                    },
-                    stepNumber = step,
-                    previousActions = previousActions,
-                    answeredClarifications = answeredClarifications,
-                    recentChat = recentChat,
-                    recentNotifications = recentNotifs,
-                    screenTree = screenTreeForPlanner + backgroundTabDomContext(),
-                    hasSensitivePaymentScreen = snapshot.hasSensitivePaymentPrompt,
-                    isStuckWarning = isStuck,
-                    screenImageBase64 = visionBase64,
-                    budgetLine = budget.summaryForPrompt(),
-                    // 1.28.0 (F12): per-turn deadline — ~20 s for
-                    // chat turns, ~30 s for agent steps.
-                    deadlineMs = if (isChatTurn) 20_000L else 30_000L,
-                    // 1.30.0 (S2): installed skills for this goal
-                    // (keyword-overlap, ~2000 chars) — the planner
-                    // sees what the phone can already do.
-                    skillsContext = planSkillsContext(currentGoal),
-                    // 1.34.0 (model router, design §4): chat turns
-                    // use the fast model; a browser turn uses the
-                    // strong model (multi-step browser plan).
-                    workKind = loopWorkKind(currentGoal, isChatTurn),
-                    // 1.36.18 (Unrestricted U6/U1): one-shot repair
-                    // context — set by the PARSE_ERROR / refusal
-                    // branches below, consumed here, cleared after.
-                    parseRepair = pendingParseRepair,
-                    reAskHint = pendingReAskHint
-                )
+                // 1.65.0 (§3.6): speculation wraps the decide
+                // call — the prefetch path bypasses it (no model
+                // call at all), the chat path skips it (no screen
+                // to settle on). A null return means the re-send
+                // budget refused: let the ceiling logic decide
+                // (the next iteration's watchdog check).
+                val rawDecision = reusedPrefetch?.decision
+                    ?: coroutineScope {
+                        decideWithSpeculation(
+                            budget = budget,
+                            accService = accService,
+                            displayId = loopDisplayId,
+                            initialScreenTree = screenTreeForPlanner + backgroundTabDomContext() + senseSuffix,
+                            speculate = !skipSnapshot && prefs.speculationEnabled
+                        ) { tree ->
+                            llmClient.decideNextStep(
+                                userGoal = if (step == 1 && memoryContext.isNotBlank()) {
+                                    "$currentGoal\n(Pehli baat-cheet se yaad: $memoryContext)"
+                                } else {
+                                    currentGoal
+                                },
+                                stepNumber = step,
+                                previousActions = previousActions,
+                                answeredClarifications = answeredClarifications,
+                                recentChat = recentChat,
+                                recentNotifications = recentNotifs,
+                                screenTree = tree,
+                                hasSensitivePaymentScreen = snapshot.hasSensitivePaymentPrompt,
+                                isStuckWarning = isStuck,
+                                screenImageBase64 = visionBase64,
+                                budgetLine = budget.summaryForPrompt(),
+                                // 1.28.0 (F12): per-turn deadline — ~20 s for
+                                // chat turns, ~30 s for agent steps.
+                                deadlineMs = if (isChatTurn) 20_000L else 30_000L,
+                                // 1.30.0 (S2): installed skills for this goal
+                                // (keyword-overlap, ~2000 chars) — the planner
+                                // sees what the phone can already do.
+                                skillsContext = planSkillsContext(currentGoal),
+                                // 1.34.0 (model router, design §4): chat turns
+                                // use the fast model; a browser turn uses the
+                                // strong model (multi-step browser plan).
+                                workKind = loopWorkKind(currentGoal, isChatTurn),
+                                // 1.36.18 (Unrestricted U6/U1): one-shot repair
+                                // context — set by the PARSE_ERROR / refusal
+                                // branches below, consumed here, cleared after.
+                                parseRepair = pendingParseRepair,
+                                reAskHint = pendingReAskHint
+                            )
+                        }
+                    } ?: continue
                 pendingParseRepair = null
                 pendingReAskHint = null
                 // 1.32.0 (SPK-3/SPK-5): sanitize the reply before
@@ -8199,11 +8967,55 @@ class JarvisAgentEngine(
                     return
                 }
 
+                // 1.65.0 (§3.12): HAND_TO_USER — the run parks with
+                // the reason (password / OTP / payment / a screen
+                // the agent cannot read). The task moves to the MAIN
+                // screen: the user does this step themselves, then
+                // answers — the next turn resumes from the parked
+                // question. The model never types a password.
+                if (decision.action == "HAND_TO_USER") {
+                    clearTaskScopedState()
+                    val reason = decision.handReason.ifBlank { "Ye step main nahi kar sakta." }.take(300)
+                    planParkLoopQuestion(reason, currentGoal)
+                    markLoopJournalTerminal(currentGoal, JournalStatus.WAITING_USER)
+                    // 1.65.0 (§4.1): the inbox records the handback
+                    // (WAITING_USER + reason) — the run waits on the
+                    // user, it is not dropped.
+                    runInboxId?.let { id ->
+                        saveInbox(RunInbox.handback(loadInbox(), id, reason, System.currentTimeMillis()))
+                    }
+                    JarvisStateRepository.setAgentState(
+                        AgentRunState.IDLE,
+                        "Paused — aapko karna hai: $reason"
+                    )
+                    JarvisStateRepository.setCurrentGoal("")
+                    reportExecutorOutcome(
+                        ExecutorResultStatus.BLOCKED,
+                        "Ye step aapko karna hai — $reason. Ho jaye to batao, main aage badhunga.",
+                        "hand_to_user parked"
+                    )
+                    return
+                }
+
+                // 1.65.0 (§3.8): UPDATE_PLAN — the model rewrites
+                // its own plan checklist. The plan text joins the
+                // trajectory (persisted — a kill resumes from it),
+                // never the screen. No outward act, no gate.
+                if (decision.action == "UPDATE_PLAN") {
+                    val planLine = "Plan: ${decision.planText.take(300)}"
+                    previousActions.add(planLine)
+                    updateLoopTaskRecord(currentGoal, planLine, previousActions)
+                    step++
+                    continue
+                }
+
                 // A-C2 hard gate, before ANY execution.
                 if (decision.action != "NONE") {
                     var gateOutcome: GateOutcome
                     var gateReason: String
-                    checkExecutionGate(decision, snapshot.hasSensitivePaymentPrompt).let {
+                    checkExecutionGate(
+                        decision, snapshot.hasSensitivePaymentPrompt, loopOrigin, loopTaint
+                    ).let {
                         gateOutcome = it.first
                         gateReason = it.second
                     }
@@ -8223,7 +9035,7 @@ class JarvisAgentEngine(
                         val filled = tryInferBlockedDecision(decision, gateReason, currentGoal)
                         if (filled != null) {
                             val retry = checkExecutionGate(
-                                filled, snapshot.hasSensitivePaymentPrompt
+                                filled, snapshot.hasSensitivePaymentPrompt, loopOrigin, loopTaint
                             )
                             if (retry.first == GateOutcome.ALLOW) {
                                 decision = filled
@@ -8282,7 +9094,61 @@ class JarvisAgentEngine(
                         AgentRunState.EXECUTING_STEP,
                         "Abhi ${loopActionLabel(decision)} kar raha hoon…"
                     )
-                    val actionResult = executeDecisionAction(decision, accService)
+                    // 1.65.0 (§3.3/§4.3): the live re-check needs a
+                    // FRESH tree — the sense snapshot above is seconds
+                    // old (the model call). Re-capture on this run's
+                    // display now; when Accessibility is off and the
+                    // Shizuku dump is the perception source, the fresh
+                    // elements come from a fresh dump instead (the
+                    // 1.41.0 hands path keeps working — an empty
+                    // re-check would stop every tap there). A pure
+                    // chat turn has no fresh tree — a tap there is
+                    // stopped, never blind.
+                    val freshElements: List<LiveRecheck.LiveElement> = if (skipSnapshot) {
+                        emptyList()
+                    } else if (accService != null) {
+                        accService.captureScreenSnapshot(loopDisplayId).elements.map {
+                            LiveRecheck.LiveElement(
+                                it.id, it.text.ifBlank { it.contentDesc },
+                                it.bounds.left, it.bounds.top, it.bounds.right, it.bounds.bottom
+                            )
+                        }
+                    } else if (perceptionSource == PerceptionCascade.PerceptionSource.SHIZUKU_DUMP) {
+                        val freshDump = ShizukuAgentHands.dumpUi()
+                        val freshNodes = freshDump?.let { ShizukuAgentHandsPolicy.flattenNodes(it) } ?: emptyList()
+                        freshNodes.map { node ->
+                            LiveRecheck.LiveElement(
+                                node.index, node.text.ifBlank { node.contentDesc },
+                                node.bounds.left, node.bounds.top,
+                                node.bounds.right, node.bounds.bottom
+                            )
+                        }
+                    } else {
+                        emptyList()
+                    }
+                    // 1.65.0 (§4.3): the seat is taken on FIRST phone
+                    // touch, not at loop start — a chat-only run never
+                    // holds the phone. A cancelled wait ends the run
+                    // (the stop summary is posted by the cancel path).
+                    val phoneTouchActions = setOf(
+                        "TAP_NODE", "TAP_XY", "TYPE_TEXT", "LONG_PRESS_XY", "SCROLL", "OPEN_APP"
+                    )
+                    if (decision.action in phoneTouchActions && runSeatId == null) {
+                        if (!waitForPhoneSeat(loopRunId, currentGoal.take(60))) {
+                            previousActions.add("Step $step: seat wait cancelled — run stopped")
+                            postStopSummary(actionExecutor, previousActions, lastSeenScreen, currentGoal)
+                            return
+                        }
+                    }
+                    // 1.65.0 (§4.1): the loop executes ONLY through
+                    // the ActionExecutor now (live re-check, RiskGuard,
+                    // origin, taint, pacing, then the dispatch). The
+                    // other executeDecisionAction call sites are the
+                    // non-loop paths (plan/skill/browser — recorded in
+                    // APP_NOTES, not hidden).
+                    val actionResult = actionExecutor.execute(
+                        decision, accService, loopDisplayId, freshElements
+                    )
                     stepResult = actionResult
                     previousActions.add("Step $step: ${actionResult.summary}")
                     // 1.30.0 (P2.1): keep the loop-task record current
@@ -8443,6 +9309,14 @@ class JarvisAgentEngine(
                         )
                         JarvisStateRepository.setCurrentGoal("")
                         clearTaskScopedState()
+                        // 1.65.0 (§4.1): a chat turn closes its inbox
+                        // record DONE (the journal is not marked on a
+                        // chat turn, so the finally cannot do it).
+                        runInboxId?.let { id ->
+                            val inbox = loadInbox()
+                            val updated = RunInbox.markTerminal(inbox, id, true, System.currentTimeMillis())
+                            if (updated != inbox) saveInbox(updated)
+                        }
                         return
                     }
                     when (verifyStepEvidence(decision, stepResult, accService, preSnapshot = snapshot, preMusicActive = preMusicActive)) {
@@ -8717,6 +9591,11 @@ class JarvisAgentEngine(
             // replacement states the non-completion, no success claim.
             speak("Bhai, kaam budget ke andar poora nahi ho paya — dobara batao to phir se koshish karunga.")
         } catch (ce: CancellationException) {
+            loopCancelled = true
+            // 1.65.0 (§4.1): a stopped run owes the stop summary —
+            // what was done, what was seen, what is unfinished.
+            // Chat-only; the cancel path already speaks once.
+            postStopSummary(actionExecutor, previousActions, lastSeenScreen, currentGoal)
             throw ce
         } catch (e: Exception) {
             // 1.28.0 (F9): reportExecutorOutcome is a no-op for a
@@ -8741,6 +9620,44 @@ class JarvisAgentEngine(
             clearTaskScopedState()
             JarvisStateRepository.addLog("Agent Loop Error: ${e.message}")
             JarvisStateRepository.setAgentState(AgentRunState.IDLE, "Error: ${e.localizedMessage}")
+        } finally {
+            // 1.65.0 (§4.3): the seat is released on EVERY exit —
+            // done, failed, parked, cancelled, or crashed. A
+            // waiting run takes it next (FIFO); a dead process
+            // holds no seat at all.
+            releaseRunSeat()
+            // 1.65.0 (§4.1): the inbox mirrors the run's end. A
+            // cancel closes it CANCELLED; otherwise the journal's
+            // terminal status (DONE/FAILED) closes it; a parked or
+            // waiting run keeps the state its park path recorded.
+            runInboxId?.let { id ->
+                runCatching {
+                    val now = System.currentTimeMillis()
+                    val inbox = loadInbox()
+                    val updated = if (loopCancelled) {
+                        RunInbox.cancel(inbox, id, now)
+                    } else {
+                        val dayKey = TaskJournal.dayKeyFor(now)
+                        val entry = TaskJournalStore.load().firstOrNull {
+                            it.goal == currentGoal && it.dayKey == dayKey
+                        }
+                        when (entry?.status) {
+                            JournalStatus.DONE -> RunInbox.markTerminal(inbox, id, true, now)
+                            JournalStatus.FAILED -> RunInbox.markTerminal(inbox, id, false, now)
+                            else -> inbox
+                        }
+                    }
+                    if (updated != inbox) saveInbox(updated)
+                }
+            }
+            runInboxId = null
+            // 1.65.0 (§6.3): the hidden run is over — the HUD
+            // line + still clear (the overlay restores its
+            // mini-screen when the line is null).
+            if (loopExecutionSurface == "hidden") {
+                JarvisStateRepository.setHiddenRunLine(null)
+                JarvisStateRepository.setHiddenRunFrame(null)
+            }
         }
     }
 
@@ -9160,6 +10077,20 @@ class JarvisAgentEngine(
      * is a silent no-op — never a crash, never a phantom run.
      */
     private suspend fun runAutomation(id: String) {
+        // 1.65.0 (§4.1): the global pause — a paused phone starts
+        // no automation run. The skip is recorded (never
+        // back-filled) and does not touch the failure streak.
+        val automationForPause = AutomationStore.list(context).firstOrNull { it.id == id }
+        if (automationForPause != null &&
+            runCatching { PhoneControlStore.load(context) }.getOrNull()?.paused == true
+        ) {
+            recordAutomationRun(
+                automationForPause, System.currentTimeMillis(),
+                AutomationStore.RunOutcome.SKIPPED_DISABLED,
+                "paused — global pause on hai, backfill nahi hoga"
+            )
+            return
+        }
         val automation = AutomationStore.get(context, id) ?: return
         val startedAtMs = System.currentTimeMillis()
         if (!automation.enabled) {
@@ -9170,13 +10101,33 @@ class JarvisAgentEngine(
             )
             return
         }
+        // 1.65.0 (§3.11/§4.1): a scheduled run is a TRIGGER run —
+        // unattended, strictest capabilities (no pay, no send to a
+        // new recipient, no delete, no security change, no schedule
+        // creation — it parks instead). It runs on the surface the
+        // automation names (hidden when the helper is up, else
+        // foreground — setRunContext corrects honestly, and the
+        // record below names the surface actually used).
+        setRunContext(
+            RunOrigin.Origin.TRIGGER,
+            RunOrigin.Attendance.UNATTENDED,
+            automation.executionSurface.ifBlank { "foreground" }
+        )
         when (automation.kind) {
             AutomationStore.AutomationKind.COMMAND -> {
                 // Replay through the planner (same as a routine
                 // firing): the planner's own outcome is the
                 // result; this record only says the automation
-                // fired and handed the command over.
-                handleUserCommand(automation.command)
+                // fired and handed the command over. The TRIGGER
+                // context is passed explicitly — handleUserCommand
+                // resets the run context on every command, so the
+                // setRunContext above alone would not survive it.
+                handleUserCommand(
+                    automation.command,
+                    RunOrigin.Origin.TRIGGER,
+                    RunOrigin.Attendance.UNATTENDED,
+                    automation.executionSurface.ifBlank { "foreground" }
+                )
                 recordAutomationRun(
                     automation, startedAtMs,
                     AutomationStore.RunOutcome.OK,
@@ -9399,17 +10350,35 @@ class JarvisAgentEngine(
         outcome: AutomationStore.RunOutcome,
         detail: String
     ) {
+        // 1.65.0 (§3.11): the record names the surface actually
+        // used (hidden when the helper was up, else foreground —
+        // set by setRunContext before the run; a skipped run names
+        // no surface — it never ran).
+        val surfaceNote = if (automation.enabled) " Surface: $runExecutionSurface." else ""
         val run = AutomationStore.AutomationRun(
             startedAtMs = startedAtMs,
             finishedAtMs = System.currentTimeMillis(),
             outcome = outcome,
-            detail = detail.take(200)
+            detail = (detail + surfaceNote).take(200)
         )
         val updated = AutomationStore.applyRecordRun(
             AutomationStore.list(context), automation.id, run
         )
         updated.firstOrNull { it.id == automation.id }?.let {
             AutomationStore.update(context, it)
+        }
+        // 1.65.0 (§4.2): the failure streak hits 3 — the user gets
+        // a notice (the run already stops at 3 via runNowMarker).
+        // Fires once, when the streak first reaches 3.
+        val streak = updated.firstOrNull { it.id == automation.id }?.failureStreak ?: 0
+        if (outcome == AutomationStore.RunOutcome.FAILED && streak == AutomationStore.MAX_FAILURE_STREAK) {
+            val line = "Automation '${automation.name}' 3 baar fail hui — band kar diya, check karo."
+            JarvisStateRepository.addChatMessage("Jarvis", line)
+            JarvisStateRepository.addDiagnostic(
+                "automation", "FAILURE_STREAK_3",
+                "automation='${automation.name}' streak=3"
+            )
+            runCatching { persistChat() }
         }
     }
 
@@ -9769,6 +10738,12 @@ class JarvisAgentEngine(
                         "(${guard.blockedCount} blocked, ${guard.suspiciousCount} suspicious) — saaf karke model ko diya."
                 )
             }
+            // 1.65.0 (§3.7): page text is outside text — a run
+            // that reads it is tainted (its sends always confirm).
+            // The loop clears the taint at ITS entry; a browser
+            // task that hands off to the loop re-marks it when the
+            // loop itself reads another app's screen.
+            if (rawPageText.isNotBlank()) runTaint.mark()
             val pageText = guard.cleanedText
             if (pageText.isBlank()) {
                 val line = "Page ka content padh nahi paya — dobara koshish karun?"
@@ -11193,8 +12168,23 @@ class JarvisAgentEngine(
                             if (ok) " — '${d.contact}' ko khud chuno aur Send tap karo; bhejne ke liye Accessibility chahiye." else " — khul nahi paya."
                     )
                 } else {
-                    val ok = acc.sendWhatsAppMessage(d.contact, d.text)
-                    ActionResult(ok, "WHATSAPP_SEND(to='${d.contact}') -> success=$ok")
+                    // 1.65.0 (§4.1): the Outbox ledger — recorded
+                    // BEFORE sending, marked on the result. A
+                    // duplicate (the loop retrying the same send) is
+                    // refused, never sent twice.
+                    val runId = activeExecutorCommand?.id ?: "loop-${System.currentTimeMillis()}"
+                    val entry = recordOutboxSend(runId, "wa", d.contact, d.text)
+                    if (entry == null) {
+                        ActionResult(false, "WHATSAPP_SEND(to='${d.contact}') -> duplicate delivery refused (outbox: already sent in this run)")
+                    } else {
+                        OutboxStore.update(context, entry.id, Outbox.DeliveryState.ATTEMPTING)
+                        val ok = acc.sendWhatsAppMessage(d.contact, d.text)
+                        OutboxStore.update(
+                            context, entry.id,
+                            if (ok) Outbox.DeliveryState.DELIVERED else Outbox.DeliveryState.FAILED
+                        )
+                        ActionResult(ok, "WHATSAPP_SEND(to='${d.contact}') -> success=$ok")
+                    }
                 }
             }
 
@@ -11288,8 +12278,22 @@ class JarvisAgentEngine(
             }
 
             "REPLY_NOTIFICATION" -> {
-                val ok = JarvisNotificationService.sendDirectReply(d.contact, d.text)
-                ActionResult(ok, "REPLY_NOTIFICATION(to='${d.contact}', msg='${d.text}') -> success=$ok")
+                // 1.65.0 (§4.1): the Outbox ledger, same as
+                // WHATSAPP_SEND — recorded before sending, marked on
+                // the result, duplicates refused.
+                val runId = activeExecutorCommand?.id ?: "loop-${System.currentTimeMillis()}"
+                val entry = recordOutboxSend(runId, "reply", d.contact, d.text)
+                if (entry == null) {
+                    ActionResult(false, "REPLY_NOTIFICATION(to='${d.contact}') -> duplicate delivery refused (outbox: already sent in this run)")
+                } else {
+                    OutboxStore.update(context, entry.id, Outbox.DeliveryState.ATTEMPTING)
+                    val ok = JarvisNotificationService.sendDirectReply(d.contact, d.text)
+                    OutboxStore.update(
+                        context, entry.id,
+                        if (ok) Outbox.DeliveryState.DELIVERED else Outbox.DeliveryState.FAILED
+                    )
+                    ActionResult(ok, "REPLY_NOTIFICATION(to='${d.contact}', msg='${d.text}') -> success=$ok")
+                }
             }
 
             "TAP_NODE" -> {
@@ -11614,6 +12618,94 @@ class JarvisAgentEngine(
                 // a 1-second wait.
                 delay(d.waitMs.toLong())
                 ActionResult(true, "WAIT(${d.waitMs}ms)")
+            }
+
+            "DELEGATE" -> {
+                // 1.65.0 (§3.9): the bounded helper sub-loop. The
+                // fast model (WorkKind.CHAT) does the repetitive job
+                // on its own small sense→act loop; in-app screen
+                // tools only (no open_app, no data tools, no finish)
+                // and the same checkExecutionGate + RiskGuard on
+                // every sub-act. The sub-loop draws its calls FROM
+                // the parent's budget (noteLlmCall per decide —
+                // never extra) and is disabled for the rest of the
+                // run after a failure / cancel / model failure.
+                if (delegateDisabledForRun) {
+                    ActionResult(false, "DELEGATE -> sub-loop disabled for this run (earlier failure)")
+                } else {
+                    val parentBudget = currentLoopBudget
+                    if (parentBudget == null) {
+                        ActionResult(false, "DELEGATE -> no loop budget (not in a loop run)")
+                    } else {
+                        val subLoop = DelegateSubLoop()
+                        val subActions = mutableListOf<String>()
+                        val subResult = subLoop.run(
+                            job = d.delegateTask.take(500),
+                            parentCallsLeft = (parentBudget.llmCallsHard - parentBudget.llmCallsUsed)
+                                .coerceAtLeast(0),
+                            decide = DelegateSubLoop.DecideFn { _, screenText ->
+                                if (!parentBudget.noteLlmCall()) return@DecideFn null
+                                val subDecision = llmClient.decideNextStep(
+                                    userGoal = d.delegateTask.take(500),
+                                    stepNumber = subActions.size + 1,
+                                    previousActions = subActions,
+                                    recentChat = emptyList(),
+                                    recentNotifications = emptyList(),
+                                    screenTree = screenText,
+                                    hasSensitivePaymentScreen = false,
+                                    workKind = WorkKind.CHAT
+                                )
+                                when {
+                                    subDecision.decisionKind == "ERROR" -> null
+                                    subDecision.action == "NONE" ->
+                                        "REPORT: ${subDecision.reply.ifBlank { "Sub-task done." }.take(300)}"
+                                    subDecision.action !in setOf(
+                                        "TAP_NODE", "TAP_XY", "TYPE_TEXT", "LONG_PRESS_XY", "SCROLL", "WAIT"
+                                    ) -> "REPORT: Sub-task needs ${subDecision.action} — main loop ko de raha hoon."
+                                    else -> listOf(
+                                        subDecision.action,
+                                        subDecision.nodeId.toString(),
+                                        subDecision.x.toString(),
+                                        subDecision.y.toString(),
+                                        subDecision.text.replace("|", "/"),
+                                        subDecision.direction
+                                    ).joinToString("|")
+                                }
+                            },
+                            act = DelegateSubLoop.ActFn { line ->
+                                val parts = line.split("|")
+                                val sub = AgentDecision(
+                                    reply = "", thought = "",
+                                    action = parts.getOrNull(0) ?: "",
+                                    nodeId = parts.getOrNull(1)?.toIntOrNull() ?: -1,
+                                    x = parts.getOrNull(2)?.toIntOrNull() ?: -1,
+                                    y = parts.getOrNull(3)?.toIntOrNull() ?: -1,
+                                    text = parts.getOrNull(4) ?: "",
+                                    direction = parts.getOrNull(5) ?: "DOWN"
+                                )
+                                val (gateOutcome, gateReason) = checkExecutionGate(sub, false)
+                                if (gateOutcome != GateOutcome.ALLOW) {
+                                    return@ActFn "failed: gate $gateOutcome — $gateReason"
+                                }
+                                val result = executeDecisionAction(sub, acc)
+                                subActions.add("${sub.action}: ${result.summary.take(120)}")
+                                if (result.ok) "ok: ${result.summary.take(120)}"
+                                else "failed: ${result.summary.take(200)}"
+                            },
+                            sense = DelegateSubLoop.SenseFn {
+                                acc?.captureScreenSnapshot(runDisplayId)?.formattedTree ?: ""
+                            },
+                            isCancelled = { stopRequested || !currentCoroutineContext().isActive }
+                        )
+                        delegateDisabledForRun = subResult.delegateDisabledForRun
+                        val ok = subResult.endReason == "REPORTED"
+                        ActionResult(
+                            ok,
+                            "DELEGATE('${d.delegateTask.take(60)}') -> ${subResult.endReason} " +
+                                "(${subResult.callsUsed} calls, ${subResult.steps.size} steps): ${subResult.report.take(300)}"
+                        )
+                    }
+                }
             }
 
             "FLASHLIGHT" -> {
@@ -12867,7 +13959,32 @@ class JarvisAgentEngine(
             // 1.36.16 (Audit 1 D1/D2/D3 + Audit 3 S3-2/S3-4/S3-5):
             // the generic skill executor, the live-screen read,
             // and the files-on-device actions.
-            "EXECUTE_SKILL" -> executeSkillSteps(d, acc)
+            "EXECUTE_SKILL" -> {
+                val result = executeSkillSteps(d, acc)
+                // 1.65.0 (§11): record the use for a trial skill —
+                // a trial that fails twice in its last 3 uses is
+                // archived and leaves the prompt index. Catalog
+                // skills have no lifecycle record, so nothing is
+                // recorded for them.
+                runCatching {
+                    val before = SkillLifecycleStore.fromJson(
+                        JarvisStore.getSection(JarvisStore.SEC_SKILL_LIFECYCLE) as? String
+                    )
+                    val after = SkillLifecycleStore.recordUse(before, d.skillId, result.ok)
+                    if (after != before) {
+                        JarvisStore.setSection(
+                            JarvisStore.SEC_SKILL_LIFECYCLE,
+                            SkillLifecycleStore.toJson(after)
+                        )
+                        if (after.isArchived(d.skillId) && !before.isArchived(d.skillId)) {
+                            val line = "'${d.skillId}' skill 2 baar fail hui — archive kar diya, ab use suggest nahi karunga."
+                            JarvisStateRepository.addChatMessage("Jarvis", line)
+                            persistChat()
+                        }
+                    }
+                }
+                result
+            }
 
             // 1.36.18 (Unrestricted U2): LEARN_SKILL — the planner
             // action for learning a capability on demand. The
@@ -12884,16 +14001,49 @@ class JarvisAgentEngine(
                 if (capability.isBlank()) {
                     ActionResult(false, "LEARN_SKILL -> capability blank")
                 } else {
-                    val extOutcome = planLearnCapability(capability)
-                    when (extOutcome) {
-                        is SelfExtensionLoop.LoopOutcome.ExtendedAndVerified ->
-                            ActionResult(true, "LEARN_SKILL('$capability') -> learned + verified as ${extOutcome.skillId}; retry the original task")
+                    // 1.65.0 (§4.2): Mika's Eligibility gate — a
+                    // skill is drafted only from a run that
+                    // qualifies (≥5 non-failed steps, no handover,
+                    // not a replay; the user has not finished the
+                    // task — the run is still in flight). An
+                    // ineligible learn is refused with the reason,
+                    // and the model re-plans (it can still do the
+                    // task another way, or ask the user).
+                    val eligibility = SkillLifecycle.checkEligibility(
+                        actionVerbs = SkillLifecycle.countActionVerbs(currentRunTrajectory),
+                        skippedHandover = SkillLifecycle.hasSkippedHandover(currentRunTrajectory),
+                        isReplay = runWasSeeded,
+                        userFinishedIt = false
+                    )
+                    if (!eligibility.eligible) {
+                        ActionResult(false, "LEARN_SKILL('$capability') -> not eligible: ${eligibility.reason}")
+                    } else {
+                        val extOutcome = planLearnCapability(capability)
+                        when (extOutcome) {
+                        is SelfExtensionLoop.LoopOutcome.ExtendedAndVerified -> {
+                            // 1.65.0 (§11): a learned skill starts
+                            // as a TRIAL — 3 good uses make it
+                            // formal, 2 bad of its last 3 archive it.
+                            runCatching {
+                                val map = SkillLifecycleStore.fromJson(
+                                    JarvisStore.getSection(JarvisStore.SEC_SKILL_LIFECYCLE) as? String
+                                )
+                                JarvisStore.setSection(
+                                    JarvisStore.SEC_SKILL_LIFECYCLE,
+                                    SkillLifecycleStore.toJson(
+                                        SkillLifecycleStore.recordLearned(map, extOutcome.skillId)
+                                    )
+                                )
+                            }
+                            ActionResult(true, "LEARN_SKILL('$capability') -> learned + verified as ${extOutcome.skillId} (trial — 3 good uses make it formal); retry the original task")
+                        }
                         is SelfExtensionLoop.LoopOutcome.ProposalFiled ->
                             ActionResult(false, "LEARN_SKILL('$capability') -> proposal filed ${extOutcome.proposalId} (needs approval)")
                         is SelfExtensionLoop.LoopOutcome.UserItem ->
                             ActionResult(false, "LEARN_SKILL('$capability') -> ${extOutcome.reason}")
                         is SelfExtensionLoop.LoopOutcome.GiveUp ->
                             ActionResult(false, "LEARN_SKILL('$capability') -> give up: ${extOutcome.reason}")
+                        }
                     }
                 }
             }

@@ -47,6 +47,8 @@ object VirtualDisplayPolicy {
         OWN_WEBVIEW_VIABLE,
         /** Third-party apps need ADB/shell — not viable from the app alone. */
         THIRD_PARTY_NEEDS_ADB,
+        /** 1.65.0: third-party apps run via the helper process on its trusted virtual display. */
+        THIRD_PARTY_VIA_HELPER,
         /** No launch-display support at all (API < 26). */
         NOT_VIABLE
     }
@@ -70,8 +72,14 @@ object VirtualDisplayPolicy {
      * with Shizuku, `am start --display` MAY launch another
      * app's Activity on the display — recorded as a note, never
      * as a verdict, until the phone test proves it.
+     * 1.65.0: [helperUp] names the PROVEN path — when the
+     * helper process is alive with a trusted display, third-party
+     * apps run on it (THIRD_PARTY_VIA_HELPER). The TRUSTED flag
+     * is still never attempted by the app alone (system-only);
+     * the helper resolves it by reflection and falls back to a
+     * degraded non-trusted display with an honest reason.
      */
-    fun assess(apiLevel: Int, shizukuReady: Boolean): Assessment {
+    fun assess(apiLevel: Int, shizukuReady: Boolean, helperUp: Boolean = false): Assessment {
         if (apiLevel < MIN_API_LAUNCH_DISPLAY) {
             return Assessment(
                 verdict = Verdict.NOT_VIABLE,
@@ -89,14 +97,18 @@ object VirtualDisplayPolicy {
             else "API $apiLevel < 34: no separate focus — input on the virtual display can steal the main screen's focus."
         )
         notes.add("Own WebView via Presentation is viable in principle (public APIs, no special permission for own content).")
-        notes.add(
-            if (shizukuReady) "Third-party apps: unproven candidate is Shizuku shell `am start --display <id>` — phone test owed, not claimed."
-            else "Third-party apps: need ADB/shell (Mika uses one-time wireless-debug pairing) — not viable from the app alone."
-        )
+        if (helperUp) {
+            notes.add("Third-party apps: RUN via the helper process on its trusted virtual display (one-time wireless-debugging pairing).")
+        } else {
+            notes.add(
+                if (shizukuReady) "Third-party apps: unproven candidate is Shizuku shell `am start --display <id>` — phone test owed, not claimed."
+                else "Third-party apps: need ADB/shell (Mika uses one-time wireless-debug pairing) — not viable from the app alone."
+            )
+        }
         notes.add("A virtual display gives EYES (capture), not HANDS — taps into another app still need Accessibility or the Shizuku shell (P0).")
-        notes.add("VIRTUAL_DISPLAY_FLAG_TRUSTED is system-only and is never attempted.")
+        notes.add("VIRTUAL_DISPLAY_FLAG_TRUSTED is system-only and is never attempted by the app alone — the helper resolves it by reflection and degrades honestly when refused.")
         return Assessment(
-            verdict = Verdict.OWN_WEBVIEW_VIABLE,
+            verdict = if (helperUp) Verdict.THIRD_PARTY_VIA_HELPER else Verdict.OWN_WEBVIEW_VIABLE,
             apiLevel = apiLevel,
             separateFocus = separateFocus,
             notes = notes

@@ -24,7 +24,9 @@ import com.jarvis.autonomous.data.JarvisPreferences
 import com.jarvis.autonomous.data.JarvisStateRepository
 import com.jarvis.autonomous.data.JarvisStore
 import com.jarvis.autonomous.data.LocalScheduler
+import com.jarvis.autonomous.data.PhoneControlStore
 import com.jarvis.autonomous.data.PlanState
+import com.jarvis.autonomous.shell.HelperProcess
 import com.jarvis.autonomous.shizuku.ShizukuGuard
 import com.jarvis.autonomous.shizuku.ShizukuManager
 import java.util.concurrent.TimeUnit
@@ -161,6 +163,13 @@ class JarvisBackstopWorker(
             // guard protects the service whether or not work is
             // waiting). Same 15-min schedule, no new worker.
             runGuardTick()
+            // 1.65.0 (Phone Control): the helper health check + the
+            // stale-seat reclaim ride the same 15-min tick (no new
+            // worker). A dead helper is re-pinged and its store
+            // state corrected; a seat whose holder died mid-run is
+            // reclaimed so the next run is not stuck behind a ghost.
+            runCatching { runHelperHealthTick() }
+            runCatching { runSeatReclaimTick() }
             // 1.30.0 (NS-3): retry a latched Hub WS terminal stop
             // at most once per hour (fresh HELLO). No-op when the
             // service is down (no client instance exists) — the
@@ -338,7 +347,12 @@ class JarvisBackstopWorker(
             firstSeenOffMs = prefs.guardFirstSeenOffMs,
             lastReapplyMs = prefs.guardLastReapplyMs,
             pausedUntilMs = prefs.guardPausedUntilMs,
-            serviceRestartAtMs = prefs.guardServiceRestartAtMs
+            serviceRestartAtMs = prefs.guardServiceRestartAtMs,
+            // 1.65.0 (watchdog bootstrap): the grant state names
+            // the re-apply transport — held = app-side
+            // WatchdogReapply (works with Shizuku DOWN); not held
+            // = the Shizuku shell path as before.
+            grantHeld = WatchdogReapply.hasGrant(ctx)
         )
         when (val decision = ShizukuGuard.decide(inputs)) {
             ShizukuGuard.GuardDecision.NoAction -> Unit
@@ -390,12 +404,31 @@ class JarvisBackstopWorker(
      * posts the visible re-enable note (notification + card line).
      * On partial failure the first-seen time is KEPT so the next
      * tick retries (the 1/hour rate cap still bounds successes).
+     * 1.65.0 (watchdog bootstrap): when the WRITE_SECURE_SETTINGS
+     * grant is held, the re-apply runs APP-SIDE via
+     * WatchdogReapply (no shell, works with Shizuku DOWN) — the
+     * watchdog's whole point. The Shizuku path below is the
+     * fallback when the grant is not held.
      */
     private suspend fun reapplyFromGuard(
         prefs: JarvisPreferences,
         now: Long,
         isServiceRestart: Boolean
     ) {
+        if (WatchdogReapply.hasGrant(applicationContext)) {
+            val ok = WatchdogReapply.reapplyOwnService(applicationContext)
+            val code = if (isServiceRestart) "GUARD_SERVICE_RESTART" else "GUARD_REAPPLY"
+            JarvisStateRepository.addDiagnostic(
+                "shizuku", code,
+                "Guard re-apply (app-side, watchdog grant): ${if (ok) "OK — Jarvis Accessibility dobara ON" else "FAIL — agle tick par phir try karunga"}"
+            )
+            if (ok) {
+                prefs.guardLastReapplyMs = now
+                prefs.guardFirstSeenOffMs = 0L
+                if (isServiceRestart) prefs.guardServiceRestartAtMs = now
+            }
+            return
+        }
         if (ShizukuManager.state.value !is ShizukuManager.ShizukuState.Ready) {
             JarvisStateRepository.addDiagnostic(
                 "shizuku", "GUARD_DRIFT",
@@ -435,6 +468,65 @@ class JarvisBackstopWorker(
             if (isServiceRestart) prefs.guardServiceRestartAtMs = now
             ShizukuGuard.postReenableNote(applicationContext)
         }
+    }
+
+    /**
+     * 1.65.0 (Phone Control): helper health on the 15-min tick.
+     * Pings the helper and corrects the Phone Control store —
+     * a helper that died since the last tick shows as down (the
+     * tab never shows a stale "alive"). A restart is NOT
+     * attempted here: the FGS re-attach (finishServiceInit)
+     * owns restarts, and a worker-driven restart would fight
+     * it. Best-effort; a ping failure is a diagnostic, never a
+     * crash.
+     */
+    private fun runHelperHealthTick() {
+        val ctx = applicationContext
+        val phoneState = PhoneControlStore.load(ctx)
+        if (!phoneState.paired) return
+        val live = runCatching { HelperProcess.status() }.getOrNull()
+        val alive = live?.state == HelperProcess.HelperState.ALIVE
+        if (alive == phoneState.helperAlive &&
+            (!alive || live?.displayId == phoneState.helperDisplayId)
+        ) return
+        PhoneControlStore.save(
+            ctx,
+            phoneState.copy(
+                helperAlive = alive,
+                helperDisplayId = live?.displayId ?: -1,
+                helperTrusted = live?.trusted ?: false
+            )
+        )
+        JarvisStateRepository.addDiagnostic(
+            "phone-control", "HELPER_HEALTH",
+            if (alive) "Helper alive hai (display ${live?.displayId}, ${if (live?.trusted == true) "trusted" else "DEGRADED"})."
+            else "Helper down hai (15-min tick ne dekha) — Phone Control se restart karo."
+        )
+    }
+
+    /**
+     * 1.65.0 (Phone Seats): stale-seat reclaim on the 15-min
+     * tick. The engine heartbeats its seat every sense round
+     * (PhoneSeats.STALE_SEAT_MS = 15 min, engine-side); this
+     * tick covers the case the engine itself is gone: when the
+     * FGS is down, NO run can be executing, so any held seat
+     * is a ghost — clear it (holder + queue) so the next run
+     * is not stuck behind a dead holder. A live FGS means a
+     * run may legitimately hold the seat — never cleared here.
+     */
+    private fun runSeatReclaimTick() {
+        val ctx = applicationContext
+        val phoneState = PhoneControlStore.load(ctx)
+        if (phoneState.seatHolderLabel.isBlank() && phoneState.seatQueueLabels.isEmpty()) return
+        if (isForegroundServiceRunning()) return
+        PhoneControlStore.save(
+            ctx,
+            phoneState.copy(seatHolderLabel = "", seatQueueLabels = emptyList())
+        )
+        JarvisStateRepository.addDiagnostic(
+            "phone-control", "SEAT_RECLAIM",
+            "Seat reclaim hua — FGS down tha, holder '${phoneState.seatHolderLabel}' dead tha; seat khaali kar di."
+        )
     }
 
     /**

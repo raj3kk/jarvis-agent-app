@@ -2,6 +2,7 @@ package com.jarvis.autonomous.service
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.app.ActivityOptions
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -11,6 +12,7 @@ import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
 import android.hardware.camera2.CameraManager
+import android.hardware.display.DisplayManager
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
@@ -21,6 +23,7 @@ import android.os.SystemClock
 import android.provider.AlarmClock
 import android.provider.ContactsContract
 import android.util.Base64
+import android.util.DisplayMetrics
 import android.view.Display
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
@@ -143,20 +146,84 @@ class JarvisAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * Captures the complete current screen hierarchy with indexed actionable nodes.
+     * 1.65.0 (Phone Control — hidden display): the pixel size of
+     * [displayId]'s display (the helper display reports its real
+     * size; the main display is the phone's metrics). The
+     * A-H1 range check and the scroll geometry both read this,
+     * never the main display's size when acting on a virtual
+     * display. Null when the display does not exist.
      */
-    fun captureScreenSnapshot(): ScreenSnapshot {
-        val root = rootInActiveWindow
-        if (root == null) {
-            return ScreenSnapshot(
-                packageName = "unknown",
-                elements = emptyList(),
-                hasSensitivePaymentPrompt = false,
-                formattedTree = "Screen is currently empty or locked."
-            )
+    fun displaySize(displayId: Int): Pair<Int, Int>? {
+        if (displayId == Display.DEFAULT_DISPLAY) {
+            val m = resources.displayMetrics
+            return m.widthPixels to m.heightPixels
         }
+        val dm = getSystemService(DisplayManager::class.java) ?: return null
+        val display = dm.getDisplay(displayId) ?: return null
+        val metrics = DisplayMetrics()
+        display.getRealMetrics(metrics)
+        return metrics.widthPixels to metrics.heightPixels
+    }
 
-        val pkg = root.packageName?.toString() ?: "unknown"
+    /**
+     * 1.65.0: a GestureDescription builder that targets
+     * [displayId] (API 30+ `setDisplayId` — guarded, so API
+     * 26–29 keeps the old main-display behaviour). A gesture
+     * without setDisplayId lands on the MAIN display even when
+     * the model meant the hidden one — that is exactly the
+     * cross-display mis-tap the hidden-display loop must never
+     * make.
+     */
+    private fun gestureBuilder(displayId: Int): GestureDescription.Builder {
+        val builder = GestureDescription.Builder()
+        if (displayId != Display.DEFAULT_DISPLAY &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+        ) {
+            builder.setDisplayId(displayId)
+        }
+        return builder
+    }
+
+    /**
+     * Captures the complete current screen hierarchy with indexed actionable nodes.
+     *
+     * 1.65.0: [displayId] scopes the capture. The default (main
+     * display) keeps the old rootInActiveWindow path exactly.
+     * A virtual display has no "active window" for this service,
+     * so the capture reads [windows] filtered by displayId and
+     * traverses each root on that display (the helper display
+     * normally shows one app = one root).
+     */
+    fun captureScreenSnapshot(displayId: Int = Display.DEFAULT_DISPLAY): ScreenSnapshot {
+        val roots: List<AccessibilityNodeInfo>
+        val pkg: String
+        if (displayId == Display.DEFAULT_DISPLAY) {
+            val root = rootInActiveWindow
+            if (root == null) {
+                return ScreenSnapshot(
+                    packageName = "unknown",
+                    elements = emptyList(),
+                    hasSensitivePaymentPrompt = false,
+                    formattedTree = "Screen is currently empty or locked."
+                )
+            }
+            roots = listOf(root)
+            pkg = root.packageName?.toString() ?: "unknown"
+        } else {
+            val displayRoots = windows
+                .filter { it.displayId == displayId }
+                .mapNotNull { it.root }
+            if (displayRoots.isEmpty()) {
+                return ScreenSnapshot(
+                    packageName = "unknown",
+                    elements = emptyList(),
+                    hasSensitivePaymentPrompt = false,
+                    formattedTree = "Hidden display $displayId has no windows (helper down or display released)."
+                )
+            }
+            roots = displayRoots
+            pkg = displayRoots.firstOrNull()?.packageName?.toString() ?: "unknown"
+        }
         latestNodesMap.clear()
         latestElementsMap.clear()
 
@@ -211,7 +278,7 @@ class JarvisAccessibilityService : AccessibilityService() {
             }
         }
 
-        traverse(root)
+        for (r in roots) traverse(r)
 
         val sensitiveKeywords = listOf(
             "upi pin", "enter pin", "pay ₹", "send money", "confirm payment",
@@ -248,8 +315,11 @@ class JarvisAccessibilityService : AccessibilityService() {
 
     /**
      * Taps a node by its [ID]. Falls back to coordinate gesture if node click returns false.
+     * 1.65.0: [displayId] scopes the coordinate fallback (a node
+     * click itself needs no display — the node came from the
+     * display-scoped snapshot).
      */
-    suspend fun tapNode(nodeId: Int): Boolean {
+    suspend fun tapNode(nodeId: Int, displayId: Int = Display.DEFAULT_DISPLAY): Boolean {
         val node = latestNodesMap[nodeId]
         val el = latestElementsMap[nodeId]
         if (node != null) {
@@ -269,7 +339,7 @@ class JarvisAccessibilityService : AccessibilityService() {
             }
         }
         if (el != null) {
-            return tapCoordinates(el.centerX, el.centerY)
+            return tapCoordinates(el.centerX, el.centerY, displayId)
         }
         return false
     }
@@ -278,22 +348,29 @@ class JarvisAccessibilityService : AccessibilityService() {
      * Performs a physical tap gesture at (x, y).
      * A-H1: out-of-range coordinates are REJECTED, never coerced —
      * coercing a bad tap onto the screen edge taps the wrong thing.
+     * 1.65.0: the range is the TARGET display's size, and the
+     * gesture carries setDisplayId (API 30+) — a tap meant for
+     * the hidden display must never land on the main screen.
      */
-    suspend fun tapCoordinates(x: Int, y: Int): Boolean {
-        val metrics = resources.displayMetrics
-        if (x < 0 || y < 0 || x > metrics.widthPixels || y > metrics.heightPixels) {
-            JarvisStateRepository.addLog("Tap rejected: ($x, $y) out of screen range")
+    suspend fun tapCoordinates(x: Int, y: Int, displayId: Int = Display.DEFAULT_DISPLAY): Boolean {
+        val size = displaySize(displayId)
+        if (size == null) {
+            JarvisStateRepository.addLog("Tap rejected: display $displayId does not exist")
             return false
         }
-        return tapCoordinatesInRange(x, y)
+        if (x < 0 || y < 0 || x > size.first || y > size.second) {
+            JarvisStateRepository.addLog("Tap rejected: ($x, $y) out of range for display $displayId")
+            return false
+        }
+        return tapCoordinatesInRange(x, y, displayId)
     }
 
-    private suspend fun tapCoordinatesInRange(x: Int, y: Int): Boolean = suspendCancellableCoroutine { cont ->
+    private suspend fun tapCoordinatesInRange(x: Int, y: Int, displayId: Int = Display.DEFAULT_DISPLAY): Boolean = suspendCancellableCoroutine { cont ->
         val safeX = x.toFloat()
         val safeY = y.toFloat()
         val path = Path().apply { moveTo(safeX, safeY) }
         val stroke = GestureDescription.StrokeDescription(path, 0L, 90L)
-        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        val gesture = gestureBuilder(displayId).addStroke(stroke).build()
 
         val dispatched = dispatchGesture(
             gesture,
@@ -316,21 +393,25 @@ class JarvisAccessibilityService : AccessibilityService() {
      * Performs a long press at (x, y). Same A-H1 rule as taps:
      * out-of-range is rejected, never coerced.
      */
-    suspend fun longPressCoordinates(x: Int, y: Int): Boolean {
-        val metrics = resources.displayMetrics
-        if (x < 0 || y < 0 || x > metrics.widthPixels || y > metrics.heightPixels) {
-            JarvisStateRepository.addLog("Long-press rejected: ($x, $y) out of screen range")
+    suspend fun longPressCoordinates(x: Int, y: Int, displayId: Int = Display.DEFAULT_DISPLAY): Boolean {
+        val size = displaySize(displayId)
+        if (size == null) {
+            JarvisStateRepository.addLog("Long-press rejected: display $displayId does not exist")
             return false
         }
-        return longPressCoordinatesInRange(x, y)
+        if (x < 0 || y < 0 || x > size.first || y > size.second) {
+            JarvisStateRepository.addLog("Long-press rejected: ($x, $y) out of range for display $displayId")
+            return false
+        }
+        return longPressCoordinatesInRange(x, y, displayId)
     }
 
-    private suspend fun longPressCoordinatesInRange(x: Int, y: Int): Boolean = suspendCancellableCoroutine { cont ->
+    private suspend fun longPressCoordinatesInRange(x: Int, y: Int, displayId: Int = Display.DEFAULT_DISPLAY): Boolean = suspendCancellableCoroutine { cont ->
         val safeX = x.toFloat()
         val safeY = y.toFloat()
         val path = Path().apply { moveTo(safeX, safeY) }
         val stroke = GestureDescription.StrokeDescription(path, 0L, 850L)
-        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        val gesture = gestureBuilder(displayId).addStroke(stroke).build()
 
         val dispatched = dispatchGesture(
             gesture,
@@ -351,8 +432,11 @@ class JarvisAccessibilityService : AccessibilityService() {
 
     /**
      * Types text into a specific node [ID] or the first available editable field on screen.
+     * 1.65.0: [displayId] scopes the focus fallback — on a
+     * virtual display the focused input is searched in that
+     * display's windows, never the main display's active window.
      */
-    suspend fun typeText(nodeId: Int?, text: String, pressEnter: Boolean = true): Boolean {
+    suspend fun typeText(nodeId: Int?, text: String, pressEnter: Boolean = true, displayId: Int = Display.DEFAULT_DISPLAY): Boolean {
         if (text.isBlank()) {
             JarvisStateRepository.addLog("Type failed: blank text rejected.")
             return false
@@ -365,8 +449,12 @@ class JarvisAccessibilityService : AccessibilityService() {
 
         if (targetNode == null) {
             // Find focused input or first editable node
-            targetNode = rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-                ?: latestNodesMap.values.firstOrNull { it.isEditable }
+            targetNode = if (displayId == Display.DEFAULT_DISPLAY) {
+                rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            } else {
+                windows.firstOrNull { it.displayId == displayId }?.root
+                    ?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            } ?: latestNodesMap.values.firstOrNull { it.isEditable }
         }
 
         if (targetNode == null) {
@@ -393,20 +481,23 @@ class JarvisAccessibilityService : AccessibilityService() {
 
     /**
      * Scrolls the screen in the requested direction ("DOWN", "UP", "LEFT", "RIGHT").
+     * 1.65.0: [displayId] scopes the geometry + the gesture —
+     * a scroll on the hidden display uses the hidden display's
+     * size and setDisplayId, never the main screen's.
      */
-    suspend fun scrollScreen(direction: String): Boolean {
-        val metrics = resources.displayMetrics
-        val w = metrics.widthPixels
-        val h = metrics.heightPixels
+    suspend fun scrollScreen(direction: String, displayId: Int = Display.DEFAULT_DISPLAY): Boolean {
+        val size = displaySize(displayId) ?: return false
+        val w = size.first
+        val h = size.second
         val cx = w / 2
         val cy = h / 2
 
         return when (direction.uppercase()) {
-            "DOWN", "NEXT" -> swipeCoordinates(cx, (h * 0.78).toInt(), cx, (h * 0.22).toInt(), 360L)
-            "UP", "PREVIOUS" -> swipeCoordinates(cx, (h * 0.25).toInt(), cx, (h * 0.78).toInt(), 360L)
-            "LEFT" -> swipeCoordinates((w * 0.85).toInt(), cy, (w * 0.15).toInt(), cy, 320L)
-            "RIGHT" -> swipeCoordinates((w * 0.15).toInt(), cy, (w * 0.85).toInt(), cy, 320L)
-            else -> swipeCoordinates(cx, (h * 0.75).toInt(), cx, (h * 0.25).toInt(), 360L)
+            "DOWN", "NEXT" -> swipeCoordinates(cx, (h * 0.78).toInt(), cx, (h * 0.22).toInt(), 360L, displayId)
+            "UP", "PREVIOUS" -> swipeCoordinates(cx, (h * 0.25).toInt(), cx, (h * 0.78).toInt(), 360L, displayId)
+            "LEFT" -> swipeCoordinates((w * 0.85).toInt(), cy, (w * 0.15).toInt(), cy, 320L, displayId)
+            "RIGHT" -> swipeCoordinates((w * 0.15).toInt(), cy, (w * 0.85).toInt(), cy, 320L, displayId)
+            else -> swipeCoordinates(cx, (h * 0.75).toInt(), cx, (h * 0.25).toInt(), 360L, displayId)
         }
     }
 
@@ -415,14 +506,15 @@ class JarvisAccessibilityService : AccessibilityService() {
         startY: Int,
         endX: Int,
         endY: Int,
-        durationMs: Long = 350L
+        durationMs: Long = 350L,
+        displayId: Int = Display.DEFAULT_DISPLAY
     ): Boolean = suspendCancellableCoroutine { cont ->
         val path = Path().apply {
             moveTo(startX.toFloat(), startY.toFloat())
             lineTo(endX.toFloat(), endY.toFloat())
         }
         val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs)
-        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        val gesture = gestureBuilder(displayId).addStroke(stroke).build()
 
         val dispatched = dispatchGesture(
             gesture,
@@ -633,6 +725,56 @@ class JarvisAccessibilityService : AccessibilityService() {
     }
 
     /**
+     * 1.65.0 (Phone Control — hidden display): the launcher
+     * activity for [appNameOrPackage] (fuzzy name or package,
+     * same alias map as resolveAppPackage/launchApp — change
+     * all three together). Null when nothing launchable
+     * matches. The helper's `am start --display` path uses the
+     * same resolution; this is the app-side (Presentation)
+     * equivalent.
+     */
+    fun resolveLauncherActivity(appNameOrPackage: String): android.content.ComponentName? {
+        val pkg = resolveAppPackage(appNameOrPackage) ?: return null
+        val mainIntent = Intent(Intent.ACTION_MAIN, null).apply {
+            addCategory(Intent.CATEGORY_LAUNCHER)
+            setPackage(pkg)
+        }
+        val info = packageManager.queryIntentActivities(mainIntent, PackageManager.MATCH_ALL)
+            .firstOrNull() ?: return null
+        return android.content.ComponentName(pkg, info.activityInfo.name)
+    }
+
+    /**
+     * 1.65.0: launch [appNameOrPackage] ON the virtual display
+     * [displayId] (ActivityOptions.setLaunchDisplayId, API 26+).
+     * False when the app cannot be resolved or the display does
+     * not exist — the caller falls back to the helper's
+     * `am start --display` path, never to the main display.
+     */
+    fun launchAppOnDisplay(appNameOrPackage: String, displayId: Int): Boolean {
+        val component = resolveLauncherActivity(appNameOrPackage) ?: return false
+        if (displaySize(displayId) == null) {
+            JarvisStateRepository.addLog("Launch on display failed: display $displayId does not exist")
+            return false
+        }
+        return runCatching {
+            val intent = Intent(Intent.ACTION_MAIN).apply {
+                addCategory(Intent.CATEGORY_LAUNCHER)
+                component = component
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            val options = ActivityOptions.makeBasic().apply {
+                setLaunchDisplayId(displayId)
+            }
+            startActivity(intent, options.toBundle())
+            JarvisStateRepository.addLog("Launched $appNameOrPackage on display $displayId")
+            true
+        }.onFailure {
+            JarvisStateRepository.addLog("Launch on display failed: ${it.message}")
+        }.getOrDefault(false)
+    }
+
+    /**
      * Hardware & Utility Controls (Flashlight, Volume, Phone Call, Alarm).
      */
     fun toggleFlashlight(enable: Boolean): Boolean {
@@ -774,13 +916,19 @@ class JarvisAccessibilityService : AccessibilityService() {
      * enough for OCR, small enough for a 1–2 s still cadence.
      * Returns null on API < 30, on capture failure, or when the
      * AccessibilityService is not the active service.
+     * 1.65.0: [displayId] scopes the capture (the hidden
+     * display's frame for the SoM screenshot). The default keeps
+     * the old main-display behaviour exactly. Note: the
+     * helper's ImageReader is the primary hidden-display frame
+     * source (10 fps); this overload is the fallback when the
+     * helper is down but the display still exists.
      */
-    suspend fun captureScreenshotBitmap(): Bitmap? {
+    suspend fun captureScreenshotBitmap(displayId: Int = Display.DEFAULT_DISPLAY): Bitmap? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
         return suspendCancellableCoroutine { cont ->
             runCatching {
                 takeScreenshot(
-                    Display.DEFAULT_DISPLAY,
+                    displayId,
                     mainExecutor,
                     object : TakeScreenshotCallback {
                         override fun onSuccess(screenshot: ScreenshotResult) {
@@ -826,9 +974,10 @@ class JarvisAccessibilityService : AccessibilityService() {
     /**
      * Captures a live compressed JPEG screenshot (Base64) on Android 11+ (API 30+)
      * so Multimodal AI Vision (Gemini) can see photos, memes, custom game/Flutter UIs, or WebViews.
+     * 1.65.0: [displayId] scopes the capture to the hidden display.
      */
-    suspend fun captureScreenshotBase64(): String? {
-        val bitmap = captureScreenshotBitmap() ?: return null
+    suspend fun captureScreenshotBase64(displayId: Int = Display.DEFAULT_DISPLAY): String? {
+        val bitmap = captureScreenshotBitmap(displayId) ?: return null
         return runCatching {
             val baos = ByteArrayOutputStream()
             bitmap.compress(Bitmap.CompressFormat.JPEG, 62, baos)

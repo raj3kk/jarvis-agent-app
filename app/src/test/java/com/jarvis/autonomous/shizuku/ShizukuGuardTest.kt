@@ -25,10 +25,11 @@ class ShizukuGuardTest {
         firstSeenOffMs: Long = 0L,
         lastReapplyMs: Long = 0L,
         pausedUntilMs: Long = 0L,
-        serviceRestartAtMs: Long = 0L
+        serviceRestartAtMs: Long = 0L,
+        grantHeld: Boolean = false
     ) = GuardInputs(
         settingOn, serviceRunning, guardEnabled, nowMs,
-        firstSeenOffMs, lastReapplyMs, pausedUntilMs, serviceRestartAtMs
+        firstSeenOffMs, lastReapplyMs, pausedUntilMs, serviceRestartAtMs, grantHeld
     )
 
     @Test
@@ -226,5 +227,31 @@ class ShizukuGuardTest {
                 inputs(serviceRunning = true, firstSeenOffMs = now - 15 * 60_000L)
             )
         )
+    }
+
+    @Test
+    fun grantHeldDoesNotChangeTheDecisionOnlyTheTransport() {
+        // 1.65.0: the grantHeld input names the re-apply
+        // transport (app-side WatchdogReapply when held, Shizuku
+        // shell when not) — the DECISION itself is identical
+        // either way, so the two-tick / anti-fight / rate-cap
+        // rules never depend on which transport re-applies.
+        val off = inputs(settingOn = false, firstSeenOffMs = now - 15 * 60_000L)
+        assertEquals(
+            GuardDecision.ReapplyAccessibility,
+            ShizukuGuard.decide(off)
+        )
+        assertEquals(
+            GuardDecision.ReapplyAccessibility,
+            ShizukuGuard.decide(off.copy(grantHeld = true))
+        )
+        // The anti-fight pause fires with the grant held too.
+        val fight = inputs(
+            settingOn = false,
+            firstSeenOffMs = now - 30 * 60_000L,
+            lastReapplyMs = now - 2 * hour,
+            grantHeld = true
+        )
+        assertEquals(GuardDecision.Pause(now + day), ShizukuGuard.decide(fight))
     }
 }

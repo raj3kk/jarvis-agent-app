@@ -41,7 +41,7 @@ import org.json.JSONObject
  */
 object DecisionSchema {
 
-    /** The 56 actions parseDecisionJson accepts (exact strings). */
+    /** The 59 actions parseDecisionJson accepts (exact strings). */
     val ACTIONS: List<String> = listOf(
         "NONE", "OPEN_APP", "YOUTUBE_SEARCH", "YOUTUBE_PLAY",
         "WHATSAPP_SEND", "OPEN_URL", "OPEN_BROWSER", "BROWSER_CLICK",
@@ -136,7 +136,23 @@ object DecisionSchema {
         // is a public act — the engine gate asks first (SL-13)
         // unless every platform has a durable 'Allow all time'
         // grant; FLOW_VIDEO never publishes, it only generates.
-        "AUTOMATION", "FLOW_VIDEO", "POST_SOCIAL"
+        "AUTOMATION", "FLOW_VIDEO", "POST_SOCIAL",
+        // 1.65.0 (Phone Control — OPU loop): HAND_TO_USER parks
+        // the run with the exact reason (`handReason`) and hands
+        // the phone back (login wall, captcha, OTP, payment —
+        // the model NEVER guesses past these); DELEGATE hands a
+        // concrete repetitive job (`delegateTask`) to the bounded
+        // fast-model sub-loop (max 10 calls from the parent
+        // budget, max 12 steps); UPDATE_PLAN rewrites the plan
+        // checklist (`planText`, one item per line). Every
+        // decision also declares its own risk (`risk`:
+        // safe|money|security|delete|send|change), its effect in
+        // plain words (`effect`), and — for deletes — its scope
+        // (`deleteScope`: single|all|trash|uninstall|reset).
+        // RiskGuard combines the declared risk with the keyword
+        // classification: a strong keyword always stands, a
+        // declaration can only raise, never lower.
+        "HAND_TO_USER", "DELEGATE", "UPDATE_PLAN"
     )
 
     private fun stringProp(): JSONObject = JSONObject().put("type", "STRING")
@@ -260,6 +276,20 @@ object DecisionSchema {
             put("videoDurationSec", intProp())
             put("postPlatforms", stringProp())
             put("postCaption", stringProp())
+            // 1.65.0 (OPU loop — RiskGuard + hand-off): the
+            // model's own risk declaration (`risk`:
+            // safe|money|security|delete|send|change), its effect
+            // in plain words (`effect`), the delete scope
+            // (`deleteScope`: single|all|trash|uninstall|reset),
+            // the hand-off reason (`handReason`), the delegated
+            // job (`delegateTask`), and the rewritten plan
+            // checklist (`planText`, one item per line).
+            put("risk", stringProp())
+            put("effect", stringProp())
+            put("deleteScope", stringProp())
+            put("handReason", stringProp())
+            put("delegateTask", stringProp())
+            put("planText", stringProp())
         }
         return JSONObject().apply {
             put("type", "OBJECT")

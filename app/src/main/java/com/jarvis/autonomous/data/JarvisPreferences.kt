@@ -496,6 +496,55 @@ class JarvisPreferences(context: Context) {
         get() = prefs.getBoolean("fgs_shell_restart_enabled", false)
         set(value) = prefs.edit().putBoolean("fgs_shell_restart_enabled", value).apply()
 
+    // 1.65.0 (Phone Control — hidden display + watchdog): the
+    // Phone Control prefs. Defaults are OFF / honest until the
+    // wizard completes: phoneControlEnabled stays OFF until
+    // pairing completes (the tab says "Not paired — foreground
+    // only" until then); watchdogEnabled stays OFF until the
+    // grant verifies by read-back (a grant that does not verify
+    // is shown as NOT granted); wirelessRestoreEnabled turns ON
+    // only after the wizard's explicit approval (Wi-Fi restore
+    // after reboot is opt-in, never silent); speculationEnabled
+    // and delegateEnabled are ON (both are bounded and gated —
+    // speculation max 2 restarts, delegate max 10 calls from
+    // the parent budget); notificationTriageEnabled is ON with
+    // the whitelist defaulting to WhatsApp only (the rest are
+    // opt-in on the Phone Control tab); helperTransport is
+    // "auto" (try Shizuku first, then direct ADB).
+    var phoneControlEnabled: Boolean
+        get() = prefs.getBoolean("phone_control_enabled", false)
+        set(value) = prefs.edit().putBoolean("phone_control_enabled", value).apply()
+
+    var watchdogEnabled: Boolean
+        get() = prefs.getBoolean("watchdog_enabled", false)
+        set(value) = prefs.edit().putBoolean("watchdog_enabled", value).apply()
+
+    var wirelessRestoreEnabled: Boolean
+        get() = prefs.getBoolean("wireless_restore_enabled", false)
+        set(value) = prefs.edit().putBoolean("wireless_restore_enabled", value).apply()
+
+    var speculationEnabled: Boolean
+        get() = prefs.getBoolean("speculation_enabled", true)
+        set(value) = prefs.edit().putBoolean("speculation_enabled", value).apply()
+
+    var delegateEnabled: Boolean
+        get() = prefs.getBoolean("delegate_enabled", true)
+        set(value) = prefs.edit().putBoolean("delegate_enabled", value).apply()
+
+    var notificationTriageEnabled: Boolean
+        get() = prefs.getBoolean("notification_triage_enabled", true)
+        set(value) = prefs.edit().putBoolean("notification_triage_enabled", value).apply()
+
+    /** Comma-separated whitelist packages for notification triage (default: WhatsApp only). */
+    var notificationTriageWhitelist: String
+        get() = prefs.getString("notification_triage_whitelist", "com.whatsapp") ?: "com.whatsapp"
+        set(value) = prefs.edit().putString("notification_triage_whitelist", value).apply()
+
+    /** Helper transport: "auto" | "wireless" | "shizuku". */
+    var helperTransport: String
+        get() = prefs.getString("helper_transport", "auto") ?: "auto"
+        set(value) = prefs.edit().putString("helper_transport", value.trim().lowercase()).apply()
+
     // 1.26.0 (power features — spec §5.2):
     /** "Jarvis talks" — Jarvis answers a ringing call with his voice. */
     var jarvisTalksEnabled: Boolean

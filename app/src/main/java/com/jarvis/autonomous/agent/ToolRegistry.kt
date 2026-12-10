@@ -230,6 +230,44 @@ object ToolRegistry {
             description = "Device par APK install karo (path pehle confirm karo).",
             args = listOf("path"),
             gate = GateLevel.SENSITIVE
+        ),
+        // 1.65.0 (Phone Control — OPU loop): the three new loop
+        // actions as plan tools. HAND_TO_USER parks the run and
+        // hands the phone back (login wall / captcha / OTP /
+        // payment — SENSITIVE because it ends the run's autonomy
+        // and needs the user's own step); DELEGATE hands a
+        // bounded repetitive job to the fast-model sub-loop
+        // (SAFE — the sub-loop runs the same gates as the main
+        // loop and reports back); UPDATE_PLAN rewrites the plan
+        // checklist (CONFIRM — it changes what the run does
+        // next). HIDDEN_DISPLAY_RUN is the hidden-display
+        // execution tool: run a task on the trusted virtual
+        // display while the user keeps the main screen (CONFIRM
+        // — it takes the one Phone Seat and drives another app
+        // out of sight; the overlay STOP button ends it).
+        ToolEntry(
+            name = "HAND_TO_USER",
+            description = "Run park karo aur phone user ko wapas do (login wall / captcha / OTP / payment — reason ke saath).",
+            args = listOf("handReason"),
+            gate = GateLevel.SENSITIVE
+        ),
+        ToolEntry(
+            name = "DELEGATE",
+            description = "Ek concrete repetitive kaam fast model ko do (bounded: 10 calls, 12 steps — report wapas aata hai).",
+            args = listOf("delegateTask"),
+            gate = GateLevel.SAFE
+        ),
+        ToolEntry(
+            name = "UPDATE_PLAN",
+            description = "Plan checklist dobara likho (goal badla ho to — ek item per line).",
+            args = listOf("planText"),
+            gate = GateLevel.CONFIRM
+        ),
+        ToolEntry(
+            name = "HIDDEN_DISPLAY_RUN",
+            description = "Kaam trusted virtual display par chalao (user main screen use karta rahe — Phone Seat 1).",
+            args = listOf("goal", "app"),
+            gate = GateLevel.CONFIRM
         )
     )
 

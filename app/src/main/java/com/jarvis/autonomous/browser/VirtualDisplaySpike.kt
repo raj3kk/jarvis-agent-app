@@ -83,6 +83,29 @@ class VirtualDisplaySpike(private val ctx: Context) {
         return report
     }
 
+    /**
+     * 1.65.0: the REAL host state — the `probe_virtual_display`
+     * job step reports this instead of the spike's
+     * create-and-release result when a helper display exists.
+     * No display is created or released here; the state comes
+     * from the PhoneControl store (helper alive / display id /
+     * trusted). A helper that is down reports honestly.
+     */
+    fun reportHostState(displayId: Int, trusted: Boolean, helperAlive: Boolean, reason: String): Report {
+        return if (helperAlive && displayId >= 0) {
+            Report(
+                created = true,
+                displayId = displayId,
+                width = 1080,
+                height = 1920,
+                reason = if (trusted) "helper display $displayId live (trusted) — $reason"
+                else "helper display $displayId live but DEGRADED (not trusted) — $reason"
+            )
+        } else {
+            Report(false, -1, 0, 0, "helper down — no live display ($reason)")
+        }
+    }
+
     companion object {
         private const val TAG = "VirtualDisplaySpike"
     }

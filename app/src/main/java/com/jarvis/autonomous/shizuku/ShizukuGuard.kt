@@ -85,7 +85,16 @@ object ShizukuGuard {
         /** 0 = not paused. */
         val pausedUntilMs: Long,
         /** 0 = no §3.4 service-restart re-apply yet. */
-        val serviceRestartAtMs: Long
+        val serviceRestartAtMs: Long,
+        // 1.65.0 (watchdog bootstrap): true when the app holds
+        // the WRITE_SECURE_SETTINGS grant (verified by
+        // read-back). The DECISION is transport-agnostic — the
+        // caller picks the transport: grant held = re-apply
+        // app-side via WatchdogReapply (works with Shizuku
+        // DOWN); grant not held = the Shizuku shell path
+        // (reapplyGuarded). The field exists so the guard's
+        // callers and tests name the transport explicitly.
+        val grantHeld: Boolean = false
     )
 
     sealed interface GuardDecision {

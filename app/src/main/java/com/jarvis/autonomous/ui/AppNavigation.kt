@@ -17,6 +17,7 @@ import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.List
+import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Security
@@ -86,7 +87,12 @@ val APP_SECTIONS: List<AppSection> = listOf(
     // on the 5d4c0be0 base this was tab 14, but 1.37.0's Live tab
     // already takes 14 on the current tip, so the rebase at filing
     // (onto 054b5070) renumbers Automation to 15.
-    AppSection(15, Icons.Default.Schedule, "Automation")
+    AppSection(15, Icons.Default.Schedule, "Automation"),
+    // 1.65.0-PRO: Phone Control — the hidden-display agent, the
+    // watchdog bootstrap, the 9-line self-check, the seat queue,
+    // triage whitelist, and the global pause (PhoneControlScreen).
+    // Section 16: Automation already takes 15 on this tip.
+    AppSection(16, Icons.Default.PhoneAndroid, "Phone Control")
 )
 
 /** The TopAppBar title for a tab index; "Jarvis" for an unknown index. */
