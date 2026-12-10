@@ -456,4 +456,79 @@ class BrowserAgentPolicyTest {
         assertFalse(BrowserAgentPolicy.requiresUserForStep(batch))
         assertFalse(BrowserAgentPolicy.requiresUserForStep(fanOut))
     }
+    // 1.50.0 (vc 115): compare_tabs + upload_file.
+    @Test
+    fun parseStep_compareTabsValid() {
+        val step = BrowserAgentPolicy.parseStep(
+            """{"action":"compare_tabs","urls":["https://a.com/x","https://b.com/y"],"question":"kaunsa sasta hai?"}"""
+        )
+        assertNotNull(step)
+        assertEquals(2, step!!.urls.size)
+        assertEquals("https://a.com/x", step.urls[0])
+        assertEquals("kaunsa sasta hai?", step.question)
+        assertTrue("compare_tabs" in BrowserAgentPolicy.AGENT_ACTIONS)
+    }
+
+    @Test
+    fun parseStep_compareTabsRejectsBadInput() {
+        // One URL is a read, not a comparison.
+        assertNull(BrowserAgentPolicy.parseStep("""{"action":"compare_tabs","urls":["https://a.com/x"],"question":"q?"}"""))
+        // Five URLs is over the cap.
+        assertNull(BrowserAgentPolicy.parseStep("""{"action":"compare_tabs","urls":["https://a.com/1","https://a.com/2","https://a.com/3","https://a.com/4","https://a.com/5"],"question":"q?"}"""))
+        // Non-http URL.
+        assertNull(BrowserAgentPolicy.parseStep("""{"action":"compare_tabs","urls":["https://a.com/x","ftp://b.com/y"],"question":"q?"}"""))
+        // Duplicate URL.
+        assertNull(BrowserAgentPolicy.parseStep("""{"action":"compare_tabs","urls":["https://a.com/x","https://a.com/x"],"question":"q?"}"""))
+        // Missing question.
+        assertNull(BrowserAgentPolicy.parseStep("""{"action":"compare_tabs","urls":["https://a.com/x","https://b.com/y"]}"""))
+    }
+
+    @Test
+    fun stepToJobJson_compareTabsIsDriverHandled() {
+        val step = BrowserAgentPolicy.BrowserAgentStep(
+            action = "compare_tabs",
+            urls = listOf("https://a.com/x", "https://b.com/y"),
+            question = "kaunsa sasta hai?"
+        )
+        // Null: the driver opens the tabs itself — there is no
+        // JobEngine step for a comparison.
+        assertNull(BrowserAgentPolicy.stepToJobJson(step))
+    }
+
+    @Test
+    fun parseStep_uploadFileValid() {
+        val step = BrowserAgentPolicy.parseStep("""{"action":"upload_file","file":"form.pdf"}""")
+        assertNotNull(step)
+        assertEquals("form.pdf", step!!.file)
+        assertEquals("input[type=file]", step.selector)
+        assertTrue("upload_file" in BrowserAgentPolicy.AGENT_ACTIONS)
+        val withSel = BrowserAgentPolicy.parseStep("""{"action":"upload_file","file":"photo.jpg","selector":"#upload"}""")
+        assertEquals("#upload", withSel!!.selector)
+    }
+
+    @Test
+    fun parseStep_uploadFileRejectsBadInput() {
+        assertNull(BrowserAgentPolicy.parseStep("""{"action":"upload_file"}"""))
+        assertNull(BrowserAgentPolicy.parseStep("""{"action":"upload_file","file":""}"""))
+        assertNull(BrowserAgentPolicy.parseStep("""{"action":"upload_file","file":"form.pdf","selector":""}"""))
+    }
+
+    @Test
+    fun stepToJobJson_uploadFileMapsToUploadStaged() {
+        val step = BrowserAgentPolicy.BrowserAgentStep(action = "upload_file", file = "form.pdf", selector = "#upload")
+        val job = BrowserAgentPolicy.stepToJobJson(step)
+        assertNotNull(job)
+        assertEquals("upload_staged", job!!.optString("action"))
+        assertEquals("form.pdf", job.optString("file"))
+        assertEquals("#upload", job.optString("selector"))
+    }
+
+    @Test
+    fun requiresUserForStep_uploadFileIsNotGated() {
+        // The staging boundary (Downloads/Jarvis) is the consent —
+        // the file must already be there. Uploading is not
+        // payment/destructive/OTP.
+        assertFalse(BrowserAgentPolicy.requiresUserForStep(BrowserAgentPolicy.BrowserAgentStep(action = "upload_file", file = "form.pdf")))
+        assertFalse(BrowserAgentPolicy.requiresUserForStep(BrowserAgentPolicy.BrowserAgentStep(action = "compare_tabs", urls = listOf("https://a.com", "https://b.com"), question = "q?")))
+    }
 }

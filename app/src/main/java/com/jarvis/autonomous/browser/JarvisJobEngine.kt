@@ -4,8 +4,10 @@ import android.annotation.SuppressLint
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -17,6 +19,7 @@ import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.core.content.FileProvider
 import com.jarvis.autonomous.data.FieldFillPolicy
 import com.jarvis.autonomous.data.FieldStore
 import com.jarvis.autonomous.data.FileFieldStorage
@@ -175,7 +178,18 @@ class JarvisJobEngine(private val ctx: Context) {
             // 1.41.0 (vc 106): SoM — tap a NUMBERED element (the
             // engine re-collects the inventory at act time) and
             // list the page's numbered elements into `extract`.
-            "tap_element", "list_elements"
+            "tap_element", "list_elements",
+            // 1.50.0 (vc 115): headless upload via a pre-staged
+            // file (no picker — the file must already be in
+            // Downloads/Jarvis; HeadlessUploadPolicy owns the
+            // boundary). The old "upload" step keeps its
+            // foreground-picker behaviour.
+            "upload_staged",
+            // 1.50.0 (vc 115): virtual-display spike probe as a
+            // job step — the spike is runnable on the phone
+            // through the normal job path, no UI change; the
+            // result lands in `extracted` under `key`.
+            "probe_virtual_display"
         )
 
         /**
@@ -228,6 +242,17 @@ class JarvisJobEngine(private val ctx: Context) {
                             throw JobFailed("step $i (extract): code missing")
                     }
                     "screenshot", "upload" -> Unit
+                    // 1.50.0 (vc 115): upload_staged needs the
+                    // staged file (bare name or path under
+                    // Downloads/Jarvis); the selector defaults to
+                    // input[type=file] in the step itself.
+                    "upload_staged" -> {
+                        if (s.optString("file").isBlank())
+                            throw JobFailed("step $i (upload_staged): file missing")
+                    }
+                    // 1.50.0 (vc 115): the virtual-display probe
+                    // takes no params — the result is the report.
+                    "probe_virtual_display" -> Unit
                     // 1.30.0 (G3): download by direct URL, or by
                     // clicking a selector and awaiting the engine
                     // WebView's DownloadListener. At least one of
@@ -589,7 +614,12 @@ class JarvisJobEngine(private val ctx: Context) {
         // DSBridge: the ONE Java API object, namespace "JarvisBridge".
         wv.addJavascriptObject(JsApi(), "JarvisBridge")
         wv.webViewClient = JarvisBrowserSetup.renderGoneClient()
-        wv.webChromeClient = JarvisBrowserSetup.silentDenyChromeClient()
+        // 1.50.0 (vc 115): the staged-upload chrome client — the
+        // silent-deny behaviour PLUS onShowFileChooser answering
+        // from a pre-staged Uri (JarvisUploadBridge). Without the
+        // override the headless WebView never fires the chooser
+        // and upload_staged could never attach a file.
+        wv.webChromeClient = JarvisBrowserSetup.stagedUploadChromeClient()
         // 1.30.0 (G3): the headless engine WebView had NO
         // DownloadListener, so a click on a download link saved
         // nothing. The listener enqueues via the same FileHost the
@@ -1415,7 +1445,23 @@ class JarvisJobEngine(private val ctx: Context) {
                         }
                         "extract" -> {
                             val key = s.getString("key")
-                            val value = decodeJsResult(evalJs(wv, s.getString("code")))
+                            val rawValue = decodeJsResult(evalJs(wv, s.getString("code")))
+                            // 1.50.0 (vc 115): prompt-injection guard —
+                            // an extract feeds {{placeholders}} into
+                            // later goto URLs, so an injected URL in
+                            // page text would redirect the job. The
+                            // guard strips instruction-like spans
+                            // before the value is stored; a hit is a
+                            // diagnostic, never a silent rewrite.
+                            val guard = PromptInjectionGuard.scan(rawValue)
+                            if (guard.hadInjection) {
+                                JarvisStateRepository.addDiagnostic(
+                                    "browser", "BROWSER_PROMPT_INJECTION",
+                                    "Extract '$key' me instruction jaisa page content mila " +
+                                        "(${guard.blockedCount} blocked, ${guard.suspiciousCount} suspicious) — saaf karke store kiya."
+                                )
+                            }
+                            val value = guard.cleanedText
                             // 1.28.5 (E2): a missing element used to
                             // store "" as a success and the plan
                             // finished Done with blank data. Empty /
@@ -1462,6 +1508,98 @@ class JarvisJobEngine(private val ctx: Context) {
                                 throw JobFailed("needs_foreground: upload needs the app open (file picker)")
                             // 1.43.0 (F-7): fixed 2000 ms -> readiness probe, 300 ms ceiling.
                             waitForSettled(wv)
+                        }
+                        // 1.50.0 (vc 115): headless upload via a
+                        // PRE-STAGED file — no picker, headless or
+                        // foreground alike. The file must already be
+                        // in Downloads/Jarvis (the staging boundary
+                        // IS the consent — HeadlessUploadPolicy).
+                        // The bridge is armed with the staged file's
+                        // FileProvider Uri BEFORE the click; the
+                        // chooser is answered from it (headless:
+                        // stagedUploadChromeClient in makeWebView;
+                        // foreground: SharedWebChromeClient's
+                        // pending-Uri fallback). Verified, not
+                        // assumed: the input's files.length must
+                        // become 1 — a click that answers nothing
+                        // fails the step honestly.
+                        "upload_staged" -> {
+                            val fileArg = s.optString("file").trim()
+                            val downloadsRoot = Environment.getExternalStoragePublicDirectory(
+                                Environment.DIRECTORY_DOWNLOADS
+                            )
+                            val stagingRoot = File(downloadsRoot, HeadlessUploadPolicy.DEFAULT_ROOT_RELATIVE)
+                            val staged = HeadlessUploadPolicy.stage(
+                                fileArg, listOf(stagingRoot.absolutePath)
+                            )
+                            if (!staged.ok || staged.file == null) {
+                                throw JobFailed("upload_staged: ${staged.reason}")
+                            }
+                            val uri = FileProvider.getUriForFile(
+                                ctx, "${ctx.packageName}.fileprovider", File(staged.file.canonicalPath)
+                            )
+                            ctx.grantUriPermission(
+                                ctx.packageName, uri,
+                                Intent.FLAG_GRANT_READ_URI_PERMISSION
+                            )
+                            JarvisUploadBridge.armWithUri(uri)
+                            val sel = s.optString("selector", "input[type=file]").replace("'", "\\'")
+                            val r = decodeJsResult(
+                                evalJs(
+                                    wv,
+                                    "(function(){var el=document.querySelector('$sel');if(!el)return 'no-el';el.click();return 'clicked';})()"
+                                )
+                            )
+                            if (r != "clicked") {
+                                JarvisUploadBridge.disarm()
+                                throw JobFailed("upload_staged: file input not found ($sel)")
+                            }
+                            val attached = withTimeoutOrNull(10_000) {
+                                while (true) {
+                                    val n = decodeJsResult(
+                                        evalJs(
+                                            wv,
+                                            "(function(){var el=document.querySelector('$sel');return el&&el.files?el.files.length:0;})()",
+                                            8000
+                                        )
+                                    ).toIntOrNull() ?: 0
+                                    if (n > 0) return@withTimeoutOrNull true
+                                    delay(500)
+                                }
+                                @Suppress("UNREACHABLE_CODE") false
+                            } ?: false
+                            JarvisUploadBridge.disarm()
+                            if (!attached) {
+                                throw JobFailed("upload_staged: file chooser ne staged file accept nahi ki (${staged.file.name})")
+                            }
+                            extracted.put(s.optString("key", "upload"), staged.file.name)
+                            delay(1000)
+                        }
+                        // 1.50.0 (vc 115): virtual-display SPIKE
+                        // probe as a job step — runnable on the
+                        // phone with no UI change. A failed probe
+                        // IS the result (created=false + reason),
+                        // never a JobFailed: the spike answers
+                        // "can this phone create a hidden display",
+                        // and "no" is an answer, not a crash.
+                        "probe_virtual_display" -> {
+                            val report = VirtualDisplaySpike(ctx).probe()
+                            val probeJson = JSONObject().apply {
+                                put("created", report.created)
+                                put("displayId", report.displayId)
+                                put("width", report.width)
+                                put("height", report.height)
+                                put("reason", report.reason)
+                            }
+                            extracted.put(
+                                s.optString("key", "virtual_display_probe"),
+                                probeJson.toString()
+                            )
+                            Log.i(
+                                TAG,
+                                "virtual display probe: created=${report.created} " +
+                                    "id=${report.displayId} — ${report.reason}"
+                            )
                         }
                         // ---- 1.30.0 Batch 2 (G3/G5) ----
                         "download" -> {

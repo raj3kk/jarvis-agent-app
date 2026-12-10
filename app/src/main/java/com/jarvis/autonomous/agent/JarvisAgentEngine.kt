@@ -98,7 +98,9 @@ import com.jarvis.autonomous.browser.BrowserAgentPolicy
 import com.jarvis.autonomous.browser.BrowserPageInventory
 import com.jarvis.autonomous.browser.BrowserUrlOpener
 import com.jarvis.autonomous.browser.BrowserVision
+import com.jarvis.autonomous.browser.CrossTabSynthesisPolicy
 import com.jarvis.autonomous.browser.JarvisJobEngine
+import com.jarvis.autonomous.browser.PromptInjectionGuard
 import com.jarvis.autonomous.service.JarvisAccessibilityService
 import com.jarvis.autonomous.service.JarvisNotificationService
 import com.jarvis.autonomous.service.LiveScreenFrame
@@ -9264,6 +9266,9 @@ class JarvisAgentEngine(
         // not every round (a background tab that never renders would
         // otherwise spam the diagnostics on every sense round).
         var visionFailedLogged = false
+        // 1.50.0 (vc 115): the prompt-injection guard's diagnostic
+        // is logged once per task, same as the vision one.
+        var injectionGuardLogged = false
         // 1.36.18 (U7): one malformed-step repair retry per TASK
         // (not per round — the counter lives outside the loop).
         var stepNullRetries = 0
@@ -9349,7 +9354,7 @@ class JarvisAgentEngine(
             // never the authority — the engine re-collects it at act
             // time (see JarvisJobEngine.tap_element).
             val somElements = JarvisBackgroundBrowser.readSomElements(tabId)
-            var pageText = buildString {
+            var rawPageText = buildString {
                 if (inventory != null) append(BrowserPageInventory.toContextText(inventory))
                 if (somElements.isNotEmpty()) appendLine(BrowserVision.somContextText(somElements))
                 if (dom != null) {
@@ -9383,9 +9388,24 @@ class JarvisAgentEngine(
             // the model can synthesise the combined answer with
             // `done` instead of re-doing the sub-tasks' work.
             pendingFanOutText?.let { merged ->
-                pageText += "\n--- Parallel sub-tasks ka result ---\n$merged"
+                rawPageText += "\n--- Parallel sub-tasks ka result ---\n$merged"
                 pendingFanOutText = null
             }
+            // 1.50.0 (vc 115): prompt-injection guard — page text
+            // is DATA, never instructions. Instruction-like spans
+            // are stripped before the LLM step sees the page; the
+            // finding (counts only, never page content) is one
+            // diagnostic per task.
+            val guard = PromptInjectionGuard.scan(rawPageText)
+            if (guard.hadInjection && !injectionGuardLogged) {
+                injectionGuardLogged = true
+                JarvisStateRepository.addDiagnostic(
+                    "browser", "BROWSER_PROMPT_INJECTION",
+                    "Page text me instruction jaisa content mila " +
+                        "(${guard.blockedCount} blocked, ${guard.suspiciousCount} suspicious) — saaf karke model ko diya."
+                )
+            }
+            val pageText = guard.cleanedText
             if (pageText.isBlank()) {
                 val line = "Page ka content padh nahi paya — dobara koshish karun?"
                 postAgentLine(line)
@@ -9586,6 +9606,21 @@ class JarvisAgentEngine(
                 delay(500)
                 continue
             }
+            // 1.50.0 (vc 115): compare_tabs is driver-handled —
+            // there is no JobEngine step for it. Each URL opens
+            // in its OWN background tab, is read, and the extracts
+            // are synthesised into ONE comparison. Terminal step,
+            // like done: the comparison IS the result.
+            if (step.action == "compare_tabs") {
+                val synthesis = runCompareTabs(taskId, step)
+                JarvisStateRepository.addChatMessage("Jarvis", synthesis.detail)
+                persistChat()
+                if (!BrowserAgentPolicy.isMechanicLine(synthesis.summary)) {
+                    speak(synthesis.summary, alreadyPostedToChat = true)
+                }
+                saveAgentRecord(taskId, goal, tabId, currentUrl, stepCount + 1, "DONE", "done: compare_tabs")
+                return true to synthesis.detail
+            }
             // Execute the step on the task's tab — already loaded,
             // so no goto (a reload would wipe form state) and no
             // assertion step (the next sense round verifies the
@@ -9704,6 +9739,63 @@ class JarvisAgentEngine(
         // non-terminating; no return is needed here.
     }
 
+    /**
+     * 1.50.0 (vc 115) — cross-tab synthesis driver: each URL gets
+     * its OWN background tab ("$taskId-cmp$i", so a failed tab never
+     * touches the task's tab), is browsed + read (inventory + DOM
+     * text, injection-guarded), and the extracts are synthesised
+     * by [CrossTabSynthesisPolicy]. A tab that fails (captcha, load
+     * error, no tab at the cap) contributes a failed entry — never
+     * a silent skip. Sequential, not parallel: 2-4 tabs is fast
+     * enough without fan-out, and a comparison must not race the
+     * task's own tab (P1's fan_out is a separate release's scope
+     * — see BUILD_NOTES D-item).
+     */
+    private suspend fun runCompareTabs(
+        taskId: String,
+        step: BrowserAgentPolicy.BrowserAgentStep
+    ): CrossTabSynthesisPolicy.Synthesis {
+        val inputs = ArrayList<CrossTabSynthesisPolicy.TabExtract>()
+        for ((i, url) in step.urls.withIndex()) {
+            val subTaskId = "$taskId-cmp$i"
+            val subTab = JarvisBackgroundBrowser.acquireBackgroundTab(context, subTaskId)
+            if (subTab == null) {
+                inputs.add(
+                    CrossTabSynthesisPolicy.TabExtract(
+                        url, "", "", "background tab nahi mila (tab cap)"
+                    )
+                )
+                continue
+            }
+            val result = JarvisBackgroundBrowser.browse(context, url, tabId = subTab.id)
+            if (result.status != BrowserBrowseStatus.COMPLETED) {
+                val reason = when (result.status) {
+                    BrowserBrowseStatus.CAPTCHA -> "captcha — user ko solve karna hoga"
+                    else -> result.errorMessage.ifBlank { "page nahi khul paya" }
+                }
+                inputs.add(CrossTabSynthesisPolicy.TabExtract(url, "", "", reason))
+                continue
+            }
+            val inventory = JarvisBackgroundBrowser.readPageInventory(subTab.id)
+            val dom = JarvisBackgroundBrowser.readTabDom(subTab.id)
+            val text = buildString {
+                if (inventory != null) append(BrowserPageInventory.toContextText(inventory))
+                if (dom != null) {
+                    appendLine("--- Page text ---")
+                    appendLine(dom.text.take(1500))
+                }
+            }
+            inputs.add(
+                CrossTabSynthesisPolicy.TabExtract(
+                    url = result.url.ifBlank { url },
+                    title = dom?.title.orEmpty(),
+                    text = PromptInjectionGuard.sanitize(text)
+                )
+            )
+        }
+        return CrossTabSynthesisPolicy.synthesize(inputs, step.question)
+    }
+
     /** One per-step durable record for the Work tab's live progress (§3.1). */
     private fun saveAgentRecord(
         taskId: String,
@@ -9751,6 +9843,9 @@ class JarvisAgentEngine(
             // (no URLs — progress is mechanics).
             "batch" -> BrowserBatchPolicy.describeBatch(step.batchSteps)
             "fan_out" -> "parallel (${step.fanOutTasks.size} sub-tasks)"
+            // 1.50.0 (vc 115): cross-tab synthesis + headless upload.
+            "compare_tabs" -> "tabs compare kiye (${step.urls.size})"
+            "upload_file" -> "file upload ki (${step.file})"
             else -> step.action
         }
     }

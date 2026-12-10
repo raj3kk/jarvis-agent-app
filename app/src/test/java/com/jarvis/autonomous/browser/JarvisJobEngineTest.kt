@@ -470,4 +470,43 @@ class JarvisJobEngineTest {
         assertTrue(!JarvisJobEngine.isExtractEmpty("false"))
         assertTrue(!JarvisJobEngine.isExtractEmpty("{\"price\": 99}"))
     }
+
+    // ---- 1.50.0 (vc 115) — upload_staged validation ----
+
+    @Test
+    fun `upload_staged with file passes validation`() {
+        val steps = JSONArray(
+            """[
+            {"action":"goto","url":"https://example.com"},
+            {"action":"upload_staged","file":"form.pdf","selector":"input[type=file]"}
+            ]"""
+        )
+        JarvisJobEngine.validateSteps(steps)
+        assertTrue("upload_staged" in JarvisJobEngine.ACTIONS)
+    }
+
+    @Test
+    fun `upload_staged without file fails validation`() {
+        val steps = JSONArray(
+            """[
+            {"action":"goto","url":"https://example.com"},
+            {"action":"upload_staged"}
+            ]"""
+        )
+        assertThrows(JarvisJobEngine.JobFailed::class.java) {
+            JarvisJobEngine.validateSteps(steps)
+        }
+    }
+
+    @Test
+    fun `probe_virtual_display passes validation`() {
+        val steps = JSONArray(
+            """[
+            {"action":"goto","url":"https://example.com"},
+            {"action":"probe_virtual_display","key":"vd"}
+            ]"""
+        )
+        JarvisJobEngine.validateSteps(steps)
+        assertTrue("probe_virtual_display" in JarvisJobEngine.ACTIONS)
+    }
 }

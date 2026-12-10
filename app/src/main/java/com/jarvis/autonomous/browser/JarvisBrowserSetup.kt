@@ -295,6 +295,78 @@ object JarvisBrowserSetup {
     }
 
     /**
+     * 1.50.0 (vc 115) — the headless engine WebView's chrome client:
+     * the silent-deny behaviour above PLUS a file-chooser answer
+     * for PRE-STAGED uploads only. When the page's `<input
+     * type=file>` is clicked and the bridge holds a staged Uri
+     * (JarvisJobEngine `upload_staged` armed it), the chooser is
+     * answered with that file immediately — no picker, no Activity,
+     * no system UI. When no file is staged the chooser is cancelled
+     * (onReceiveValue(null)) — the headless WebView never shows a
+     * picker and never waits on one. The bridge is signalled either
+     * way so an awaiting caller is released.
+     */
+    fun stagedUploadChromeClient(): WebChromeClient = object : WebChromeClient() {
+        override fun onPermissionRequest(request: PermissionRequest) {
+            request.deny()
+        }
+
+        override fun onGeolocationPermissionsShowPrompt(
+            origin: String,
+            callback: GeolocationPermissions.Callback
+        ) {
+            callback.invoke(origin, false, false)
+        }
+
+        override fun onJsAlert(
+            view: WebView?,
+            url: String?,
+            message: String?,
+            result: android.webkit.JsResult?
+        ): Boolean {
+            result?.cancel()
+            return true
+        }
+
+        override fun onJsConfirm(
+            view: WebView?,
+            url: String?,
+            message: String?,
+            result: android.webkit.JsResult?
+        ): Boolean {
+            result?.cancel()
+            return true
+        }
+
+        override fun onJsPrompt(
+            view: WebView?,
+            url: String?,
+            message: String?,
+            defaultValue: String?,
+            result: android.webkit.JsPromptResult?
+        ): Boolean {
+            result?.cancel()
+            return true
+        }
+
+        override fun onShowFileChooser(
+            view: WebView?,
+            filePathCallback: android.webkit.ValueCallback<Array<android.net.Uri>>?,
+            fileChooserParams: FileChooserParams?
+        ): Boolean {
+            val staged = JarvisUploadBridge.takePendingUri()
+            if (staged != null) {
+                filePathCallback?.onReceiveValue(arrayOf(staged))
+                JarvisUploadBridge.signal(true)
+            } else {
+                filePathCallback?.onReceiveValue(null)
+                JarvisUploadBridge.signal(false)
+            }
+            return true
+        }
+    }
+
+    /**
      * A WebViewClient that only records renderer death. Returning true
      * tells WebView the app handled the crash — the default (false)
      * kills the app process. The engine checks [consumeRenderGone]
