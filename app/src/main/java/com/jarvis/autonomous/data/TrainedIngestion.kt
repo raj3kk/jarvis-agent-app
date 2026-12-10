@@ -1,6 +1,8 @@
 package com.jarvis.autonomous.data
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
@@ -31,11 +33,18 @@ import org.json.JSONObject
  * Paths:
  * - Text / paste / voice transcript -> saveDocument directly.
  * - Link -> plain HTTP GET, strip tags, then saveDocument.
- * - PDF -> the doc worker (Vercel, no auth): /doc/extract first;
- *   when the text is empty/short (a scanned PDF) -> /doc/ocr.
- *   On-device PDF extraction is NOT in R2 (no library exists).
- * - Image / camera photo -> on-device ML Kit OCR, Latin +
- *   Devanagari (bundled, offline, no download at first use).
+ * - PDF -> on-device PdfBox-Android text extraction FIRST
+ *   (1.46.0, M3); when the text is empty/short (a scanned PDF)
+ *   -> the doc worker (Vercel, no auth): /doc/extract first, then
+ *   /doc/ocr. On-device extraction removes a server dependency
+ *   for text-layer PDFs; scanned PDFs still need the worker.
+ * - Image / camera photo -> ML Kit OCR by default (Latin +
+ *   Devanagari, bundled, offline). When the `oss_ocr_mode` pref
+ *   names an OSS engine (1.46.0, M3), the photo goes to
+ *   OssOcrCoordinator instead — Tesseract (screenshots/clean
+ *   docs) or PaddleOCR PP-OCRv6 tiny (photos) — and a missing OSS
+ *   model fails honestly instead of silently falling back to
+ *   ML Kit (a silent fallback would hide that OSS is not running).
  * - Audio -> the UI captures a transcript with the system
  *   SpeechRecognizer (RecognizerIntent) and hands the text here.
  *
@@ -78,7 +87,9 @@ class TrainedIngestion(
             val d1Note: String,
             // 1.45.0 (M2): how many (name, value) details were pulled
             // out of the text into the on-device FieldStore.
-            val fieldsSaved: Int = 0
+            val fieldsSaved: Int = 0,
+            /** How the text was read, e.g. "PdfBox se padha". */
+            val detail: String = ""
         ) : IngestResult()
 
         data class Err(val reason: String) : IngestResult()
@@ -137,7 +148,9 @@ class TrainedIngestion(
     }
 
     /** Text (paste / voice transcript / link body) -> on-device + D1. */
-    suspend fun ingestText(title: String, text: String, source: String): IngestResult {
+    suspend fun ingestText(
+        title: String, text: String, source: String, detail: String = ""
+    ): IngestResult {
         val clean = text.trim()
         if (clean.isEmpty()) return IngestResult.Err("Khaali text — kuch likha hi nahi.")
         val saved = withContext(Dispatchers.IO) {
@@ -165,7 +178,7 @@ class TrainedIngestion(
         // the hub push (fail-closed, count only).
         val fieldsSaved = extractAndSaveFields(docId, clean, source)
         val d1 = pushSummaryToHub(saved.title, clean)
-        return IngestResult.Ok(docId, saved.title, saved.charCount, d1.first, d1.second, fieldsSaved)
+        return IngestResult.Ok(docId, saved.title, saved.charCount, d1.first, d1.second, fieldsSaved, detail)
     }
 
     /**
@@ -218,7 +231,7 @@ class TrainedIngestion(
         return ingestText(title, text, "link")
     }
 
-    /** PDF -> doc worker /doc/extract, OCR fallback when text is thin. */
+    /** PDF -> on-device PdfBox first, worker fallback when text is thin. */
     suspend fun ingestPdf(uri: Uri, title: String): IngestResult {
         val bytes = withContext(Dispatchers.IO) {
             runCatching {
@@ -229,6 +242,17 @@ class TrainedIngestion(
             return IngestResult.Err("PDF 4 MB se badi hai — worker limit hai.")
         }
         val fileName = title.ifBlank { "document.pdf" }.take(120)
+        // 1.46.0 (M3): on-device PdfBox text extraction first — no
+        // network, no worker round-trip for text-layer PDFs. A thin
+        // result (scanned PDF) falls through to the worker below.
+        val local = withContext(Dispatchers.IO) {
+            runCatching { PdfTextExtractor(context).extract(bytes) }.getOrNull()
+        }
+        if (local != null && local.error == null && PdfTextPolicy.isSufficient(local.text)) {
+            val note = if (local.truncated) "PdfBox se padha (pehle ${PdfTextPolicy.MAX_PAGES} pages)."
+            else "PdfBox se phone par padha — worker nahi chahiye tha."
+            return ingestText(fileName, local.text, "pdf", note)
+        }
         val extracted = callDocWorker("/doc/extract", bytes, fileName)
         var text = extracted.first
         if (extracted.second != null) return IngestResult.Err(extracted.second!!)
@@ -244,8 +268,16 @@ class TrainedIngestion(
         return ingestText(fileName, text, "pdf")
     }
 
-    /** Image / camera photo -> on-device ML Kit OCR (Latin + Devanagari). */
+    /** Image / camera photo -> ML Kit OCR by default, OSS engine when the pref says so. */
     suspend fun ingestImage(uri: Uri, title: String): IngestResult {
+        // 1.46.0 (M3): a non-default OCR mode routes the photo to
+        // the OSS coordinator. The default ("mlkit") runs the exact
+        // old ML Kit path below — zero behaviour change for it.
+        val mode = runCatching { JarvisPreferences(context).ossOcrMode }
+            .getOrDefault("mlkit")
+        if (OssOcrPolicy.parseMode(mode) != OcrMode.MLKIT) {
+            return ingestImageOss(uri, title, mode)
+        }
         val image = runCatching { InputImage.fromFilePath(context, uri) }.getOrNull()
             ?: return IngestResult.Err("Photo khul nahi payi.")
         val latinText = runCatching {
@@ -261,6 +293,54 @@ class TrainedIngestion(
             return IngestResult.Err("Photo se koi text nahi padha — saaf photo dobara lo.")
         }
         return ingestText(title.ifBlank { "photo" }, merged, "image")
+    }
+
+    /** OSS OCR path for a photo (1.46.0, M3). Never falls back silently. */
+    private suspend fun ingestImageOss(uri: Uri, title: String, modeRaw: String): IngestResult {
+        val mode = OssOcrPolicy.parseMode(modeRaw)
+        val bitmap = withContext(Dispatchers.IO) {
+            runCatching {
+                context.contentResolver.openInputStream(uri)?.use {
+                    BitmapFactory.decodeStream(it)
+                }
+            }.getOrNull()
+        } ?: return IngestResult.Err("Photo khul nahi payi.")
+        // Cap the pixel array (12 MP camera frames are 48 MB as ints).
+        val scaled = downscaleBitmap(bitmap, OssOcrPolicy.TESSERACT_MAX_SIDE)
+        val sw = scaled.width
+        val sh = scaled.height
+        val pixels = IntArray(sw * sh)
+        scaled.getPixels(pixels, 0, sw, 0, 0, sw, sh)
+        runCatching { scaled.recycle() }
+        if (bitmap !== scaled) runCatching { bitmap.recycle() }
+        val result = withContext(Dispatchers.IO) {
+            OssOcrCoordinator.getInstance(context)
+                .recognize(pixels, sw, sh, mode)
+        }
+        if (!result.isOk()) {
+            return IngestResult.Err(
+                "OSS OCR nahi chala (${result.engine.displayName}): " +
+                    (result.error ?: "koi text nahi padha") +
+                    " — ML Kit abhi bhi chalu hai, OCR mode wapas badlo."
+            )
+        }
+        return ingestText(
+            title.ifBlank { "photo" }, result.text, "image",
+            "${result.engine.displayName} se padha (${result.msTaken} ms)."
+        )
+    }
+
+    /** Downscale so the long side is ≤ maxSide (returns the input when already small). */
+    private fun downscaleBitmap(bitmap: Bitmap, maxSide: Int): Bitmap {
+        val longSide = maxOf(bitmap.width, bitmap.height)
+        if (longSide <= maxSide) return bitmap
+        val scale = maxSide.toFloat() / longSide
+        return Bitmap.createScaledBitmap(
+            bitmap,
+            (bitmap.width * scale).toInt(),
+            (bitmap.height * scale).toInt(),
+            true
+        )
     }
 
     // ---- Doc worker (Vercel, no auth) ----

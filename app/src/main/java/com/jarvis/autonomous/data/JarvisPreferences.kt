@@ -171,6 +171,15 @@ class JarvisPreferences(context: Context) {
         get() = prefs.getString("pairing_tenant_id", "") ?: ""
         set(value) = prefs.edit().putString("pairing_tenant_id", value).apply()
 
+    // 1.46.0 (Memory M3 — OSS OCR): which OCR engine reads photos.
+    // Default "mlkit" — ML Kit stays the shipped OCR until the OSS
+    // path proves equal on the Vivo (the A/B record). "auto" =
+    // PaddleOCR if ready, else Tesseract if ready, else ML Kit.
+    // Anything unknown reads back as "mlkit" (OssOcrPolicy.parseMode).
+    var ossOcrMode: String
+        get() = prefs.getString("oss_ocr_mode", "mlkit") ?: "mlkit"
+        set(value) = prefs.edit().putString("oss_ocr_mode", value.trim().lowercase()).apply()
+
     // 1.36.18 (P0, N1 weather-news): the user's saved weather
     // city, set on the first successful weather fetch that named
     // a city (or when the user names one). Blank = never set —

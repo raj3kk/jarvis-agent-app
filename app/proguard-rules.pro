@@ -1,6 +1,14 @@
 # Keep OkHttp and JSON models
 -dontwarn okhttp3.**
 -keep class com.jarvis.autonomous.** { *; }
+# 1.46.0 (Memory M3): the OSS OCR / PDF libs are referenced
+# directly, but their JNI entry points + model classes must survive
+# R8 (the app's own code is keep-all above; these are the libs).
+-keep class com.googlecode.tesseract.android.** { *; }
+-keep class com.googlecode.leptonica.android.** { *; }
+-keep class com.tom_roush.pdfbox.** { *; }
+-keep class ai.onnxruntime.** { *; }
+-dontwarn com.tom_roush.pdfbox.**
 # 1.13.0 Gecko browser: Android Components' service-nimbus (transitive
 # via feature-tabs / feature-downloads) references Glean telemetry
 # classes that are not on the classpath, so release R8 fails with

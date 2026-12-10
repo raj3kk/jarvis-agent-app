@@ -49,8 +49,8 @@ android {
         applicationId = "com.jarvis.autonomous"
         minSdk = 26
         targetSdk = 34
-        versionCode = 110
-        versionName = "1.45.0-PRO"
+        versionCode = 111
+        versionName = "1.46.0-PRO"
 
         // 1.19.0 (R4.4 AppAuth plumbing): AppAuth's
         // RedirectUriReceiverActivity needs a redirect scheme at
@@ -222,6 +222,23 @@ dependencies {
     // logged). Latest stable on Google Maven, verified live
     // 2026-12-09 (21.4.0).
     implementation("com.google.android.gms:play-services-location:21.4.0")
+    // 1.46.0 (Memory M3 — OSS OCR + on-device PDF): ML Kit STAYS
+    // shipped — the OSS path must prove equal on the Vivo first
+    // (A/B record, OssOcrAbRecord). New OSS deps, all Apache-2.0:
+    // - Tesseract4Android 4.9.0 (JitPack; bundles Tesseract 5.5.1 —
+    //   the plan's "5.5.5" is the engine version, not the library
+    //   version; Maven Central only has stale 4.1.1a). Screenshots /
+    //   clean docs. Traineddata downloads at runtime (tessdata_fast).
+    // - ONNX Runtime 1.21.1 (PaddleOCR PP-OCRv6 tiny det+rec — the
+    //   official ppocr-sdk is source/AAR-only and needs OpenCV, so
+    //   the pipeline is implemented directly on ORT here).
+    // - PdfBox-Android 2.0.27.0 (on-device PDF text extraction —
+    //   replaces the Vercel worker for text-layer PDFs).
+    // API signatures verified by javap on the real AARs before
+    // landing (see work/1.46.0/BUILD_NOTES.md §0).
+    implementation("cz.adaptech.tesseract4android:tesseract4android:4.9.0")
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.21.1")
+    implementation("com.tom-roush:pdfbox-android:2.0.27.0")
 
     // 1.15.0 (R0 Whop browser): androidx.webkit for
     // WebSettingsCompat.setUserAgentMetadata — desktop Client Hints

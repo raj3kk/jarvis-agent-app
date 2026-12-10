@@ -1,6 +1,7 @@
 package com.jarvis.autonomous.ui
 
 import android.content.Intent
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.speech.RecognizerIntent
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -34,7 +35,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -45,11 +48,16 @@ import com.jarvis.autonomous.data.FieldStore
 import com.jarvis.autonomous.data.FileDocumentStorage
 import com.jarvis.autonomous.data.FileFieldStorage
 import com.jarvis.autonomous.data.FilePatternStorage
+import com.jarvis.autonomous.data.JarvisPreferences
 import com.jarvis.autonomous.data.JarvisStateRepository
 import com.jarvis.autonomous.data.JarvisStore
 import com.jarvis.autonomous.data.JarvisStorePatternStorage
 import com.jarvis.autonomous.data.LearnedPatternStore
 import com.jarvis.autonomous.data.MemoryClient
+import com.jarvis.autonomous.data.OssOcrAbRecord
+import com.jarvis.autonomous.data.OssOcrCoordinator
+import com.jarvis.autonomous.data.OssOcrModelDownloader
+import com.jarvis.autonomous.data.OssOcrPolicy
 import com.jarvis.autonomous.data.SemanticMemoryCoordinator
 import com.jarvis.autonomous.data.TrainedIngestion
 import com.jarvis.autonomous.service.JarvisForegroundService
@@ -118,6 +126,13 @@ fun TrainedJarvisScreen() {
     var linkUrl by remember { mutableStateOf("") }
     var deleteArmedId by remember { mutableStateOf<String?>(null) }
     var photoUri by remember { mutableStateOf<Uri?>(null) }
+    // 1.46.0 (M3 — OSS OCR): mode + A/B state for the OCR card.
+    val prefs = remember { JarvisPreferences(context.applicationContext) }
+    var ocrMode by remember { mutableStateOf(prefs.ossOcrMode) }
+    var ocrStatus by remember { mutableStateOf("") }
+    var abRecord by remember { mutableStateOf<OssOcrAbRecord?>(null) }
+    var abBusy by remember { mutableStateOf(false) }
+    val clipboard = LocalClipboardManager.current
     val memoryPushVersion by JarvisStateRepository.memoryPushVersion.collectAsState()
     // R3.3: an overlay-requested ingest gets a spoken confirmation
     // ("Padh liya, yaad rakhunga") from the Talker on success.
@@ -166,7 +181,8 @@ fun TrainedJarvisScreen() {
             busy = false
             when (result) {
                 is TrainedIngestion.IngestResult.Ok -> {
-                    status = "✓ ${result.title} — ${result.chars} akshar padhe. ${result.d1Note}" +
+                    val detailPart = if (result.detail.isNotBlank()) " ${result.detail}" else ""
+                    status = "✓ ${result.title} — ${result.chars} akshar padhe.$detailPart ${result.d1Note}" +
                         if (result.fieldsSaved > 0) " ${result.fieldsSaved} details bhi yaad rakhe." else ""
                     pasteTitle = ""
                     pasteText = ""
@@ -242,6 +258,58 @@ fun TrainedJarvisScreen() {
     ) { ok ->
         val uri = photoUri
         if (ok && uri != null) runIngest { ingestion.ingestImage(uri, "photo") }
+    }
+
+    // 1.46.0 (M3 — OSS OCR): A/B picker — one photo, every ready
+    // engine reads it, the record shows all three side by side.
+    val pickAbImage = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            abBusy = true
+            ocrStatus = "A/B chal raha hai…"
+            val record = withContext(Dispatchers.IO) {
+                runCatching {
+                    val bitmap = context.contentResolver.openInputStream(uri)?.use {
+                        BitmapFactory.decodeStream(it)
+                    } ?: return@runCatching null
+                    val longSide = maxOf(bitmap.width, bitmap.height)
+                    val scaled = if (longSide <= OssOcrPolicy.TESSERACT_MAX_SIDE) bitmap
+                    else {
+                        val scale = OssOcrPolicy.TESSERACT_MAX_SIDE.toFloat() / longSide
+                        android.graphics.Bitmap.createScaledBitmap(
+                            bitmap,
+                            (bitmap.width * scale).toInt(),
+                            (bitmap.height * scale).toInt(),
+                            true
+                        )
+                    }
+                    val pixels = IntArray(scaled.width * scaled.height)
+                    scaled.getPixels(pixels, 0, scaled.width, 0, 0, scaled.width, scaled.height)
+                    val label = uri.lastPathSegment?.takeLast(40) ?: "photo"
+                    val record = OssOcrCoordinator.getInstance(context)
+                        .abCompare(pixels, scaled.width, scaled.height, label)
+                    runCatching { scaled.recycle() }
+                    if (bitmap !== scaled) runCatching { bitmap.recycle() }
+                    record
+                }.getOrNull()
+            }
+            abBusy = false
+            if (record == null) {
+                ocrStatus = "A/B nahi chala — photo khul nahi payi."
+            } else {
+                abRecord = record
+                ocrStatus = "A/B taiyaar — neeche teeno engines ka result hai."
+            }
+        }
+    }
+
+    // 1.46.0 (M3): engine readiness line on first show.
+    LaunchedEffect(Unit) {
+        ocrStatus = runCatching {
+            OssOcrCoordinator.getInstance(context).engineStatus().values.joinToString(" · ")
+        }.getOrDefault("")
     }
 
     val speakLauncher = rememberLauncherForActivityResult(
@@ -460,6 +528,95 @@ fun TrainedJarvisScreen() {
             },
             enabled = !busy
         ) { Text("Hub se nayi yaadein lao") }
+
+        // 1.46.0 (M3 — OSS OCR): engine mode + models + A/B compare.
+        // Default ML Kit — OSS tabhi chalta hai jab user mode badle;
+        // A/B record hi woh saboot hai jisse ML Kit kabhi hat sakta hai.
+        Card(colors = CardDefaults.cardColors(containerColor = Color(0xFFEAF3E6))) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "OCR — photo kaise padhe",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.sp
+                )
+                Text(
+                    text = "Default ML Kit hai. Tesseract / PaddleOCR (open-source) " +
+                        "chunne se pehle uska model download karna hoga (Wi-Fi).",
+                    fontSize = 12.sp,
+                    color = Color(0xFF5C4A3A)
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for ((key, label) in listOf(
+                        "mlkit" to "ML Kit",
+                        "tesseract" to "Tesseract",
+                        "paddle" to "PaddleOCR",
+                        "auto" to "Auto-OSS"
+                    )) {
+                        if (ocrMode == key) {
+                            Button(
+                                onClick = { },
+                                enabled = false
+                            ) { Text(label) }
+                        } else {
+                            OutlinedButton(
+                                onClick = {
+                                    prefs.ossOcrMode = key
+                                    ocrMode = key
+                                    ocrStatus = runCatching {
+                                        OssOcrCoordinator.getInstance(context)
+                                            .engineStatus().values.joinToString(" · ")
+                                    }.getOrDefault("")
+                                },
+                                enabled = !busy
+                            ) { Text(label) }
+                        }
+                    }
+                }
+                if (ocrStatus.isNotBlank()) {
+                    Text(text = ocrStatus, fontSize = 12.sp, color = Color(0xFF5C4A3A))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            scope.launch {
+                                busy = true
+                                ocrStatus = "Models download ho rahe hain (Wi-Fi)…"
+                                val res = withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        OssOcrModelDownloader.downloadMissing(context)
+                                    }.getOrNull()
+                                }
+                                busy = false
+                                ocrStatus = res?.note
+                                    ?: "Download nahi hua — dobara try karo."
+                            }
+                        },
+                        enabled = !busy
+                    ) { Text("OCR models download karo") }
+                    OutlinedButton(
+                        onClick = { pickAbImage.launch("image/*") },
+                        enabled = !busy && !abBusy
+                    ) { Text(if (abBusy) "A/B chal raha…" else "OCR compare karo") }
+                }
+                if (abRecord != null) {
+                    val record = abRecord!!
+                    Text(
+                        text = record.formatForDisplay(),
+                        fontSize = 12.sp,
+                        color = Color(0xFF3A2E22)
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                clipboard.setText(AnnotatedString(record.formatForDisplay()))
+                                ocrStatus = "A/B result copy ho gaya."
+                            }
+                        ) { Text("Copy karo") }
+                        OutlinedButton(onClick = { abRecord = null }) { Text("Band karo") }
+                    }
+                }
+            }
+        }
 
         // Search.
         OutlinedTextField(
