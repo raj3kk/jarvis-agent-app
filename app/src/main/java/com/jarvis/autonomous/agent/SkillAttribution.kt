@@ -4,9 +4,10 @@ package com.jarvis.autonomous.agent
  * 1.36.14 (F1/F4): which hub skill a planner action belongs to.
  * Pure Kotlin — zero Android imports — so it unit-tests on a plain JVM.
  *
- * The catalog has 61 skills but the planner can emit only 53 actions
- * (DecisionSchema.kt); most skills have no dedicated action and reach
- * the agent only as prompt guidance — 1.36.16 (D1/S3-2) adds the
+ * The catalog has 61 skills but the planner can emit only 56 actions
+ * (DecisionSchema.kt) — 1.52.0: +3 (AUTOMATION, FLOW_VIDEO, POST_SOCIAL).
+ * Most skills have no dedicated action and reach the agent only as
+ * prompt guidance — 1.36.16 (D1/S3-2) adds the
  * generic EXECUTE_SKILL action for those (it is deliberately NOT in
  * this map: it belongs to no single skill, and the progress line for
  * it uses the decision's skillId directly). This map is the single
@@ -102,7 +103,16 @@ object SkillAttribution {
         // = show name, or blank = resume the last podcast) and
         // the podcasts catalog skill runs it via the
         // SkillStepExecutor override.
-        "PODCAST_PLAY" to SkillRef("cat-podcasts-audiobooks", "Podcasts & Audiobooks")
+        "PODCAST_PLAY" to SkillRef("cat-podcasts-audiobooks", "Podcasts & Audiobooks"),
+        // 1.52.0 (Automation + Flow→post): AUTOMATION manages the
+        // durable Automation entity — its schedule half is the
+        // cat-cron-jobs skill (the hub cron + local scheduler the
+        // entity fires through). FLOW_VIDEO / POST_SOCIAL have NO
+        // catalog skill yet (no cat-flow-video / cat-social-post
+        // in the hub catalogue — a server follow-up, BUILD_NOTES
+        // D-Server-1) so they are deliberately NOT in this map:
+        // a null shows no skill, never a guessed one.
+        "AUTOMATION" to SkillRef("cat-cron-jobs", "Cron Jobs")
     )
 
     /** The skill behind a planner action, or null when it has none. */

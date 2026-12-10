@@ -19,7 +19,7 @@ import org.json.JSONObject
  *
  * The schema MIRRORS the prompt's OUTPUT FORMAT field-for-field
  * (same names, same types, same action enum as
- * [LlmClient.parseDecisionJson]'s knownActions allowlist — 53
+ * [LlmClient.parseDecisionJson]'s knownActions allowlist — 56
  * values). If a field is ever added to the prompt or the
  * parser, it MUST be added here too, or the model will be
  * forbidden from emitting it and the parser's optString/optInt
@@ -41,7 +41,7 @@ import org.json.JSONObject
  */
 object DecisionSchema {
 
-    /** The 53 actions parseDecisionJson accepts (exact strings). */
+    /** The 56 actions parseDecisionJson accepts (exact strings). */
     val ACTIONS: List<String> = listOf(
         "NONE", "OPEN_APP", "YOUTUBE_SEARCH", "YOUTUBE_PLAY",
         "WHATSAPP_SEND", "OPEN_URL", "OPEN_BROWSER", "BROWSER_CLICK",
@@ -123,7 +123,20 @@ object DecisionSchema {
         // (or blank = resume the last podcast) rides `skillArgs`;
         // playback rides MediaSession + the platform media-search
         // intent — no account, no key.
-        "PODCAST_PLAY"
+        "PODCAST_PLAY",
+        // 1.52.0 (Automation + Flow→post): AUTOMATION manages
+        // the durable Automation entity (create / list / enable
+        // / disable / delete / run — `automationOp` +
+        // `automationName` + `automationSchedule` +
+        // `automationCommand`); FLOW_VIDEO generates a clip with
+        // Google Flow / Veo in the browser (`videoPrompt` +
+        // `videoDurationSec`); POST_SOCIAL posts a video file to
+        // Instagram / YouTube / Facebook (`postPlatforms` +
+        // `postCaption`, the video rides `filePath`). POST_SOCIAL
+        // is a public act — the engine gate asks first (SL-13)
+        // unless every platform has a durable 'Allow all time'
+        // grant; FLOW_VIDEO never publishes, it only generates.
+        "AUTOMATION", "FLOW_VIDEO", "POST_SOCIAL"
     )
 
     private fun stringProp(): JSONObject = JSONObject().put("type", "STRING")
@@ -232,6 +245,21 @@ object DecisionSchema {
             put("smartHomeEntity", stringProp())
             put("smartHomeService", stringProp())
             put("smartHomeValue", stringProp())
+            // 1.52.0 (Automation + Flow→post): AUTOMATION's op
+            // (create|list|enable|disable|delete|run) + name +
+            // schedule (user's words, e.g. "08:00 daily") +
+            // command (the work to run); FLOW_VIDEO's prompt +
+            // clip length (4/6/8 s); POST_SOCIAL's platforms
+            // (comma list: instagram,youtube,facebook) + caption
+            // (the video itself rides the shared `filePath` prop).
+            put("automationOp", stringProp())
+            put("automationName", stringProp())
+            put("automationSchedule", stringProp())
+            put("automationCommand", stringProp())
+            put("videoPrompt", stringProp())
+            put("videoDurationSec", intProp())
+            put("postPlatforms", stringProp())
+            put("postCaption", stringProp())
         }
         return JSONObject().apply {
             put("type", "OBJECT")

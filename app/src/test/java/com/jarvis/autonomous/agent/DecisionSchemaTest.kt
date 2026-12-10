@@ -52,7 +52,11 @@ class DecisionSchemaTest {
             "routineOp", "routineName", "routineTrigger",
             "navDestination", "navMode", "imagePrompt",
             "translateText", "translateSource", "translateTarget",
-            "smartHomeEntity", "smartHomeService", "smartHomeValue"
+            "smartHomeEntity", "smartHomeService", "smartHomeValue",
+            // 1.52.0: AUTOMATION / FLOW_VIDEO / POST_SOCIAL fields.
+            "automationOp", "automationName", "automationSchedule",
+            "automationCommand", "videoPrompt", "videoDurationSec",
+            "postPlatforms", "postCaption"
         )
         assertEquals(expected.size, props.length())
         for (field in expected) {
@@ -105,12 +109,22 @@ class DecisionSchemaTest {
         assertEquals("STRING", props.getJSONObject("smartHomeEntity").getString("type"))
         assertEquals("STRING", props.getJSONObject("smartHomeService").getString("type"))
         assertEquals("STRING", props.getJSONObject("smartHomeValue").getString("type"))
+        // 1.52.0: the AUTOMATION / FLOW_VIDEO / POST_SOCIAL
+        // fields — strings, except the clip length (INTEGER).
+        assertEquals("STRING", props.getJSONObject("automationOp").getString("type"))
+        assertEquals("STRING", props.getJSONObject("automationName").getString("type"))
+        assertEquals("STRING", props.getJSONObject("automationSchedule").getString("type"))
+        assertEquals("STRING", props.getJSONObject("automationCommand").getString("type"))
+        assertEquals("STRING", props.getJSONObject("videoPrompt").getString("type"))
+        assertEquals("INTEGER", props.getJSONObject("videoDurationSec").getString("type"))
+        assertEquals("STRING", props.getJSONObject("postPlatforms").getString("type"))
+        assertEquals("STRING", props.getJSONObject("postCaption").getString("type"))
     }
 
     @Test
-    fun actionEnumHasAll53ParserActions() {
-        assertEquals(53, DecisionSchema.ACTIONS.size)
-        assertEquals(53, DecisionSchema.ACTIONS.toSet().size) // no duplicates
+    fun actionEnumHasAll56ParserActions() {
+        assertEquals(56, DecisionSchema.ACTIONS.size)
+        assertEquals(56, DecisionSchema.ACTIONS.toSet().size) // no duplicates
         val expected = listOf(
             "NONE", "OPEN_APP", "YOUTUBE_SEARCH", "YOUTUBE_PLAY",
             "WHATSAPP_SEND", "OPEN_URL", "OPEN_BROWSER", "BROWSER_CLICK",
@@ -136,12 +150,14 @@ class DecisionSchemaTest {
             // ANALYSE_DATA + CONTACTS.
             "EXPENSE_TRACKER", "ANALYSE_DATA", "CONTACTS",
             // 1.49.0 (P3): N11 package-tracking + N12 podcasts.
-            "PACKAGE_TRACKING", "PODCAST_PLAY"
+            "PACKAGE_TRACKING", "PODCAST_PLAY",
+            // 1.52.0: AUTOMATION + FLOW_VIDEO + POST_SOCIAL.
+            "AUTOMATION", "FLOW_VIDEO", "POST_SOCIAL"
         )
         assertEquals(expected, DecisionSchema.ACTIONS)
         val enumJson = schema().getJSONObject("properties")
             .getJSONObject("action").getJSONArray("enum")
-        assertEquals(53, enumJson.length())
+        assertEquals(56, enumJson.length())
         for (i in expected.indices) {
             assertEquals(expected[i], enumJson.getString(i))
         }

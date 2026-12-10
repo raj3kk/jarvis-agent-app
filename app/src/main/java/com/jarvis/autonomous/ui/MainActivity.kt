@@ -1101,6 +1101,13 @@ fun JarvisMainApp(
                 // 1.37.0-PRO: Live tab — YouTube live stream control
                 // panel (LiveScreen.kt).
                 14 -> LiveScreen()
+
+                // 1.52.0-PRO: Automation section — the durable
+                // Automation entity + Flow→post chains.
+                // Section 15 on this tip (Live already takes 14).
+                15 -> AutomationScreen(
+                    onSendTextCommand = onSendTextCommand
+                )
             }
         }
         }

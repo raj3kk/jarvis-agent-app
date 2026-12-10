@@ -8,15 +8,19 @@ import android.net.Uri
 import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.os.BatteryManager
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
 import android.net.NetworkCapabilities
+import com.jarvis.autonomous.automation.AutomationSessionGate
 import com.jarvis.autonomous.data.AgentPlanStore
 import com.jarvis.autonomous.data.BackstopResumeMarkers
 import com.jarvis.autonomous.data.AgentRunState
 import com.jarvis.autonomous.data.AiProvider
+import com.jarvis.autonomous.data.AutomationScheduler
+import com.jarvis.autonomous.data.AutomationStore
 import com.jarvis.autonomous.data.CallPower
 import com.jarvis.autonomous.data.ChatExportFormat
 import com.jarvis.autonomous.data.ChatExportPdf
@@ -113,6 +117,8 @@ import com.jarvis.autonomous.ui.BrowserBrowseStatus
 import com.jarvis.autonomous.ui.GOOGLE_HOME_URL
 import com.jarvis.autonomous.ui.GOOGLE_SEARCH_URL
 import com.jarvis.autonomous.ui.JarvisBackgroundBrowser
+import com.jarvis.autonomous.skills.flow.FlowVideoPolicy
+import com.jarvis.autonomous.skills.social.SocialPostPolicy
 import com.jarvis.autonomous.ui.overlay.HudPermissionPolicy
 import com.jarvis.autonomous.voice.BargeInDetector
 import com.jarvis.autonomous.voice.TurnDetector
@@ -1770,6 +1776,26 @@ class JarvisAgentEngine(
             "SMART_HOME" -> if (
                 d.smartHomeEntity.isBlank() || d.smartHomeService.isBlank()
             ) return GateOutcome.BLOCK_STEP to "SMART_HOME entity/service blank"
+            // 1.52.0 (Automation + Flow→post): same shape as
+            // the LlmClient validation — a bad field blocks the
+            // step, never the whole turn. AUTOMATION create
+            // needs a name + schedule + work (a command, or a
+            // video prompt + platforms for a Flow→post chain);
+            // FLOW_VIDEO needs a prompt + a 4/6/8 s duration;
+            // POST_SOCIAL needs platforms + the video file.
+            "AUTOMATION" -> if (
+                d.automationOp !in setOf("create", "list", "enable", "disable", "delete", "run") ||
+                (d.automationOp != "list" && d.automationName.isBlank()) ||
+                (d.automationOp == "create" && (d.automationSchedule.isBlank() ||
+                    (d.automationCommand.isBlank() &&
+                        (d.videoPrompt.isBlank() || d.postPlatforms.isBlank()))))
+            ) return GateOutcome.BLOCK_STEP to "AUTOMATION op/name/schedule/command invalid"
+            "FLOW_VIDEO" -> if (d.videoPrompt.isBlank() || d.videoDurationSec !in setOf(4, 6, 8)) {
+                return GateOutcome.BLOCK_STEP to "FLOW_VIDEO prompt/duration invalid"
+            }
+            "POST_SOCIAL" -> if (d.postPlatforms.isBlank() || d.filePath.isBlank()) {
+                return GateOutcome.BLOCK_STEP to "POST_SOCIAL platforms/filePath blank"
+            }
         }
         // Sensitive-action confirmation (OPEN_URL excluded here: its
         // branch runs the same browser-approval gate, A-C4).
@@ -1792,7 +1818,21 @@ class JarvisAgentEngine(
             // always asks first (matches the catalogue gate
             // "approval" for cat-smart-home). A routine firing a
             // SMART_HOME step pauses here and waits for the user.
-            d.action == "SMART_HOME"
+            d.action == "SMART_HOME" ||
+            // 1.52.0 (SL-13, user Q6): posting is a PUBLIC act —
+            // POST_SOCIAL always asks first, UNLESS every platform
+            // has a durable 'Allow all time' grant (the grant is
+            // the user's word lifting SL-13 per action, per
+            // platform). A scheduled run never reaches this gate
+            // with a voice question to answer — it parks the
+            // prepared video as a pending post instead.
+            (d.action == "POST_SOCIAL" && !SocialPostPolicy.allGranted(
+                SocialPostPolicy.parsePlatforms(d.postPlatforms) ?: emptyList(),
+                AutomationStore.getPostGrants(context)
+            )) ||
+            // 1.52.0 (SL-2): deleting an automation removes its
+            // schedule too — the gate asks first, naming it.
+            (d.action == "AUTOMATION" && d.automationOp == "delete")
         if (!isSensitive) return GateOutcome.ALLOW to ""
         // 1.36.10: the confirmation key is payee + amount for a
         // UPI pay — a confirmed ₹250 to ramesh@okhdfc must never
@@ -1809,6 +1849,18 @@ class JarvisAgentEngine(
             // confirmed light-on must never also confirm a
             // thermostat change.
             "SMART_HOME:${d.smartHomeEntity}:${d.smartHomeService}"
+        } else if (d.action == "POST_SOCIAL") {
+            // 1.52.0 (SL-13 / Q6): the key is the platform set —
+            // a confirmed post to Instagram must never also
+            // confirm a post to YouTube.
+            SocialPostPolicy.approvalKey(
+                SocialPostPolicy.parsePlatforms(d.postPlatforms) ?: emptyList()
+            )
+        } else if (d.action == "AUTOMATION") {
+            // 1.52.0 (SL-2): the key is the automation name — a
+            // confirmed delete of one automation must never also
+            // delete another.
+            "AUTOMATION:delete:${d.automationName}"
         } else {
             "${d.action}:${d.contact.ifBlank { d.text.take(40) }}"
         }
@@ -1842,6 +1894,15 @@ class JarvisAgentEngine(
             // device + service — a confirmed light-on never
             // confirms another device.
             "SMART_HOME" -> "${d.smartHomeEntity} par ${d.smartHomeService.lowercase()} chala dun? Device ki haalat badlegi."
+            // 1.52.0 (SL-13): the post question names the
+            // platforms + the video, and the grant option.
+            "POST_SOCIAL" -> SocialPostPolicy.approvalQuestion(
+                SocialPostPolicy.parsePlatforms(d.postPlatforms) ?: emptyList(),
+                d.filePath.substringAfterLast("/")
+            )
+            // 1.52.0 (SL-2): the delete question names the
+            // automation (its schedule goes with it).
+            "AUTOMATION" -> "Is automation ko hata dun: ${d.automationName}? Iska schedule bhi band ho jayega."
             else -> "Ye payment/send wala kaam hai, kar dun?"
         }
         val reply = askUserVoice(question) ?: return GateOutcome.PAUSE_TASK to "question not spoken"
@@ -2934,6 +2995,10 @@ class JarvisAgentEngine(
         "CONTACTS" -> "Contact dhoondhna"
         "PACKAGE_TRACKING" -> "Parcel track karna"
         "PODCAST_PLAY" -> "Podcast chalana"
+        // 1.52.0 (Automation + Flow→post).
+        "AUTOMATION" -> "Automation chalana"
+        "FLOW_VIDEO" -> "Flow se video banana"
+        "POST_SOCIAL" -> "Video post karna"
         "FLASHLIGHT" -> "Torch ${if (d.enableFlag) "on" else "off"} karna"
         "VOLUME" -> "Volume set karna"
         "WAIT" -> "Intezaar karna"
@@ -5510,6 +5575,34 @@ class JarvisAgentEngine(
             // listener — speaking it here too would double it.
             if (!hadExecutorCommand) {
                 scope.launch { speak("Theek hai bhai, ruk gaya.") }
+            }
+            return
+        }
+
+        // 1.52.0 (Automation + Flow→post): the firing marker —
+        // a LocalScheduler alarm / backstop due-check fires an
+        // automation by sending "__AUTOMATION_RUN__:<id>" through
+        // this same choke point (FGS ACTION_TEXT_COMMAND). The
+        // run replays the automation's work from [runAutomation]
+        // (a COMMAND replays through the normal planner chain,
+        // a FLOW_POST chain runs its own steps) — never a second
+        // execution path for the gates. The approve marker is the
+        // Automation tab's Approve tap for a prepared post
+        // (SL-13: the tap IS the per-action approval, so the post
+        // runs without re-asking). Both markers are intercepted
+        // here, before any planner / resume parsing — a stored
+        // command can never carry one (creation refuses them).
+        if (trimmed.startsWith(AutomationStore.AUTOMATION_RUN_MARKER)) {
+            val id = trimmed.removePrefix(AutomationStore.AUTOMATION_RUN_MARKER).trim()
+            if (id.isNotBlank()) {
+                scope.launch { runAutomation(id) }
+            }
+            return
+        }
+        if (trimmed.startsWith(AutomationStore.AUTOMATION_APPROVE_POST_MARKER)) {
+            val id = trimmed.removePrefix(AutomationStore.AUTOMATION_APPROVE_POST_MARKER).trim()
+            if (id.isNotBlank()) {
+                scope.launch { approvePendingPost(id) }
             }
             return
         }
@@ -9056,6 +9149,277 @@ class JarvisAgentEngine(
      * interrupted / failed loads speak exactly that.
      */
     /**
+     * 1.52.0 (Automation + Flow→post): run one automation by
+     * id (the firing marker's target, and the AUTOMATION "run"
+     * op). A disabled automation records a SKIPPED_DISABLED run
+     * and does nothing. A COMMAND automation replays its stored
+     * command through the normal planner chain ([handleUserCommand])
+     * — every gate and the multi-step loop apply unchanged. A
+     * FLOW_POST automation runs its chain ([runFlowPostChain]).
+     * A deleted automation (fired after its record was removed)
+     * is a silent no-op — never a crash, never a phantom run.
+     */
+    private suspend fun runAutomation(id: String) {
+        val automation = AutomationStore.get(context, id) ?: return
+        val startedAtMs = System.currentTimeMillis()
+        if (!automation.enabled) {
+            recordAutomationRun(
+                automation, startedAtMs,
+                AutomationStore.RunOutcome.SKIPPED_DISABLED,
+                "Automation band hai — run nahi hua."
+            )
+            return
+        }
+        when (automation.kind) {
+            AutomationStore.AutomationKind.COMMAND -> {
+                // Replay through the planner (same as a routine
+                // firing): the planner's own outcome is the
+                // result; this record only says the automation
+                // fired and handed the command over.
+                handleUserCommand(automation.command)
+                recordAutomationRun(
+                    automation, startedAtMs,
+                    AutomationStore.RunOutcome.OK,
+                    "Command planner ko diya — result chat me dekho."
+                )
+            }
+            AutomationStore.AutomationKind.FLOW_POST -> runFlowPostChain(automation, startedAtMs)
+        }
+    }
+
+    /**
+     * 1.52.0: one Flow→post chain, step by step, with a durable
+     * run record updated at every exit (a kill mid-chain leaves
+     * an honest "last step" record, never a silent gap):
+     *  1. Flow session? No → BLOCKED_NO_SESSION (the user logs
+     *     in in the Browser tab; the 1.51.0 vault auto-login is
+     *     the fix path, via AutomationSessionGate).
+     *  2. Generate the clip ([generateFlowVideo]) → the MP4 in
+     *     Downloads/Jarvis/. No file → FAILED.
+     *  3. Post: platforms with a durable 'Allow all time' grant
+     *     post now; the rest PARK as a [AutomationStore.PendingPost] (SL-13 —
+     *     prepared, never published on their own) for the user
+     *     to Approve / Discard in the Automation tab.
+     * The chain speaks exactly once at the end (the final
+     * result / blocker); the browser driver speaks once per
+     * browser step by its own contract.
+     */
+    private suspend fun runFlowPostChain(
+        automation: AutomationStore.Automation,
+        startedAtMs: Long
+    ) {
+        if (!AutomationSessionGate.sessionAlive(FlowVideoPolicy.FLOW_HOST_URL)) {
+            val line = FlowVideoPolicy.sessionMissingLine()
+            postAutomationChat(line)
+            runCatching { speak(line, alreadyPostedToChat = true) }
+            recordAutomationRun(
+                automation, startedAtMs,
+                AutomationStore.RunOutcome.BLOCKED_NO_SESSION,
+                "Flow login nahi hai."
+            )
+            return
+        }
+        val videoFile = generateFlowVideo(
+            automation.videoPrompt, automation.videoDurationSec, automation.platforms
+        )
+        if (videoFile == null) {
+            recordAutomationRun(
+                automation, startedAtMs,
+                AutomationStore.RunOutcome.FAILED,
+                "Video nahi bani ya download nahi mila."
+            )
+            return
+        }
+        val grants = AutomationStore.getPostGrants(context)
+        val granted = automation.platforms.filter { it.lowercase() in grants }
+        val ungranted = automation.platforms.filter { it.lowercase() !in grants }
+        var postedOk = true
+        if (granted.isNotEmpty()) {
+            postedOk = postVideoToPlatforms(videoFile, granted, automation.caption)
+        }
+        if (ungranted.isNotEmpty()) {
+            val pending = AutomationStore.PendingPost(
+                id = "pending-${automation.id}-${System.currentTimeMillis()}",
+                automationId = automation.id,
+                videoPath = videoFile.absolutePath,
+                platforms = ungranted,
+                caption = automation.caption,
+                videoPrompt = automation.videoPrompt,
+                createdAtMs = System.currentTimeMillis()
+            )
+            AutomationStore.addPendingPost(context, pending)
+            val names = ungranted.joinToString(", ") { SocialPostPolicy.displayName(it) }
+            val line = "Video taiyaar hai (${videoFile.name}) — $names par post karne ke liye " +
+                "Automation tab me Approve dabao, ya 'post kar do' bolo."
+            postAutomationChat(line)
+            runCatching { speak(line, alreadyPostedToChat = true) }
+            recordAutomationRun(
+                automation, startedAtMs,
+                AutomationStore.RunOutcome.WAITING_APPROVAL,
+                "Video bani; $names par approval ka intezaar."
+            )
+            return
+        }
+        if (postedOk) {
+            val names = automation.platforms.joinToString(", ") { SocialPostPolicy.displayName(it) }
+            val line = "Video ban gayi aur $names par post ho gayi."
+            postAutomationChat(line)
+            runCatching { speak(line, alreadyPostedToChat = true) }
+            recordAutomationRun(
+                automation, startedAtMs,
+                AutomationStore.RunOutcome.OK,
+                "Video bani aur $names par post hui."
+            )
+        } else {
+            val line = "Video ban gayi par post poori nahi hui — jo platform reh gaya, wo chat me hai."
+            postAutomationChat(line)
+            runCatching { speak(line, alreadyPostedToChat = true) }
+            recordAutomationRun(
+                automation, startedAtMs,
+                AutomationStore.RunOutcome.FAILED,
+                "Video bani par post poori nahi hui."
+            )
+        }
+    }
+
+    /**
+     * 1.52.0: approve a prepared post (the Automation tab's
+     * Approve tap, or the `__AUTOMATION_APPROVE_POST__:` marker).
+     * The tap IS the per-action approval (SL-13), so the post
+     * runs without re-asking. The pending record is removed
+     * BEFORE posting (at-most-once: a kill mid-post never leaves
+     * a stale pending post that could double-post); a failed
+     * post names the file in chat so the user can re-post it by
+     * name instead of losing it silently.
+     */
+    private suspend fun approvePendingPost(pendingId: String) {
+        val pending = AutomationStore.listPendingPosts(context)
+            .firstOrNull { it.id == pendingId.trim() }
+        if (pending == null) {
+            val line = "Wo post ab nahi hai — pehle hi post ya discard ho chuki hogi."
+            postAutomationChat(line)
+            return
+        }
+        val videoFile = File(pending.videoPath)
+        if (!videoFile.isFile) {
+            AutomationStore.removePendingPost(context, pending.id)
+            val line = "Video file nahi mili — post nahi ho sakti. File: ${pending.videoPath}."
+            postAutomationChat(line)
+            runCatching { speak(line, alreadyPostedToChat = true) }
+            return
+        }
+        AutomationStore.removePendingPost(context, pending.id)
+        val ok = postVideoToPlatforms(videoFile, pending.platforms, pending.caption)
+        val names = pending.platforms.joinToString(", ") { SocialPostPolicy.displayName(it) }
+        val line = if (ok) "Post ho gayi — $names." else
+            "Post poori nahi hui — jo platform reh gaya, wo chat me hai. Video file abhi bhi ${videoFile.name} hai."
+        postAutomationChat(line)
+        runCatching { speak(line, alreadyPostedToChat = true) }
+        AutomationStore.get(context, pending.automationId)?.let { automation ->
+            recordAutomationRun(
+                automation, System.currentTimeMillis(),
+                if (ok) AutomationStore.RunOutcome.OK else AutomationStore.RunOutcome.FAILED,
+                line.take(200)
+            )
+        }
+    }
+
+    /**
+     * 1.52.0: generate one Flow clip and return the downloaded
+     * MP4, or null. The browser driver does the generation
+     * (and speaks its own result by contract); this function
+     * only finds the file it downloaded. A null is never a
+     * guessed file — the caller fails honestly.
+     */
+    private suspend fun generateFlowVideo(
+        prompt: String,
+        durationSec: Int,
+        platforms: List<String>
+    ): File? {
+        val aspect = FlowVideoPolicy.aspectForPlatforms(platforms)
+        val startedAtMs = System.currentTimeMillis()
+        val (done, outcome) = runAutonomousBrowserTask(
+            FlowVideoPolicy.buildGoal(prompt, durationSec, aspect),
+            FlowVideoPolicy.FLOW_URL
+        )
+        if (!done) {
+            postAutomationChat("Video nahi bani: $outcome")
+            return null
+        }
+        val downloadsDir = File(
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+            FlowVideoPolicy.DOWNLOAD_DIR_NAME
+        )
+        val file = FlowVideoPolicy.newestMp4(downloadsDir, startedAtMs)
+        if (file == null) {
+            postAutomationChat(
+                "Video ban gayi lagti hai, par download nahi mila — Downloads/Jarvis me check karo."
+            )
+            return null
+        }
+        return file
+    }
+
+    /**
+     * 1.52.0: post one video file to each platform in turn
+     * (session-checked per platform, browser-driven per
+     * platform). Returns true only when EVERY platform posted.
+     * A platform without a session fails honestly naming that
+     * platform and does not block the others.
+     */
+    private suspend fun postVideoToPlatforms(
+        videoFile: File,
+        platforms: List<String>,
+        caption: String
+    ): Boolean {
+        var allOk = true
+        for (platform in platforms) {
+            val sessionUrl = SocialPostPolicy.sessionUrl(platform)
+            if (!AutomationSessionGate.sessionAlive(sessionUrl)) {
+                postAutomationChat(SocialPostPolicy.sessionMissingLine(platform))
+                allOk = false
+                continue
+            }
+            val (done, outcome) = runAutonomousBrowserTask(
+                SocialPostPolicy.buildGoal(platform, videoFile.absolutePath, caption),
+                SocialPostPolicy.startUrl(platform)
+            )
+            val name = SocialPostPolicy.displayName(platform)
+            val line = if (done) "$name par post ho gayi." else "$name par post nahi hui: $outcome"
+            postAutomationChat(line)
+            if (!done) allOk = false
+        }
+        return allOk
+    }
+
+    /** 1.52.0: append a run record to an automation (durable — survives a kill mid-chain). */
+    private fun recordAutomationRun(
+        automation: AutomationStore.Automation,
+        startedAtMs: Long,
+        outcome: AutomationStore.RunOutcome,
+        detail: String
+    ) {
+        val run = AutomationStore.AutomationRun(
+            startedAtMs = startedAtMs,
+            finishedAtMs = System.currentTimeMillis(),
+            outcome = outcome,
+            detail = detail.take(200)
+        )
+        val updated = AutomationStore.applyRecordRun(
+            AutomationStore.list(context), automation.id, run
+        )
+        updated.firstOrNull { it.id == automation.id }?.let {
+            AutomationStore.update(context, it)
+        }
+    }
+
+    /** 1.52.0: one chat line for an automation event (chat only — the caller decides about speech). */
+    private fun postAutomationChat(line: String) {
+        JarvisStateRepository.addChatMessage("Jarvis", line)
+        persistChat()
+    }
+
+    /**
      * 1.36.8 (vc 90) — the autonomous browser agent, entry point.
      * Runs a multi-step browser task (login, form fill, find a
      * link and do something, explore) in the task's OWN background
@@ -11843,6 +12207,228 @@ class JarvisAgentEngine(
                             val ok = acc?.controlMediaPlayback(cmd) ?: false
                             ActionResult(ok, "PODCAST_PLAY($cmd) -> via Accessibility keys success=$ok")
                         }
+                    }
+                }
+            }
+            // 1.52.0 (Automation + Flow→post): the AUTOMATION
+            // planner action manages the durable Automation
+            // entity (create / list / enable / disable / delete
+            // / run). Creation goes through AutomationScheduler
+            // (validate → insert → schedule the firing alarm);
+            // a delete is gated by the sensitive-confirm (the
+            // gate asks first — SL-2); a run launches the
+            // automation and returns at once (the run itself is
+            // async, like a firing). The Flow→post chain kind is
+            // chosen when the decision carries a video prompt +
+            // platforms instead of a free-text command.
+            "AUTOMATION" -> {
+                val op = d.automationOp.lowercase()
+                when (op) {
+                    "list" -> {
+                        val automations = AutomationStore.list(context)
+                        val line = if (automations.isEmpty()) {
+                            "Koi automation nahi hai — 'har subah 8 baje ye karo' bolo to pehli ban jayegi."
+                        } else {
+                            val nowMs = System.currentTimeMillis()
+                            "Automations (${automations.size}):\n" +
+                                automations.joinToString("\n") { AutomationStore.describe(it, nowMs) }
+                        }
+                        JarvisStateRepository.addChatMessage("Jarvis", line)
+                        persistChat()
+                        ActionResult(true, "AUTOMATION(list) -> ${AutomationStore.list(context).size} automations")
+                    }
+                    "create" -> {
+                        val kind = if (d.videoPrompt.isNotBlank()) {
+                            AutomationStore.AutomationKind.FLOW_POST
+                        } else {
+                            AutomationStore.AutomationKind.COMMAND
+                        }
+                        val platforms = SocialPostPolicy.parsePlatforms(d.postPlatforms) ?: emptyList()
+                        val draft = AutomationStore.Draft(
+                            name = d.automationName,
+                            kind = kind,
+                            scheduleRaw = d.automationSchedule,
+                            command = d.automationCommand,
+                            videoPrompt = d.videoPrompt,
+                            videoDurationSec = d.videoDurationSec,
+                            platforms = platforms,
+                            caption = d.postCaption
+                        )
+                        when (val result = AutomationScheduler.create(context, draft)) {
+                            is AutomationScheduler.ScheduleResult.Ok -> {
+                                val a = result.automation
+                                val next = AutomationStore.nextRunMs(a, System.currentTimeMillis())
+                                    ?.let { "Agla run: ${AutomationStore.formatTime(it)}" } ?: ""
+                                val what = if (kind == AutomationStore.AutomationKind.FLOW_POST) {
+                                    "Flow video (${a.videoDurationSec}s) → ${a.platforms.joinToString(", ")}. " +
+                                        FlowVideoPolicy.creditsLine()
+                                } else {
+                                    a.command.take(80)
+                                }
+                                val line = "Automation ban gayi — ${a.name} (${a.scheduleRaw}). $what $next"
+                                JarvisStateRepository.addChatMessage("Jarvis", line)
+                                persistChat()
+                                ActionResult(true, "AUTOMATION(create '${a.name}') -> scheduled")
+                            }
+                            is AutomationScheduler.ScheduleResult.Err -> {
+                                JarvisStateRepository.addChatMessage("Jarvis", result.message)
+                                persistChat()
+                                ActionResult(false, "AUTOMATION(create) -> ${result.message}")
+                            }
+                        }
+                    }
+                    "enable", "disable" -> {
+                        when (val found = AutomationStore.resolveByName(AutomationStore.list(context), d.automationName)) {
+                            is AutomationStore.NameResolution.Found -> {
+                                val enable = op == "enable"
+                                when (val result = AutomationScheduler.setEnabled(context, found.automation.id, enable)) {
+                                    is AutomationScheduler.ScheduleResult.Ok -> {
+                                        val line = if (enable) {
+                                            "${found.automation.name} chalu ho gayi."
+                                        } else {
+                                            "${found.automation.name} band ho gayi — ab nahi chalegi."
+                                        }
+                                        JarvisStateRepository.addChatMessage("Jarvis", line)
+                                        persistChat()
+                                        ActionResult(true, "AUTOMATION($op '${found.automation.name}') -> ok")
+                                    }
+                                    is AutomationScheduler.ScheduleResult.Err -> {
+                                        JarvisStateRepository.addChatMessage("Jarvis", result.message)
+                                        persistChat()
+                                        ActionResult(false, "AUTOMATION($op) -> ${result.message}")
+                                    }
+                                }
+                            }
+                            is AutomationStore.NameResolution.Ambiguous -> {
+                                val names = found.matches.joinToString(", ") { it.name }
+                                val line = "Is naam se kai automations hain ($names) — poora naam bolo."
+                                JarvisStateRepository.addChatMessage("Jarvis", line)
+                                persistChat()
+                                ActionResult(false, "AUTOMATION($op) -> ambiguous name")
+                            }
+                            is AutomationStore.NameResolution.NotFound -> {
+                                val line = "Is naam ki koi automation nahi hai — Automation tab me list dekho."
+                                JarvisStateRepository.addChatMessage("Jarvis", line)
+                                persistChat()
+                                ActionResult(false, "AUTOMATION($op) -> not found")
+                            }
+                        }
+                    }
+                    "delete" -> {
+                        when (val found = AutomationStore.resolveByName(AutomationStore.list(context), d.automationName)) {
+                            is AutomationStore.NameResolution.Found -> {
+                                val ok = AutomationScheduler.delete(context, found.automation.id)
+                                val line = if (ok) {
+                                    "${found.automation.name} hata di — iska schedule bhi band ho gaya."
+                                } else {
+                                    "${found.automation.name} hatayi nahi ja saki."
+                                }
+                                JarvisStateRepository.addChatMessage("Jarvis", line)
+                                persistChat()
+                                ActionResult(ok, "AUTOMATION(delete '${found.automation.name}') -> $ok")
+                            }
+                            is AutomationStore.NameResolution.Ambiguous -> {
+                                val names = found.matches.joinToString(", ") { it.name }
+                                val line = "Is naam se kai automations hain ($names) — poora naam bolo."
+                                JarvisStateRepository.addChatMessage("Jarvis", line)
+                                persistChat()
+                                ActionResult(false, "AUTOMATION(delete) -> ambiguous name")
+                            }
+                            is AutomationStore.NameResolution.NotFound -> {
+                                val line = "Is naam ki koi automation nahi hai — Automation tab me list dekho."
+                                JarvisStateRepository.addChatMessage("Jarvis", line)
+                                persistChat()
+                                ActionResult(false, "AUTOMATION(delete) -> not found")
+                            }
+                        }
+                    }
+                    "run" -> {
+                        when (val found = AutomationStore.resolveByName(AutomationStore.list(context), d.automationName)) {
+                            is AutomationStore.NameResolution.Found -> {
+                                scope.launch { runAutomation(found.automation.id) }
+                                val line = "${found.automation.name} abhi chala raha hoon."
+                                JarvisStateRepository.addChatMessage("Jarvis", line)
+                                persistChat()
+                                ActionResult(true, "AUTOMATION(run '${found.automation.name}') -> started")
+                            }
+                            is AutomationStore.NameResolution.Ambiguous -> {
+                                val names = found.matches.joinToString(", ") { it.name }
+                                val line = "Is naam se kai automations hain ($names) — poora naam bolo."
+                                JarvisStateRepository.addChatMessage("Jarvis", line)
+                                persistChat()
+                                ActionResult(false, "AUTOMATION(run) -> ambiguous name")
+                            }
+                            is AutomationStore.NameResolution.NotFound -> {
+                                val line = "Is naam ki koi automation nahi hai — Automation tab me list dekho."
+                                JarvisStateRepository.addChatMessage("Jarvis", line)
+                                persistChat()
+                                ActionResult(false, "AUTOMATION(run) -> not found")
+                            }
+                        }
+                    }
+                    else -> ActionResult(false, "AUTOMATION -> unknown op '$op'")
+                }
+            }
+
+            // 1.52.0 (Automation + Flow→post): FLOW_VIDEO —
+            // generate one clip with Google Flow / Veo in the
+            // browser. The session gate runs first (no session
+            // = honest "login karo", never an invented login —
+            // the 1.51.0 vault auto-login is the fix path).
+            // The browser driver generates + downloads; this
+            // branch only names the file it found. Generation
+            // spends the user's Flow credits (metered, not a
+            // payment) — the chat line says so.
+            "FLOW_VIDEO" -> {
+                if (!AutomationSessionGate.sessionAlive(FlowVideoPolicy.FLOW_HOST_URL)) {
+                    val line = FlowVideoPolicy.sessionMissingLine()
+                    JarvisStateRepository.addChatMessage("Jarvis", line)
+                    persistChat()
+                    ActionResult(false, "FLOW_VIDEO -> no Flow session")
+                } else {
+                    val videoFile = generateFlowVideo(d.videoPrompt, d.videoDurationSec, emptyList())
+                    if (videoFile == null) {
+                        ActionResult(false, "FLOW_VIDEO -> generation/download failed")
+                    } else {
+                        val line = "Video ban gayi — ${videoFile.name} (Downloads/Jarvis). " +
+                            FlowVideoPolicy.creditsLine()
+                        JarvisStateRepository.addChatMessage("Jarvis", line)
+                        persistChat()
+                        ActionResult(true, "FLOW_VIDEO -> ${videoFile.name}")
+                    }
+                }
+            }
+
+            // 1.52.0 (Automation + Flow→post): POST_SOCIAL —
+            // post a video file to Instagram / YouTube /
+            // Facebook via each platform's web upload flow.
+            // The sensitive gate already asked (SL-13) before
+            // this branch runs — unless every platform has a
+            // durable 'Allow all time' grant. Each platform is
+            // session-checked on its own; one platform failing
+            // never blocks the others.
+            "POST_SOCIAL" -> {
+                val platforms = SocialPostPolicy.parsePlatforms(d.postPlatforms) ?: emptyList()
+                val validation = SocialPostPolicy.validatePost(platforms, d.filePath, d.postCaption)
+                if (validation != null) {
+                    JarvisStateRepository.addChatMessage("Jarvis", validation)
+                    persistChat()
+                    ActionResult(false, "POST_SOCIAL -> $validation")
+                } else {
+                    val videoFile = File(d.filePath)
+                    if (!videoFile.isFile) {
+                        val line = "Video file nahi mili — ${d.filePath} check karo."
+                        JarvisStateRepository.addChatMessage("Jarvis", line)
+                        persistChat()
+                        ActionResult(false, "POST_SOCIAL -> video file missing")
+                    } else {
+                        val ok = postVideoToPlatforms(videoFile, platforms, d.postCaption)
+                        val names = platforms.joinToString(", ") { SocialPostPolicy.displayName(it) }
+                        val line = if (ok) "Post ho gayi — $names." else
+                            "Post poori nahi hui — jo platform reh gaya, wo chat me hai."
+                        JarvisStateRepository.addChatMessage("Jarvis", line)
+                        persistChat()
+                        ActionResult(ok, "POST_SOCIAL($names) -> $ok")
                     }
                 }
             }
