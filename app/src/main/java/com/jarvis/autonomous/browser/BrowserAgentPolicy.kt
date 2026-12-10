@@ -1,5 +1,6 @@
 package com.jarvis.autonomous.browser
 
+import com.jarvis.autonomous.agent.BrowserParallelPolicy
 import com.jarvis.autonomous.agent.TalkerReplyPolicy
 import org.json.JSONArray
 import org.json.JSONObject
@@ -82,7 +83,13 @@ object BrowserAgentPolicy {
         // the SoM list (BrowserVision) instead of guessing
         // coordinates. The engine re-collects the inventory at act
         // time, so a stale number can never be tapped.
-        "tap_element"
+        "tap_element",
+        // 1.44.0 (Browser agent P1): `batch` (one LLM call, several
+        // actions) and `fan_out` (parallel background tabs for
+        // independent sub-tasks). Both are driver-handled — see
+        // stepToJobJson (null) and BrowserBatchPolicy /
+        // BrowserParallelPolicy for the fail-closed rules.
+        "batch", "fan_out"
     )
 
     // ---- 1. Speak rule -----------------------------------------
@@ -197,7 +204,12 @@ object BrowserAgentPolicy {
         val scale: Double = 1.0,
         // 1.41.0 (vc 106): SoM element number (tap_element) — the
         // id from the numbered element list. -1 = absent.
-        val element: Int = -1
+        val element: Int = -1,
+        // 1.44.0 (Browser agent P1): a validated `batch` step's
+        // sub-steps, and a validated `fan_out` step's sub-tasks.
+        // Empty for every other action.
+        val batchSteps: List<BrowserAgentStep> = emptyList(),
+        val fanOutTasks: List<BrowserParallelPolicy.FanOutTask> = emptyList()
     )
 
     /**
@@ -331,6 +343,35 @@ object BrowserAgentPolicy {
                     if (question.isEmpty()) return null
                     BrowserAgentStep(action = action, question = question)
                 }
+                // 1.44.0 (Browser agent P1): `batch` — one LLM call,
+                // several actions. The fail-closed rules live in
+                // BrowserBatchPolicy.parseBatch (1..5 sub-steps, no
+                // nesting, no terminal/destructive inside, goto
+                // only last); a null there is a malformed step.
+                "batch" -> {
+                    val steps = BrowserBatchPolicy.parseBatch(rawJson) ?: return null
+                    BrowserAgentStep(action = action, batchSteps = steps)
+                }
+                // 1.44.0 (Browser agent P1): `fan_out` — parallel
+                // background tabs for independent sub-tasks. The
+                // fail-closed rules live in
+                // BrowserParallelPolicy.validate (2..3 tasks,
+                // distinct http(s) URLs, ≤ 2 per host).
+                "fan_out" -> {
+                    val arr = obj.optJSONArray("tasks") ?: return null
+                    val tasks = ArrayList<BrowserParallelPolicy.FanOutTask>()
+                    for (i in 0 until arr.length()) {
+                        val t = arr.optJSONObject(i) ?: return null
+                        tasks.add(
+                            BrowserParallelPolicy.FanOutTask(
+                                goal = t.optString("goal", "").trim(),
+                                url = t.optString("url", "").trim()
+                            )
+                        )
+                    }
+                    val valid = BrowserParallelPolicy.validate(tasks) ?: return null
+                    BrowserAgentStep(action = action, fanOutTasks = valid)
+                }
                 else -> null
             }
         } catch (e: Exception) {
@@ -340,7 +381,11 @@ object BrowserAgentPolicy {
 
     /**
      * Convert an agent step into a JarvisJobEngine step JSON.
-     * Null for `done` / `need_info` (terminal — no engine step).
+     * Null for `done` / `need_info` (terminal — no engine step)
+     * and for `batch` / `fan_out` (1.44.0: the DRIVER handles
+     * them separately — a batch runs its sub-steps in one
+     * JobEngine run, a fan_out fans out to parallel sub-tasks;
+     * there is no single job step for either).
      * The engine's `validateSteps` still owns the final check.
      */
     fun stepToJobJson(step: BrowserAgentStep): JSONObject? {

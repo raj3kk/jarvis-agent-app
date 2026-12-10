@@ -576,6 +576,21 @@ object JarvisStateRepository {
         _captchaAssist.value?.let { _captchaAssist.value = transform(it) }
     }
 
+    // 1.44.0 (Browser agent P1 — captcha HUD surfacing): the
+    // payload the HUD shows when a captcha appears (see
+    // browser/CaptchaHudSurfacePolicy.kt — CaptchaHudPayload maps
+    // 1:1 onto the 1.38.0 HUD's HudPermissionRequest kind/key/
+    // title/detail). The 1.38.0 HUD reads this flow at rebase;
+    // until then the Browser tab's CaptchaAssistCard + chat +
+    // voice + hub WS carry the user. String = the payload JSON
+    // (CaptchaHudSurfacePolicy.toJson); null = nothing to show.
+    private val _captchaHudNudge = MutableStateFlow<String?>(null)
+    val captchaHudNudge: StateFlow<String?> = _captchaHudNudge.asStateFlow()
+
+    fun setCaptchaHudNudge(payloadJson: String?) {
+        _captchaHudNudge.value = payloadJson
+    }
+
     // ---- 3c doc confirm (3b /confirm contract) ----
     // Set by DocConfirmClient.loadExtract (3c entry point in the
     // Command tab); null = no confirm card showing.

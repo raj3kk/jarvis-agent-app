@@ -1283,7 +1283,12 @@ class LlmClient(private val prefs: JarvisPreferences) {
         // numbered boxes and the page context lists the numbered
         // elements — the model should tap BY NUMBER (tap_element),
         // not by guessed coordinates.
-        elementsNumbered: Boolean = false
+        elementsNumbered: Boolean = false,
+        // 1.44.0 (Browser agent P1 — Screen Map): the persisted
+        // element map for this screen (numbered elements with
+        // selectors), when the driver reused one. Null = first
+        // visit (no map yet) or a changed screen (re-mapping).
+        screenMapText: String? = null
     ): BrowserAgentPolicy.BrowserAgentStep? = withContext(Dispatchers.IO) {
         val apiKey = prefs.apiKey
         if (apiKey.isBlank()) {
@@ -1312,6 +1317,8 @@ class LlmClient(private val prefs: JarvisPreferences) {
             - {"action":"extract","key":"name","code":"...js..."} — run JS and store the result under key.
             - {"action":"cookies_count","url":"https://..."} — how many cookies the site has (count only).
             - {"action":"cookies_clear","url":"https://..."} — clear the site's cookies (only when the user asked, or a login is stuck on a stale cookie).
+            - {"action":"batch","steps":[{...},{...}]} — do SEVERAL small actions in ONE step (up to 5: type + click, fill + click, extract + scroll). Batch only what the current sense round shows — never a step that needs a page you have not seen yet (a goto goes LAST in a batch, never first). Never put done, need_info, or cookies_clear inside a batch. A batch that needs the user (a payment submit) parks the whole batch.
+            - {"action":"fan_out","tasks":[{"goal":"...","url":"https://..."},{"goal":"...","url":"https://..."}]} — split INDEPENDENT multi-site work across parallel tabs (2-3 tasks, e.g. compare a price on two sites). Each sub-task runs on its own tab and reports back; you synthesise the combined answer with done afterwards. Use only when the sub-tasks truly do not depend on each other.
             - {"action":"done","result":"..."} — the goal is COMPLETE. The result is what the user is told — plain words, NO link, NO URL, NO JSON, NO mechanics (the user never hears links read aloud).
             - {"action":"need_info","question":"..."} — you cannot proceed without the user (a missing detail, a login with no saved credentials, a payment, a 2FA/OTP code, a captcha). Ask ONE short question in the user's language.
             Rules: NEVER pay, NEVER delete, NEVER submit a payment, NEVER fill an OTP field, NEVER solve a captcha, NEVER guess credentials or values. If the page asks for something you do not have, return need_info. If the goal is already achieved on this page, return done.
@@ -1321,6 +1328,15 @@ class LlmClient(private val prefs: JarvisPreferences) {
             appendLine()
             appendLine("CURRENT PAGE:")
             appendLine(pageContext.take(6000))
+            if (!screenMapText.isNullOrBlank()) {
+                // 1.44.0 (Browser agent P1 — Screen Map): the
+                // persisted map for this screen, when the driver
+                // reused one — its selectors are real (use them in
+                // `type` / `fill_form`), its labels are real.
+                appendLine()
+                appendLine("SCREEN MAP (this screen, seen before — selectors below are real):")
+                appendLine(screenMapText.take(1500))
+            }
             if (history.isNotEmpty()) {
                 appendLine()
                 appendLine("STEPS TAKEN SO FAR (do not repeat a failed step exactly):")

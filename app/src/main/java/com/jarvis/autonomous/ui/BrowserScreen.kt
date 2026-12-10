@@ -89,6 +89,8 @@ import com.jarvis.autonomous.browser.BrowserFlowTracer
 import com.jarvis.autonomous.browser.BrowserPageInventory
 import com.jarvis.autonomous.browser.BrowserVision
 import com.jarvis.autonomous.browser.BrowserModePolicy
+import com.jarvis.autonomous.browser.BrowserScreenMap
+import com.jarvis.autonomous.browser.CaptchaHudSurfacePolicy
 import com.jarvis.autonomous.browser.BrowserSignInPolicy
 import com.jarvis.autonomous.browser.FlowStepStatus
 import com.jarvis.autonomous.browser.GoogleSignInGuard
@@ -1298,6 +1300,23 @@ object JarvisBackgroundBrowser {
             else BrowserVision.captureMarked(tab.webView, elements)
         }.getOrNull()
     }
+
+    /**
+     * 1.44.0 (Browser agent P1 — Screen Map): the tab's current
+     * actionable elements via one JS eval ([BrowserScreenMap.
+     * SCREEN_MAP_JS]) — the live half of the map the engine
+     * reuses/persists each sense round. Null when the tab has no
+     * live WebView or the eval yields nothing (the engine treats
+     * null as "no map this round", never a failure). Best-effort
+     * by design — callers never fail a sense round on it.
+     */
+    suspend fun readScreenMapElements(tabId: String): List<BrowserScreenMap.ScreenMapElement>? {
+        val tab = tabs.firstOrNull { it.id == tabId } ?: return null
+        val raw = runCatching {
+            evaluateJs(tab.webView, BrowserScreenMap.SCREEN_MAP_JS)
+        }.getOrNull()
+        return BrowserScreenMap.parseElements(raw)
+    }
     // -- 3c (D3 human-assist-first): captcha wait state ---------------
     // A URL with a live challenge is never re-loaded by the engine
     // loop — every browse short-circuits to CAPTCHA until the user
@@ -1311,6 +1330,33 @@ object JarvisBackgroundBrowser {
 
     private val captchaWaiting = mutableMapOf<String, CaptchaWait>()
     private val captchaBlocked = mutableSetOf<String>()
+
+    // 1.44.0 (Browser agent P1 — captcha HUD surfacing): taskIds
+    // already surfaced to the HUD once (one surface per challenge
+    // — the user is interrupted once, never spammed). In-memory
+    // only: a process restart re-surfaces a still-active challenge,
+    // which is correct (the user still needs to solve it).
+    private val captchaHudSurfacedTaskIds = mutableSetOf<String>()
+
+    /**
+     * 1.44.0 (Browser agent P1 — captcha HUD surfacing, SL-4
+     * stands): publish one HUD nudge for a live challenge — the
+     * payload the 1.38.0 HUD shows (it reads
+     * JarvisStateRepository.captchaHudNudge at rebase). Deduped
+     * by CaptchaHudSurfacePolicy.shouldSurface (ACTIVE only, one
+     * surface per taskId, 3-assist budget). Surfacing is
+     * human-assist, never auto-solve: ANY challenge type surfaces,
+     * including the NEVER-auto ones (slider / GeeTest / Turnstile
+     * / v3). Best-effort — a nudge failure never fails the browse.
+     */
+    private fun publishCaptchaHudNudge(state: CaptchaAssistState) {
+        runCatching {
+            if (!CaptchaHudSurfacePolicy.shouldSurface(state, captchaHudSurfacedTaskIds)) return@runCatching
+            val payload = CaptchaHudSurfacePolicy.build(state) ?: return@runCatching
+            captchaHudSurfacedTaskIds.add(state.taskId)
+            JarvisStateRepository.setCaptchaHudNudge(CaptchaHudSurfacePolicy.toJson(payload))
+        }
+    }
 
     // -- Captcha auto-solve (DESIGN §3, D3 LOCKED 2026-11-22) ---------
     // Per-browser-task auto-solve count (key = task URL; the engine
@@ -1471,19 +1517,22 @@ object JarvisBackgroundBrowser {
                 return true
             }
         }
-        JarvisStateRepository.setCaptchaAssist(
-            CaptchaAssistState(
-                taskId = taskId, site = site, taskName = taskName, url = url,
-                screenshotB64 = screenshotB64, receivedAtMs = System.currentTimeMillis(),
-                status = CaptchaStatus.ACTIVE, source = CaptchaSource.LOCAL_WEBVIEW, assistCount = 1,
-                autoSolveStatus = if (autoOutcome == null) AutoSolveStatus.OFF else AutoSolveStatus.FAILED,
-                autoSolveAttempts = autoOutcome?.attempts ?: 0,
-                // R3.7: the mapped hub type flows to the card so the
-                // user sees what was detected (slider/geetest show
-                // as human-only; auto-solve never ran for them).
-                challengeType = challengeType ?: ""
-            )
+        val assistState = CaptchaAssistState(
+            taskId = taskId, site = site, taskName = taskName, url = url,
+            screenshotB64 = screenshotB64, receivedAtMs = System.currentTimeMillis(),
+            status = CaptchaStatus.ACTIVE, source = CaptchaSource.LOCAL_WEBVIEW, assistCount = 1,
+            autoSolveStatus = if (autoOutcome == null) AutoSolveStatus.OFF else AutoSolveStatus.FAILED,
+            autoSolveAttempts = autoOutcome?.attempts ?: 0,
+            // R3.7: the mapped hub type flows to the card so the
+            // user sees what was detected (slider/geetest show
+            // as human-only; auto-solve never ran for them).
+            challengeType = challengeType ?: ""
         )
+        JarvisStateRepository.setCaptchaAssist(assistState)
+        // 1.44.0 (Browser agent P1 — captcha HUD surfacing): the
+        // HUD nudge rides with the human card (one surface per
+        // challenge — the 1.38.0 HUD reads it at rebase).
+        publishCaptchaHudNudge(assistState)
         captchaWaiting[url] = CaptchaWait(taskId = taskId, site = site, taskName = taskName, url = url)
         HubWsClient.instance?.sendCaptchaDetected(taskId, site, taskName, screenshotB64)
         runCatching {
@@ -1994,14 +2043,17 @@ object JarvisBackgroundBrowser {
                 // Dismissed ([Baad me]): re-show the canvas with a
                 // fresh window, same task — the hub counts this as
                 // the next assist for the task (cap 3).
-                JarvisStateRepository.setCaptchaAssist(
-                    CaptchaAssistState(
-                        taskId = wait.taskId, site = wait.site, taskName = wait.taskName, url = wait.url,
-                        screenshotB64 = null, receivedAtMs = System.currentTimeMillis(),
-                        status = CaptchaStatus.ACTIVE, source = CaptchaSource.LOCAL_WEBVIEW,
-                        assistCount = (state?.takeIf { it.taskId == wait.taskId }?.assistCount ?: 0) + 1
-                    )
+                val reShownState = CaptchaAssistState(
+                    taskId = wait.taskId, site = wait.site, taskName = wait.taskName, url = wait.url,
+                    screenshotB64 = null, receivedAtMs = System.currentTimeMillis(),
+                    status = CaptchaStatus.ACTIVE, source = CaptchaSource.LOCAL_WEBVIEW,
+                    assistCount = (state?.takeIf { it.taskId == wait.taskId }?.assistCount ?: 0) + 1
                 )
+                JarvisStateRepository.setCaptchaAssist(reShownState)
+                // 1.44.0 (Browser agent P1 — captcha HUD surfacing):
+                // a re-shown card re-surfaces too (deduped by
+                // taskId + the 3-assist budget in the policy).
+                publishCaptchaHudNudge(reShownState)
                 HubWsClient.instance?.sendCaptchaDetected(wait.taskId, wait.site, wait.taskName, null)
                 return@withLock BrowserPageResult(
                     url = url,
