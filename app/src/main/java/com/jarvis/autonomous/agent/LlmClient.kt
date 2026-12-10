@@ -2,6 +2,7 @@ package com.jarvis.autonomous.agent
 
 import com.jarvis.autonomous.browser.BrowserAgentPolicy
 import com.jarvis.autonomous.data.AiProvider
+import com.jarvis.autonomous.data.FieldExtractor
 import com.jarvis.autonomous.data.JarvisPreferences
 import com.jarvis.autonomous.data.JarvisStateRepository
 import com.jarvis.autonomous.data.ProjectStore
@@ -1305,7 +1306,7 @@ class LlmClient(private val prefs: JarvisPreferences) {
             Actions (pick exactly one):
             - {"action":"goto","url":"https://..."} — open a page.
             - {"action":"click_link","index":N} — click link N from the Links list (preferred), or {"action":"click_link","text":"Login"} by exact visible text.
-            - {"action":"fill_form","fields":[{"match":"email","value":"a@b.c"}],"submit":true} — fill a form's fields (match = the field's label/name, e.g. "email", "password", "naam"); submit=true clicks the form's submit button. NEVER fill a payment form and NEVER submit a payment — return need_info instead.
+            - {"action":"fill_form","fields":[{"match":"email","value":"a@b.c"}],"submit":true} — fill a form's fields (match = the field's label/name, e.g. "email", "password", "naam"); submit=true clicks the form's submit button. NEVER fill a payment form and NEVER submit a payment — return need_info instead. When the page text includes a "Yaad se (remembered details)" block, use those remembered values for the matching fields — Jarvis corrects them from its remembered fields before filling.
             - {"action":"type","selector":"#q","text":"..."} — type into one field by CSS selector.
             - {"action":"tap_xy","x":500,"y":300} — tap the point (x,y) in the screenshot (0-1000). Use this for icons, images, canvas, sliders, map pins, and anything the text lists cannot name — a REAL tap, not a text click. Prefer click_link / fill_form for text links and forms (more reliable than coordinates).
             - {"action":"tap_element","element":3} — tap the NUMBERED element 3 from the Elements list below (preferred over tap_xy — the element is re-found at tap time, so a moved page cannot be mis-tapped). Use this whenever a numbered element is what you want.
@@ -1814,6 +1815,39 @@ class LlmClient(private val prefs: JarvisPreferences) {
             }
         }
         throw (lastError ?: IllegalStateException("No model responded"))
+    }
+
+    /**
+     * 1.45.0 (M2) — LLM field extraction: free-form (name, value)
+     * details the regex extractor missed, from document text. Called
+     * only when the regex found nothing for a doc (TrainedIngestion /
+     * JarvisAgentEngine.rememberDocument). Best-effort: any failure
+     * (no key, network, unparseable reply) returns an empty list,
+     * never throws. The prompt forbids secrets (OTP / password / PIN /
+     * CVV) and the parser drops them too; the reply is gated to the
+     * canonical field names. The text sent is capped at 4000 chars
+     * by the caller.
+     */
+    suspend fun extractFieldsFromText(
+        text: String,
+        sourceDocId: String = ""
+    ): List<FieldExtractor.ExtractedField> {
+        if (text.isBlank()) return emptyList()
+        val allowed = FieldExtractor.LLM_ALLOWED_NAMES.joinToString(", ")
+        val prompt = """
+            Extract the person's own details from this document text as JSON only, exactly this shape:
+            [{"name":"email","value":"a@b.c"}]
+            Rules:
+            - Use ONLY these field names: $allowed.
+            - Include ONLY values actually written in the text — never guess, never invent.
+            - NEVER include OTP, password, PIN, CVV, or any secret — skip those lines entirely.
+            - If no details are present, reply [].
+            Document text:
+            $text
+        """.trimIndent()
+        val raw = runCatching { researchCandidates(prompt) }.getOrNull()
+            ?: return emptyList()
+        return FieldExtractor.parseLlmFieldsJson(raw, sourceDocId)
     }
 
     /**

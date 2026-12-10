@@ -143,4 +143,56 @@ object DocRedactor {
             out
         }.getOrDefault(text)
     }
+
+    /**
+     * 1.45.0 (M2) — extract the structured identifiers in [text]
+     * (kind + value + character offset), using the SAME patterns and
+     * the SAME order as [redactForHub] — the patterns live in exactly
+     * one place. A character range claimed by an earlier (longer /
+     * more specific) pattern is never claimed again, so a GSTIN is
+     * one "gstin" hit (never a "pan" inside it) and a 16-digit card
+     * number is never also an Aadhaar / phone hit. Secrets (OTP /
+     * password / PIN / CVV) are deliberately NOT extracted — there
+     * is no extractor for them, and the FieldStore refuses them too.
+     * Never throws — a regex failure returns an empty list.
+     */
+    data class StructuredIdentifier(
+        val kind: String, // gstin | udyam | card | aadhaar | email | upi | phone | pan | ifsc | account
+        val value: String,
+        val offset: Int
+    )
+
+    fun extractStructuredIdentifiers(text: String): List<StructuredIdentifier> {
+        if (text.isEmpty()) return emptyList()
+        return runCatching {
+            val out = ArrayList<StructuredIdentifier>()
+            val consumed = ArrayList<IntRange>()
+            fun claim(kind: String, match: MatchResult, value: String) {
+                val range = match.range
+                if (consumed.any { it.first <= range.last && range.first <= it.last }) return
+                val clean = value.trim()
+                if (clean.isEmpty()) return
+                consumed.add(range)
+                out.add(StructuredIdentifier(kind, clean, range.first))
+            }
+            for (m in GSTIN.findAll(text)) claim("gstin", m, m.value)
+            for (m in UDYAM.findAll(text)) claim("udyam", m, m.value)
+            for (m in CARD.findAll(text)) claim("card", m, m.value)
+            for (m in AADHAAR.findAll(text)) claim("aadhaar", m, m.value)
+            for (m in EMAIL.findAll(text)) claim("email", m, m.value)
+            for (m in UPI.findAll(text)) claim("upi", m, m.value)
+            for (m in PHONE_INTL.findAll(text)) claim("phone", m, m.value)
+            for (m in PHONE_BARE.findAll(text)) claim("phone", m, m.value)
+            for (m in PAN.findAll(text)) claim("pan", m, m.value)
+            for (m in IFSC.findAll(text)) claim("ifsc", m, m.value)
+            for (m in ACCOUNT_LABELED.findAll(text)) {
+                // Keep the digits, drop the label ("Account No: ").
+                val label = m.groupValues[1]
+                val digits = m.value.removePrefix(label)
+                    .trimStart(':', '-', ' ').trim()
+                claim("account", m, digits)
+            }
+            out
+        }.getOrDefault(emptyList())
+    }
 }

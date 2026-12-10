@@ -6,6 +6,7 @@ import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.devanagari.DevanagariTextRecognizerOptions
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import com.jarvis.autonomous.agent.LlmClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
@@ -51,6 +52,13 @@ import org.json.JSONObject
  * to the hub. (Unlike the event log, which nukes the whole text when
  * any sensitive word appears — far too coarse for documents.)
  * Nothing here ever leaves the phone except the D1 summary push.
+ *
+ * 1.45.0 (M2): every ingest also extracts (name, value) fields
+ * into the on-device FieldStore (FieldExtractor: structured
+ * identifiers + Label: value, LLM fallback only when the regex
+ * found nothing). The FieldStore is on-device only — never synced,
+ * never in the hub push above. Secrets (OTP / password / PIN / CVV)
+ * are never extracted and never stored.
  */
 class TrainedIngestion(
     private val context: Context,
@@ -67,7 +75,10 @@ class TrainedIngestion(
             val title: String,
             val chars: Int,
             val d1Pushed: Boolean,
-            val d1Note: String
+            val d1Note: String,
+            // 1.45.0 (M2): how many (name, value) details were pulled
+            // out of the text into the on-device FieldStore.
+            val fieldsSaved: Int = 0
         ) : IngestResult()
 
         data class Err(val reason: String) : IngestResult()
@@ -111,6 +122,20 @@ class TrainedIngestion(
 
     private val httpClient = OkHttpClient.Builder().build()
 
+    // 1.45.0 (M2): the on-device FieldStore (lazy — built only when
+    // a doc is actually ingested) and the LLM client for the
+    // best-effort free-form extraction fallback (lazy — built only
+    // when the regex extractor found nothing). Both are separate
+    // instances from the engine's — the stores read from disk on
+    // every call, so all instances see the same data (same pattern
+    // as DocumentMemoryStore's engine + UI instances).
+    private val fieldStore: FieldStore by lazy {
+        FieldStore(FileFieldStorage(context.applicationContext))
+    }
+    private val llmClient: LlmClient by lazy {
+        LlmClient(JarvisPreferences(context.applicationContext))
+    }
+
     /** Text (paste / voice transcript / link body) -> on-device + D1. */
     suspend fun ingestText(title: String, text: String, source: String): IngestResult {
         val clean = text.trim()
@@ -133,8 +158,39 @@ class TrainedIngestion(
         for (evictedId in saved.evictedIds) {
             semanticMemory?.deleteForRefAsync(evictedId)
         }
+        // 1.45.0 (M2): pull (name, value) details out of the text
+        // into the on-device FieldStore — every ingest path (text /
+        // link / PDF / image) funnels through here, so every seen
+        // detail becomes a fillable field. Never blocks the save or
+        // the hub push (fail-closed, count only).
+        val fieldsSaved = extractAndSaveFields(docId, clean, source)
         val d1 = pushSummaryToHub(saved.title, clean)
-        return IngestResult.Ok(docId, saved.title, saved.charCount, d1.first, d1.second)
+        return IngestResult.Ok(docId, saved.title, saved.charCount, d1.first, d1.second, fieldsSaved)
+    }
+
+    /**
+     * 1.45.0 (M2) — field extraction on ingest. Regex first
+     * (structured identifiers + Label: value); the LLM leg runs only
+     * when the regex found nothing for this doc, best-effort (no key
+     * / network failure / unparseable reply = zero fields, never an
+     * ingest failure). Returns how many fields landed in the store.
+     */
+    private suspend fun extractAndSaveFields(
+        docId: String,
+        text: String,
+        source: String
+    ): Int = withContext(Dispatchers.IO) {
+        runCatching {
+            val regexFields = FieldExtractor.extract(text, docId)
+            var saved = fieldStore.saveExtracted(regexFields, source)
+            if (regexFields.isEmpty()) {
+                val llmFields = runCatching {
+                    llmClient.extractFieldsFromText(text.take(4000), docId)
+                }.getOrDefault(emptyList())
+                saved += fieldStore.saveExtracted(llmFields, source)
+            }
+            saved
+        }.getOrDefault(0)
     }
 
     /** Link -> fetch the page, strip tags, ingest as text. */

@@ -63,7 +63,11 @@ import com.jarvis.autonomous.data.WeatherClient
 import com.jarvis.autonomous.data.DocumentMemoryStore
 import com.jarvis.autonomous.data.DocumentSearch
 import com.jarvis.autonomous.data.DocumentText
+import com.jarvis.autonomous.data.FieldExtractor
+import com.jarvis.autonomous.data.FieldFillPolicy
+import com.jarvis.autonomous.data.FieldStore
 import com.jarvis.autonomous.data.FileDocumentStorage
+import com.jarvis.autonomous.data.FileFieldStorage
 import com.jarvis.autonomous.data.LearnedInstructionMeta
 import com.jarvis.autonomous.data.LearnedPattern
 import com.jarvis.autonomous.data.LearnedPatternMeta
@@ -201,6 +205,12 @@ class JarvisAgentEngine(
     // downloaded / not ready, recall returns empty and indexing is
     // a no-op, so keyword recall never waits on it.
     private val semanticMemory = SemanticMemoryCoordinator.getInstance(context)
+    // 1.45.0 (M2): on-device field store — the structured (name,
+    // value) details extracted from seen documents, for deterministic
+    // form fills. Same ownership shape as documentMemory above; the
+    // UI holds its own instance over the same file (no in-memory
+    // cache, so both see the same data). NEVER hub-synced (F4).
+    private val fieldStore = FieldStore(FileFieldStorage(context))
     // 1.4.21 Agent Mode: planner + executor, owned by the engine
     // (same ownership shape as llmClient above). Lazy so the
     // executor receives a fully-constructed engine.
@@ -4516,9 +4526,44 @@ class JarvisAgentEngine(
             for (evictedId in result.evictedIds) {
                 semanticMemory.deleteForRefAsync(evictedId)
             }
+            // 1.45.0 (M2): pull (name, value) details out of the text
+            // into the on-device FieldStore (regex, synchronously —
+            // same thread contract as the doc save above). The LLM
+            // leg runs in the background only when the regex found
+            // nothing for this doc, best-effort.
+            if (docId != null) {
+                val regexFields = runCatching {
+                    FieldExtractor.extract(text, docId)
+                }.getOrDefault(emptyList())
+                runCatching { fieldStore.saveExtracted(regexFields, source) }
+                if (regexFields.isEmpty()) {
+                    scope.launch {
+                        val llmFields = runCatching {
+                            llmClient.extractFieldsFromText(text.take(4000), docId)
+                        }.getOrDefault(emptyList())
+                        withContext(Dispatchers.IO) {
+                            fieldStore.saveExtracted(llmFields, source)
+                        }
+                    }
+                }
+            }
         }
         return result
     }
+
+    /**
+     * 1.45.0 (M2): HUD detail-fill — a typed detail is a FIELD, not a
+     * document. Writes straight to the on-device FieldStore (confirmed,
+     * never hub-synced). The 1.38.0 HUD calls this; the Memory tab's
+     * detail card calls it too. Same thread contract as
+     * rememberDocument (caller owns the thread — disk I/O).
+     */
+    fun saveDetailField(name: String, value: String): Boolean =
+        runCatching { fieldStore.saveDetailField(name, value) }.getOrDefault(false)
+
+    /** 1.45.0 (M2): deterministic lookup by form label / field name. */
+    fun lookupField(match: String): String? =
+        runCatching { fieldStore.lookup(match)?.value }.getOrNull()
 
     /**
      * I1 (1.7.1): offline direct recall. When there is no network and
@@ -9289,6 +9334,27 @@ class JarvisAgentEngine(
                     appendLine("--- Page text ---")
                     appendLine(dom.text.take(1500))
                 }
+                // 1.45.0 (M2): remembered details for this page's form
+                // fields — the model fills with these values, and
+                // JarvisJobEngine then corrects them deterministically
+                // from the FieldStore before filling. Values are the
+                // user's own details (same class as doc snippets in
+                // context); secrets are never stored, so they can
+                // never appear here.
+                if (inventory != null) {
+                    val remembered = inventory.forms.flatMap { it.fields }
+                        .filter { !it.hidden }
+                        .mapNotNull { f ->
+                            val label = f.label.ifBlank { f.name }.ifBlank { f.placeholder }
+                            if (label.isBlank()) null
+                            else label to runCatching {
+                                fieldStore.lookup(label)?.value
+                            }.getOrNull()
+                        }
+                        .distinctBy { it.first.lowercase() }
+                    val block = FieldFillPolicy.rememberedDetailsBlock(remembered)
+                    if (block.isNotBlank()) appendLine(block)
+                }
             }
             // 1.44.0 (P1 — parallel tabs): merged sub-task results
             // ride into the NEXT sense round as page context, so
@@ -9644,7 +9710,12 @@ class JarvisAgentEngine(
         return when (step.action) {
             "goto" -> "page khola"
             "click_link" -> "link click kiya"
-            "fill_form" -> "form bhara (${extract?.optInt("fields_filled", 0) ?: 0} fields)"
+            "fill_form" -> {
+                val filled = extract?.optInt("fields_filled", 0) ?: 0
+                val fromMemory = extract?.optInt("fields_from_memory", 0) ?: 0
+                "form bhara ($filled fields)" +
+                    if (fromMemory > 0) " — yaad se bhara" else ""
+            }
             "type" -> "type kiya"
             "extract" -> "data nikala (${step.key})"
             "cookies_count" -> "cookies: ${extract?.optInt("cookies_count", 0) ?: 0}"
