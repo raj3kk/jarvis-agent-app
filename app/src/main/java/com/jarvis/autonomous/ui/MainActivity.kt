@@ -1099,7 +1099,8 @@ fun JarvisMainApp(
                 )
 
                 // 1.37.0-PRO: Live tab — YouTube live stream control
-                // panel (LiveScreen.kt).
+                // panel (LiveScreen.kt). 1.53.0: + chat, multistream,
+                // camera, privacy pause.
                 14 -> LiveScreen()
 
                 // 1.52.0-PRO: Automation section — the durable

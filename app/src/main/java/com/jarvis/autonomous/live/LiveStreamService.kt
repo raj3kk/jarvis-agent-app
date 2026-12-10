@@ -1,5 +1,6 @@
 package com.jarvis.autonomous.live
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -7,6 +8,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
@@ -15,66 +17,103 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import com.jarvis.autonomous.R
 import com.jarvis.autonomous.ui.MainActivity
 import com.jarvis.autonomous.voice.SwaraTtsClient
 import com.pedro.common.ConnectChecker
 import com.pedro.encoder.input.sources.audio.BufferAudioSource
+import com.pedro.encoder.input.sources.video.Camera2Source
 import com.pedro.encoder.input.sources.video.NoVideoSource
 import com.pedro.encoder.input.sources.video.ScreenSource
 import com.pedro.library.generic.GenericStream
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 
 /**
- * 1.37.0 (YouTube Live v1) — the on-device live publisher.
+ * 1.37.0 (YouTube Live v1) + 1.53.0 (Live L2 + multistream +
+ * camera + SL-17) — the on-device live publisher.
  *
  * Architecture (per work/LIVE_STREAM_RESEARCH_2026-12-09.md §1d):
  * a browser CANNOT push RTMP, so the push is done by the native
  * layer: the Live tab shows Jarvis's browser, [MediaProjection]
- * captures the screen, MediaCodec hardware-encodes H.264, and
- * RootEncoder (Apache-2.0, v2.8.2) pushes RTMPS to YouTube. The
- * browser is the content; this service is the pipe.
+ * captures the screen (or [Camera2Source] captures the camera),
+ * MediaCodec hardware-encodes H.264, and RootEncoder
+ * (Apache-2.0, v2.8.2) pushes RTMPS to YouTube. The browser is
+ * the content; this service is the pipe.
  *
- * Flow (Android 14 rule: the capture intent is launched BEFORE
- * this service starts — see LiveStreamCoordinator):
- *   onStartCommand(ACTION_START) with the projection result ->
- *   startForeground(mediaProjection) -> getMediaProjection ->
- *   prepareVideo/prepareAudio -> changeVideoSource(ScreenSource)
- *   -> register the TTS live tap -> startStream(rtmps URL).
+ * 1.53.0 — one [GenericStream] per destination (multistream,
+ * research §1b architecture A: on-device, NO relay server):
+ * YouTube + Facebook share the 16:9 encode; Instagram gets its
+ * own 9:16 vertical encode (camera source only). Each
+ * destination connects, fails and reconnects independently — a
+ * dead Facebook does not kill YouTube. Camera mode allows at
+ * most ONE destination (one physical camera cannot feed two
+ * RootEncoder sources — see MultiStreamPolicy).
  *
  * Audio: Jarvis's voice reaches the stream as decoded PCM from
  * the TTS live tap (SwaraTtsClient, in-process only), resampled
- * 24 kHz -> 48 kHz mono and fed to RootEncoder's
+ * 24 kHz -> 48 kHz mono and fed to every destination's
  * [BufferAudioSource] (silence when Jarvis is not speaking).
- * The speaker+mic path is NEVER used — it would be echo/feedback.
- * Live-mode TTS (Gemini Live session voice) does not flow through
- * the TTS tap, so it is not in the stream (honest limit, v1).
+ * When the mic is on (camera mode always; screen mode only with
+ * the mic toggle), [LiveMicCapture] feeds the mic and the two
+ * are mixed half-duplex ([LiveAudioMixer]: mic ducked while
+ * Jarvis speaks — no echo loop). The speaker+mic re-capture
+ * path is NEVER used. Live-mode TTS (Gemini Live session voice)
+ * does not flow through the TTS tap, so it is not in the stream
+ * (honest limit, v1).
  *
- * Reconnect: onConnectionFailed / onDisconnect re-tries with the
- * same endpoint on a backoff (2s/5s/10s/20s/30s, max 10 attempts);
- * YouTube keeps the same broadcast for a reconnect within ~1–2
- * min. onAuthError stops immediately (wrong key — retrying is
- * pointless) and tells the user to re-enter the key.
+ * L2 chat: while LIVE, [LiveChatCoordinator] polls YouTube Live
+ * Chat and speaks voice replies into the stream (same TTS tap).
+ * Text replies to the chat need the user's per-message approval
+ * (SL-13) and are posted from the Live tab, never from here.
  *
- * Secrets: the stream key is read from [LiveStreamKeyStore]
- * (encrypted) at start, held in [currentEndpoint] in memory only
- * while live, and dropped on stop. The endpoint (which contains
- * the key) is NEVER logged, printed, spoken or put in a
- * diagnostic. ConnectChecker callbacks receive the URL / reason —
- * neither is ever logged.
+ * SL-17 privacy: [LivePrivacyWatch] reads the screen every 5 s
+ * (screen mode only — in camera mode the screen is not
+ * streamed) and [pauseForPrivacy] stops the stream(s) when
+ * private content appears. Resume is a fresh tap in the Live
+ * tab, never automatic. The streams stay alive during a pause
+ * (same endpoints, same projection); resuming within ~1–2 min
+ * continues the same broadcast.
+ *
+ * Reconnect: per destination, same backoff as v1 (2s/5s/10s/
+ * 20s/30s, max 10 attempts). onAuthError stops that destination
+ * immediately (wrong key — retrying is pointless).
+ *
+ * Secrets: stream keys are read from [LiveStreamKeyStore]
+ * (encrypted) at start, held in [DestStream.endpoint] in memory
+ * only while live, and dropped on stop. Endpoints are NEVER
+ * logged, printed, spoken or put in a diagnostic. ConnectChecker
+ * callbacks receive the URL / reason — neither is ever logged.
  *
  * Going live needs the user's explicit per-session approval: the
  * Live tab shows a confirm gate before [LiveStreamCoordinator]
- * .requestGoLive launches the consent dialog. This service never
- * starts a public live on its own.
+ * .requestGoLive launches the consent dialog (screen mode) or
+ * starts this service directly (camera mode — no screen capture
+ * consent exists for a camera live). This service never starts
+ * a public live on its own.
  */
-class LiveStreamService : Service(), ConnectChecker {
+class LiveStreamService : Service() {
 
     companion object {
         const val ACTION_START = "com.jarvis.autonomous.live.START"
         const val ACTION_STOP = "com.jarvis.autonomous.live.STOP"
+        const val ACTION_PRIVACY_PAUSE = "com.jarvis.autonomous.live.PRIVACY_PAUSE"
+        const val ACTION_RESUME = "com.jarvis.autonomous.live.RESUME"
+        const val ACTION_SWITCH_CAMERA = "com.jarvis.autonomous.live.SWITCH_CAMERA"
         const val EXTRA_RESULT_CODE = "result_code"
         const val EXTRA_RESULT_DATA = "result_data"
         const val EXTRA_USE_1080P = "use_1080p"
+        const val EXTRA_SOURCE = "source"
+        const val EXTRA_FRONT_CAMERA = "front_camera"
+        const val EXTRA_MIC_IN_STREAM = "mic_in_stream"
+        const val EXTRA_DESTINATIONS = "destinations"
+        const val EXTRA_CHAT_ID = "chat_id"
+        const val EXTRA_AUTO_REPLY = "auto_reply"
+        const val EXTRA_INSTAGRAM_URL = "instagram_url"
+        const val EXTRA_PRIVACY_KIND = "privacy_kind"
 
         private const val CHANNEL_ID = "jarvis_live_stream"
         private const val NOTIFICATION_ID = 4201
@@ -83,21 +122,103 @@ class LiveStreamService : Service(), ConnectChecker {
             private set
     }
 
-    private var genericStream: GenericStream? = null
-    private var bufferAudioSource: BufferAudioSource? = null
+    /** One live destination: its own encoder + RTMP client. */
+    private class DestStream(
+        val dest: LiveDestination,
+        val stream: GenericStream,
+        val audioSource: BufferAudioSource,
+        /** CONTAINS the stream key — never log, print or speak. */
+        val endpoint: String,
+        var reconnectAttempt: Int = 0,
+        var startedAtMs: Long = 0L,
+        var state: LiveState = LiveState.IDLE,
+        var lastError: String = "",
+        var bitrateKbps: Long = 0L,
+    )
+
+    /** Per-destination connection callbacks (RootEncoder). The
+     *  url / reason params are NEVER logged — the URL contains
+     *  the stream key. */
+    private inner class DestChecker(val dest: LiveDestination) : ConnectChecker {
+        override fun onConnectionStarted(url: String) {
+            updateDestState(dest, LiveState.PREPARING)
+        }
+
+        override fun onConnectionSuccess() {
+            val ds = destStreams.firstOrNull { it.dest == dest } ?: return
+            if (ds.startedAtMs == 0L) ds.startedAtMs = System.currentTimeMillis()
+            if (liveStartedAtMs == 0L) liveStartedAtMs = System.currentTimeMillis()
+            ds.reconnectAttempt = 0
+            ds.state = LiveState.LIVE
+            publishStatus()
+            refreshNotification()
+        }
+
+        override fun onNewBitrate(bitrate: Long) {
+            val ds = destStreams.firstOrNull { it.dest == dest } ?: return
+            if (ds.state == LiveState.LIVE) {
+                ds.bitrateKbps = bitrate / 1000
+                publishStatus()
+            }
+        }
+
+        override fun onConnectionFailed(reason: String) {
+            if (!userStopped && !pausedForPrivacy) scheduleReconnect(dest)
+        }
+
+        override fun onDisconnect() {
+            if (!userStopped && !pausedForPrivacy) scheduleReconnect(dest)
+        }
+
+        override fun onAuthError() {
+            // Wrong key — retrying is pointless. This destination
+            // stops; the others keep going. Never log the reason
+            // (it may carry the endpoint).
+            val ds = destStreams.firstOrNull { it.dest == dest } ?: return
+            ds.state = LiveState.ERROR
+            ds.lastError = "Stream key galat hai — Live tab me sahi key daalo."
+            runCatching { ds.stream.stopStream() }
+            publishStatus()
+            refreshNotification()
+            if (destStreams.none { it.state == LiveState.LIVE || it.state == LiveState.RECONNECTING }) {
+                failLive("Stream key galat hai — Live tab me sahi key daalo.")
+            }
+        }
+
+        override fun onAuthSuccess() {
+            // No-op: success is reported by onConnectionSuccess.
+        }
+    }
+
+    private val destStreams = mutableListOf<DestStream>()
+    private val reconnectRunnables = mutableMapOf<LiveDestination, Runnable>()
     private var mediaProjection: MediaProjection? = null
+    private var cameraSource: Camera2Source? = null
     private var currentSettings: LiveSettings = LiveSettings()
-    private var currentEndpoint: String? = null
+    private var currentDestinations: Set<LiveDestination> = setOf(LiveDestination.YOUTUBE)
+    private var currentChatId: String = ""
+    private var currentAutoReply: Boolean = true
     private var userStopped: Boolean = false
-    private var reconnectAttempt: Int = 0
+    private var pausedForPrivacy: Boolean = false
+    private var privacyKind: String = ""
     private var liveStartedAtMs: Long = 0L
     private val handler = Handler(Looper.getMainLooper())
-    private var reconnectRunnable: Runnable? = null
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private var privacyWatch: LivePrivacyWatch? = null
 
-    // TTS -> stream audio: the tap hands us 24 kHz mono PCM; the
-    // resampler converts to 48 kHz mono for the AAC encoder. The
-    // resampler is (re)created when the tap's rate/channels change
-    // (the tap runs on one thread, so no race here).
+    // ---- Audio: TTS tap + mic mixer ----
+    // The TTS tap runs on the TTS drain thread; the mic runs on
+    // its own thread. When the mic is OFF, the tap feeds the
+    // destinations directly (v1 path). When the mic is ON, the tap
+    // only stores the latest 48 kHz chunk and the mic thread does
+    // the mixing (one feeder thread, no double-feed).
+    private val audioLock = Any()
+    private var latestTtsChunk: ByteArray? = null
+    private var lastTtsAtMs: Long = 0L
+    private var micCapture: LiveMicCapture? = null
+    @Volatile
+    private var micActive: Boolean = false
+
     private var ttsResampler: PcmResampler? = null
     private var ttsResamplerRate: Int = -1
     private var ttsResamplerChannels: Int = -1
@@ -110,10 +231,40 @@ class LiveStreamService : Service(), ConnectChecker {
                 ttsResamplerChannels = channels
             }
             val resampled = ttsResampler?.feed(pcm) ?: return@runCatching
-            if (resampled.isNotEmpty()) {
-                bufferAudioSource?.setBuffer(resampled)
+            if (resampled.isEmpty()) return@runCatching
+            if (micActive) {
+                synchronized(audioLock) {
+                    latestTtsChunk = resampled
+                    lastTtsAtMs = System.currentTimeMillis()
+                }
+            } else {
+                synchronized(audioLock) {
+                    lastTtsAtMs = System.currentTimeMillis()
+                }
+                feedToAll(resampled)
             }
         }
+    }
+
+    private fun feedToAll(pcm: ByteArray) {
+        for (ds in destStreams) {
+            runCatching { ds.audioSource.setBuffer(pcm) }
+        }
+    }
+
+    private fun onMicPcm(micPcm: ByteArray) {
+        val ttsChunk: ByteArray?
+        val lastTts: Long
+        synchronized(audioLock) {
+            ttsChunk = latestTtsChunk
+            latestTtsChunk = null
+            lastTts = lastTtsAtMs
+        }
+        val now = System.currentTimeMillis()
+        val ttsSpeaking = ttsChunk != null ||
+            LiveAudioMixer.isMicDucked(lastTts, now)
+        val mixed = LiveAudioMixer.mix(ttsChunk, micPcm, ttsSpeaking)
+        if (mixed.isNotEmpty()) feedToAll(mixed)
     }
 
     override fun onCreate() {
@@ -134,42 +285,76 @@ class LiveStreamService : Service(), ConnectChecker {
                 startLive(intent)
                 return START_NOT_STICKY
             }
+            ACTION_PRIVACY_PAUSE -> {
+                pauseForPrivacy(intent.getStringExtra(EXTRA_PRIVACY_KIND) ?: "")
+                return START_NOT_STICKY
+            }
+            ACTION_RESUME -> {
+                resumeLive()
+                return START_NOT_STICKY
+            }
+            ACTION_SWITCH_CAMERA -> {
+                switchCamera()
+                return START_NOT_STICKY
+            }
             else -> return START_NOT_STICKY
         }
     }
 
     private fun startLive(intent: Intent) {
-        if (genericStream?.isStreaming == true) return
+        if (destStreams.any { it.stream.isStreaming }) return
         userStopped = false
-        reconnectAttempt = 0
-        currentSettings = LiveSettings(use1080p = intent.getBooleanExtra(EXTRA_USE_1080P, false))
+        pausedForPrivacy = false
+        privacyKind = ""
+        liveStartedAtMs = 0L
+        val use1080p = intent.getBooleanExtra(EXTRA_USE_1080P, false)
+        val source = runCatching {
+            LiveVideoSource.valueOf(
+                intent.getStringExtra(EXTRA_SOURCE) ?: LiveVideoSource.SCREEN.name
+            )
+        }.getOrDefault(LiveVideoSource.SCREEN)
+        currentSettings = LiveSettings(
+            use1080p = use1080p,
+            source = source,
+            frontCamera = intent.getBooleanExtra(EXTRA_FRONT_CAMERA, true),
+            micInStream = intent.getBooleanExtra(EXTRA_MIC_IN_STREAM, false),
+        )
+        currentDestinations = parseDestinations(
+            intent.getStringExtra(EXTRA_DESTINATIONS) ?: "YOUTUBE"
+        ).ifEmpty { setOf(LiveDestination.YOUTUBE) }
+        currentChatId = intent.getStringExtra(EXTRA_CHAT_ID) ?: ""
+        currentAutoReply = intent.getBooleanExtra(EXTRA_AUTO_REPLY, true)
+        val instagramUrl = intent.getStringExtra(EXTRA_INSTAGRAM_URL) ?: ""
 
-        val streamKey = LiveStreamKeyStore.get(this)
-        if (streamKey.isBlank()) {
-            failLive("Stream key nahi mila — Live tab me key daalo.")
+        // Camera mode needs the CAMERA runtime permission; screen
+        // mode needs the projection result from the consent dialog.
+        if (source == LiveVideoSource.CAMERA &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            failLive("Camera permission nahi mili — Permissions tab me Camera on karo.")
             return
         }
-        val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, 0)
-        val resultData: Intent? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            intent.getParcelableExtra(EXTRA_RESULT_DATA, Intent::class.java)
+
+        // Foreground FIRST, then the video source. Screen mode:
+        // mediaProjection type (Android 14 rule — the consent
+        // intent was launched BEFORE this service started).
+        // Camera mode: camera type on SDK 34+ (the user's phone
+        // is Android 15); mediaProjection below 34 as a
+        // best-effort fallback (old devices are not the target).
+        val fgType = if (source == LiveVideoSource.CAMERA &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+        ) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
         } else {
-            @Suppress("DEPRECATION")
-            intent.getParcelableExtra(EXTRA_RESULT_DATA)
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
         }
-        if (resultData == null) {
-            failLive("Screen capture ka result nahi mila — dobara Go Live dabao.")
-            return
-        }
-
-        // Foreground FIRST (mediaProjection type), then the
-        // projection: on SDK 34+ startForeground with this type
-        // without the manifest permission throws SecurityException.
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(
                     NOTIFICATION_ID,
                     buildNotification("Live taiyaar ho raha hai…"),
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+                    fgType
                 )
             } else {
                 startForeground(NOTIFICATION_ID, buildNotification("Live taiyaar ho raha hai…"))
@@ -179,95 +364,280 @@ class LiveStreamService : Service(), ConnectChecker {
             return
         }
 
-        val projectionManager =
-            getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-        val projection = runCatching { projectionManager.getMediaProjection(resultCode, resultData) }
-            .getOrNull()
-        if (projection == null) {
-            failLive("Screen capture start nahi hua — dobara Go Live dabao.")
-            return
-        }
-        mediaProjection = projection
-
-        // The endpoint holds the key in memory only while live.
-        // It is passed ONLY to startStream() — never logged.
-        currentEndpoint = LiveStreamConfig.buildEndpoint(streamKey)
-
-        val stream = GenericStream(
-            this, this, NoVideoSource(), BufferAudioSource()
-        )
-        bufferAudioSource = stream.audioSource as? BufferAudioSource
-        genericStream = stream
-        // MediaProjection only produces frames when the screen
-        // changes — force a constant fps so the stream never
-        // stalls on a static screen.
-        runCatching { stream.getGlInterface().setForceRender(true, 15) }
-
-        val videoOk = runCatching {
-            stream.prepareVideo(
-                currentSettings.width,
-                currentSettings.height,
-                currentSettings.videoBitrate,
-                LiveStreamConfig.VIDEO_FPS,
-                LiveStreamConfig.VIDEO_IFRAME_INTERVAL_S,
-                0
-            )
-        }.getOrDefault(false)
-        val audioOk = runCatching {
-            stream.prepareAudio(
-                LiveStreamConfig.AUDIO_SAMPLE_RATE_HZ,
-                false,
-                LiveStreamConfig.AUDIO_BITRATE
-            )
-        }.getOrDefault(false)
-        if (!videoOk || !audioOk) {
-            failLive("Video/audio taiyaar nahi hua — phone par dobara try karo.")
-            return
-        }
-
-        runCatching { stream.changeVideoSource(ScreenSource(this, projection)) }
-            .onFailure {
-                failLive("Screen capture source nahi bana — dobara Go Live dabao.")
+        var projection: MediaProjection? = null
+        if (source == LiveVideoSource.SCREEN) {
+            val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, 0)
+            val resultData: Intent? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableExtra(EXTRA_RESULT_DATA, Intent::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra(EXTRA_RESULT_DATA)
+            }
+            if (resultData == null) {
+                failLive("Screen capture ka result nahi mila — dobara Go Live dabao.")
                 return
             }
+            val projectionManager =
+                getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+            projection = runCatching {
+                projectionManager.getMediaProjection(resultCode, resultData)
+            }.getOrNull()
+            if (projection == null) {
+                failLive("Screen capture start nahi hua — dobara Go Live dabao.")
+                return
+            }
+            mediaProjection = projection
+        }
+
+        // One GenericStream per destination. Endpoints hold the
+        // keys in memory only while live — passed ONLY to
+        // startStream(), never logged.
+        val prepared = ArrayList<DestStream>()
+        // A failure mid-loop must release the streams prepared
+        // so far (they are not in destStreams yet, so stopLive
+        // would not see them).
+        fun releasePrepared() {
+            for (p in prepared) runCatching { p.stream.release() }
+            prepared.clear()
+        }
+        for (dest in currentDestinations) {
+            val key = LiveStreamKeyStore.getFor(this, dest)
+            val endpoint = MultiStreamPolicy.buildEndpoint(dest, key, instagramUrl)
+            if (endpoint == null) {
+                releasePrepared()
+                failLive(
+                    "${MultiStreamPolicy.label(dest)} ki stream key nahi mili — " +
+                        "Live tab me key daalo."
+                )
+                return
+            }
+            val isVertical = dest == LiveDestination.INSTAGRAM
+            val width = if (isVertical) currentSettings.verticalWidth else currentSettings.width
+            val height = if (isVertical) currentSettings.verticalHeight else currentSettings.height
+            val bitrate = if (isVertical) currentSettings.verticalBitrate else currentSettings.videoBitrate
+            val audioSource = BufferAudioSource()
+            val stream = GenericStream(this, DestChecker(dest), NoVideoSource(), audioSource)
+            runCatching { stream.getGlInterface().setForceRender(true, 15) }
+            val videoOk = runCatching {
+                stream.prepareVideo(
+                    width, height, bitrate,
+                    LiveStreamConfig.VIDEO_FPS,
+                    LiveStreamConfig.VIDEO_IFRAME_INTERVAL_S,
+                    0
+                )
+            }.getOrDefault(false)
+            val audioOk = runCatching {
+                stream.prepareAudio(
+                    LiveStreamConfig.AUDIO_SAMPLE_RATE_HZ,
+                    false,
+                    LiveStreamConfig.AUDIO_BITRATE
+                )
+            }.getOrDefault(false)
+            if (!videoOk || !audioOk) {
+                runCatching { stream.release() }
+                releasePrepared()
+                failLive("Video/audio taiyaar nahi hua — phone par dobara try karo.")
+                return
+            }
+            // Video source: screen → one ScreenSource per
+            // destination off the same projection; camera → the
+            // single Camera2Source (camera mode has exactly one
+            // destination — see MultiStreamPolicy).
+            val sourceOk = runCatching {
+                if (source == LiveVideoSource.SCREEN) {
+                    stream.changeVideoSource(ScreenSource(this, projection!!))
+                } else {
+                    val cam = cameraSource ?: Camera2Source(this).also { cameraSource = it }
+                    if (currentSettings.frontCamera && cam.getCameraFacing() !=
+                        com.pedro.encoder.input.video.CameraHelper.Facing.FRONT
+                    ) {
+                        cam.switchCamera()
+                    }
+                    stream.changeVideoSource(cam)
+                }
+            }.isSuccess
+            if (!sourceOk) {
+                runCatching { stream.release() }
+                releasePrepared()
+                failLive(
+                    if (source == LiveVideoSource.CAMERA) {
+                        "Camera source nahi bana — camera permission / resolution check karo."
+                    } else {
+                        "Screen capture source nahi bana — dobara Go Live dabao."
+                    }
+                )
+                return
+            }
+            prepared += DestStream(dest, stream, audioSource, endpoint)
+        }
 
         // TTS voice -> stream audio (in-process PCM tap; the AEC
         // far-end tap is a separate slot and is untouched).
         SwaraTtsClient.setLiveStreamListener(ttsListener, this)
 
+        // Mic: camera mode always (the user talks on camera);
+        // screen mode only with the mic toggle. A mic that cannot
+        // start degrades to TTS-only, honestly.
+        val wantMic = source == LiveVideoSource.CAMERA || currentSettings.micInStream
+        micActive = false
+        if (wantMic) {
+            micActive = runCatching {
+                val capture = LiveMicCapture(::onMicPcm)
+                val ok = capture.start()
+                if (ok) micCapture = capture
+                ok
+            }.getOrDefault(false)
+        }
+
+        destStreams.addAll(prepared)
         LiveStreamCoordinator.updateStatus(
-            LiveStatus(LiveState.PREPARING, settings = currentSettings)
+            LiveStatus(
+                LiveState.PREPARING,
+                settings = currentSettings,
+                destinations = destStates(),
+                micActive = micActive,
+                privacyWatchOn = false,
+            )
         )
-        val endpoint = currentEndpoint ?: run {
-            failLive("Stream endpoint nahi bana — dobara Go Live dabao.")
+        var anyStarted = false
+        for (ds in destStreams) {
+            val ok = runCatching { ds.stream.startStream(ds.endpoint) }.isSuccess
+            if (ok) {
+                ds.state = LiveState.PREPARING
+                anyStarted = true
+            } else {
+                ds.state = LiveState.ERROR
+                ds.lastError = "Jud nahi paya — network/key check karo."
+            }
+        }
+        if (!anyStarted) {
+            failLive("Kisi destination se jud nahi paya — network/key check karo.")
             return
         }
-        runCatching { stream.startStream(endpoint) }.onFailure {
-            failLive("YouTube se jud nahi paya — network/key check karo.")
-            return
+        publishStatus()
+        refreshNotification()
+
+        // SL-17 privacy watch: screen mode only (in camera mode
+        // the screen is not streamed). If Accessibility is off,
+        // the watch is unavailable and the Live tab says so.
+        if (source == LiveVideoSource.SCREEN) {
+            val watch = LivePrivacyWatch(serviceScope)
+            val watchOn = watch.start()
+            privacyWatch = watch
+            publishStatus(privacyWatchOn = watchOn)
         }
+
+        // L2 chat: poll while live (needs a chat ID + the YouTube
+        // API token; without them the coordinator reports
+        // NOT_CONFIGURED honestly and nothing is polled).
+        if (currentChatId.isNotBlank()) {
+            LiveChatCoordinator.startPolling(currentChatId, currentAutoReply, this)
+        }
+    }
+
+    /** SL-17: stops the stream(s) because private content
+     *  appeared. Streams + projection stay alive so [resumeLive]
+     *  can restart on the same endpoints. The mic stops; chat
+     *  polling continues (the chat is still live on YouTube's
+     *  side until the broadcast ends). */
+    fun pauseForPrivacy(kind: String) {
+        if (pausedForPrivacy) return
+        pausedForPrivacy = true
+        privacyKind = kind
+        // Cancel pending reconnects too: a pause during a
+        // reconnect must stick, not be undone by the retry.
+        for ((_, runnable) in reconnectRunnables) {
+            handler.removeCallbacks(runnable)
+        }
+        reconnectRunnables.clear()
+        micCapture?.stop()
+        micCapture = null
+        micActive = false
+        for (ds in destStreams) {
+            runCatching { ds.stream.stopStream() }
+            ds.state = LiveState.PRIVACY_PAUSED
+        }
+        publishStatus(privacyKind = kind)
         refreshNotification()
     }
 
-    /** Stops the stream and the service. [error] (if given) is a
-     *  human line shown on the Live tab — never a key or a URL. */
+    /** SL-13: resumes a privacy-paused stream (Live tab tap +
+     *  confirm gate). Same endpoints — the same broadcast
+     *  continues if the pause was short (~1–2 min). */
+    private fun resumeLive() {
+        if (!pausedForPrivacy) return
+        pausedForPrivacy = false
+        privacyKind = ""
+        var anyStarted = false
+        for (ds in destStreams) {
+            val ok = runCatching { ds.stream.startStream(ds.endpoint) }.isSuccess
+            if (ok) {
+                ds.state = LiveState.PREPARING
+                anyStarted = true
+            } else {
+                ds.state = LiveState.ERROR
+                ds.lastError = "Dobara jud nahi paya — network/key check karo."
+            }
+        }
+        if (!anyStarted) {
+            failLive("Dobara jud nahi paya — network/key check karo.")
+            return
+        }
+        // Mic back on (same rule as start).
+        val wantMic = currentSettings.source == LiveVideoSource.CAMERA ||
+            currentSettings.micInStream
+        micActive = false
+        if (wantMic) {
+            micActive = runCatching {
+                val capture = LiveMicCapture(::onMicPcm)
+                val ok = capture.start()
+                if (ok) micCapture = capture
+                ok
+            }.getOrDefault(false)
+        }
+        publishStatus()
+        refreshNotification()
+    }
+
+    /** Camera mode only: front/back switch while live. */
+    private fun switchCamera() {
+        val cam = cameraSource ?: return
+        runCatching { cam.switchCamera() }
+    }
+
+    /** Stops the stream(s) and the service. [error] (if given)
+     *  is a human line shown on the Live tab — never a key or a
+     *  URL. */
     private fun stopLive(error: String?) {
         userStopped = true
-        reconnectRunnable?.let { handler.removeCallbacks(it) }
-        reconnectRunnable = null
+        pausedForPrivacy = false
+        for ((_, runnable) in reconnectRunnables) {
+            handler.removeCallbacks(runnable)
+        }
+        reconnectRunnables.clear()
+        privacyWatch?.stop()
+        privacyWatch = null
+        LiveChatCoordinator.stopPolling()
+        micCapture?.stop()
+        micCapture = null
+        micActive = false
         SwaraTtsClient.clearLiveStreamListener(this)
-        runCatching { genericStream?.stopStream() }
-        runCatching { genericStream?.release() }
-        genericStream = null
-        bufferAudioSource = null
+        for (ds in destStreams) {
+            runCatching { ds.stream.stopStream() }
+            runCatching { ds.stream.release() }
+        }
+        destStreams.clear()
+        cameraSource = null
         runCatching { mediaProjection?.stop() }
         mediaProjection = null
-        currentEndpoint = null
         liveStartedAtMs = 0L
-        reconnectAttempt = 0
         ttsResampler = null
         ttsResamplerRate = -1
         ttsResamplerChannels = -1
+        synchronized(audioLock) {
+            latestTtsChunk = null
+            lastTtsAtMs = 0L
+        }
         LiveStreamCoordinator.updateStatus(
             if (error.isNullOrBlank()) LiveStatus.IDLE
             else LiveStatus(LiveState.ERROR, lastError = error)
@@ -280,56 +650,112 @@ class LiveStreamService : Service(), ConnectChecker {
         stopLive(error = error)
     }
 
-    private fun scheduleReconnect() {
-        if (userStopped) return
-        if (reconnectAttempt >= LiveStreamConfig.MAX_RECONNECT_ATTEMPTS) {
-            failLive(
-                "10 koshish ke baad bhi live nahi judaa — network aur stream key check karo."
-            )
+    private fun scheduleReconnect(dest: LiveDestination) {
+        if (userStopped || pausedForPrivacy) return
+        val ds = destStreams.firstOrNull { it.dest == dest } ?: return
+        if (ds.reconnectAttempt >= LiveStreamConfig.MAX_RECONNECT_ATTEMPTS) {
+            ds.state = LiveState.ERROR
+            ds.lastError = "10 koshish ke baad bhi live nahi judaa — network aur stream key check karo."
+            publishStatus()
+            refreshNotification()
+            if (destStreams.none { it.state == LiveState.LIVE || it.state == LiveState.RECONNECTING }) {
+                failLive("10 koshish ke baad bhi live nahi judaa — network aur stream key check karo.")
+            }
             return
         }
-        val delayMs = LiveStreamConfig.reconnectDelayMs(reconnectAttempt)
-        LiveStreamCoordinator.updateStatus(
-            LiveStatus(
-                LiveState.RECONNECTING,
-                startedAtMs = liveStartedAtMs,
-                reconnectAttempt = reconnectAttempt,
-                settings = currentSettings
-            )
-        )
+        val delayMs = LiveStreamConfig.reconnectDelayMs(ds.reconnectAttempt)
+        ds.state = LiveState.RECONNECTING
+        publishStatus()
         refreshNotification()
-        val attempt = reconnectAttempt
-        reconnectAttempt++
+        val attempt = ds.reconnectAttempt
+        ds.reconnectAttempt++
         val runnable = Runnable {
-            if (userStopped) return@Runnable
-            val endpoint = currentEndpoint ?: run {
-                failLive("Stream endpoint nahi mila — dobara Go Live dabao.")
-                return@Runnable
-            }
-            val stream = genericStream ?: run {
-                failLive("Stream band ho gaya — dobara Go Live dabao.")
-                return@Runnable
-            }
+            if (userStopped || pausedForPrivacy) return@Runnable
+            val stream = destStreams.firstOrNull { it.dest == dest } ?: return@Runnable
             // A disconnect leaves isStreaming true — stop first,
             // then start again on the same endpoint (same YouTube
             // broadcast continues).
-            runCatching { stream.stopStream() }
-            LiveStreamCoordinator.updateStatus(
-                LiveStatus(LiveState.PREPARING, settings = currentSettings)
-            )
-            runCatching { stream.startStream(endpoint) }.onFailure {
+            runCatching { stream.stream.stopStream() }
+            stream.state = LiveState.PREPARING
+            publishStatus()
+            runCatching { stream.stream.startStream(stream.endpoint) }.onFailure {
                 // The next failure callback schedules the next
                 // attempt; if startStream throws synchronously,
                 // schedule it here instead of dying silently.
                 if (attempt + 1 < LiveStreamConfig.MAX_RECONNECT_ATTEMPTS) {
-                    scheduleReconnect()
+                    scheduleReconnect(dest)
                 } else {
-                    failLive("10 koshish ke baad bhi live nahi judaa — network aur stream key check karo.")
+                    stream.state = LiveState.ERROR
+                    stream.lastError =
+                        "10 koshish ke baad bhi live nahi judaa — network aur stream key check karo."
+                    publishStatus()
+                    if (destStreams.none {
+                            it.state == LiveState.LIVE || it.state == LiveState.RECONNECTING
+                        }
+                    ) {
+                        failLive("10 koshish ke baad bhi live nahi judaa — network aur stream key check karo.")
+                    }
                 }
             }
         }
-        reconnectRunnable = runnable
+        reconnectRunnables[dest]?.let { handler.removeCallbacks(it) }
+        reconnectRunnables[dest] = runnable
         handler.postDelayed(runnable, delayMs)
+    }
+
+    private fun destStates(): Map<LiveDestination, DestStatus> =
+        destStreams.associate { ds ->
+            ds.dest to DestStatus(ds.state, bitrateKbps = 0L, ds.reconnectAttempt, ds.lastError)
+        }
+
+    private fun updateDestState(dest: LiveDestination, state: LiveState) {
+        val ds = destStreams.firstOrNull { it.dest == dest } ?: return
+        ds.state = state
+        publishStatus()
+    }
+
+    /** Recomputes the overall [LiveStatus] from the per-destination
+     *  states. Top-level state/bitrate still track YouTube (v1
+     *  shape); the destinations map carries the full picture. */
+    private fun publishStatus(
+        privacyKind: String = this.privacyKind,
+        privacyWatchOn: Boolean = LiveStreamCoordinator.status.value.privacyWatchOn,
+    ) {
+        val current = LiveStreamCoordinator.status.value
+        if (current.state == LiveState.IDLE && destStreams.isEmpty()) return
+        val yt = destStreams.firstOrNull { it.dest == LiveDestination.YOUTUBE }
+        val overall: LiveState = when {
+            pausedForPrivacy -> LiveState.PRIVACY_PAUSED
+            destStreams.any { it.state == LiveState.LIVE } -> LiveState.LIVE
+            destStreams.any { it.state == LiveState.RECONNECTING } -> LiveState.RECONNECTING
+            destStreams.any { it.state == LiveState.PREPARING } -> LiveState.PREPARING
+            destStreams.isNotEmpty() && destStreams.all { it.state == LiveState.ERROR } -> LiveState.ERROR
+            else -> current.state
+        }
+        val error = destStreams.firstOrNull { it.state == LiveState.ERROR }?.lastError ?: ""
+        val states = destStreams.associate { ds ->
+            ds.dest to DestStatus(ds.state, ds.bitrateKbps, ds.reconnectAttempt, ds.lastError)
+        }
+        LiveStreamCoordinator.updateStatus(
+            LiveStatus(
+                state = overall,
+                startedAtMs = liveStartedAtMs,
+                bitrateKbps = yt?.bitrateKbps ?: 0L,
+                reconnectAttempt = yt?.reconnectAttempt ?: 0,
+                lastError = if (overall == LiveState.ERROR) error else current.lastError,
+                settings = currentSettings,
+                destinations = states,
+                privacyKind = if (overall == LiveState.PRIVACY_PAUSED) privacyKind else "",
+                micActive = micActive,
+                privacyWatchOn = privacyWatchOn,
+            )
+        )
+    }
+
+    private fun parseDestinations(csv: String): Set<LiveDestination> {
+        return csv.split(",").mapNotNull { token ->
+            runCatching { LiveDestination.valueOf(token.trim()) }.getOrNull()
+        }.toSet()
     }
 
     private fun refreshNotification() {
@@ -350,7 +776,7 @@ class LiveStreamService : Service(), ConnectChecker {
                 "Jarvis LIVE",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "YouTube live stream chal raha hai"
+                description = "Live stream chal raha hai"
             }
             getSystemService(NotificationManager::class.java)
                 .createNotificationChannel(channel)
@@ -370,70 +796,33 @@ class LiveStreamService : Service(), ConnectChecker {
             Intent(this, LiveStreamService::class.java).apply { action = ACTION_STOP },
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
+        val pauseIntent = PendingIntent.getService(
+            this,
+            2,
+            Intent(this, LiveStreamService::class.java).apply {
+                action = ACTION_PRIVACY_PAUSE
+                putExtra(EXTRA_PRIVACY_KIND, "manual")
+            },
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val destLabel = currentDestinations
+            .joinToString(" + ") { MultiStreamPolicy.label(it) }
+            .ifBlank { "YouTube" }
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_jarvis_core)
-            .setContentTitle("JARVIS LIVE — YouTube")
+            .setContentTitle("JARVIS LIVE — $destLabel")
             .setContentText(statusText)
             .setOngoing(true)
             .setContentIntent(openAppIntent)
+            .addAction(0, "Pause", pauseIntent)
             .addAction(0, "Stop Live", stopIntent)
             .build()
     }
 
     override fun onDestroy() {
         stopLive(error = null)
-        runCatching { genericStream?.release() }
-        genericStream = null
+        serviceScope.cancel()
         INSTANCE = null
         super.onDestroy()
-    }
-
-    // ---- ConnectChecker (RootEncoder). The url / reason params
-    // are NEVER logged — the URL contains the stream key. ----
-
-    override fun onConnectionStarted(url: String) {
-        LiveStreamCoordinator.updateStatus(
-            LiveStatus(LiveState.PREPARING, settings = currentSettings)
-        )
-        refreshNotification()
-    }
-
-    override fun onConnectionSuccess() {
-        if (liveStartedAtMs == 0L) liveStartedAtMs = System.currentTimeMillis()
-        reconnectAttempt = 0
-        LiveStreamCoordinator.updateStatus(
-            LiveStatus(
-                LiveState.LIVE,
-                startedAtMs = liveStartedAtMs,
-                settings = currentSettings
-            )
-        )
-        refreshNotification()
-    }
-
-    override fun onNewBitrate(bitrate: Long) {
-        val current = LiveStreamCoordinator.status.value
-        if (current.state == LiveState.LIVE) {
-            LiveStreamCoordinator.updateStatus(current.copy(bitrateKbps = bitrate / 1000))
-        }
-    }
-
-    override fun onConnectionFailed(reason: String) {
-        if (!userStopped) scheduleReconnect()
-    }
-
-    override fun onDisconnect() {
-        if (!userStopped) scheduleReconnect()
-    }
-
-    override fun onAuthError() {
-        // Wrong key — retrying is pointless. Stop and tell the
-        // user to re-enter the key. Never log the reason (it may
-        // carry the endpoint).
-        failLive("Stream key galat hai — Live tab me sahi key daalo.")
-    }
-
-    override fun onAuthSuccess() {
-        // No-op: success is reported by onConnectionSuccess.
     }
 }
