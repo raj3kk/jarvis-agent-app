@@ -9,6 +9,11 @@
 -keep class com.tom_roush.pdfbox.** { *; }
 -keep class ai.onnxruntime.** { *; }
 -dontwarn com.tom_roush.pdfbox.**
+# 1.49.0 (offline STT): sherpa-onnx JNI reads the Kotlin config
+# data-class fields (OfflineMoonshineModelConfig, OfflineModelConfig,
+# OfflineRecognizerConfig) by name from native code — R8 must not
+# rename or strip them (or the com.k2fsa.sherpa.onnx API itself).
+-keep class com.k2fsa.sherpa.onnx.** { *; }
 # 1.13.0 Gecko browser: Android Components' service-nimbus (transitive
 # via feature-tabs / feature-downloads) references Glean telemetry
 # classes that are not on the classpath, so release R8 fails with

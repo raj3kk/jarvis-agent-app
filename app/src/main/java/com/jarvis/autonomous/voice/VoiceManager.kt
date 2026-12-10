@@ -577,6 +577,30 @@ class VoiceManager(
         ) {
             delay(200L)
         }
+        // 1.49.0 (P3, offline STT): when the offline path is
+        // wanted (offline-first pref, or no network at all — the
+        // system recognizer cannot work offline) and the Moonshine
+        // model is ready, listen offline directly instead of
+        // starting a system session that is guaranteed to fail.
+        // When the model is not ready, the download starts
+        // (Wi-Fi-only) and the system path runs as before — the
+        // turn never hangs on a missing model.
+        if (OfflineSttManager.shouldUseOffline(context, prefs)) {
+            if (OfflineSttManager.isModelReady(context)) {
+                JarvisStateRepository.setAgentState(
+                    AgentRunState.LISTENING,
+                    "Offline sun raha hoon — bolo..."
+                )
+                return withTimeoutOrNull(12_000L) {
+                    OfflineSttManager.listenOfflineOnce(context)
+                }
+            }
+            OfflineSttManager.ensureModelAsync(context)
+            JarvisStateRepository.addDiagnostic(
+                "stt", "OFFLINE_STT_NOT_READY",
+                "Offline sunna chahiye (no network / offline-first) par model nahi hai — Wi-Fi download shuru; tab tak system recognizer."
+            )
+        }
         return withTimeoutOrNull(12_000L) {
             // 1.4.3: queue BEHIND any playing TTS instead of
             // cutting it — the old stopSpeaking() here was why
