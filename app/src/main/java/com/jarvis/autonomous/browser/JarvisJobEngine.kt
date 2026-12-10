@@ -1156,18 +1156,24 @@ class JarvisJobEngine(private val ctx: Context) {
             // login_url must have the session BEFORE any step runs —
             // otherwise the first goto lands on a login wall and every
             // later step fails confusingly. First-class outcome.
+            // 1.51.0 (P1-3): a missing session no longer fails
+            // immediately — the auto-login driver gets one attempt
+            // first (after the WebView exists below), with the saved
+            // vault record for the login_url's host. Only when the
+            // driver cannot produce a session does the original
+            // session_expired throw fire, with the driver's outcome
+            // appended (the Executor matches on the
+            // "session_expired" substring, so the prefix is kept
+            // byte-identical).
             val loginUrl = job.optString("login_url", "").trim()
+            val loginCookieNames = job.optJSONArray("login_cookies")?.let { arr ->
+                (0 until arr.length()).map { arr.optString(it) }.filter { it.isNotBlank() }
+            } ?: emptyList()
+            var needsAutoLogin = false
             if (loginUrl.isNotBlank()) {
                 JarvisCookieLogin.flush()
-                val names = job.optJSONArray("login_cookies")?.let { arr ->
-                    (0 until arr.length()).map { arr.optString(it) }.filter { it.isNotBlank() }
-                } ?: emptyList()
-                if (!JarvisCookieLogin.hasSessionCookies(loginUrl, *names.toTypedArray())) {
-                    setCurrentJob(null)
-                    throw JobFailed(
-                        "session_expired: no session cookies for $loginUrl — " +
-                            "user ko pehle login karna hoga (Browser tab me)."
-                    )
+                if (!JarvisCookieLogin.hasSessionCookies(loginUrl, *loginCookieNames.toTypedArray())) {
+                    needsAutoLogin = true
                 }
             }
 
@@ -1191,6 +1197,26 @@ class JarvisJobEngine(private val ctx: Context) {
                     }
                 }
                 created ?: throw JobFailed("webview init failed")
+            }
+
+            // 1.51.0 (P1-3): auto-login attempt (see the pre-check
+            // above). One attempt on this job's WebView; Google hosts
+            // never reach the fill step (the driver reports the
+            // hub-OAuth / blocked route instead), OTP/captcha stop
+            // it, and a missing vault record skips straight to the
+            // original failure. The session is re-checked with the
+            // job's own cookie names, exactly as before.
+            if (needsAutoLogin) {
+                val outcome = AutoLoginRunner.attemptLogin(ctx, wv, loginUrl, loadFirst = true)
+                JarvisCookieLogin.flush()
+                if (!JarvisCookieLogin.hasSessionCookies(loginUrl, *loginCookieNames.toTypedArray())) {
+                    setCurrentJob(null)
+                    throw JobFailed(
+                        "session_expired: no session cookies for $loginUrl — " +
+                            "user ko pehle login karna hoga (Browser tab me)." +
+                            " (Auto-login: ${AutoLoginDriver.hintLine(outcome)})"
+                    )
+                }
             }
 
             // 1.28.5 (E5): the whole step loop runs under one overall
