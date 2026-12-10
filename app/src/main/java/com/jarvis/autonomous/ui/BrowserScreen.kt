@@ -86,6 +86,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 import com.jarvis.autonomous.agent.BrowserSearchAnswer
 import com.jarvis.autonomous.browser.BrowserFlowTrace
 import com.jarvis.autonomous.browser.BrowserFlowTracer
+import com.jarvis.autonomous.browser.BrowserLoginCapture
+import com.jarvis.autonomous.browser.AutoLoginRunner
 import com.jarvis.autonomous.browser.BrowserPageInventory
 import com.jarvis.autonomous.browser.BrowserVision
 import com.jarvis.autonomous.browser.BrowserModePolicy
@@ -101,6 +103,7 @@ import com.jarvis.autonomous.browser.PageInventory
 import com.jarvis.autonomous.browser.JarvisBrowserSetup
 import com.jarvis.autonomous.data.AgentPlanStore
 import com.jarvis.autonomous.data.AutoSolveStatus
+import com.jarvis.autonomous.data.CredentialVault
 import com.jarvis.autonomous.data.CaptchaAssistState
 import com.jarvis.autonomous.data.CaptchaSolveClient
 import com.jarvis.autonomous.data.CaptchaSolveLog
@@ -2582,8 +2585,34 @@ object JarvisBackgroundBrowser {
                 ) {
                     JarvisCookieLogin.flush()
                     foregroundCallbacks?.onError("Login save ho gaya — cookies permanent hain.")
+                    // 1.51.0 (P1-2): login capture — offer once to
+                    // save this site's login in the encrypted vault
+                    // (the offer gate lives in BrowserLoginCapture;
+                    // Google hosts and OTP/reset pages never get an
+                    // offer). The user types the credentials once
+                    // into a masked dialog; the page's password
+                    // fields are never scraped.
+                    BrowserLoginCapture.offerIfNew(ctx, lastFinishedMainFrameUrl, finishedUrl)
                 }
                 lastFinishedMainFrameUrl = finishedUrl
+                // 1.51.0 (P1-3): auto-login — a login page that just
+                // finished, for the ACTIVE tab only, with saved
+                // credentials + auto-login ON + no live session:
+                // fill + submit it (one attempt per host per
+                // session; OTP/captcha stop the driver). Silent
+                // when the gate says skip — a login page must not
+                // nag. Google hosts never reach the driver.
+                if (BrowserSignInPolicy.isLoginPath(finishedUrl) &&
+                    tabId == JarvisBackgroundBrowser.activeTabId()
+                ) {
+                    scope.launch {
+                        AutoLoginRunner.maybeAutoLoginForeground(
+                            webView,
+                            finishedUrl,
+                            { message -> foregroundCallbacks?.onError(message) }
+                        )
+                    }
+                }
                 // 1.36.18 (bug catcher): the load-finished step
                 // plus the render check 1.2 s later — the exact
                 // diagnostic for the vc 99 blank sign-in page.
@@ -3438,6 +3467,24 @@ private fun WebViewBrowserScreen(
     var showCookies by remember { mutableStateOf(false) }
     var cookiesConfirmClear by remember { mutableStateOf(false) }
     var cookieCount by remember { mutableStateOf(0) }
+    // 1.51.0 (P1-1/P1-2): Saved logins vault dialog state + the
+    // pending login-save offer (raised by the F5c hook via
+    // BrowserLoginCapture). The offer dialog renders outside the
+    // Tabs overlay so it appears whenever a login lands.
+    var showVault by remember { mutableStateOf(false) }
+    val pendingOfferHost by BrowserLoginCapture.pendingOfferHost.collectAsState()
+    // The ONE save path for both dialogs: encrypted vault write
+    // (values never logged); on success the foreground auto-login
+    // is re-armed for the site and the status line confirms.
+    val saveLogin: (String, String, String, Boolean) -> Boolean =
+        { siteHost, user, pass, auto ->
+            val ok = CredentialVault.save(context, siteHost, user, pass, auto)
+            if (ok) {
+                AutoLoginRunner.clearAttempted(siteHost)
+                statusMessage = "Login save ho gaya (encrypted) — agli baar Jarvis khud login karega."
+            }
+            ok
+        }
     // 1.36.5 (Page Data) / 1.36.11 (unified): Data dialog state.
     // pageInventory is the last collected PageInventory for the
     // active tab (null = never collected); pageInventoryLoading
@@ -3586,6 +3633,14 @@ private fun WebViewBrowserScreen(
                 }
             ) {
                 Text("Cookies", fontSize = 11.sp)
+            }
+            // 1.51.0 (P1-1): Saved logins — the encrypted
+            // credential vault (list, per-site auto-login toggle,
+            // delete, add). Values are never shown.
+            OutlinedButton(
+                onClick = { showVault = true }
+            ) {
+                Text("Saved logins", fontSize = 11.sp)
             }
             // 1.36.5 (Page Data): show the current page's full
             // structured JSON — the SAME data the agent works
@@ -4347,6 +4402,24 @@ private fun WebViewBrowserScreen(
                         }
                     ) { Text("Bahari browser", fontSize = 12.sp) }
                 }
+            }
+            // 1.51.0 (P1-1/P1-2): vault + save-offer dialogs. They
+            // render OUTSIDE the Tabs overlay on purpose — the
+            // offer must appear the moment a login lands, and the
+            // vault must stay open even if the overlay closes.
+            // Neither dialog ever displays a credential value.
+            if (showVault) {
+                CredentialVaultDialog(
+                    onSave = saveLogin,
+                    onClose = { showVault = false }
+                )
+            }
+            pendingOfferHost?.let { offerHost ->
+                SaveLoginOfferDialog(
+                    host = offerHost,
+                    onSave = saveLogin,
+                    onDismiss = { BrowserLoginCapture.dismissOffer() }
+                )
             }
             // 1.28.4 (G4): find-in-page bar — in flow, below the
             // buttons, never an overlay over the page. ↑ = previous
