@@ -1586,6 +1586,9 @@ class LlmClient(private val prefs: JarvisPreferences) {
             - "UPI_HELPER": UPI/money helper — spending from the user's bank SMS, or opening a UPI payment in his own UPI app. Fill `upiAction` ("spending" or "pay") and `upiPeriod` ("today", "week" or "month") for spending. For a payment fill `upiPayee` (the payee's UPI ID, e.g. "ramesh@okhdfc" — a display NAME is not enough, ask for the UPI ID instead of guessing) and `upiAmount` (rupees, must be > 0). Jarvis NEVER completes a payment and NEVER enters a PIN — the UPI app opens and the user confirms there.
             - "CHAT_EXPORT": Export the chat (PDF, Text, JSON, or Markdown) to a file. Fill `exportFormat` ("PDF", "Text", "JSON" or "Markdown") and `exportScope` ("all" for the whole chat, "current" for the current section only). The file lands in the app's JarvisExports folder and the Export card offers Share/Save — never email or upload it anywhere.
             - "WEATHER_NEWS": Current weather + 4-day forecast + today's headlines, in Hinglish. Fill `skillArgs` with the city name when the user named one (e.g. "Purnea"); leave it blank when no city was named — the saved city is used, and when no city is saved yet, ask the user which city instead of guessing. Read-only; the numbers come from Open-Meteo and the headlines from Google News RSS — never invent a temperature.
+            - "EXPENSE_TRACKER": Kharcha hisaab — bank SMS + manual log se monthly/weekly/today totals and category split, in Hinglish. Fill `skillArgs` with the user's words (e.g. "is mahine kitna kharcha hua", "category-wise batao", "Rs 500 sabzi note kar lo"). Read-only insights — Jarvis kabhi payment nahi karta, PIN nahi daalta; a manual log is only a local note. No kharcha mila to say so — never invent a total.
+            - "ANALYSE_DATA": A CSV/spreadsheet file on the phone analyse karo — totals, averages, min/max, trend, top rows, in Hinglish. Fill `filePath` with the file (e.g. "/sdcard/Download/sales.csv"); fill `skillArgs` with the user's question (e.g. "total sales kitni hai"). Sirf CSV/TSV files; no Python on-device — the analysis is deterministic, never invented numbers. Charts as images is not supported — say so if asked.
+            - "CONTACTS": Contacts — naam se number dhoondhna, aane wale birthdays, ya kisi contact ke liye note save/dikhao. Fill `skillArgs` with the user's words (e.g. "Raj ka number do", "agle mahine kiske birthday hain", "NOTE:Raj Kumar:FormMitra, SCI window closed"). Read-only, except a note (local only) — lookup kabhi call nahi lagata; call ke liye CALL action alag hai, confirmation ke saath. Birthday save nahi hai to say so — never invent a date.
             - "EXECUTE_SKILL": Run an installed skill by its steps (the generic skill executor — use this when the goal matches an installed skill that has no dedicated action above; the INSTALLED SKILLS section names the skill id). Fill `skillId` (the skill's catalog id, e.g. "cat-task-control") and `skillArgs` (the user's words for the skill, if any). The skill's gate still applies (a confirm/approval skill asks first); a skill with no steps and no instructions cannot run — say so instead of emitting this.
             - "SHOW_SCREEN": Read what is on the phone's screen right now (OCR snapshot) and describe it to the user. No fields. Never use for OTP/banking/password screens — those are excluded by design; if the screen is one of those, say you cannot read it instead of guessing.
             - "FILE_LIST": List a device directory. Fill `filePath` (the directory, e.g. "/sdcard/Download").
@@ -1607,7 +1610,7 @@ class LlmClient(private val prefs: JarvisPreferences) {
             {
               "reply": "Short natural spoken response in ${prefs.languageMode} — talk exactly like a close playful friend, concisely: 1-2 short sentences for EVERY reply (not just progress updates), never a lecture, never 'As an AI'; concise but complete — never drop file names, preview lines, or details the user asked for",
               "thought": "Your internal reasoning for this turn",
-              "action": "NONE | OPEN_APP | YOUTUBE_SEARCH | YOUTUBE_PLAY | WHATSAPP_SEND | OPEN_URL | OPEN_BROWSER | BROWSER_CLICK | BROWSER_AGENT | REPLY_NOTIFICATION | TAP_NODE | TAP_XY | LONG_PRESS_XY | TYPE_TEXT | SCROLL | NAVIGATE | MEDIA_CONTROL | COPY_CLIPBOARD | PASTE_CLIPBOARD | WAIT | FLASHLIGHT | VOLUME | CALL | SET_ALARM | SAVE_MEMORY | CREATE_PROJECT | WRITE_PROJECT_FILE | RESUME_TASK | HEALTH_READ | UPI_HELPER | CHAT_EXPORT | EXECUTE_SKILL | SHOW_SCREEN | FILE_LIST | FILE_READ | FILE_WRITE | FILE_COPY | FILE_MOVE | FILE_DELETE | FILE_SEARCH | FILE_INSTALL_APK | LEARN_SKILL | WEATHER_NEWS",
+              "action": "NONE | OPEN_APP | YOUTUBE_SEARCH | YOUTUBE_PLAY | WHATSAPP_SEND | OPEN_URL | OPEN_BROWSER | BROWSER_CLICK | BROWSER_AGENT | REPLY_NOTIFICATION | TAP_NODE | TAP_XY | LONG_PRESS_XY | TYPE_TEXT | SCROLL | NAVIGATE | MEDIA_CONTROL | COPY_CLIPBOARD | PASTE_CLIPBOARD | WAIT | FLASHLIGHT | VOLUME | CALL | SET_ALARM | SAVE_MEMORY | CREATE_PROJECT | WRITE_PROJECT_FILE | RESUME_TASK | HEALTH_READ | UPI_HELPER | CHAT_EXPORT | EXECUTE_SKILL | SHOW_SCREEN | FILE_LIST | FILE_READ | FILE_WRITE | FILE_COPY | FILE_MOVE | FILE_DELETE | FILE_SEARCH | FILE_INSTALL_APK | LEARN_SKILL | WEATHER_NEWS | EXPENSE_TRACKER | ANALYSE_DATA | CONTACTS",
               "appName": "",
               "nodeId": -1,
               "x": -1,
@@ -2759,6 +2762,19 @@ class LlmClient(private val prefs: JarvisPreferences) {
             // city is optional (skillArgs, blank = saved city or
             // ask). A blank city never fails the decision.
             "WEATHER_NEWS" -> Unit
+            // 1.48.0 (P2, N8/N10): EXPENSE_TRACKER and CONTACTS
+            // need no field — blank skillArgs means "this month's
+            // total" / "birthdays in the next 30 days". A blank
+            // query never fails the decision.
+            "EXPENSE_TRACKER", "CONTACTS" -> Unit
+            // 1.48.0 (P2, N9): ANALYSE_DATA needs a file — either
+            // the path (filePath) or a filename/question naming
+            // one (skillArgs). Neither means the engine cannot
+            // guess which sheet to analyse.
+            "ANALYSE_DATA" -> need(
+                filePath.isNotBlank() || skillArgs.isNotBlank(),
+                "ANALYSE_DATA filePath/skillArgs blank"
+            )
             // 1.36.18 (Unrestricted U2): a LEARN_SKILL without
             // the capability in the user's words is not
             // learnable — the self-extension loop needs the

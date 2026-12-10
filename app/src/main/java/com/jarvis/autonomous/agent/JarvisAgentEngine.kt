@@ -56,6 +56,7 @@ import com.jarvis.autonomous.skills.smarthome.SmartHomePolicy
 import com.jarvis.autonomous.skills.translate.TranslateClient
 import com.jarvis.autonomous.skills.translate.TranslatePolicy
 import com.jarvis.autonomous.data.SkillsClient
+import com.jarvis.autonomous.data.ContactsReader
 import com.jarvis.autonomous.data.MediaSessionControl
 import com.jarvis.autonomous.data.SemanticMemoryCoordinator
 import com.jarvis.autonomous.data.SemanticMemoryPolicy
@@ -85,6 +86,9 @@ import com.jarvis.autonomous.data.ProjectStore
 import com.jarvis.autonomous.data.RoutineNormalization
 import com.jarvis.autonomous.data.SaveResult
 import com.jarvis.autonomous.data.SelfExtensionStore
+import com.jarvis.autonomous.skills.contacts.ContactsPolicy
+import com.jarvis.autonomous.skills.dataanalysis.CsvPolicy
+import com.jarvis.autonomous.skills.expense.ExpensePolicy
 import com.jarvis.autonomous.health.HealthConnectReader
 import com.jarvis.autonomous.health.HealthReadPolicy
 import com.jarvis.autonomous.browser.BrowserAgentPolicy
@@ -1718,6 +1722,14 @@ class JarvisAgentEngine(
             "LEARN_SKILL" -> if (d.skillArgs.isBlank() && d.text.isBlank()) {
                 return GateOutcome.BLOCK_STEP to "LEARN_SKILL skillArgs blank"
             }
+            // 1.48.0 (P2, N9): ANALYSE_DATA without a file (path
+            // or a filename/question naming one) cannot guess
+            // which sheet to analyse — same shape as the LlmClient
+            // validation. EXPENSE_TRACKER / CONTACTS need no field
+            // (blank = this month's total / birthdays in 30 days).
+            "ANALYSE_DATA" -> if (d.filePath.isBlank() && d.skillArgs.isBlank()) {
+                return GateOutcome.BLOCK_STEP to "ANALYSE_DATA filePath/skillArgs blank"
+            }
             "FILE_LIST", "FILE_READ", "FILE_DELETE", "FILE_INSTALL_APK" -> if (d.filePath.isBlank()) {
                 return GateOutcome.BLOCK_STEP to "${d.action} filePath blank"
             }
@@ -2910,6 +2922,11 @@ class JarvisAgentEngine(
         "NAVIGATE" -> "Navigate karna"
         "MEDIA_CONTROL" -> "Media control karna"
         "WEATHER_NEWS" -> "Mausam aur khabrein batana"
+        // 1.48.0 (P2, N8/N9/N10): the expense ledger, the CSV
+        // analyser and the contacts skill.
+        "EXPENSE_TRACKER" -> "Kharcha hisaab batana"
+        "ANALYSE_DATA" -> "Sheet analyse karna"
+        "CONTACTS" -> "Contact dhoondhna"
         "FLASHLIGHT" -> "Torch ${if (d.enableFlag) "on" else "off"} karna"
         "VOLUME" -> "Volume set karna"
         "WAIT" -> "Intezaar karna"
@@ -11295,6 +11312,213 @@ class JarvisAgentEngine(
                             JarvisStateRepository.addChatMessage("Jarvis", line)
                             persistChat()
                             ActionResult(true, "WEATHER_NEWS('${geo.name}') -> ${report.tempC}°C, ${headlines.size} headlines")
+                        }
+                    }
+                }
+            }
+
+            // 1.48.0 (P2, N8 expense-tracker): the cat-expense-
+            // tracker executor. Bank-SMS debits (same parser as
+            // UPI_HELPER, credit vetoed) + the manual voice log
+            // merge into one ledger; the answer is totals + the
+            // category split, never a payment, never a PIN. A LOG
+            // writes only a local note in prefs. No SMS permission
+            // → ask once, exactly like UPI_HELPER.
+            "EXPENSE_TRACKER" -> {
+                val prefs = JarvisPreferences(context)
+                val query = ExpensePolicy.parseRequest(d.skillArgs.ifBlank { d.text })
+                val now = System.currentTimeMillis()
+                if (query.kind == ExpensePolicy.Kind.LOG) {
+                    val entry = ExpensePolicy.ManualExpense(
+                        query.amountPaise, query.category, query.note, now
+                    )
+                    val updated = ExpensePolicy.appendManual(
+                        ExpensePolicy.decodeManual(prefs.expenseManualJson), entry, now
+                    )
+                    prefs.expenseManualJson = ExpensePolicy.encodeManual(updated)
+                    val (monthStart, _) = ExpensePolicy.monthRange(now)
+                    val monthTotal = ExpensePolicy.mergeEntries(
+                        emptyList(), updated, monthStart, now
+                    ).sumOf { it.amountPaise }
+                    val notePart = if (query.note.isNotBlank()) ", ${query.note}" else ""
+                    val line = "Note kar liya — ${UpiSmsPolicy.formatAmountPaise(query.amountPaise)} " +
+                        "(${ExpensePolicy.categoryLabel(query.category)}$notePart). " +
+                        "Is mahine manual total ${UpiSmsPolicy.formatAmountPaise(monthTotal)}."
+                    JarvisStateRepository.addChatMessage("Jarvis", line)
+                    persistChat()
+                    ActionResult(true, "EXPENSE_TRACKER(log ${query.amountPaise} ${query.category}) -> $line")
+                } else if (!UpiSmsReader.hasSmsPermission(context)) {
+                    JarvisStateRepository.requestPermission(
+                        JarvisStateRepository.PermissionKind.SMS
+                    )
+                    val line = "Bank SMS padhne ke liye SMS permission chahiye — upar permission maangi hai, allow karo to dobara poochho."
+                    JarvisStateRepository.addChatMessage("Jarvis", line)
+                    persistChat()
+                    ActionResult(false, "EXPENSE_TRACKER(${query.period}) -> permission not granted, asked once")
+                } else {
+                    val range = if (query.period == "month") {
+                        val (start, end) = ExpensePolicy.monthRange(now)
+                        HealthReadPolicy.DayRange(start, end)
+                    } else {
+                        HealthReadPolicy.periodRange(query.period, now)
+                    }
+                    val sms = withContext(Dispatchers.IO) {
+                        UpiSmsReader.readSmsRows(context, range.startMs, range.endMs)
+                            .mapNotNull { (body, date, sender) ->
+                                UpiSmsPolicy.parseSms(body, date, sender)?.let { it to body }
+                            }
+                    }
+                    val manual = ExpensePolicy.decodeManual(prefs.expenseManualJson)
+                    val entries = ExpensePolicy.mergeEntries(sms, manual, range.startMs, range.endMs)
+                    val line = ExpensePolicy.formatSummary(
+                        ExpensePolicy.summarize(entries), query.period, query.kind
+                    )
+                    JarvisStateRepository.addChatMessage("Jarvis", line)
+                    persistChat()
+                    ActionResult(true, "EXPENSE_TRACKER(${query.period}/${query.kind}) -> $line")
+                }
+            }
+
+            // 1.48.0 (P2, N9 data-analysis): the cat-data-analysis
+            // executor. The sheet is read raw via FileToolRunner
+            // (same Shizuku gate as FILE_READ — no Shizuku, no
+            // read) and analysed deterministically by CsvPolicy:
+            // totals, averages, min/max, trend, top rows. No
+            // Python runs on-device (plan §6 Q4 fallback), so no
+            // number is ever invented. A filename in skillArgs is
+            // searched in Download + Documents; a full path rides
+            // filePath. Charts as images are NOT built in v1.
+            "ANALYSE_DATA" -> {
+                val question = d.skillArgs.trim()
+                var path = d.filePath.trim()
+                var searchError = ""
+                if (path.isBlank()) {
+                    val fileName = CsvPolicy.fileNameFromText(question)
+                    if (fileName != null) {
+                        for (dir in listOf("/sdcard/Download", "/sdcard/Documents")) {
+                            val res = FileToolRunner.search(dir, fileName)
+                            if (res.isFailure) {
+                                searchError = res.exceptionOrNull()?.message ?: ""
+                                continue
+                            }
+                            val hit = res.getOrNull()?.lines()
+                                ?.map { it.trim() }
+                                ?.firstOrNull { it.startsWith("/") }
+                            if (hit != null) {
+                                path = hit
+                                break
+                            }
+                        }
+                    }
+                }
+                if (path.isBlank()) {
+                    val line = if (searchError.isNotBlank()) searchError
+                    else "Kaun si file analyse karun? CSV file ka naam ya poora path bolo (jaise /sdcard/Download/sales.csv)."
+                    JarvisStateRepository.addChatMessage("Jarvis", line)
+                    persistChat()
+                    ActionResult(false, "ANALYSE_DATA -> no file (named none, found none)")
+                } else if (!path.lowercase().endsWith(".csv") &&
+                    !path.lowercase().endsWith(".tsv") &&
+                    !path.lowercase().endsWith(".txt")
+                ) {
+                    val line = "Ye file CSV nahi lagti ('$path') — sirf .csv/.tsv files analyse karta hun."
+                    JarvisStateRepository.addChatMessage("Jarvis", line)
+                    persistChat()
+                    ActionResult(false, "ANALYSE_DATA('$path') -> not a CSV")
+                } else {
+                    val raw = FileToolRunner.readRaw(path)
+                    if (raw.isFailure) {
+                        val line = raw.exceptionOrNull()?.message ?: "File padhi nahi gayi."
+                        JarvisStateRepository.addChatMessage("Jarvis", line)
+                        persistChat()
+                        ActionResult(false, "ANALYSE_DATA('$path') -> ${line.take(120)}")
+                    } else {
+                        val summary = CsvPolicy.parse(raw.getOrThrow(), question)
+                        val fileName = path.substringAfterLast("/")
+                        val line = if (summary == null) {
+                            "'$fileName' me analyse karne layak CSV data nahi mila — header + kam se kam 2 columns aur numeric values chahiye."
+                        } else {
+                            CsvPolicy.formatSummary(summary, fileName)
+                        }
+                        JarvisStateRepository.addChatMessage("Jarvis", line)
+                        persistChat()
+                        ActionResult(
+                            summary != null,
+                            "ANALYSE_DATA('$path') -> ${if (summary == null) "not a usable sheet" else "${summary.rowCount} rows, ${summary.numericColumns.size} numeric cols"}"
+                        )
+                    }
+                }
+            }
+
+            // 1.48.0 (P2, N10 contacts-relationships): the
+            // cat-contacts-relationships executor. LOOKUP reads a
+            // number and NEVER dials (CALL is the separate,
+            // confirmed action, SL-5); BIRTHDAYS reads the
+            // contacts provider's birthday events (no birthday on
+            // file = "save nahi hai", never an invented date);
+            // NOTE_SAVE/NOTE_READ touch only the local prefs note
+            // store. READ_CONTACTS is already asked at launch
+            // (MainActivity) — a missing grant fails honestly.
+            "CONTACTS" -> {
+                val prefs = JarvisPreferences(context)
+                val query = ContactsPolicy.parseQuery(d.skillArgs.ifBlank { d.text })
+                when (query.kind) {
+                    ContactsPolicy.Kind.NOTE_SAVE -> {
+                        val notes = ContactsPolicy.decodeNotes(prefs.contactNotesJson)
+                            .toMutableMap()
+                        notes[query.name.lowercase()] = query.note
+                        prefs.contactNotesJson = ContactsPolicy.encodeNotes(notes)
+                        val line = "Note save kar diya — ${query.name}: ${query.note}."
+                        JarvisStateRepository.addChatMessage("Jarvis", line)
+                        persistChat()
+                        ActionResult(true, "CONTACTS(note-save '${query.name}') -> $line")
+                    }
+                    ContactsPolicy.Kind.NOTE_READ -> {
+                        val note = ContactsPolicy.noteFor(
+                            ContactsPolicy.decodeNotes(prefs.contactNotesJson), query.name
+                        )
+                        val line = if (note != null) "${query.name} ke liye note: $note."
+                        else "${query.name} ke liye koi note save nahi hai."
+                        JarvisStateRepository.addChatMessage("Jarvis", line)
+                        persistChat()
+                        ActionResult(true, "CONTACTS(note-read '${query.name}') -> ${if (note == null) "none" else "found"}")
+                    }
+                    ContactsPolicy.Kind.LOOKUP -> {
+                        if (query.name.isBlank()) {
+                            val line = "Kiska number chahiye? Naam bolo."
+                            JarvisStateRepository.addChatMessage("Jarvis", line)
+                            persistChat()
+                            ActionResult(false, "CONTACTS(lookup) -> no name")
+                        } else {
+                            val (number, error) = CallDialer.lookupContactNumber(context, query.name)
+                            val line = when {
+                                number != null -> "${query.name} ka number: $number."
+                                error == "contact_ambiguous" -> "'${query.name}' naam ke ek se zyada contacts hain — poora naam bolo."
+                                error == "permission_denied" -> "Contacts padhne ke liye permission chahiye — Settings se Contacts allow karo, phir dobara poochho."
+                                else -> "'${query.name}' naam ka contact nahi mila."
+                            }
+                            JarvisStateRepository.addChatMessage("Jarvis", line)
+                            persistChat()
+                            ActionResult(number != null, "CONTACTS(lookup '${query.name}') -> ${error ?: number}")
+                        }
+                    }
+                    ContactsPolicy.Kind.BIRTHDAYS -> {
+                        if (!ContactsReader.hasContactsPermission(context)) {
+                            val line = "Birthdays dekhne ke liye Contacts permission chahiye — Settings se Contacts allow karo, phir dobara poochho."
+                            JarvisStateRepository.addChatMessage("Jarvis", line)
+                            persistChat()
+                            ActionResult(false, "CONTACTS(birthdays) -> permission not granted")
+                        } else {
+                            val birthdays = withContext(Dispatchers.IO) {
+                                ContactsReader.readBirthdays(context)
+                            }
+                            val list = ContactsPolicy.upcoming(
+                                birthdays, query.days, System.currentTimeMillis(), query.name
+                            )
+                            val line = ContactsPolicy.formatUpcoming(list, query.days, query.name)
+                            JarvisStateRepository.addChatMessage("Jarvis", line)
+                            persistChat()
+                            ActionResult(true, "CONTACTS(birthdays ${query.days}d) -> ${list.size} found")
                         }
                     }
                 }

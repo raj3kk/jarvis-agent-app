@@ -147,6 +147,25 @@ class SkillStepExecutorTest {
         )
     }
 
+    // ---- 1.48.0 (P2, N8/N9/N10): expense, data-analysis,
+    // contacts overrides ----
+
+    @Test
+    fun `override replaces manifest steps for expense and data-analysis and contacts`() {
+        assertEquals(
+            listOf("EXPENSE_TRACKER"),
+            SkillStepExecutor.stepsForSkill("cat-expense-tracker", listOf("follow-skill-instructions"))
+        )
+        assertEquals(
+            listOf("ANALYSE_DATA"),
+            SkillStepExecutor.stepsForSkill("cat-data-analysis", listOf("follow-skill-instructions"))
+        )
+        assertEquals(
+            listOf("CONTACTS"),
+            SkillStepExecutor.stepsForSkill("cat-contacts-relationships", listOf("follow-skill-instructions"))
+        )
+    }
+
     @Test
     fun `no override means manifest steps run as-is`() {
         val manifest = listOf("RESUME_TASK", "SHOW_SCREEN")
