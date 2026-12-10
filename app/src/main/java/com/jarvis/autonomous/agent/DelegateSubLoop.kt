@@ -87,7 +87,7 @@ class DelegateSubLoop(
         decide: DecideFn,
         act: ActFn,
         sense: SenseFn,
-        isCancelled: () -> Boolean
+        isCancelled: suspend () -> Boolean
     ): SubResult {
         val callBudget = minOf(maxCalls, parentCallsLeft.coerceAtLeast(0))
         val steps = ArrayList<SubStep>()

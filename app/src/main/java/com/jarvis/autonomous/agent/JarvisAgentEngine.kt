@@ -19,6 +19,7 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.net.NetworkCapabilities
 import com.jarvis.autonomous.BuildConfig
+import com.jarvis.autonomous.automation.AutomationSessionGate
 import com.jarvis.autonomous.data.AgentPlanStore
 import com.jarvis.autonomous.data.BackstopResumeMarkers
 import com.jarvis.autonomous.data.AgentRunState
@@ -66,6 +67,7 @@ import com.jarvis.autonomous.skills.translate.TranslatePolicy
 import com.jarvis.autonomous.data.OutboxStore
 import com.jarvis.autonomous.data.RunInboxStore
 import com.jarvis.autonomous.data.SkillLifecycleStore
+import com.jarvis.autonomous.data.SkillsClient
 import com.jarvis.autonomous.data.TaskCenterQueue
 import com.jarvis.autonomous.data.ContactsReader
 import com.jarvis.autonomous.data.MediaSessionControl

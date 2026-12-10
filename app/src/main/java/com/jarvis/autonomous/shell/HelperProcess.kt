@@ -94,7 +94,7 @@ object HelperProcess {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         val existing = ks.getEntry(ADB_KEY_ALIAS, null) as? KeyStore.PrivateKeyEntry
         if (existing != null) return KeyPair(existing.certificate.publicKey, existing.privateKey)
-        val gen = android.security.keystore.KeyPairGeneratorSpec.Builder(context)
+        val gen = android.security.KeyPairGeneratorSpec.Builder(context)
             .setAlias(ADB_KEY_ALIAS)
             .setSubject(javax.security.auth.x500.X500Principal("CN=Jarvis ADB"))
             .setSerialNumber(java.math.BigInteger.ONE)

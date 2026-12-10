@@ -760,7 +760,7 @@ class JarvisAccessibilityService : AccessibilityService() {
         return runCatching {
             val intent = Intent(Intent.ACTION_MAIN).apply {
                 addCategory(Intent.CATEGORY_LAUNCHER)
-                component = component
+                setComponent(component)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             val options = ActivityOptions.makeBasic().apply {
