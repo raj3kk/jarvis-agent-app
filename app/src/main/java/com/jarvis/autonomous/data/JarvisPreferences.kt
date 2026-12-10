@@ -527,6 +527,29 @@ class JarvisPreferences(context: Context) {
         get() = prefs.getString("calls_last_number", "").orEmpty()
         set(value) = prefs.edit().putString("calls_last_number", value).apply()
 
+    // 1.64.0 (call receive — Mika route):
+    /** Auto-answer a ringing call with Jarvis. OFF by default; the
+     * Calls tab only enables the toggle when "Jarvis talks" is ON
+     * and the M0 audio gate has passed. The companion never
+     * auto-answers while this is false. */
+    var callAutoAnswerEnabled: Boolean
+        get() = prefs.getBoolean("call_auto_answer_enabled", false)
+        set(value) = prefs.edit().putBoolean("call_auto_answer_enabled", value).apply()
+
+    /** Set to true only after a P10 echo test passes on THIS
+     * device (helper confirms hearing the echoed downlink on a
+     * real test call). Per-device proof, never assumed. */
+    var callAudioVerified: Boolean
+        get() = prefs.getBoolean("call_audio_verified", false)
+        set(value) = prefs.edit().putBoolean("call_audio_verified", value).apply()
+
+    /** Call recording. OFF by default and the 1.64.0 session
+     * stores no audio in either state — this pref exists so the
+     * choice is explicit and visible, not silently on. */
+    var callRecordingEnabled: Boolean
+        get() = prefs.getBoolean("call_recording_enabled", false)
+        set(value) = prefs.edit().putBoolean("call_recording_enabled", value).apply()
+
     // R1 (1.16.0-PRO, N3 budgets — REDESIGN_PLAN.md §9.3):
     // the loop runs until DONE or budget/watchdog, NEVER after N
     // steps. ⚠️ NEEDS THE USER'S WORD — the numbers below are PLAN

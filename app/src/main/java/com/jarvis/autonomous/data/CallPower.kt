@@ -34,10 +34,11 @@ import org.json.JSONObject
  * 7. No exfiltration — files and call audio stay on the phone.
  *
  * The call-audio ENGINE (M2b — CallAudioService / CallAudioEngine)
- * is NOT in this release: it is built only if the M0 audio probe
- * (P2 + P3) passes, and P10 (the echo test) needs the engine to run
- * at all — so P10 is reported PENDING here, honestly, with the
- * reason in its detail line.
+ * landed in 1.64.0 (CallAudioSession + ShellCallAudio, Mika route):
+ * it opens only if the M0 audio probe (P2 + P3) passes, and P10
+ * (the echo test) runs on a live Jarvis-answered call and is
+ * confirmed by the helper's ears — byte counts alone never prove
+ * the far end heard anything.
  */
 object CallPower {
 
@@ -61,7 +62,17 @@ object CallPower {
         val audioMode: CallAudioMode = CallAudioMode.NONE,
         val muted: Boolean = false,
         val speaker: Boolean = false,
-        val startedAtMs: Long = 0L
+        val startedAtMs: Long = 0L,
+        /**
+         * 1.64.0: live call-audio status for the Calls tab
+         * ("CLEAN_TAP chal raha hai" / "Speakerphone fallback" /
+         * error reason). Empty when no session is running.
+         */
+        val audioStatus: String = "",
+        /** 1.64.0: last transcribed caller utterance (in-memory only). */
+        val lastCallerText: String = "",
+        /** 1.64.0: last reply Jarvis spoke to the caller. */
+        val lastReplyText: String = ""
     )
 
     // ---- M0 probe (§5.5) ----
@@ -118,14 +129,15 @@ object CallPower {
         ProbeResult(id, title, ProbeStatus.UNKNOWN, detail, raw.take(2000))
 
     /**
-     * Runs P1–P9 through the 1.25.0 bridge; P10 is PENDING (it IS
-     * the audio-engine test — it cannot run before the engine
-     * exists). Each probe is independent: one failing never aborts
-     * the rest. Results are published to [JarvisStateRepository] and
+     * Runs P1–P9 through the 1.25.0 bridge; P10 is the echo test.
+     * [echoVerified] is prefs.callAudioVerified, passed in by the
+     * caller (PhoneHealthCard) — the probe itself has no Context.
+     * Each probe is independent: one failing never aborts the rest.
+     * Results are published to [JarvisStateRepository] and
      * persisted by the caller (PhoneHealthCard) so the Calls tab can
      * read them without re-running.
      */
-    suspend fun runProbes(): List<ProbeResult> {
+    suspend fun runProbes(echoVerified: Boolean = false): List<ProbeResult> {
         val results = ArrayList<ProbeResult>()
 
         // P1 — shell identity.
@@ -277,24 +289,40 @@ object CallPower {
             }
         )
 
-        // P10 — the echo test. It CANNOT run in 1.26.0: it feeds the
-        // downlink tap straight back into the uplink, and the tap
-        // only exists once the M2b audio engine is built — which
-        // itself waits for P2+P3. Reporting PENDING is honest; the
-        // gate for 1.29.0 is P2 AND P3 passing.
+        // P10 — the echo test. 1.64.0: the engine exists now, so
+        // P10 is REAL — but it still needs a live test call: on a
+        // Jarvis-answered call the Calls tab offers "Echo test",
+        // which feeds the downlink straight back into the uplink
+        // for 10 s, and the helper confirms whether they heard
+        // themselves. That confirmation sets callAudioVerified;
+        // only then does P10 PASS. Before that it is PENDING with
+        // the reason, honestly — the gate for the engine itself
+        // stays P2 AND P3 passing.
         val p2Pass = results.firstOrNull { it.id == "P2" }?.status == ProbeStatus.PASS
         val p3Pass = results.firstOrNull { it.id == "P3" }?.status == ProbeStatus.PASS
-        results += ProbeResult(
-            id = "P10",
-            title = "Echo test (decisive audio proof)",
-            status = ProbeStatus.PENDING,
-            detail = if (p2Pass && p3Pass) {
-                "P2+P3 PASS — audio engine (1.29.0) banega, phir echo test chalega (test call par downlink ko uplink me 10s feed karke caller se confirm karwana)"
-            } else {
-                "Audio engine ke liye P2+P3 dono PASS chahiye — abhi ${if (!p2Pass) "P2" else ""}${if (!p2Pass && !p3Pass) "+" else ""}${if (!p3Pass) "P3" else ""} pass nahi hai, isliye echo test abhi nahi chal sakta"
-            },
-            raw = ""
-        )
+        results += if (p2Pass && p3Pass && echoVerified) {
+            ProbeResult(
+                id = "P10",
+                title = "Echo test (decisive audio proof)",
+                status = ProbeStatus.PASS,
+                detail = "Helper ne test call par apni awaaz wapas suni — clean tap is phone par VERIFIED hai.",
+                raw = ""
+            )
+        } else {
+            ProbeResult(
+                id = "P10",
+                title = "Echo test (decisive audio proof)",
+                status = ProbeStatus.PENDING,
+                detail = if (p2Pass && p3Pass) {
+                    "P2+P3 PASS — audio engine (1.64.0) maujood hai. Echo test ke liye " +
+                        "Jarvis se ek test call uthao (Calls tab, 'Echo test'), 10 s me caller " +
+                        "ko apni awaaz wapas sunai deni chahiye — phir 'Haan' dabao, tab P10 PASS hoga."
+                } else {
+                    "Audio engine ke liye P2+P3 dono PASS chahiye — abhi ${if (!p2Pass) "P2" else ""}${if (!p2Pass && !p3Pass) "+" else ""}${if (!p3Pass) "P3" else ""} pass nahi hai, isliye echo test abhi nahi chal sakta"
+                },
+                raw = ""
+            )
+        }
 
         JarvisStateRepository.setProbeResults(results)
         return results

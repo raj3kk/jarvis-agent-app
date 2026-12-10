@@ -55,10 +55,13 @@ import kotlinx.coroutines.launch
  * - "Jarvis talks" unlocks only after the M0 audio gate passes
  *   (P2+P3, Phone Health card, tab 3). Until then it is OFF and
  *   disabled — answering with Jarvis is speakerphone-only even
- *   after it unlocks (the clean tap waits for 1.29.0).
+ *   after it unlocks when the clean tap cannot open.
+ * - 1.64.0: the clean tap (Mika route) opens on a Jarvis-answered
+ *   call when P2+P3 passed; Jarvis discloses itself first, then
+ *   talks to the caller. Auto-answer is OFF by default.
  * - WhatsApp calls are speakerphone-only (acoustic, degraded).
- * - No auto-answer, ever. No call recording without explicit
- *   per-call consent — default is listen-live, do not store.
+ * - No auto-answer by default, ever. No call recording without
+ *   explicit per-call consent — default is listen-live, do not store.
  * - The companion override is lost on reboot / Telecom restart;
  *   it is re-applied on app start and checked every 60 s while
  *   this tab is open.
@@ -74,7 +77,10 @@ fun CallsScreen() {
 
     var number by remember { mutableStateOf(prefs.callsLastNumber) }
     var talksEnabled by remember { mutableStateOf(prefs.jarvisTalksEnabled) }
+    var autoAnswer by remember { mutableStateOf(prefs.callAutoAnswerEnabled) }
     var audioGate by remember { mutableStateOf(prefs.m0AudioGatePassed) }
+    var relayText by remember { mutableStateOf("") }
+    var echoAsked by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
     var companionStatus by remember { mutableStateOf("") }
     var callLog by remember { mutableStateOf(CallPower.readCallLog(context)) }
@@ -122,7 +128,10 @@ fun CallsScreen() {
             callLog = CallPower.readCallLog(context)
             audioGate = prefs.m0AudioGatePassed
             talksEnabled = prefs.jarvisTalksEnabled
+            autoAnswer = prefs.callAutoAnswerEnabled
             held = false
+            echoAsked = false
+            relayText = ""
         }
     }
 
@@ -225,18 +234,59 @@ fun CallsScreen() {
                         Text(
                             text = "Locked — M0 probe (P2+P3) pass hone ke baad unlock hoga. " +
                                 "Phone Health card (Memory & Logs, tab 3) me probe chalao. " +
-                                "Unlock ke baad bhi awaaz speaker se jayegi — clean tap 1.29.0 me aayega.",
+                                "Unlock ke baad Jarvis clean tap (1.64.0) se baat karega — " +
+                                "tap na khula to speakerphone fallback, aur tab me saaf likha hoga.",
                             fontSize = 12.sp,
                             color = JarvisTheme.Primary
                         )
                     } else {
                         Text(
-                            text = "Unlocked (M0 gate pass). Awaaz abhi bhi speaker se jayegi — " +
-                                "saaf nahi hogi. Clean tap ke liye 1.29.0 ka audio engine chahiye.",
+                            text = "Unlocked (M0 gate pass). Jarvis pehle apna parichay dega, " +
+                                "phir caller se baat karega. Tap na khula to speakerphone " +
+                                "fallback — mode tab me dikhega.",
                             fontSize = 12.sp,
                             color = JarvisTheme.Muted
                         )
                     }
+                }
+            }
+        }
+
+        // Auto-answer toggle (1.64.0 — OFF by default).
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = JarvisTheme.Surface)
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "Auto-answer (Jarvis khud uthaye)",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp,
+                            color = JarvisTheme.Ink,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Switch(
+                            checked = autoAnswer,
+                            onCheckedChange = { on ->
+                                autoAnswer = on
+                                prefs.callAutoAnswerEnabled = on
+                                message = if (on) {
+                                    "Auto-answer ON — ringing call par Jarvis khud uthayega (pehle parichay dega)."
+                                } else {
+                                    "Auto-answer OFF — Jarvis sirf tumhare tap par uthayega."
+                                }
+                            },
+                            enabled = audioGate && talksEnabled
+                        )
+                    }
+                    Text(
+                        text = "Default OFF. ON karne par bhi sirf tab kaam karega jab \"Jarvis talks\" ON ho aur M0 gate pass ho. " +
+                            "Emergency calls par kabhi nahi lagta.",
+                        fontSize = 12.sp,
+                        color = JarvisTheme.Muted
+                    )
                 }
             }
         }
@@ -270,7 +320,32 @@ fun CallsScreen() {
                             val secs = (nowMs - callState.startedAtMs) / 1000
                             Text(
                                 text = "Duration: ${secs / 60}:${"%02d".format(secs % 60)}" +
-                                    if (callState.audioMode == CallPower.CallAudioMode.SPEAKERPHONE) " · speakerphone" else "",
+                                    when (callState.audioMode) {
+                                        CallPower.CallAudioMode.SPEAKERPHONE -> " · speakerphone"
+                                        CallPower.CallAudioMode.CLEAN_TAP -> " · clean tap"
+                                        else -> ""
+                                    },
+                                fontSize = 12.sp,
+                                color = Color.White
+                            )
+                        }
+                        if (callState.audioStatus.isNotBlank()) {
+                            Text(
+                                text = callState.audioStatus,
+                                fontSize = 12.sp,
+                                color = Color.White
+                            )
+                        }
+                        if (callState.lastCallerText.isNotBlank()) {
+                            Text(
+                                text = "Caller: ${callState.lastCallerText}",
+                                fontSize = 12.sp,
+                                color = Color.White
+                            )
+                        }
+                        if (callState.lastReplyText.isNotBlank()) {
+                            Text(
+                                text = "Jarvis: ${callState.lastReplyText}",
                                 fontSize = 12.sp,
                                 color = Color.White
                             )
@@ -374,6 +449,64 @@ fun CallsScreen() {
                                         TextButton(onClick = { JarvisCallCompanionService.sendDtmfCurrent(d) }) {
                                             Text(d.toString(), color = Color.White, fontSize = 14.sp)
                                         }
+                                    }
+                                }
+                            }
+                            // 1.64.0: live call tools — relay a typed
+                            // reply to the caller, and the P10 echo test.
+                            if (callState.status == CallPower.CallStatus.ACTIVE &&
+                                callState.audioMode == CallPower.CallAudioMode.CLEAN_TAP
+                            ) {
+                                OutlinedTextField(
+                                    value = relayText,
+                                    onValueChange = { relayText = it },
+                                    label = { Text("Caller ko bolo…", fontSize = 11.sp, color = Color.White) },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(
+                                        onClick = {
+                                            val text = relayText.trim()
+                                            if (text.isNotBlank()) {
+                                                JarvisCallCompanionService.relayToCaller(text)
+                                                relayText = ""
+                                            }
+                                        },
+                                        colors = ButtonDefaults.buttonColors(containerColor = Color.White)
+                                    ) { Text("Bolo", color = JarvisTheme.Success, fontSize = 12.sp) }
+                                    Button(
+                                        onClick = {
+                                            JarvisCallCompanionService.startEchoTest()
+                                            echoAsked = true
+                                            message = "Echo test chal raha hai (10 s) — helper se poochho: apni awaaz wapas suni?"
+                                        },
+                                        colors = ButtonDefaults.buttonColors(containerColor = Color.White)
+                                    ) { Text("Echo test", color = JarvisTheme.Success, fontSize = 12.sp) }
+                                }
+                                if (echoAsked) {
+                                    Text(
+                                        text = "Caller ne apni awaaz wapas suni (echo)?",
+                                        fontSize = 12.sp,
+                                        color = Color.White
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Button(
+                                            onClick = {
+                                                prefs.callAudioVerified = true
+                                                echoAsked = false
+                                                message = "Echo test PASS — clean tap is phone par verified hai. Agli probe me P10 PASS aayega."
+                                            },
+                                            colors = ButtonDefaults.buttonColors(containerColor = Color.White)
+                                        ) { Text("Haan, suni", color = JarvisTheme.Success, fontSize = 12.sp) }
+                                        Button(
+                                            onClick = {
+                                                prefs.callAudioVerified = false
+                                                echoAsked = false
+                                                message = "Echo test FAIL — caller ko echo nahi suna. Tap is phone par verified nahi hai; report bhej do."
+                                            },
+                                            colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
+                                        ) { Text("Nahi suni", color = Color.White, fontSize = 12.sp) }
                                     }
                                 }
                             }

@@ -352,6 +352,38 @@ object SwaraTtsClient {
         }
     }
 
+    /**
+     * 1.64.0 — call-uplink tap: a THIRD, independent listener slot
+     * for two-way call audio (CallAudioSession). The decoded Swara
+     * PCM (24 kHz mono) that reaches the speaker is ALSO offered
+     * here, so Jarvis's voice goes into the cellular uplink
+     * directly — never via speaker re-capture. Same owner-matched
+     * pattern and same non-blocking rule as the other two slots:
+     * the listener runs on the TTS drain thread and must copy the
+     * bytes and return. The AEC far-end tap and the live-stream
+     * tap are untouched. Live-mode TTS (FGS createLiveTrack) and
+     * the SystemTtsFallbackSpeaker do NOT flow through writePcm,
+     * so they are not in the uplink (same honest limit as Live).
+     */
+    @Volatile
+    private var callUplinkListener: FarEndListener? = null
+
+    @Volatile
+    private var callUplinkListenerOwner: Any? = null
+
+    fun setCallUplinkListener(listener: FarEndListener?, owner: Any?) {
+        callUplinkListener = listener
+        callUplinkListenerOwner = owner
+    }
+
+    /** Clears the listener only if [owner] is the current owner. */
+    fun clearCallUplinkListener(owner: Any?) {
+        if (callUplinkListenerOwner === owner) {
+            callUplinkListener = null
+            callUplinkListenerOwner = null
+        }
+    }
+
     @Volatile
     private var currentSocket: WebSocket? = null
 
@@ -1315,6 +1347,9 @@ object SwaraTtsClient {
             // 1.37.0: live-stream tap — the same PCM goes to the
             // RTMP audio track (same non-blocking rule).
             runCatching { liveStreamListener?.onFarEndPcm(pcm, trackRate, trackChannels) }
+            // 1.64.0: call-uplink tap — the same PCM goes into the
+            // cellular uplink (same non-blocking rule).
+            runCatching { callUplinkListener?.onFarEndPcm(pcm, trackRate, trackChannels) }
         }
 
         /** Queues decoder EOS and drains until EOS output (bounded by the overall deadline). */
