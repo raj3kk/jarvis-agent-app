@@ -30,6 +30,7 @@ class DocumentMemoryTest {
     private class InMemoryDocumentStorage : DocumentStorage {
         private val docs = HashMap<String, String>()
         private var index: String? = null
+        private var archiveIndex: String? = null
 
         override fun listDocIds(): List<String> = docs.keys.sorted()
         override fun readDoc(id: String): String? = docs[id]
@@ -48,6 +49,13 @@ class DocumentMemoryTest {
         override fun deleteAll() {
             docs.clear()
             index = null
+            archiveIndex = null
+        }
+
+        override fun readArchiveIndex(): String? = archiveIndex
+        override fun writeArchiveIndex(json: String): Boolean {
+            archiveIndex = json
+            return true
         }
     }
 
@@ -321,6 +329,8 @@ class DocumentMemoryTest {
 
     @Test
     fun save_countCapEvictsOldestFirst() {
+        // M4 cap is 500 (was 50): the production cap needs 501 saves
+        // to fire. Tiny docs, so this stays fast.
         val store = newStore()
         var firstId: String? = null
         for (i in 1..(DocumentMemoryStore.MAX_DOCUMENTS + 1)) {
@@ -335,20 +345,57 @@ class DocumentMemoryTest {
 
     @Test
     fun save_totalBytesCapEvictsOldestFirst() {
-        val store = newStore()
-        // ~100 KB per doc: the 4 MB total cap fires long before the
-        // 50-doc count cap (41 full docs ≈ 4.1 MB).
+        // M4 byte cap is 20 MB (was 4 MB): the mechanism is tested
+        // with a small-cap store (250 KB) so the test stays fast —
+        // ~100 KB per doc, the cap fires on the 3rd save.
+        val store = DocumentMemoryStore(InMemoryDocumentStorage(), 1000, 250_000L)
         val bigText = "z".repeat(100_000)
         var firstId: String? = null
-        for (i in 1..45) {
+        for (i in 1..3) {
             val saved = save(store, "Big $i", bigText)
             if (i == 1) firstId = saved.id
             Thread.sleep(2)
         }
         val stats = store.stats()
-        assertTrue("total bytes must stay under cap: ${stats.totalBytes}", stats.totalBytes <= DocumentMemoryStore.MAX_TOTAL_BYTES)
-        assertTrue("byte cap must evict before count cap", stats.docCount < 45)
+        assertTrue("total bytes must stay under cap: ${stats.totalBytes}", stats.totalBytes <= 250_000L)
+        assertTrue("byte cap must evict", stats.docCount < 3)
         assertNull(store.getDocument(firstId!!))
+    }
+
+    // ------------------------------------------------------------------
+    // M4 (1.47.0): pinning + archive index
+    // ------------------------------------------------------------------
+
+    @Test
+    fun pin_survivesRebuildAndSecondInstance() {
+        val storage = InMemoryDocumentStorage()
+        val store = DocumentMemoryStore(storage)
+        val saved = save(store, "Bijli bill", "Bijli bill 1240 rupay, last date 25 November.")
+        assertTrue(store.pinDocument(saved.id!!))
+        // Rebuild reconstructs metas from records — the pin must survive it.
+        storage.writeIndex("this is not json {{{")
+        assertTrue(store.rebuildIfNeeded())
+        assertEquals(listOf("Bijli bill"), store.listPinned().map { it.title })
+        val storeB = DocumentMemoryStore(storage)
+        assertEquals(listOf("Bijli bill"), storeB.listPinned().map { it.title })
+    }
+
+    @Test
+    fun eviction_skipsPinnedAndArchives() {
+        val store = DocumentMemoryStore(InMemoryDocumentStorage(), 3, 1_000_000L)
+        val a = save(store, "A", "Pehla document alpha text.")
+        Thread.sleep(5)
+        val b = save(store, "B", "Doosra document beta text.")
+        Thread.sleep(5)
+        save(store, "C", "Teesra document gamma text.")
+        Thread.sleep(5)
+        assertTrue(store.pinDocument(a.id!!))
+        val d = store.saveDocument("D", "Chautha document delta text.", "pasted")
+        assertTrue(d.ok)
+        assertEquals(listOf(b.id), d.evictedIds)
+        assertEquals(1, store.listArchived().size)
+        assertEquals("B", store.listArchived()[0].title)
+        assertFalse(store.listArchived()[0].hubPushed)
     }
 
     @Test

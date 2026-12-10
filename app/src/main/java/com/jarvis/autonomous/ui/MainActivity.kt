@@ -1636,7 +1636,7 @@ fun CommandCenterScreen(
                     }
                     if (savedDocs.isNotEmpty()) {
                         Text(
-                            "Yaad rakhe documents (${savedDocs.size}/50)",
+                            "Yaad rakhe documents (${savedDocs.size}/${DocumentMemoryStore.MAX_DOCUMENTS})",
                             fontWeight = FontWeight.Bold, fontSize = 13.sp, color = Color(0xFF2E7D5B)
                         )
                         for (saved in savedDocs) {
@@ -1645,12 +1645,31 @@ fun CommandCenterScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(saved.title, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    Text(
+                                        saved.title + if (saved.pinned) " · Pinned" else "",
+                                        fontSize = 12.sp, fontWeight = FontWeight.Bold
+                                    )
                                     Text(
                                         "${SimpleDateFormat("dd MMM yyyy", Locale.getDefault()).format(Date(saved.createdAtMs))} · ${saved.charCount} chars · ${saved.source}",
                                         fontSize = 11.sp, color = Color(0xFF8A7A70)
                                     )
                                 }
+                                // M4: pin — a pinned doc is never evicted.
+                                Text(
+                                    if (saved.pinned) "Pinned ✓" else "Pin",
+                                    fontSize = 12.sp, color = Color(0xFF2E7D5B),
+                                    modifier = Modifier.clickable {
+                                        val id = saved.id
+                                        val pinned = saved.pinned
+                                        uiScope.launch {
+                                            withContext(Dispatchers.IO) {
+                                                if (pinned) docStore.unpinDocument(id)
+                                                else docStore.pinDocument(id)
+                                            }
+                                            docListVersion++
+                                        }
+                                    }
+                                )
                                 Text(
                                     "Delete",
                                     fontSize = 12.sp, color = Color(0xFFB85C38),

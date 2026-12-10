@@ -24,11 +24,14 @@ import org.json.JSONObject
  * link / voice note becomes a memory Jarvis can work from.
  *
  * Every path ends the same way: the text is saved on-device in
- * DocumentMemoryStore (I1, caps 50 docs / 100k chars / 4 MB FIFO)
- * and a summary is pushed to the hub's shared memory
- * (MemoryClient.storeMemory, kind "document", first ~3,500 chars —
- * the hub caps a memory at 4,000 chars). A failed hub push never
- * blocks the on-device save; the result says so honestly.
+ * DocumentMemoryStore (I1, caps 500 docs / 100k chars / 20 MB, M4 —
+ * pinned docs never evicted, evicted docs archived) and a summary
+ * is pushed to the hub's shared memory (MemoryClient.storeMemory,
+ * kind "document", first ~3,500 chars — the hub caps a memory at
+ * 4,000 chars). A failed hub push never blocks the on-device save;
+ * the result says so honestly. M4: when the save evicted older docs
+ * to make room, their redacted summaries are pushed to the hub too
+ * (same redaction, same best-effort rule) so nothing is silently lost.
  *
  * Paths:
  * - Text / paste / voice transcript -> saveDocument directly.
@@ -89,7 +92,11 @@ class TrainedIngestion(
             // out of the text into the on-device FieldStore.
             val fieldsSaved: Int = 0,
             /** How the text was read, e.g. "PdfBox se padha". */
-            val detail: String = ""
+            val detail: String = "",
+            /** M4: docs this save evicted (archive), and how many of
+             *  their redacted summaries reached the hub. */
+            val archivedCount: Int = 0,
+            val archivedPushed: Int = 0
         ) : IngestResult()
 
         data class Err(val reason: String) : IngestResult()
@@ -178,7 +185,26 @@ class TrainedIngestion(
         // the hub push (fail-closed, count only).
         val fieldsSaved = extractAndSaveFields(docId, clean, source)
         val d1 = pushSummaryToHub(saved.title, clean)
-        return IngestResult.Ok(docId, saved.title, saved.charCount, d1.first, d1.second, fieldsSaved, detail)
+        // M4 — archive: this save may have evicted older docs to make
+        // room. Their redacted summaries go to the hub too (same
+        // redaction, same best-effort rule); the local archive index
+        // already recorded them at eviction time, and the pushed ones
+        // are marked there. A failed archive push never fails the
+        // ingest — the local archive entry is the proof, and the hub
+        // copy is a second copy, not the only one.
+        var archivedPushed = 0
+        if (saved.evictedRecords.isNotEmpty()) {
+            val pushedIds = archiveEvictedToHub(saved.evictedRecords)
+            archivedPushed = pushedIds.size
+            if (pushedIds.isNotEmpty()) {
+                runCatching {
+                    withContext(Dispatchers.IO) {
+                        documentMemory.markArchivedPushed(pushedIds)
+                    }
+                }
+            }
+        }
+        return IngestResult.Ok(docId, saved.title, saved.charCount, d1.first, d1.second, fieldsSaved, detail, archivedCount = saved.evictedRecords.size, archivedPushed = archivedPushed)
     }
 
     /**
@@ -379,6 +405,26 @@ class TrainedIngestion(
     }
 
     // ---- Hub push (best-effort, never blocks the on-device save) ----
+
+    /**
+     * M4 — archive evicted docs to the hub. Each record gets the same
+     * redacted-summary push as a fresh ingest ([pushSummaryToHub]).
+     * Returns the ids whose push succeeded (the caller marks them in
+     * the archive index). Never throws; a failure is a missing id,
+     * never an exception — the local archive entry survives either way.
+     */
+    private suspend fun archiveEvictedToHub(
+        evicted: List<DocumentRecord>
+    ): List<String> {
+        val pushed = ArrayList<String>()
+        for (record in evicted) {
+            val ok = runCatching {
+                pushSummaryToHub(record.title, record.text).first
+            }.getOrDefault(false)
+            if (ok) pushed.add(record.id)
+        }
+        return pushed
+    }
 
     /** Returns (pushed, note). F4 (1.31.0): the summary AND the
      *  title are redacted (DocRedactor) before the hub push — the
