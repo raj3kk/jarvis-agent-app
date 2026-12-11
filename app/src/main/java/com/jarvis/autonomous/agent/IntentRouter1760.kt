@@ -487,3 +487,115 @@ object HubSearchPolicy {
         else -> ""
     }
 }
+
+/**
+ * Claude-style working loop (user 2026-12-11 ~20:04 IST):
+ * samjho -> (zaroorat ho to ek sawal) -> plan -> karo ->
+ * verify -> report. Plan chat me VISIBLE, spoken process
+ * filler kabhi nahi. Trivial/chat par koi ceremony nahi.
+ */
+object ClaudeStyleLoop {
+    data class PlanArtefact(
+        val goal: String,
+        val intent: String,
+        val steps: List<String>,
+        val doneBar: List<String>,
+        val revision: Int = 1
+    ) {
+        fun chatCard(): String = buildString {
+            append("Plan (rev $revision): $goal\n")
+            steps.forEachIndexed { i, step ->
+                append("${i + 1}. $step\n")
+            }
+            append("Done tab: " + doneBar.joinToString("; "))
+        }
+    }
+
+    /** Trivial/chat turns get no plan ceremony. */
+    fun isTrivial(verdict: StructuredIntentRouter.Verdict): Boolean =
+        verdict.intent == "chat" || verdict.intent == "clarify"
+
+    /**
+     * Exactly one clarifying question when genuinely ambiguous
+     * or a work-changing detail is missing; clear requests
+     * proceed without asking (autonomy stands). Safety gates
+     * always confirm — that is the gated path, not this.
+     */
+    fun clarifyingQuestion(
+        verdict: StructuredIntentRouter.Verdict
+    ): String? = when {
+        verdict.intent in StructuredIntentRouter.CONFIRM_FIRST -> null
+        verdict.missingSlots.isNotEmpty() ->
+            verdict.clarifyQuestion.ifBlank {
+                "Bhai, ${verdict.missingSlots.first()} bata do — " +
+                    "phir main poora plan bana ke karta hoon."
+            }
+        verdict.confidence < StructuredIntentRouter.EXECUTE_CONFIDENCE &&
+            verdict.intent != "chat" ->
+            verdict.clarifyQuestion.ifBlank {
+                "Bhai, thoda khul ke bolo — kya karna hai exactly?"
+            }
+        else -> null
+    }
+
+    /** Plan depth task size ke hisaab se. */
+    fun planFor(
+        goal: String,
+        verdict: StructuredIntentRouter.Verdict
+    ): PlanArtefact? {
+        if (isTrivial(verdict)) return null
+        val steps = when (verdict.intent) {
+            "web_lookup", "lookup_track" -> listOf(
+                "Live jaankari khojo (AI Mode pehle, fallback baad me)",
+                "Source + date ke saath jawab apne shabdon me do"
+            )
+            "form_certificate" -> listOf(
+                "Sahi portal/form pehchano",
+                "Details bharo, OTP/captcha/payment par ruko",
+                "Submit se pehle confirm, phir receipt/status batao"
+            )
+            "booking", "shopping" -> listOf(
+                "Options khojo aur compare karo",
+                "Best option wajah ke saath batao",
+                "Payment/booking final step tumse confirm karke"
+            )
+            "reminder" -> listOf("Reminder set karo", "Confirm karke batao")
+            "call" -> listOf("Contact pehchano", "Call lagao")
+            else -> listOf(
+                "Kaam ko chhote steps me todo",
+                "Har step ka result verify karo",
+                "Obstacle aaye to route badal ke aage badho"
+            )
+        }
+        val doneBar = listOf(
+            "asal kaam ka evidence mila",
+            "result chat me source/status ke saath",
+            "safety gate aaya to park + sawal, route-around nahi"
+        )
+        return PlanArtefact(goal.take(120), verdict.intent, steps, doneBar)
+    }
+
+    /** Obstacle -> replan with evidence, artefact updated. */
+    fun replan(
+        plan: PlanArtefact,
+        obstacle: String,
+        errorClass: ErrorTaxonomy.ErrorClass
+    ): PlanArtefact? {
+        val rung = ErrorTaxonomy.ladderRung(errorClass) ?: return null
+        return plan.copy(
+            steps = plan.steps + "Replan ($rung): ${obstacle.take(120)}",
+            revision = plan.revision + 1
+        )
+    }
+
+    /** Done only after verify vs done-bar (separate verifier
+     *  evidence flags, executor khud ko grade nahi karta). */
+    fun verifyDone(
+        plan: PlanArtefact,
+        evidencePresent: Boolean,
+        resultReported: Boolean,
+        safetyGateRespected: Boolean
+    ): Boolean =
+        evidencePresent && resultReported && safetyGateRespected &&
+            plan.doneBar.isNotEmpty()
+}

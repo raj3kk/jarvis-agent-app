@@ -6955,6 +6955,20 @@ class JarvisAgentEngine(
                     }
                     StructuredIntentRouter.Route.EXECUTE,
                     StructuredIntentRouter.Route.CONFIRM_FIRST -> {
+                        // Claude-style loop: plan artefact VISIBLE
+                        // in chat (never spoken process filler)
+                        // before non-trivial work executes.
+                        ClaudeStyleLoop.planFor(effectiveGoal, verdict)
+                            ?.let { plan ->
+                                JarvisStateRepository.addChatMessage(
+                                    "Jarvis", plan.chatCard()
+                                )
+                                persistChat()
+                                JarvisStateRepository.addDiagnostic(
+                                    "plan", "PLAN_ARTEFACT",
+                                    "intent=${plan.intent} steps=${plan.steps.size} rev=${plan.revision}"
+                                )
+                            }
                         if (talkerDecision ==
                             TalkerDispatcher.TalkerDecision.TALK
                         ) {

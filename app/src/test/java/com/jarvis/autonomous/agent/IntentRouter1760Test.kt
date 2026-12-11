@@ -512,3 +512,50 @@ class AdaptiveSpeechTest {
         assertEquals(detail, spokenDetail)
     }
 }
+
+class ClaudeStyleLoopTest {
+    private fun v(
+        intent: String, conf: Double = 0.9,
+        missing: List<String> = emptyList()
+    ) = StructuredIntentRouter.Verdict(
+        intent, emptyMap(), conf, missing, "", "", ""
+    )
+
+    @Test
+    fun ambiguousExactlyOneQuestionClearProceeds() {
+        assertNotNull(
+            ClaudeStyleLoop.clarifyingQuestion(
+                v("booking", missing = listOf("date_time"))
+            )
+        )
+        assertNull(ClaudeStyleLoop.clarifyingQuestion(v("web_lookup")))
+        // Safety gates confirm on gated path, not clarify here.
+        assertNull(ClaudeStyleLoop.clarifyingQuestion(v("payment")))
+    }
+
+    @Test
+    fun planArtefactVisibleNotSpokenTrivialNone() {
+        val plan = ClaudeStyleLoop.planFor("gold bhav", v("web_lookup"))
+        assertNotNull(plan)
+        assertTrue(plan!!.chatCard().contains("Done tab"))
+        assertNull(ClaudeStyleLoop.planFor("hi", v("chat")))
+    }
+
+    @Test
+    fun replanUpdatesArtefactVerifyDoneBar() {
+        val plan = ClaudeStyleLoop.planFor("form", v("form_certificate"))!!
+        val replanned = ClaudeStyleLoop.replan(
+            plan, "page changed",
+            ErrorTaxonomy.ErrorClass.PAGE_CHANGED
+        )
+        assertNotNull(replanned)
+        assertEquals(2, replanned!!.revision)
+        assertNull(
+            ClaudeStyleLoop.replan(
+                plan, "captcha", ErrorTaxonomy.ErrorClass.BLOCKED_CAPTCHA
+            )
+        )
+        assertFalse(ClaudeStyleLoop.verifyDone(plan, false, true, true))
+        assertTrue(ClaudeStyleLoop.verifyDone(plan, true, true, true))
+    }
+}
