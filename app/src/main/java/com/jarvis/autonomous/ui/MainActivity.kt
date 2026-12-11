@@ -1267,6 +1267,11 @@ fun JarvisMainApp(
 
                 // 1.83.0 (vc148): Memory UI section 20.
                 20 -> MemoryUiScreen()
+
+                // 1.84.0 (vc149): Triage & Trust section 21.
+                21 -> TriageTrustScreen(
+                    onSendTextCommand = onSendTextCommand
+                )
             }
         }
         }

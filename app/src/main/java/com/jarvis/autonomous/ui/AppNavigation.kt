@@ -142,7 +142,10 @@ val APP_SECTIONS: List<AppSection> = listOf(
     // 1.83.0 (vc148): Muse surfaces v1 — Goals/Tracking/Watch/Brief.
     AppSection(19, Icons.Default.CheckCircle, "Goals & Watch", "Kaam"),
     // 1.83.0 (vc148): Memory UI — kya/kyun yaad, edit/delete/forget.
-    AppSection(20, Icons.Default.List, "Meri Yaad", "Seekhna & Yaad")
+    AppSection(20, Icons.Default.List, "Meri Yaad", "Seekhna & Yaad"),
+    // 1.84.0 (vc149): Triage & Trust — notification triage,
+    // approval modes, Feed/Ideas, proactivity, hooks, log.
+    AppSection(21, Icons.Default.CheckCircle, "Triage & Trust", "Kaam")
 )
 
 /** The TopAppBar title for a tab index; "Jarvis" for an unknown index. */

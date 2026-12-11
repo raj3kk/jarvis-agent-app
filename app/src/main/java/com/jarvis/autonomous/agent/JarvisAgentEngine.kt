@@ -33,6 +33,7 @@ import com.jarvis.autonomous.data.AutomationStore
 import com.jarvis.autonomous.data.AutomationNeev
 import com.jarvis.autonomous.data.ContextTriggerEngine
 import com.jarvis.autonomous.data.MuseSurfaces
+import com.jarvis.autonomous.data.TriageTrust
 import com.jarvis.autonomous.data.CallPower
 import com.jarvis.autonomous.data.ChatExportFormat
 import com.jarvis.autonomous.data.ChatExportPdf
@@ -6706,6 +6707,31 @@ class JarvisAgentEngine(
             }
             return
         }
+        // 1.84.0 (vc149): triage summary, dry-run, calendar
+        // check — internal markers + natural triage phrase.
+        if (trimmed == TriageTrust.TRIAGE_SUMMARY_MARKER ||
+            trimmed.lowercase() in setOf(
+                "aaj kya important aaya", "aaj ka triage batao",
+                "notification summary batao", "aaj kya aaya"
+            )
+        ) {
+            scope.launch { runTriageSummary() }
+            return
+        }
+        if (trimmed.startsWith(TriageTrust.DRY_RUN_MARKER)) {
+            val id = trimmed.removePrefix(TriageTrust.DRY_RUN_MARKER).trim()
+            if (id.isNotBlank()) scope.launch { runDryRun(id) }
+            return
+        }
+        if (trimmed == TriageTrust.CALENDAR_CHECK_MARKER) {
+            scope.launch {
+                val fired = TriageTrust.checkCalendarTriggers(
+                    context, System.currentTimeMillis()
+                )
+                if (fired.isNotEmpty()) postAutomationChat(fired.joinToString("\n"))
+            }
+            return
+        }
         // Cafe 1: scheduled status-check reminder. Never a
         // background OTP/captcha — it only reminds and re-arms.
         if (trimmed.startsWith(CafeEngine.STATUS_MARKER)) {
@@ -11123,6 +11149,116 @@ class JarvisAgentEngine(
             }
             AutomationNeev.Mode.AUTO -> Unit
         }
+        // 1.84.0 (vc149) B15/B19/B7: category approval mode
+        // (pay/PIN/OTP/captcha Never hardcoded), cost guard,
+        // variables + constraint. NEVER/ASK par kaam park hota
+        // hai, chalta nahi; cap poora ho to pause + wajah.
+        run {
+            val variables = TriageTrust.listVariables(context)
+            var effectiveCommand = TriageTrust.substitute(automation.command, variables)
+            val constraintMarker = " [constraint: "
+            val cIdx = effectiveCommand.indexOf(constraintMarker)
+            if (cIdx >= 0 && effectiveCommand.endsWith("]")) {
+                val expr = effectiveCommand
+                    .substring(cIdx + constraintMarker.length, effectiveCommand.length - 1)
+                effectiveCommand = effectiveCommand.substring(0, cIdx).trim()
+                val (ok, reason) = TriageTrust.evaluateConstraint(expr, variables)
+                if (!ok) {
+                    recordAutomationRun(
+                        automation, startedAtMs,
+                        AutomationStore.RunOutcome.SKIPPED_DISABLED,
+                        "Constraint poora nahi — run nahi hua ($reason)."
+                    )
+                    return
+                }
+            }
+            val category = TriageTrust.categorize(effectiveCommand)
+            val decision = TriageTrust.approvalDecision(
+                category, TriageTrust.approvalModeFor(context, category)
+            )
+            TriageTrust.logActivity(
+                context,
+                TriageTrust.ActivityEntry(
+                    System.currentTimeMillis(), "automation:${automation.name}",
+                    category.name, decision.name, effectiveCommand
+                )
+            )
+            if (decision == TriageTrust.ApprovalDecision.NEVER) {
+                val line = "Automation '${automation.name}' nahi chala — " +
+                    "ye category (${category.name}) kabhi auto nahi hoti. Kaam tumhare haath me hai."
+                postAutomationChat(line)
+                recordAutomationRun(
+                    automation, startedAtMs,
+                    AutomationStore.RunOutcome.SKIPPED_DISABLED,
+                    "Approval mode Never (${category.name}) — run nahi hua."
+                )
+                return
+            }
+            if (decision == TriageTrust.ApprovalDecision.ASK) {
+                AutomationNeev.addPendingApproval(
+                    context,
+                    AutomationNeev.PendingApproval(
+                        id = "pending-run-${automation.id}-${System.currentTimeMillis()}",
+                        automationId = automation.id,
+                        automationName = automation.name,
+                        command = effectiveCommand,
+                        askedAtMs = System.currentTimeMillis()
+                    )
+                )
+                val line = "Automation '${automation.name}' ke liye approval chahiye " +
+                    "(${category.name}) — Automation tab me Approve dabao."
+                postAutomationChat(line)
+                runCatching { speak(line, alreadyPostedToChat = true) }
+                recordAutomationRun(
+                    automation, startedAtMs,
+                    AutomationStore.RunOutcome.WAITING_APPROVAL,
+                    "Category approval ka intezaar (${category.name})."
+                )
+                return
+            }
+            val dayStart = AutomationNeev.dayStartMs(
+                startedAtMs, AutomationScheduler.deviceTzOffsetMinutes()
+            )
+            val estimated = TriageTrust.estimateTokens(effectiveCommand) + 500
+            val cost = TriageTrust.costCheck(
+                TriageTrust.costUsedToday(context, automation.id, dayStart),
+                estimated, TriageTrust.costCap(context)
+            )
+            if (!cost.allowed) {
+                val line = "Automation '${automation.name}' pause hai — ${cost.reason}."
+                postAutomationChat(line)
+                recordAutomationRun(
+                    automation, startedAtMs,
+                    AutomationStore.RunOutcome.SKIPPED_DISABLED,
+                    "Cost guard: ${cost.reason}."
+                )
+                return
+            }
+            TriageTrust.recordCost(context, automation.id, dayStart, estimated)
+            if (effectiveCommand != automation.command &&
+                automation.kind == AutomationStore.AutomationKind.COMMAND
+            ) {
+                // Variables bhara command planner ko jaata hai;
+                // stored automation waisi hi rehti hai.
+                setRunContext(
+                    RunOrigin.Origin.TRIGGER,
+                    RunOrigin.Attendance.UNATTENDED,
+                    automation.executionSurface.ifBlank { "foreground" }
+                )
+                handleUserCommand(
+                    effectiveCommand,
+                    RunOrigin.Origin.TRIGGER,
+                    RunOrigin.Attendance.UNATTENDED,
+                    automation.executionSurface.ifBlank { "foreground" }
+                )
+                recordAutomationRun(
+                    automation, startedAtMs,
+                    AutomationStore.RunOutcome.OK,
+                    "Variables bhar ke command planner ko diya."
+                )
+                return
+            }
+        }
         // 1.65.0 (§3.11/§4.1): a scheduled run is a TRIGGER run —
         // unattended, strictest capabilities (no pay, no send to a
         // new recipient, no delete, no security change, no schedule
@@ -11402,6 +11538,31 @@ class JarvisAgentEngine(
                 runCatching { speak(line, alreadyPostedToChat = true) }
             }
         }
+    }
+
+    /** 1.84.0 (vc149) A4: aaj ka triage summary, on-device. */
+    private suspend fun runTriageSummary() {
+        val now = System.currentTimeMillis()
+        val dayStart = AutomationNeev.dayStartMs(now, AutomationScheduler.deviceTzOffsetMinutes())
+        val entries = JarvisStateRepository.recentNotifications.value.map {
+            TriageTrust.TriageEntry(it.packageName, it.title, it.text, it.timestamp)
+        }
+        val summary = TriageTrust.composeTriageSummary(entries, dayStart)
+        val drafts = TriageTrust.listDrafts(context).count { !it.confirmed }
+        val line = summary + if (drafts > 0) {
+            "\n$drafts draft jawab taiyaar hai — Triage & Trust tab me confirm karke bhejo, bina confirm kuch nahi jayega."
+        } else ""
+        postAutomationChat(line)
+        runCatching { speak(line, alreadyPostedToChat = true) }
+    }
+
+    /** 1.84.0 (vc149) B12: dry-run — kuch bheja/delete/call nahi hota. */
+    private suspend fun runDryRun(automationId: String) {
+        val automation = AutomationStore.get(context, automationId) ?: return
+        val lines = TriageTrust.dryRun(
+            automation.command, TriageTrust.listVariables(context)
+        )
+        postAutomationChat("Automation '${automation.name}':\n" + lines.joinToString("\n"))
     }
 
     private suspend fun approvePendingPost(pendingId: String) {

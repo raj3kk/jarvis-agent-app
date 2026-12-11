@@ -102,6 +102,8 @@
     </queries>
     <uses-permission android:name="android.permission.CALL_PHONE" />
     <uses-permission android:name="android.permission.READ_CONTACTS" />
+    <!-- 1.84.0 (vc149) B4: calendar trigger, optional runtime permission -->
+    <uses-permission android:name="android.permission.READ_CALENDAR" />
     <uses-permission android:name="android.permission.FLASHLIGHT" />
 
     <!-- 1.26.0 (power features): CALL_COMPANION_APP is the manifest
