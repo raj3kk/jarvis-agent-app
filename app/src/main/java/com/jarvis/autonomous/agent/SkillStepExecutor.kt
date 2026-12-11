@@ -125,7 +125,34 @@ object SkillStepExecutor {
         "cat-train-enquiry" to listOf("COMMON_SERVICE"),
         "cat-vehicle-details" to listOf("COMMON_SERVICE"),
         "cat-bills-recharge" to listOf("COMMON_SERVICE"),
-        "cat-roz-marra-lookup" to listOf("COMMON_SERVICE")
+        "cat-roz-marra-lookup" to listOf("COMMON_SERVICE"),
+        // 1.78.0 (vc143 point 3, demand order): top prompt-only
+        // skills whose work already maps to a REAL planner action
+        // run it deterministically instead of arming a playbook.
+        // Gates stay: engine checkExecutionGate + skill gate +
+        // RiskGuard run before every step; money/OTP user-only.
+        "cat-reminders" to listOf("SET_ALARM"),
+        "cat-calls" to listOf("CALL"),
+        "cat-whatsapp-messaging" to listOf("WHATSAPP_SEND"),
+        "cat-health-connect" to listOf("HEALTH_READ"),
+        "cat-upi-helper" to listOf("UPI_HELPER"),
+        "cat-chat-export" to listOf("CHAT_EXPORT"),
+        "cat-task-control" to listOf("RESUME_TASK"),
+        "cat-notification-triage" to listOf("REPLY_NOTIFICATION"),
+        "cat-trained-memory" to listOf("SAVE_MEMORY"),
+        "cat-live-screen" to listOf("SHOW_SCREEN"),
+        "cat-saved-routines" to listOf("ROUTINE"),
+        "cat-navigation" to listOf("NAVIGATE_MAPS"),
+        "cat-image-generation" to listOf("GENERATE_IMAGE"),
+        "cat-translation" to listOf("TRANSLATE"),
+        "cat-smart-home" to listOf("SMART_HOME"),
+        "cat-cron-jobs" to listOf("AUTOMATION"),
+        "cat-browser-clipboard" to listOf("COPY_CLIPBOARD"),
+        "cat-browser-tabs" to listOf("TAB_LIST"),
+        "cat-device-control" to listOf("OPEN_APP"),
+        "cat-cafe-intake" to listOf("CAFE"),
+        "cat-certificates-edistrict" to listOf("CAFE"),
+        "cat-scholarship-apply" to listOf("CAFE")
     )
 
     /** The manifest steps for [skillId], or its deterministic

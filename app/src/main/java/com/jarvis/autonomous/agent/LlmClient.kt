@@ -1803,10 +1803,18 @@ class LlmClient(private val prefs: JarvisPreferences) {
         // the dynamic tail only — the static prefix stays
         // byte-identical for prompt caching.
         val hint = NaturalSpeechPolicy.SpokenOpeners.promptHint()
-        return SystemPromptSplit.combine(
-            buildStaticSystemPrompt(),
-            if (hint.isBlank()) dynamic else "$dynamic\n$hint"
-        )
+        // 1.78.0 harness: acceptance criteria initializer + todo
+        // recitation ride the dynamic tail (plan visible in
+        // prompt/chat, never spoken). Static prefix unchanged.
+        val harness = if (goal.isBlank()) "" else
+            Harness1780.todoRecitation(
+                Harness1780.acceptanceCriteria(goal), 0
+            )
+        // 1.78.0 App Cards (silent): per-app cheat-sheets.
+        val appCards = AppCards1780.SEED.joinToString("\n") { it.promptBlock() }
+        val tail = listOf(dynamic, hint, harness, appCards)
+            .filter { it.isNotBlank() }.joinToString("\n")
+        return SystemPromptSplit.combine(buildStaticSystemPrompt(), tail)
     }
 
     /**

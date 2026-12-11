@@ -12856,6 +12856,24 @@ class JarvisAgentEngine(
      * EXECUTE_SKILL itself is never a runnable step
      * (SkillStepExecutor excludes it) — no recursion.
      */
+    /** 1.78.0 never-silent: publish a visible FAILURE card. */
+    private fun publishFailureCard(kind: FailureKind, rawDetail: String) {
+        runCatching {
+            val data = NeverSilent1780.card(
+                kind, rawDetail, System.currentTimeMillis(), "1.78.0-PRO"
+            )
+            JarvisStateRepository.setTalkerCard(
+                TalkerCard(
+                    kind = TalkerCardKind.FAILURE,
+                    title = data.title,
+                    body = NeverSilent1780.honestLine(kind),
+                    copyText = data.copyText,
+                    failureKind = kind.name
+                )
+            )
+        }
+    }
+
     private suspend fun executeSkillSteps(
         d: AgentDecision,
         acc: JarvisAccessibilityService?,
@@ -13012,12 +13030,21 @@ class JarvisAgentEngine(
                         outcomes += "step '$step' gate ne roka: $gateReason"
                     } else {
                         var subResult = executeDecisionAction(sub, acc)
+                        // 1.78.0 idempotency journal: a non-idempotent
+                        // step (send/call/delete/pay-helper) is NEVER
+                        // blindly retried — resume/retry would
+                        // double-send. Checkpoint = SkillRunStore
+                        // recordStep below; started-without-checkpoint
+                        // asks the user (Harness1780.retryDecision).
+                        if (!subResult.ok && !Harness1780.isIdempotent(step)) {
+                            outcomes += "step '$step' dobara nahi chalaya (double-send rok)"
+                        }
                         // U4: one retry for a failed known step —
                         // a transient miss (tap, load) often lands
                         // on the second try. A second failure is
                         // recorded, never retried again here; the
                         // loop re-plans from the failure summary.
-                        if (!subResult.ok) {
+                        if (!subResult.ok && Harness1780.isIdempotent(step)) {
                             subResult = executeDecisionAction(sub, acc)
                         }
                         outcomes += "step '$step' -> ${if (subResult.ok) "ok" else "fail"}: ${subResult.summary.take(120)}"
@@ -13118,6 +13145,21 @@ class JarvisAgentEngine(
         // the journal entries below are the resume pointer; the
         // run record is the evidence of what ran and what it did.
         runCatching { SkillRunStore.finish(skillRunId, ok) }
+        if (!ok) {
+            // 1.78.0 never-silent + eval telemetry (counts only).
+            JarvisStateRepository.addDiagnostic(
+                "skills", "SKILL_EVAL",
+                SkillEval1780.telemetryLine(
+                    skill.id, false,
+                    ErrorTaxonomy.classify(outcomes.joinToString("; "))
+                        .name.lowercase()
+                )
+            )
+            publishFailureCard(
+                FailureKind.SKILL,
+                "skill=${skill.id} " + outcomes.joinToString("; ")
+            )
+        }
         if (ok) {
             // 1.67.0 (S6e): a resume ran the whole remaining tail
             // — nothing is left beyond the cap to queue.

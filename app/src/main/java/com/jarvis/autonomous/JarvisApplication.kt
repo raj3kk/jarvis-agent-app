@@ -4,7 +4,11 @@ import android.app.Application
 import com.jarvis.autonomous.data.CallPower
 import com.jarvis.autonomous.data.FcmTokenClient
 import com.jarvis.autonomous.data.JarvisDiagnosticsFile
+import com.jarvis.autonomous.agent.FailureKind
+import com.jarvis.autonomous.agent.NeverSilent1780
 import com.jarvis.autonomous.data.JarvisStateRepository
+import com.jarvis.autonomous.data.TalkerCard
+import com.jarvis.autonomous.data.TalkerCardKind
 import com.jarvis.autonomous.service.JarvisBackstop
 import com.jarvis.autonomous.shizuku.ShizukuManager
 import kotlinx.coroutines.CoroutineScope
@@ -92,6 +96,33 @@ class JarvisApplication : Application() {
             previous?.uncaughtException(thread, throwable)
         }
         if (proc.isEmpty()) {
+            // 1.78.0 never-silent: a crash in the previous session
+            // becomes a visible FAILURE card (COPY/share/consent
+            // upload) on next launch — once per crash (hash dedupe),
+            // never a silent death. Redacted before display.
+            runCatching {
+                val crash = JarvisDiagnosticsFile.readLastCrash()
+                if (!crash.isNullOrBlank()) {
+                    val prefs = getSharedPreferences("failure_card", MODE_PRIVATE)
+                    val hash = crash.hashCode().toString()
+                    if (prefs.getString("shown_crash_hash", "") != hash) {
+                        prefs.edit().putString("shown_crash_hash", hash).apply()
+                        val data = NeverSilent1780.card(
+                            FailureKind.CRASH, crash,
+                            System.currentTimeMillis(), "1.78.0-PRO"
+                        )
+                        JarvisStateRepository.setTalkerCard(
+                            TalkerCard(
+                                kind = TalkerCardKind.FAILURE,
+                                title = data.title,
+                                body = NeverSilent1780.honestLine(FailureKind.CRASH),
+                                copyText = data.copyText,
+                                failureKind = FailureKind.CRASH.name
+                            )
+                        )
+                    }
+                }
+            }
             // 1.12.0 FCM: register the push token when paired (main
             // process only). Silent no-op when unpaired / no token /
             // no network — the next app start retries.
