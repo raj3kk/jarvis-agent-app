@@ -187,7 +187,7 @@ fun PairingCard(prefs: JarvisPreferences) {
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
                 ) {
-                    Text("Keystore dobara try karo", color = Color.White, fontWeight = FontWeight.Bold)
+                    Text("Keystore dobara try karo", color = JarvisTheme.OnDark, fontWeight = FontWeight.Bold)
                 }
             }
             if (pubPrefix.isNotEmpty()) {
@@ -269,7 +269,7 @@ fun PairingCard(prefs: JarvisPreferences) {
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
                 ) {
-                    Text("Pair karo", color = Color.White, fontWeight = FontWeight.Bold)
+                    Text("Pair karo", color = JarvisTheme.OnDark, fontWeight = FontWeight.Bold)
                 }
                 if (code.isNotEmpty()) {
                     Button(
@@ -319,7 +319,7 @@ fun PairingCard(prefs: JarvisPreferences) {
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
                     ) {
-                        Text("Confirm pairing", color = Color.White, fontWeight = FontWeight.Bold)
+                        Text("Confirm pairing", color = JarvisTheme.OnDark, fontWeight = FontWeight.Bold)
                     }
                 }
                 if (paired) {
@@ -339,7 +339,7 @@ fun PairingCard(prefs: JarvisPreferences) {
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Muted)
                     ) {
-                        Text("Unpair karo", color = Color.White, fontWeight = FontWeight.Bold)
+                        Text("Unpair karo", color = JarvisTheme.OnDark, fontWeight = FontWeight.Bold)
                     }
                 }
             }

@@ -274,7 +274,7 @@ fun LicenceScreen() {
         // Server link + steps
         Card(
             modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = Color.White)
+            colors = CardDefaults.cardColors(containerColor = JarvisTheme.Surface)
         ) {
             Column(
                 modifier = Modifier.padding(14.dp),
@@ -357,7 +357,7 @@ fun LicenceScreen() {
         // Activate
         Card(
             modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = Color.White)
+            colors = CardDefaults.cardColors(containerColor = JarvisTheme.Surface)
         ) {
             Column(
                 modifier = Modifier.padding(14.dp),
@@ -560,7 +560,7 @@ fun LicenceScreen() {
         // Release (session token optional; key+device fallback)
         Card(
             modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = Color.White)
+            colors = CardDefaults.cardColors(containerColor = JarvisTheme.Surface)
         ) {
             Column(
                 modifier = Modifier.padding(14.dp),
@@ -657,7 +657,7 @@ fun LicenceScreen() {
         // Global-learning opt-out toggle
         Card(
             modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = Color.White)
+            colors = CardDefaults.cardColors(containerColor = JarvisTheme.Surface)
         ) {
             Column(modifier = Modifier.padding(14.dp)) {
                 Row(

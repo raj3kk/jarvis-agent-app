@@ -308,13 +308,13 @@ fun CallsScreen() {
                             },
                             fontWeight = FontWeight.Bold,
                             fontSize = 15.sp,
-                            color = Color.White
+                            color = JarvisTheme.OnDark
                         )
                         Text(
                             text = callState.label,
                             fontSize = 13.sp,
                             fontFamily = FontFamily.Monospace,
-                            color = Color.White
+                            color = JarvisTheme.OnDark
                         )
                         if (callState.startedAtMs > 0 && callState.status == CallPower.CallStatus.ACTIVE) {
                             val secs = (nowMs - callState.startedAtMs) / 1000
@@ -326,28 +326,28 @@ fun CallsScreen() {
                                         else -> ""
                                     },
                                 fontSize = 12.sp,
-                                color = Color.White
+                                color = JarvisTheme.OnDark
                             )
                         }
                         if (callState.audioStatus.isNotBlank()) {
                             Text(
                                 text = callState.audioStatus,
                                 fontSize = 12.sp,
-                                color = Color.White
+                                color = JarvisTheme.OnDark
                             )
                         }
                         if (callState.lastCallerText.isNotBlank()) {
                             Text(
                                 text = "Caller: ${callState.lastCallerText}",
                                 fontSize = 12.sp,
-                                color = Color.White
+                                color = JarvisTheme.OnDark
                             )
                         }
                         if (callState.lastReplyText.isNotBlank()) {
                             Text(
                                 text = "Jarvis: ${callState.lastReplyText}",
                                 fontSize = 12.sp,
-                                color = Color.White
+                                color = JarvisTheme.OnDark
                             )
                         }
                         if (callState.status == CallPower.CallStatus.RINGING) {
@@ -361,12 +361,12 @@ fun CallsScreen() {
                                         }
                                     },
                                     enabled = talksEnabled,
-                                    colors = ButtonDefaults.buttonColors(containerColor = Color.White)
+                                    colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Surface)
                                 ) { Text("Jarvis uthaye", color = JarvisTheme.Success, fontSize = 12.sp) }
                                 Button(
                                     onClick = { JarvisCallCompanionService.endCurrent() },
                                     colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
-                                ) { Text("Reject", color = Color.White, fontSize = 12.sp) }
+                                ) { Text("Reject", color = JarvisTheme.OnDark, fontSize = 12.sp) }
                             }
                         } else {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -375,7 +375,7 @@ fun CallsScreen() {
                                         val next = !callState.muted
                                         JarvisCallCompanionService.setMutedCurrent(next)
                                     },
-                                    colors = ButtonDefaults.buttonColors(containerColor = Color.White)
+                                    colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Surface)
                                 ) {
                                     Text(
                                         if (callState.muted) "Unmute" else "Mute",
@@ -406,7 +406,7 @@ fun CallsScreen() {
                                                 message = "Hold nahi hua — call ACTIVE honi chahiye."
                                             }
                                         },
-                                        colors = ButtonDefaults.buttonColors(containerColor = Color.White)
+                                        colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Surface)
                                     ) {
                                         Text(
                                             if (held) "Unhold" else "Hold",
@@ -419,7 +419,7 @@ fun CallsScreen() {
                                         val next = !callState.speaker
                                         JarvisCallCompanionService.setSpeakerCurrent(next)
                                     },
-                                    colors = ButtonDefaults.buttonColors(containerColor = Color.White)
+                                    colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Surface)
                                 ) {
                                     Text(
                                         if (callState.speaker) "Earpiece" else "Speaker",
@@ -429,25 +429,25 @@ fun CallsScreen() {
                                 Button(
                                     onClick = { JarvisCallCompanionService.endCurrent() },
                                     colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
-                                ) { Text("End", color = Color.White, fontSize = 12.sp) }
+                                ) { Text("End", color = JarvisTheme.OnDark, fontSize = 12.sp) }
                             }
                             if (callState.status == CallPower.CallStatus.ACTIVE) {
                                 Text(
                                     text = "DTMF (keypad):",
                                     fontSize = 12.sp,
-                                    color = Color.White
+                                    color = JarvisTheme.OnDark
                                 )
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     listOf('1', '2', '3', '4', '5').forEach { d ->
                                         TextButton(onClick = { JarvisCallCompanionService.sendDtmfCurrent(d) }) {
-                                            Text(d.toString(), color = Color.White, fontSize = 14.sp)
+                                            Text(d.toString(), color = JarvisTheme.OnDark, fontSize = 14.sp)
                                         }
                                     }
                                 }
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     listOf('6', '7', '8', '9', '0').forEach { d ->
                                         TextButton(onClick = { JarvisCallCompanionService.sendDtmfCurrent(d) }) {
-                                            Text(d.toString(), color = Color.White, fontSize = 14.sp)
+                                            Text(d.toString(), color = JarvisTheme.OnDark, fontSize = 14.sp)
                                         }
                                     }
                                 }
@@ -460,7 +460,7 @@ fun CallsScreen() {
                                 OutlinedTextField(
                                     value = relayText,
                                     onValueChange = { relayText = it },
-                                    label = { Text("Caller ko bolo…", fontSize = 11.sp, color = Color.White) },
+                                    label = { Text("Caller ko bolo…", fontSize = 11.sp, color = JarvisTheme.OnDark) },
                                     singleLine = true,
                                     modifier = Modifier.fillMaxWidth()
                                 )
@@ -473,7 +473,7 @@ fun CallsScreen() {
                                                 relayText = ""
                                             }
                                         },
-                                        colors = ButtonDefaults.buttonColors(containerColor = Color.White)
+                                        colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Surface)
                                     ) { Text("Bolo", color = JarvisTheme.Success, fontSize = 12.sp) }
                                     Button(
                                         onClick = {
@@ -481,14 +481,14 @@ fun CallsScreen() {
                                             echoAsked = true
                                             message = "Echo test chal raha hai (10 s) — helper se poochho: apni awaaz wapas suni?"
                                         },
-                                        colors = ButtonDefaults.buttonColors(containerColor = Color.White)
+                                        colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Surface)
                                     ) { Text("Echo test", color = JarvisTheme.Success, fontSize = 12.sp) }
                                 }
                                 if (echoAsked) {
                                     Text(
                                         text = "Caller ne apni awaaz wapas suni (echo)?",
                                         fontSize = 12.sp,
-                                        color = Color.White
+                                        color = JarvisTheme.OnDark
                                     )
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         Button(
@@ -497,7 +497,7 @@ fun CallsScreen() {
                                                 echoAsked = false
                                                 message = "Echo test PASS — clean tap is phone par verified hai. Agli probe me P10 PASS aayega."
                                             },
-                                            colors = ButtonDefaults.buttonColors(containerColor = Color.White)
+                                            colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Surface)
                                         ) { Text("Haan, suni", color = JarvisTheme.Success, fontSize = 12.sp) }
                                         Button(
                                             onClick = {
@@ -506,7 +506,7 @@ fun CallsScreen() {
                                                 message = "Echo test FAIL — caller ko echo nahi suna. Tap is phone par verified nahi hai; report bhej do."
                                             },
                                             colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
-                                        ) { Text("Nahi suni", color = Color.White, fontSize = 12.sp) }
+                                        ) { Text("Nahi suni", color = JarvisTheme.OnDark, fontSize = 12.sp) }
                                     }
                                 }
                             }
@@ -555,19 +555,19 @@ fun CallsScreen() {
                             onClick = { number = number.dropLast(1) },
                             modifier = Modifier.weight(1f),
                             colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Muted)
-                        ) { Text("⌫", color = Color.White, fontSize = 14.sp) }
+                        ) { Text("⌫", color = JarvisTheme.OnDark, fontSize = 14.sp) }
                         Button(
                             onClick = { dial() },
                             modifier = Modifier.weight(1f),
                             enabled = !inCall,
                             colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
-                        ) { Text("Call karo", color = Color.White, fontSize = 12.sp) }
+                        ) { Text("Call karo", color = JarvisTheme.OnDark, fontSize = 12.sp) }
                         Button(
                             onClick = { whatsappCall() },
                             modifier = Modifier.weight(1f),
                             enabled = !inCall,
                             colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
-                        ) { Text("WhatsApp call", color = Color.White, fontSize = 12.sp) }
+                        ) { Text("WhatsApp call", color = JarvisTheme.OnDark, fontSize = 12.sp) }
                     }
                     Text(
                         text = "WhatsApp call speaker se hogi — awaaz saaf nahi hogi (acoustic path). " +

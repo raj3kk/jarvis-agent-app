@@ -220,7 +220,7 @@ fun AutomationScreen(
         for (automation in automations) {
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = Color.White)
+                colors = CardDefaults.cardColors(containerColor = JarvisTheme.Surface)
             ) {
                 Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(automation.name, fontSize = 13.sp, fontWeight = FontWeight.Bold)

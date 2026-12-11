@@ -112,7 +112,7 @@ fun ConfirmCard(
                         Button(
                             onClick = { onConfirm(merged) },
                             colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
-                        ) { Text("Dobara confirm karo", color = Color.White, fontWeight = FontWeight.Bold) }
+                        ) { Text("Dobara confirm karo", color = JarvisTheme.OnDark, fontWeight = FontWeight.Bold) }
                         OutlinedButton(onClick = onDismiss) { Text("Band karo") }
                     }
                 }
@@ -123,7 +123,7 @@ fun ConfirmCard(
                         enabled = stillMissing.isEmpty(),
                         modifier = Modifier.fillMaxWidth(),
                         colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
-                    ) { Text("Confirm & Proceed", color = Color.White, fontWeight = FontWeight.Bold) }
+                    ) { Text("Confirm & Proceed", color = JarvisTheme.OnDark, fontWeight = FontWeight.Bold) }
                     if (stillMissing.isNotEmpty()) {
                         Text(
                             text = "Pehle ye bharo: ${stillMissing.joinToString(", ")}",

@@ -45,7 +45,7 @@ fun CaptchaAutoSolvePermissionCard(
                 fontWeight = FontWeight.Bold,
                 fontSize = 16.sp,
                 fontFamily = JarvisTheme.DisplayFont,
-                color = JarvisTheme.GoldDark
+                color = JarvisTheme.Ink
             )
             Text(
                 text = "Jab Jarvis ke browser task me captcha aayega, Jarvis pehle khud solve " +
@@ -68,7 +68,7 @@ fun CaptchaAutoSolvePermissionCard(
                 Button(
                     onClick = onAllow,
                     colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
-                ) { Text("Samajh gaya — hamesha allow karo", color = Color.White, fontWeight = FontWeight.Bold) }
+                ) { Text("Samajh gaya — hamesha allow karo", color = JarvisTheme.OnDark, fontWeight = FontWeight.Bold) }
                 OutlinedButton(onClick = onKeepHuman) { Text("Nahi — human-assist hi rakho") }
             }
             Text(

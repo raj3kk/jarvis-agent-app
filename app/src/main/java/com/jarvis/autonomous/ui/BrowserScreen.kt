@@ -161,9 +161,9 @@ import org.json.JSONObject
  * never auto-loads an unapproved URL — manual typing is the user
  * asking, by definition. See the integration notes for the exact rule.
  *
- * THEME (miss-analysis item 10): royal theme (1.54.0), same as the rest
- * of the app — cream background, royal-navy primary, gold accent, ink
- * text, royal-slate muted. No default grey screens.
+ * THEME (miss-analysis item 10): AUREON theme (1.68.0), same as the rest
+ * of the app — beige background, black primary, maroon accent, black
+ * text, black-60% muted. No default grey screens.
  *
  * SHARED RENDERING ENGINE (preview decision 2026-11-02 23:09 IST):
  * the WebView setup here is NOT tab-only. [JarvisWebView] is the
@@ -3160,7 +3160,7 @@ fun JarvisWebView(
             // Shared instance survives tab switches: no destroy,
             // no pause here (pause follows the activity lifecycle).
         },
-        modifier = modifier.background(Color.White)
+        modifier = modifier.background(Color.White) // 1.68.0: white kept — WebView content (content, not chrome)
     )
     }
 }

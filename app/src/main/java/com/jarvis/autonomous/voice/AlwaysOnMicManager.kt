@@ -411,6 +411,13 @@ class AlwaysOnMicManager(
     private var oneShotTimeoutRunnable: Runnable? = null
     private var oneShotDelivered: Boolean = false
     private var oneShotActive: Boolean = false
+    // 1.68.0 (§7.3): hold-to-talk transcript memory — the final
+    // result when the recognizer delivers one, else the last live
+    // partial. A hold ends by finger-up, not by a final result, so
+    // the release path reads the best text from here instead of
+    // waiting for a callback that will never come.
+    private var lastOneShotPartial: String = ""
+    private var lastOneShotFinal: String? = null
     // ---- 1.36.3-PRO: TTS suspension (hard restriction) ----
     // While Jarvis speaks, the recognizer is SUSPENDED — no
     // listening during TTS, period — plus a tail gate after the
@@ -2834,9 +2841,36 @@ class AlwaysOnMicManager(
      * fires exactly once (delivered guard).
      */
     fun listenOnceAsync(timeoutMs: Long, callback: (String?) -> Unit) {
+        if (!oneShotGuards(callback)) return
+        // 1.36.3-PRO: a one-shot starting right after a question
+        // was spoken would listen inside the TTS tail — defer
+        // it until the tail-gate resume. The guards above stay
+        // outside the deferral (instant answers, not sessions).
+        runAfterTtsGate { listenOnceAsyncNow(timeoutMs, null, callback) }
+    }
+
+    /**
+     * 1.68.0 (§7.3): hold-to-talk variant of the one-shot — the
+     * SAME recognizer, the SAME guards, the SAME single session
+     * as [listenOnceAsync]; the only difference is live partial
+     * results ([onPartial]) so the field can show
+     * "Sun raha hoon… <partial>" while the user holds. No new
+     * SpeechRecognizer is created, no new recognizer code.
+     */
+    fun listenOnceWithPartialsAsync(
+        timeoutMs: Long,
+        onPartial: (String) -> Unit,
+        callback: (String?) -> Unit
+    ) {
+        if (!oneShotGuards(callback)) return
+        runAfterTtsGate { listenOnceAsyncNow(timeoutMs, onPartial, callback) }
+    }
+
+    /** Shared one-shot guards (loop-off, permission, recognizer). False = the callback already fired with null. */
+    private fun oneShotGuards(callback: (String?) -> Unit): Boolean {
         if (enabled) {
             callback(null)
-            return
+            return false
         }
         if (!isRecordAudioGranted()) {
             JarvisStateRepository.addDiagnostic(
@@ -2844,7 +2878,7 @@ class AlwaysOnMicManager(
                 "One-shot refused: RECORD_AUDIO not granted."
             )
             callback(null)
-            return
+            return false
         }
         if (!SpeechRecognizer.isRecognitionAvailable(appContext)) {
             JarvisStateRepository.addDiagnostic(
@@ -2852,19 +2886,46 @@ class AlwaysOnMicManager(
                 "One-shot refused: system speech recognition is not available on this device."
             )
             callback(null)
-            return
+            return false
         }
-        // 1.36.3-PRO: a one-shot starting right after a question
-        // was spoken would listen inside the TTS tail — defer
-        // it until the tail-gate resume. The guards above stay
-        // outside the deferral (instant answers, not sessions).
-        runAfterTtsGate { listenOnceAsyncNow(timeoutMs, callback) }
+        return true
     }
 
-    private fun listenOnceAsyncNow(timeoutMs: Long, callback: (String?) -> Unit) {
+    /**
+     * 1.68.0 (§7.3): the best transcript so far for a hold that
+     * ends by finger-up — the final when the recognizer delivered
+     * one, else the last live partial. A partial that echoes
+     * Jarvis's own speech is dropped (the same echo rule the
+     * final-result path uses — the 2026-12-08 self-talk lesson).
+     */
+    fun lastOneShotPartialText(): String {
+        val final = lastOneShotFinal?.takeIf { it.isNotBlank() }
+        if (final != null) return final
+        val partial = lastOneShotPartial.takeIf { it.isNotBlank() } ?: return ""
+        return if (isEchoOfAnySpoken(partial)) "" else partial
+    }
+
+    /**
+     * 1.68.0 (§7.3): end a hold now — cancel the one-shot session
+     * and return the best transcript (final if delivered, else
+     * the last partial, else null). Called by the FGS on
+     * ACTION_HOLD_STOP (finger-up).
+     */
+    fun finishHoldNow(): String? {
+        cancelListenOnce()
+        return lastOneShotPartialText().takeIf { it.isNotBlank() }
+    }
+
+    private fun listenOnceAsyncNow(
+        timeoutMs: Long,
+        onPartial: ((String) -> Unit)?,
+        callback: (String?) -> Unit
+    ) {
         cancelListenOnce()
         oneShotActive = true
         oneShotDelivered = false
+        lastOneShotPartial = ""
+        lastOneShotFinal = null
         val recognizer = runCatching {
             SpeechRecognizer.createSpeechRecognizer(appContext)
         }.getOrNull()
@@ -2922,9 +2983,24 @@ class AlwaysOnMicManager(
                     mainHandler.post { callback(null) }
                     return
                 }
+                // 1.68.0 (§7.3): remember the final — a hold that
+                // is still going reads it on finger-up.
+                if (text.isNotBlank()) lastOneShotFinal = text
                 mainHandler.post { callback(text.ifBlank { null }) }
             }
-            override fun onPartialResults(partialResults: Bundle?) {}
+            override fun onPartialResults(partialResults: Bundle?) {
+                // 1.68.0 (§7.3): live partials for hold-to-talk —
+                // the field shows them while the user holds. The
+                // loop's one-shot path passes no onPartial, so its
+                // behaviour is unchanged.
+                val partial = partialResults
+                    ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    ?.firstOrNull().orEmpty()
+                if (partial.isNotBlank()) {
+                    lastOneShotPartial = partial
+                    onPartial?.invoke(partial)
+                }
+            }
             override fun onEvent(eventType: Int, params: Bundle?) {}
         })
         val started = runCatching {

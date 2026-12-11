@@ -20,6 +20,8 @@ import android.view.inputmethod.InputMethodManager
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.TextView
@@ -95,6 +97,22 @@ class FloatingJarvisOverlay(
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private var rootView: LinearLayout? = null
     private var circleView: TextView? = null
+    private var circleContainer: FrameLayout? = null
+    private var circleImageView: ImageView? = null
+    // 1.68.0 (HUD 3D frames): the frame cycler state. The ImageView
+    // shows the pre-rendered 3D frames; the emoji TextView stays as
+    // the fallback (frames missing / load failure → emoji, never a
+    // blank circle). The cycler runs in overlayScope, so hide()
+    // cancels it with the scope.
+    private var hudFrameJob: Job? = null
+    private var hudFramesOn: Boolean = false
+    private var hudBaseFrames: List<Int> = emptyList()
+    private var hudBaseIndex: Int = 0
+    private var hudOneShot: List<Int>? = null
+    private var hudOneShotIndex: Int = 0
+    private var hudNextBlinkMs: Long = 0L
+    private var hudLastState: AgentRunState? = null
+    private var hudWaved: Boolean = false
     private var squareContainer: LinearLayout? = null
     private var pillRow: LinearLayout? = null
     private var panelInput: EditText? = null
@@ -180,7 +198,11 @@ class FloatingJarvisOverlay(
             alpha = HudShapePolicy.clampAlpha(initialAlpha)
         }
 
-        // The circle: a small icon showing the state emoji.
+        // The circle: a small icon showing the state emoji — 1.68.0:
+        // the emoji TextView now shares a FrameLayout with an
+        // ImageView that plays the pre-rendered 3D frames (same
+        // oval, same size). Frames on → ImageView visible, emoji
+        // hidden; frames off/failed → emoji, never a blank circle.
         val circle = TextView(context).apply {
             text = "🎙️"
             textSize = 22f
@@ -194,9 +216,28 @@ class FloatingJarvisOverlay(
                 // remains readable and the circle stays tappable
                 // (never faded to invisible). The transparency
                 // SeekBar multiplies the whole root on top of this.
-                setColor(Color.parseColor("#B3071120"))
-                setStroke(3, Color.parseColor("#00E5FF"))
+                setColor(Color.parseColor("#B3000000"))
+                setStroke(3, Color.parseColor("#ECD3B5"))
             }
+        }
+        val circleImage = ImageView(context).apply {
+            visibility = View.GONE
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            // Same oval + size as the emoji circle (72 dp — the
+            // emoji circle is ~22sp text + 48 padding). The frame
+            // JPEGs are square head-and-shoulders crops, so
+            // CENTER_CROP fills the oval without distortion.
+            val sizePx = (72 * context.resources.displayMetrics.density).toInt()
+            layoutParams = FrameLayout.LayoutParams(sizePx, sizePx)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#B3000000"))
+                setStroke(3, Color.parseColor("#ECD3B5"))
+            }
+        }
+        val circleWrap = FrameLayout(context).apply {
+            addView(circle)
+            addView(circleImage)
         }
 
         // The square: the status header (pill row) + the panel.
@@ -211,14 +252,14 @@ class FloatingJarvisOverlay(
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 64f
-                setColor(Color.parseColor("#B3071120"))
-                setStroke(3, Color.parseColor("#00E5FF"))
+                setColor(Color.parseColor("#B3000000"))
+                setStroke(3, Color.parseColor("#ECD3B5"))
             }
         }
 
         val statusLabel = TextView(context).apply {
             text = "JARVIS Ready"
-            setTextColor(Color.parseColor("#E0F7FA"))
+            setTextColor(Color.parseColor("#ECD3B5"))
             textSize = 12f
             maxWidth = 440
             maxLines = 1
@@ -228,7 +269,7 @@ class FloatingJarvisOverlay(
 
         val collapseBtn = TextView(context).apply {
             text = "－"
-            setTextColor(Color.parseColor("#00E5FF"))
+            setTextColor(Color.parseColor("#ECD3B5"))
             textSize = 16f
             setPadding(12, 4, 8, 4)
             setOnClickListener { collapseToCircle() }
@@ -256,13 +297,15 @@ class FloatingJarvisOverlay(
         square.addView(pill)
         square.addView(panel)
 
-        root.addView(circle)
+        root.addView(circleWrap)
         root.addView(square)
 
         runCatching {
             windowManager.addView(root, params)
             rootView = root
             circleView = circle
+            circleContainer = circleWrap
+            circleImageView = circleImage
             squareContainer = square
             pillRow = pill
             statusTextView = statusLabel
@@ -281,7 +324,7 @@ class FloatingJarvisOverlay(
         // (small movement) on the circle EXPANDS to the square; a
         // tap on the header just resets the auto-collapse timer.
         // (Attached after addView — attachDrag needs rootView set.)
-        attachDrag(circle) { expandToSquare() }
+        attachDrag(circleWrap) { expandToSquare() }
         attachDrag(pill) { resetAutoCollapseTimer() }
 
         overlayScope = CoroutineScope(SupervisorJob() + Dispatchers.Main).apply {
@@ -311,6 +354,24 @@ class FloatingJarvisOverlay(
                     quint.copy(playback = playback)
                 }.collect { (state, step, loopOn, listening, reconnecting, playback) ->
                     updateHudAppearance(state, step, loopOn, listening, reconnecting, playback)
+                }
+            }
+        }
+
+        // 1.68.0: HUD 3D frame cycler — started once, only when the
+        // bundled frames exist. It reads hudBaseFrames/hudOneShot
+        // (set by updateHudAppearance on every state change) and
+        // advances ~12 fps. hide() cancels the scope, which cancels
+        // this job too. A missing frame set is not an error — the
+        // emoji circle stays (spec §1.5 fallback).
+        if (Hud3dFrames.available(context)) {
+            hudFramesOn = true
+            hudBaseFrames = Hud3dFrames.IDLE
+            hudNextBlinkMs = System.currentTimeMillis() + Hud3dFrames.BLINK_EVERY_MIN_MS
+            hudFrameJob = overlayScope?.launch {
+                while (true) {
+                    advanceHudFrame()
+                    delay(Hud3dFrames.FRAME_INTERVAL_MS)
                 }
             }
         }
@@ -368,7 +429,7 @@ class FloatingJarvisOverlay(
      */
     private fun applyDecision(decision: HudShapePolicy.ShapeDecision) {
         currentShape = decision.shape
-        circleView?.visibility =
+        circleContainer?.visibility =
             if (decision.shape == HudShapePolicy.Shape.CIRCLE) View.VISIBLE else View.GONE
         squareContainer?.visibility =
             if (decision.shape == HudShapePolicy.Shape.SQUARE) View.VISIBLE else View.GONE
@@ -653,8 +714,8 @@ class FloatingJarvisOverlay(
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 32f
-                setColor(Color.parseColor("#E6071120"))
-                setStroke(3, Color.parseColor("#00E5FF"))
+                setColor(Color.parseColor("#E6000000"))
+                setStroke(3, Color.parseColor("#ECD3B5"))
             }
             // Taps on empty panel space reset the 10 s countdown.
             // (Button taps reset it in their own click listeners;
@@ -674,16 +735,16 @@ class FloatingJarvisOverlay(
         }
         val micLabel = TextView(context).apply {
             text = "Mic: OFF"
-            setTextColor(Color.parseColor("#E0F7FA"))
+            setTextColor(Color.parseColor("#ECD3B5"))
             textSize = 13f
             setPadding(0, 0, 16, 0)
         }
         val micToggle = TextView(context).apply {
             text = "Mic ON karo"
-            setTextColor(Color.parseColor("#FFFFFF"))
+            setTextColor(Color.parseColor("#ECD3B5"))
             textSize = 13f
             setPadding(28, 14, 28, 14)
-            background = panelButtonBackground("#B31E3A34")
+            background = panelButtonBackground("#B3000000")
             setOnClickListener {
                 resetAutoCollapseTimer()
                 onMicTap()
@@ -696,7 +757,7 @@ class FloatingJarvisOverlay(
         // ---- 1.65.0: hidden-display run progress line (hidden until a run starts). ----
         val hiddenRunLine = TextView(context).apply {
             text = ""
-            setTextColor(Color.parseColor("#FFD54F"))
+            setTextColor(Color.parseColor("#ECD3B5"))
             textSize = 13f
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
@@ -714,13 +775,13 @@ class FloatingJarvisOverlay(
         }
         val permTitle = TextView(context).apply {
             text = "Permission chahiye"
-            setTextColor(Color.parseColor("#FFD54F"))
+            setTextColor(Color.parseColor("#ECD3B5"))
             textSize = 14f
             setPadding(0, 0, 0, 4)
         }
         val permDetail = TextView(context).apply {
             text = ""
-            setTextColor(Color.parseColor("#E0F7FA"))
+            setTextColor(Color.parseColor("#ECD3B5"))
             textSize = 12f
             maxLines = 3
             ellipsize = TextUtils.TruncateAt.END
@@ -732,7 +793,7 @@ class FloatingJarvisOverlay(
         }
         val allowBtn = TextView(context).apply {
             text = "Allow"
-            setTextColor(Color.parseColor("#FFFFFF"))
+            setTextColor(Color.parseColor("#ECD3B5"))
             textSize = 13f
             setPadding(24, 14, 24, 14)
             background = panelButtonBackground("#B32E7D32")
@@ -740,15 +801,15 @@ class FloatingJarvisOverlay(
         }
         val allowAllBtn = TextView(context).apply {
             text = "Allow all time"
-            setTextColor(Color.parseColor("#FFFFFF"))
+            setTextColor(Color.parseColor("#ECD3B5"))
             textSize = 13f
             setPadding(24, 14, 24, 14)
-            background = panelButtonBackground("#B31E3A34")
+            background = panelButtonBackground("#B3000000")
             setOnClickListener { answerPermission(HudPermissionAnswer.ALLOW_ALL_TIME) }
         }
         val denyBtn = TextView(context).apply {
             text = "Deny"
-            setTextColor(Color.parseColor("#FFFFFF"))
+            setTextColor(Color.parseColor("#ECD3B5"))
             textSize = 13f
             setPadding(24, 14, 24, 14)
             background = panelButtonBackground("#B3B71C1C")
@@ -768,14 +829,14 @@ class FloatingJarvisOverlay(
         // ---- Detail-fill: the question Jarvis is waiting for. ----
         val detailLabel = TextView(context).apply {
             text = "📝 Detail bharo"
-            setTextColor(Color.parseColor("#E0F7FA"))
+            setTextColor(Color.parseColor("#ECD3B5"))
             textSize = 13f
             setPadding(0, 14, 0, 4)
         }
         panel.addView(detailLabel)
         val detailQuestion = TextView(context).apply {
             text = "Jarvis jab koi detail maangega, sawal yahan dikhega."
-            setTextColor(Color.parseColor("#B0BEC5"))
+            setTextColor(Color.parseColor("#B3ECD3B5"))
             textSize = 12f
             maxLines = 3
             ellipsize = TextUtils.TruncateAt.END
@@ -785,15 +846,15 @@ class FloatingJarvisOverlay(
         detailQuestionView = detailQuestion
         val detailField = EditText(context).apply {
             hint = "Detail yahan likho…"
-            setHintTextColor(Color.parseColor("#78909C"))
-            setTextColor(Color.parseColor("#E0F7FA"))
+            setHintTextColor(Color.parseColor("#B3ECD3B5"))
+            setTextColor(Color.parseColor("#ECD3B5"))
             textSize = 14f
             maxLines = 4
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 24f
-                setColor(Color.parseColor("#FF0A2E3A"))
-                setStroke(2, Color.parseColor("#455A64"))
+                setColor(Color.parseColor("#FF000000"))
+                setStroke(2, Color.parseColor("#B3ECD3B5"))
             }
             setPadding(24, 16, 24, 16)
             layoutParams = LinearLayout.LayoutParams(
@@ -806,10 +867,10 @@ class FloatingJarvisOverlay(
         detailInput = detailField
         val detailSendBtn = TextView(context).apply {
             text = "Detail bhejo"
-            setTextColor(Color.parseColor("#FFFFFF"))
+            setTextColor(Color.parseColor("#ECD3B5"))
             textSize = 13f
             setPadding(28, 14, 28, 14)
-            background = panelButtonBackground("#B31E3A34")
+            background = panelButtonBackground("#B3000000")
             setOnClickListener {
                 resetAutoCollapseTimer()
                 val text = detailField.text?.toString()?.trim().orEmpty()
@@ -833,15 +894,15 @@ class FloatingJarvisOverlay(
         // Text input.
         val input = EditText(context).apply {
             hint = "Yahan likho…"
-            setHintTextColor(Color.parseColor("#78909C"))
-            setTextColor(Color.parseColor("#E0F7FA"))
+            setHintTextColor(Color.parseColor("#B3ECD3B5"))
+            setTextColor(Color.parseColor("#ECD3B5"))
             textSize = 14f
             maxLines = 4
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 24f
-                setColor(Color.parseColor("#FF0A2E3A"))
-                setStroke(2, Color.parseColor("#455A64"))
+                setColor(Color.parseColor("#FF000000"))
+                setStroke(2, Color.parseColor("#B3ECD3B5"))
             }
             setPadding(24, 16, 24, 16)
             layoutParams = LinearLayout.LayoutParams(
@@ -861,10 +922,10 @@ class FloatingJarvisOverlay(
         }
         val sendBtn = TextView(context).apply {
             text = "Bhejo"
-            setTextColor(Color.parseColor("#FFFFFF"))
+            setTextColor(Color.parseColor("#ECD3B5"))
             textSize = 13f
             setPadding(28, 14, 28, 14)
-            background = panelButtonBackground("#B31E3A34")
+            background = panelButtonBackground("#B3000000")
             setOnClickListener {
                 resetAutoCollapseTimer()
                 val text = input.text?.toString()?.trim().orEmpty()
@@ -876,10 +937,10 @@ class FloatingJarvisOverlay(
         }
         val speakBtn = TextView(context).apply {
             text = "🔊 Bolo"
-            setTextColor(Color.parseColor("#FFFFFF"))
+            setTextColor(Color.parseColor("#ECD3B5"))
             textSize = 13f
             setPadding(28, 14, 28, 14)
-            background = panelButtonBackground("#B31E3A34")
+            background = panelButtonBackground("#B3000000")
             setOnClickListener {
                 resetAutoCollapseTimer()
                 val text = input.text?.toString()?.trim().orEmpty()
@@ -901,10 +962,10 @@ class FloatingJarvisOverlay(
         }
         val docBtn = TextView(context).apply {
             text = "＋ Document"
-            setTextColor(Color.parseColor("#FFFFFF"))
+            setTextColor(Color.parseColor("#ECD3B5"))
             textSize = 13f
             setPadding(24, 14, 24, 14)
-            background = panelButtonBackground("#B31E3A34")
+            background = panelButtonBackground("#B3000000")
             setOnClickListener {
                 resetAutoCollapseTimer()
                 onAddDoc()
@@ -912,10 +973,10 @@ class FloatingJarvisOverlay(
         }
         val photoBtn = TextView(context).apply {
             text = "＋ Photo"
-            setTextColor(Color.parseColor("#FFFFFF"))
+            setTextColor(Color.parseColor("#ECD3B5"))
             textSize = 13f
             setPadding(24, 14, 24, 14)
-            background = panelButtonBackground("#B31E3A34")
+            background = panelButtonBackground("#B3000000")
             setOnClickListener {
                 resetAutoCollapseTimer()
                 onAddImage()
@@ -923,10 +984,10 @@ class FloatingJarvisOverlay(
         }
         val linkBtn = TextView(context).apply {
             text = "＋ Link"
-            setTextColor(Color.parseColor("#FFFFFF"))
+            setTextColor(Color.parseColor("#ECD3B5"))
             textSize = 13f
             setPadding(24, 14, 24, 14)
-            background = panelButtonBackground("#B31E3A34")
+            background = panelButtonBackground("#B3000000")
             setOnClickListener {
                 resetAutoCollapseTimer()
                 onAddLink()
@@ -945,16 +1006,16 @@ class FloatingJarvisOverlay(
         }
         val screenLabel = TextView(context).apply {
             text = "📺 Screen"
-            setTextColor(Color.parseColor("#E0F7FA"))
+            setTextColor(Color.parseColor("#ECD3B5"))
             textSize = 13f
             setPadding(0, 0, 16, 0)
         }
         val screenToggle = TextView(context).apply {
             text = "Dikhao"
-            setTextColor(Color.parseColor("#FFFFFF"))
+            setTextColor(Color.parseColor("#ECD3B5"))
             textSize = 13f
             setPadding(24, 14, 24, 14)
-            background = panelButtonBackground("#B31E3A34")
+            background = panelButtonBackground("#B3000000")
             setOnClickListener {
                 resetAutoCollapseTimer()
                 if (miniScreenContainer?.visibility == View.VISIBLE) {
@@ -999,7 +1060,7 @@ class FloatingJarvisOverlay(
         }
         val docSnippet = TextView(context).apply {
             text = ""
-            setTextColor(Color.parseColor("#E0F7FA"))
+            setTextColor(Color.parseColor("#ECD3B5"))
             textSize = 12f
             maxLines = 4
             ellipsize = TextUtils.TruncateAt.END
@@ -1007,10 +1068,10 @@ class FloatingJarvisOverlay(
         }
         val docViewBtn = TextView(context).apply {
             text = "Trained tab me dekho"
-            setTextColor(Color.parseColor("#FFFFFF"))
+            setTextColor(Color.parseColor("#ECD3B5"))
             textSize = 13f
             setPadding(24, 14, 24, 14)
-            background = panelButtonBackground("#B31E3A34")
+            background = panelButtonBackground("#B3000000")
             setOnClickListener {
                 resetAutoCollapseTimer()
                 onViewStoredDoc()
@@ -1027,7 +1088,7 @@ class FloatingJarvisOverlay(
         // ---- Transparency (SeekBar, 0..100 -> alpha 0.4..1.0). ----
         val alphaLabel = TextView(context).apply {
             text = "Transparency"
-            setTextColor(Color.parseColor("#B0BEC5"))
+            setTextColor(Color.parseColor("#B3ECD3B5"))
             textSize = 12f
             setPadding(0, 14, 0, 4)
         }
@@ -1060,7 +1121,7 @@ class FloatingJarvisOverlay(
         // Plain-words status (same line as the pill).
         val status = TextView(context).apply {
             text = "JARVIS Ready"
-            setTextColor(Color.parseColor("#B0BEC5"))
+            setTextColor(Color.parseColor("#B3ECD3B5"))
             textSize = 12f
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
@@ -1079,14 +1140,14 @@ class FloatingJarvisOverlay(
         }
         val collapseBtn = TextView(context).apply {
             text = "Band karo"
-            setTextColor(Color.parseColor("#B0BEC5"))
+            setTextColor(Color.parseColor("#B3ECD3B5"))
             textSize = 12f
             setPadding(0, 0, 24, 0)
             setOnClickListener { collapseToCircle() }
         }
         val hideBtn = TextView(context).apply {
             text = "Chhupao"
-            setTextColor(Color.parseColor("#B0BEC5"))
+            setTextColor(Color.parseColor("#B3ECD3B5"))
             textSize = 12f
             setPadding(0, 0, 0, 0)
             setOnClickListener {
@@ -1125,7 +1186,7 @@ class FloatingJarvisOverlay(
             shape = GradientDrawable.RECTANGLE
             cornerRadius = 32f
             setColor(Color.parseColor(colorHex))
-            setStroke(2, Color.parseColor("#00E5FF"))
+            setStroke(2, Color.parseColor("#ECD3B5"))
         }
     }
 
@@ -1236,11 +1297,97 @@ class FloatingJarvisOverlay(
         statusTextView?.text = label
         stopButton?.visibility = if (showStop) View.VISIBLE else View.GONE
         bg?.setStroke(3, Color.parseColor(borderColor))
+        // 1.68.0: the 3D frames follow the same state (the pill
+        // label/border truthfulness above is unchanged — the frames
+        // are the circle's face, not a second status).
+        updateHudFrames(state, playback)
         // R3.3: the panel mirrors the pill's truthful label + the
         // mic state (the toggle label follows the loop, not the tap).
         panelStatusTextView?.text = label
         panelMicTextView?.text = if (loopOn) "Mic: ON" else "Mic: OFF"
         panelMicToggleView?.text = if (loopOn) "Mic OFF karo" else "Mic ON karo"
+    }
+
+    /**
+     * 1.68.0 — HUD 3D frames: pick the frame set for the current
+     * state (same rules as the Command-tab character) and show the
+     * frame ImageView over the emoji. One-shot gestures fire on
+     * transitions only: Wave on the first greeting turn, Bow on
+     * task completion. Called from [updateHudAppearance] on every
+     * state change; the cycler (started in show()) does the
+     * per-frame advance.
+     */
+    private fun updateHudFrames(
+        state: AgentRunState,
+        playback: com.jarvis.autonomous.data.PlaybackState
+    ) {
+        if (!hudFramesOn) return
+        val prev = hudLastState
+        hudLastState = state
+        if (prev == AgentRunState.IDLE && state == AgentRunState.LISTENING && !hudWaved) {
+            hudWaved = true
+            hudOneShot = Hud3dFrames.WAVE
+            hudOneShotIndex = 0
+        } else if (prev == AgentRunState.EXECUTING_STEP && state == AgentRunState.IDLE) {
+            hudOneShot = Hud3dFrames.BOW
+            hudOneShotIndex = 0
+        }
+        val base = Hud3dFrames.baseFrames(state, playback)
+        if (base != hudBaseFrames) {
+            hudBaseFrames = base
+            hudBaseIndex = 0
+        }
+        if (circleImageView?.visibility != View.VISIBLE) {
+            circleImageView?.visibility = View.VISIBLE
+            circleView?.visibility = View.GONE
+        }
+    }
+
+    /** One cycler tick (~12 fps): advance the one-shot, the blink
+     *  overlay, or the looping base set. A frame that fails to load
+     *  falls back to the emoji — never a blank circle. */
+    private fun advanceHudFrame() {
+        if (!hudFramesOn || currentShape != HudShapePolicy.Shape.CIRCLE) return
+        val now = System.currentTimeMillis()
+        val oneShot = hudOneShot
+        val res = when {
+            oneShot != null -> {
+                val r = oneShot[hudOneShotIndex]
+                hudOneShotIndex++
+                if (hudOneShotIndex >= oneShot.size) {
+                    hudOneShot = null
+                    hudOneShotIndex = 0
+                    if (oneShot === Hud3dFrames.BLINK) {
+                        hudNextBlinkMs = now + Hud3dFrames.BLINK_EVERY_MIN_MS +
+                            (Math.random() * (Hud3dFrames.BLINK_EVERY_MAX_MS - Hud3dFrames.BLINK_EVERY_MIN_MS)).toLong()
+                    }
+                }
+                r
+            }
+            now >= hudNextBlinkMs && hudBaseFrames.isNotEmpty() -> {
+                hudOneShot = Hud3dFrames.BLINK
+                hudOneShotIndex = 1
+                Hud3dFrames.BLINK[0]
+            }
+            hudBaseFrames.isNotEmpty() -> {
+                val r = hudBaseFrames[hudBaseIndex]
+                hudBaseIndex = (hudBaseIndex + 1) % hudBaseFrames.size
+                r
+            }
+            else -> return
+        }
+        val ok = runCatching { circleImageView?.setImageResource(res) }.isSuccess
+        if (!ok) showHudEmojiFallback()
+    }
+
+    /** Frames failed — back to the emoji circle, permanently for
+     *  this overlay lifetime (the next show() retries). */
+    private fun showHudEmojiFallback() {
+        hudFramesOn = false
+        hudFrameJob?.cancel()
+        hudFrameJob = null
+        circleImageView?.visibility = View.GONE
+        circleView?.visibility = View.VISIBLE
     }
 
     private data class Quad(
@@ -1267,6 +1414,13 @@ class FloatingJarvisOverlay(
         }
         rootView = null
         circleView = null
+        circleContainer = null
+        circleImageView = null
+        hudFrameJob = null
+        hudFramesOn = false
+        hudOneShot = null
+        hudLastState = null
+        hudWaved = false
         squareContainer = null
         pillRow = null
     }

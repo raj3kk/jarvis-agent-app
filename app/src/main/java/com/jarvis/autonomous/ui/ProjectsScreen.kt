@@ -442,7 +442,7 @@ fun ProjectsScreen(browserHost: BrowserHostState? = null) {
         // with no room for it.
         Card(
             modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = Color.White)
+            colors = CardDefaults.cardColors(containerColor = JarvisTheme.Surface)
         ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
@@ -462,7 +462,7 @@ fun ProjectsScreen(browserHost: BrowserHostState? = null) {
         // New project
         Card(
             modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = Color.White)
+            colors = CardDefaults.cardColors(containerColor = JarvisTheme.Surface)
         ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
@@ -524,7 +524,7 @@ fun ProjectsScreen(browserHost: BrowserHostState? = null) {
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 colors = CardDefaults.cardColors(
-                    containerColor = if (selected == project.name) JarvisTheme.Cream else Color.White
+                    containerColor = if (selected == project.name) JarvisTheme.Cream else JarvisTheme.Surface
                 )
             ) {
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {

@@ -49,8 +49,8 @@ android {
         applicationId = "com.jarvis.autonomous"
         minSdk = 26
         targetSdk = 34
-        versionCode = 132
-        versionName = "1.67.0-PRO"
+        versionCode = 133
+        versionName = "1.68.0-PRO"
 
         // 1.19.0 (R4.4 AppAuth plumbing): AppAuth's
         // RedirectUriReceiverActivity needs a redirect scheme at
@@ -199,6 +199,33 @@ dependencies {
     // kotlinx-coroutines-play-services dep already in the tree.
     implementation("com.google.mlkit:text-recognition:16.0.1")
     implementation("com.google.mlkit:text-recognition-devanagari:16.0.1")
+
+    // 1.68.0 (3D character, vc 133): Google Filament 1.75.1 +
+    // gltfio-android + filament-utils-android (Apache-2.0) — the
+    // real-time PBR engine that renders the bundled GLB
+    // (src/main/assets/jarvis_3d.glb, ~1 MB, navy/gold character
+    // approved 2026-12-11). Maven Central, minSdk 26 is fine
+    // (Filament needs 21); single ABI arm64-v8a bounds the native
+    // size to ~2–3 MB. No new permission (pure rendering). The HUD
+    // does NOT use a second engine — it plays pre-rendered frames
+    // (§1.5).
+    // VERSION (recorded deviation from the spec's 1.81.1 pin):
+    // Filament 1.76.0+ AARs carry minCompileSdk=37 (verified
+    // from the AAR metadata of 1.76.0–1.81.1 — all three
+    // artifacts), and this app stays on compileSdk 36 (the AGP
+    // 9.1 + compileSdk 37 migration is a recorded deferred
+    // follow-up above), so 1.81.1 fails CI at
+    // :app:checkDebugAarMetadata. 1.75.1 is the newest 1.75.x
+    // (minCompileSdk=1, verified) and its ModelViewer/Animator
+    // API is identical for everything Jarvis3DCharacter uses
+    // (loadModelGlb, transformToUnitCube, animator, render,
+    // destroy, applyAnimation/applyCrossFade/updateBoneMatrices,
+    // getAnimationCount/Name/Duration — verified from the
+    // 1.75.1 sources jar). If the compileSdk 37 migration ever
+    // lands, re-pin to the newest 1.81.x — never a second engine.
+    implementation("com.google.android.filament:filament-android:1.75.1")
+    implementation("com.google.android.filament:gltfio-android:1.75.1")
+    implementation("com.google.android.filament:filament-utils-android:1.75.1")
 
     // 1.37.0 (YouTube Live v1): RootEncoder (pedroSG94, Apache-2.0)
     // — the on-device RTMP/RTMPS publisher (MediaCodec hardware

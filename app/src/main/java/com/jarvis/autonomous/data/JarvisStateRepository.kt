@@ -251,6 +251,60 @@ object JarvisStateRepository {
     val micLoopEnabled: StateFlow<Boolean> = _micLoopEnabled.asStateFlow()
 
     private val _micListening = MutableStateFlow(false)
+
+    // 1.68.0 (§7.3): hold-to-talk state — the FGS publishes the
+    // live partial and the final transcript here; the Command tab
+    // reads them (partial shown live in the field, final sent as
+    // a text turn on finger-up). takeHoldFinal() consumes the
+    // final exactly once, so a re-composition never re-sends it.
+    private val _holdPartial = MutableStateFlow("")
+    val holdPartial: StateFlow<String> = _holdPartial.asStateFlow()
+    private val _holdFinal = MutableStateFlow<String?>(null)
+    val holdFinal: StateFlow<String?> = _holdFinal.asStateFlow()
+
+    fun setHoldPartial(text: String) {
+        _holdPartial.value = text
+    }
+
+    fun setHoldFinal(text: String?) {
+        _holdFinal.value = text
+    }
+
+    fun takeHoldFinal(): String? {
+        val text = _holdFinal.value
+        _holdFinal.value = null
+        return text
+    }
+
+    fun clearHold() {
+        _holdPartial.value = ""
+        _holdFinal.value = null
+    }
+
+    /**
+     * 1.68.0 (§8.2): the retained screen frame for "Screen
+     * dikhao" — a downscaled JPEG copy of the screen SHOW_SCREEN
+     * read, published alongside the OCR text line. The image is
+     * on-device only (never uploaded, never synced, never filed)
+     * and is published ONLY after the sensitive exclusions pass
+     * (excluded frames clear it instead). One frame only — the
+     * latest SHOW_SCREEN replaces the previous one.
+     */
+    data class ScreenFrame(
+        val jpegBytes: ByteArray,
+        val atMs: Long,
+        val packageName: String,
+        val screenKind: String,
+        /** "Phone screen" | "Browser tab" */
+        val source: String
+    )
+
+    private val _screenFrame = MutableStateFlow<ScreenFrame?>(null)
+    val screenFrame: StateFlow<ScreenFrame?> = _screenFrame.asStateFlow()
+
+    fun setScreenFrame(frame: ScreenFrame?) {
+        _screenFrame.value = frame
+    }
     val micListening: StateFlow<Boolean> = _micListening.asStateFlow()
 
     // 1.4.3: live STT path + switch reason + last transcript
@@ -1018,6 +1072,32 @@ object JarvisStateRepository {
         }
         _chatSections.value = sections.filter { it.id != sectionId }
         reseedDetector()
+    }
+
+    /**
+     * 1.68.0 (§5.2): delete a section AND its messages (confirm
+     * first, SL-2 — the UI owns the confirm dialog). The migration
+     * section ("Purani baat-cheet") can be renamed but NOT deleted
+     * — it holds pre-section history. Returns false when nothing
+     * was deleted (unknown id or migration section). Callers persist
+     * (history + sections) after, and prune the section's archive
+     * entries via `JarvisPreferences.removeChatArchiveSection`
+     * (the archive lives in the Store, not in this flow).
+     */
+    fun deleteSection(sectionId: String): Boolean {
+        // 1.68.0 (§5.2): the rule lives in ChatSectionOps (pure,
+        // harness-tested) — the repository only maps the kept
+        // indices back onto the live history.
+        val (keptSections, keptIndices) = ChatSectionOps.deleteSectionPure(
+            _chatSections.value,
+            _chatHistory.value.map { it.sectionId },
+            sectionId
+        ) ?: return false
+        val history = _chatHistory.value
+        _chatHistory.value = keptIndices.map { history[it] }
+        _chatSections.value = keptSections
+        reseedDetector()
+        return true
     }
 
     /** Split the section at this message: the message and every later
