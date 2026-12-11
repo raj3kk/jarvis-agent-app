@@ -172,6 +172,9 @@ object JarvisStore {
     // JSONObject {skills:[{id,name,description,steps,instructions,
     // stepsJson,params,proposalId,filedAt}]} — cap 20.
     const val SEC_BROWSER_FLOW_SKILLS = "browser_flow_skills"
+    // 1.79.0 (vc144): adhure-kaam card notice-once hash —
+    // JSONObject {hash, postedAtMs}. Same task set never re-posts.
+    const val SEC_RESUME_CARD_NOTICE = "resume_card_notice"
 
     private val lock = Any()
     private var filesDir: File? = null

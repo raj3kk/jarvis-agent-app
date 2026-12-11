@@ -1,5 +1,6 @@
 package com.jarvis.autonomous.data
 
+import com.jarvis.autonomous.agent.ChatLoopGuard
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -210,6 +211,19 @@ object JarvisStateRepository {
 
     /** The running section's id ("" when no section exists yet). */
     fun currentSectionId(): String = _chatSections.value.lastOrNull()?.id ?: ""
+
+    /**
+     * 1.79.0 (vc144): recent-conversation lines for the CURRENT
+     * section only — another section's context never leaks into
+     * this section's planner prompt. No section yet = all lines
+     * (fresh install / migration).
+     */
+    fun sectionChatLines(): List<String> {
+        val sectionId = currentSectionId()
+        return _chatHistory.value
+            .filter { com.jarvis.autonomous.agent.SectionMemoryPolicy.entryInSection(it.sectionId, sectionId) }
+            .map { "${it.sender}: ${it.message}" }
+    }
 
     /** Create the task's section now (if absent) so the queued line
      *  and the result lines land in it even before any user turn.
@@ -899,9 +913,30 @@ object JarvisStateRepository {
         _isForegroundRunning.value = running
     }
 
-    fun addChatMessage(sender: String, message: String) {
-        if (message.isBlank()) return
+    // 1.79.0 (vc144): surface loop-breaker state — last post time
+    // per exact Jarvis line (bounded map, pruned on write).
+    private val lastJarvisLineAtMs = mutableMapOf<String, Long>()
+
+    fun addChatMessage(sender: String, rawMessage: String) {
+        if (rawMessage.isBlank()) return
         val now = System.currentTimeMillis()
+        // 1.79.0 (vc144, CHAT_ANALYSIS P6/P7/P9/P10): the single
+        // chat choke shapes every Jarvis line — raw API errors,
+        // credential asks, internal leakage and bare ack/process
+        // lines never reach the user; duplicates inside their
+        // window are suppressed (164x follow-up spam root fix).
+        val message = if (sender == "Jarvis") {
+            val shaped = ChatLoopGuard.shapeChatLine(rawMessage) ?: return
+            synchronized(lastJarvisLineAtMs) {
+                if (ChatLoopGuard.isDuplicate(shaped, lastJarvisLineAtMs, now)) return
+                lastJarvisLineAtMs[shaped] = now
+                if (lastJarvisLineAtMs.size > 200) {
+                    val cutoff = now - 24L * 60L * 60L * 1000L
+                    lastJarvisLineAtMs.entries.removeAll { it.value < cutoff }
+                }
+            }
+            shaped
+        } else rawMessage
         val task = activeTaskSection
         var history = _chatHistory.value
         val sectionId: String = when {

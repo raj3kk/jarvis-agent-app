@@ -287,7 +287,7 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
             return
         }
         val recentChat = ContextWindowPolicy.window(
-            JarvisStateRepository.chatHistory.value.map { "${it.sender}: ${it.message}" }
+            JarvisStateRepository.sectionChatLines()
         )
         // 1.9.0 (v2, DESIGN §5.4): learned guidance reaches the
         // planner as ONE hint line in the prompt (hint — zaroori

@@ -45,11 +45,31 @@ object TaskCenterQueue {
         "fu-$nowMs-${(conversationId + goal).hashCode()}"
 
     fun enqueue(queue: Queue, conversationId: String, goal: String, origin: String, nowMs: Long): Pair<Queue, FollowUp> {
+        // 1.79.0 (vc144, P4): idempotent + bounded + expiring.
+        // The same follow-up re-queued 164 times in the export;
+        // now a duplicate returns the existing item unchanged,
+        // stale items (>2 h) prune, and the queue caps at 5 per
+        // conversation (oldest drops, never unbounded growth).
+        val live = queue.items.filter {
+            nowMs - it.createdAtMs <= com.jarvis.autonomous.agent.ChatLoopGuard.FOLLOW_UP_EXPIRY_MS
+        }
+        val norm = com.jarvis.autonomous.agent.ChatLoopGuard.normalize(goal)
+        val existing = live.firstOrNull {
+            it.conversationId == conversationId &&
+                com.jarvis.autonomous.agent.ChatLoopGuard.normalize(it.goal) == norm
+        }
+        if (existing != null) return Queue(live) to existing
         val item = FollowUp(
             id = followUpId(conversationId, goal, nowMs),
             conversationId = conversationId, goal = goal, origin = origin, createdAtMs = nowMs
         )
-        return Queue(queue.items + item) to item
+        var items = live + item
+        val mine = items.filter { it.conversationId == conversationId }
+        if (mine.size > com.jarvis.autonomous.agent.ChatLoopGuard.FOLLOW_UP_MAX) {
+            val drop = mine.take(mine.size - com.jarvis.autonomous.agent.ChatLoopGuard.FOLLOW_UP_MAX)
+            items = items - drop.toSet()
+        }
+        return Queue(items) to item
     }
 
     /** Dequeue the oldest follow-up for a conversation (FIFO) — null when none is queued. */

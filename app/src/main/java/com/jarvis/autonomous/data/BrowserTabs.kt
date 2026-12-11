@@ -276,7 +276,9 @@ data class BrowserTaskRecord(
     val parkedTurnText: String? = null,
     val parkedTurnReceivedMs: Long = 0L,
     /** Discarded from the Force-Stop resume card — record stays, never silently deleted. */
-    val discarded: Boolean = false
+    val discarded: Boolean = false,
+    /** 1.79.0 (vc144): owning chat section ("" = legacy pre-section). */
+    val sectionId: String = ""
 ) {
     /** Display status: a discarded task reads "DONE-discarded" (§3.2). */
     fun displayStatus(): String = if (discarded) "DONE-discarded" else status
@@ -299,6 +301,7 @@ data class BrowserTaskRecord(
         if (parkedTurnText != null) put("parkedTurnText", parkedTurnText)
         put("parkedTurnReceivedMs", parkedTurnReceivedMs)
         put("discarded", discarded)
+        put("sectionId", sectionId)
     }
 
     companion object {
@@ -325,7 +328,8 @@ data class BrowserTaskRecord(
                     updatedAtMs = obj.optLong("updatedAtMs", 0L),
                     parkedTurnText = obj.optString("parkedTurnText", null),
                     parkedTurnReceivedMs = obj.optLong("parkedTurnReceivedMs", 0L),
-                    discarded = obj.optBoolean("discarded", false)
+                    discarded = obj.optBoolean("discarded", false),
+                    sectionId = obj.optString("sectionId", "")
                 ).takeIf { it.taskId.isNotBlank() }
             } catch (e: Exception) {
                 null
@@ -364,9 +368,18 @@ object BrowserTaskStore {
      *  browser task that died at a ceiling is resumable from the
      *  step it reached, not lost. A FAILED task with no progress
      *  (stepIndex <= 0) stays off the card. */
-    fun unfinishedForResumeCard(tasks: List<BrowserTaskRecord>): List<BrowserTaskRecord> =
+    fun unfinishedForResumeCard(
+        tasks: List<BrowserTaskRecord>,
+        nowMs: Long = System.currentTimeMillis()
+    ): List<BrowserTaskRecord> =
         tasks.filter {
-            !it.discarded && (
+            // 1.79.0 (vc144, P1/P2): FAILED/PARKED expire after
+            // 24 h (auto-archive in the engine) and greeting/chat
+            // goals are never unfinished work — the card that
+            // re-showed the same 4 tasks for 14 hours ends here.
+            !it.discarded &&
+                !com.jarvis.autonomous.agent.ChatLoopGuard.isCardEntryExpired(it.status, it.updatedAtMs, nowMs) &&
+                !com.jarvis.autonomous.agent.ChatLoopGuard.isNonResumableGoal(it.goal) && (
                 it.status in setOf("RUNNING", "QUEUED", "PARKED") ||
                     (it.status == "FAILED" && it.stepIndex > 0)
             )
@@ -410,7 +423,8 @@ object BrowserTaskStore {
             steps = if (keepSteps) prev.steps else incoming.steps,
             currentUrl = if (incoming.currentUrl.isBlank()) prev.currentUrl else incoming.currentUrl,
             parkedTurnText = incoming.parkedTurnText ?: prev.parkedTurnText,
-            parkedTurnReceivedMs = if (incoming.parkedTurnText == null) prev.parkedTurnReceivedMs else incoming.parkedTurnReceivedMs
+            parkedTurnReceivedMs = if (incoming.parkedTurnText == null) prev.parkedTurnReceivedMs else incoming.parkedTurnReceivedMs,
+            sectionId = incoming.sectionId.ifBlank { prev.sectionId }
         )
     }
 

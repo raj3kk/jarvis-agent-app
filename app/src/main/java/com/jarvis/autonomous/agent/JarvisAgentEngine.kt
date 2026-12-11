@@ -740,7 +740,11 @@ class JarvisAgentEngine(
             // saves build a fresh record — without the merge the
             // per-step progress was wiped on finish).
             val prev = existing.firstOrNull { it.taskId == record.taskId }
-            val merged = BrowserTaskStore.mergeStepInfo(prev, record)
+            val merged = BrowserTaskStore.mergeStepInfo(prev, record).let {
+                if (it.sectionId.isBlank()) it.copy(
+                    sectionId = JarvisStateRepository.currentSectionId()
+                ) else it
+            }
             val updated = (existing.filterNot { it.taskId == record.taskId } + merged.copy(updatedAtMs = System.currentTimeMillis()))
             JarvisStore.setSection(JarvisStore.SEC_BROWSER_TASKS, BrowserTaskStore.encode(updated))
             // 1.36.7 (Work tab §1.1): publish the live list — the
@@ -827,6 +831,7 @@ class JarvisAgentEngine(
     // 1.75.0 (VOICE_FIX V7): turn id whose "You" line is in
     // chat — posted at handleUserCommand entry, deduped here.
     private var youLinePostedTurnId: String = ""
+    private var entryPostedThisTurn = false
 
     // 1.28.3 (B-F1): one-deep parked TALK turn — a turn refused
     // with the busy line is parked here instead of dropped, and
@@ -1378,7 +1383,8 @@ class JarvisAgentEngine(
     /** The oldest queued follow-up for the main conversation (FIFO) — null when none is queued. */
     private fun dequeueFollowUp(): TaskCenterQueue.FollowUp? {
         val (queue, item) = TaskCenterQueue.dequeue(
-            loadTaskCenterQueue(), TaskCenterQueue.MAIN_CONVERSATION_ID
+            loadTaskCenterQueue(),
+            SectionMemoryPolicy.queueKey(JarvisStateRepository.currentSectionId())
         )
         if (item != null) saveTaskCenterQueue(queue)
         return item
@@ -1450,6 +1456,9 @@ class JarvisAgentEngine(
     }
 
     private fun persistLoopTaskRecord(goal: String) {
+        // 1.79.0 (vc144, P2): greeting/chat turns never become
+        // resumable loop tasks in the first place.
+        if (ChatLoopGuard.isNonResumableGoal(goal)) return
         // 1.30.0 (P2.1): the record now carries the last step
         // summary + trajectory, updated as the loop progresses
         // (updateLoopTaskRecord), so a kill mid-task resumes with
@@ -3607,11 +3616,24 @@ class JarvisAgentEngine(
             }
             if (planPending) return true
         }
-        if (JarvisStore.getSection(JarvisStore.SEC_LOOP_TASK) != null) return true
+        val loopGoal = (JarvisStore.getSection(JarvisStore.SEC_LOOP_TASK) as? JSONObject)
+            ?.optString("goal", "") ?: ""
+        if (loopGoal.isNotBlank() && !ChatLoopGuard.isNonResumableGoal(loopGoal)) return true
         val journal = runCatching { TaskJournalStore.load() }.getOrDefault(emptyList())
         if (TaskJournal.resumableForAutoResume(journal, System.currentTimeMillis()).isNotEmpty()) return true
         val tasks = runCatching { loadBrowserTaskRecords() }.getOrDefault(emptyList())
-        return BrowserTaskStore.unfinishedForResumeCard(tasks).isNotEmpty()
+        // 1.79.0 (vc144, P1): FAILED/PARKED tasks are NOT a stall
+        // checkpoint — they wait for the user by design. Counting
+        // them re-ran resumePersistedPlanIfAny every >=5 min and
+        // re-posted the adhure-kaam card forever (59x in export).
+        val nowMs = System.currentTimeMillis()
+        val stallSection = JarvisStateRepository.currentSectionId()
+        return tasks.any {
+            SectionMemoryPolicy.taskInSection(it.sectionId, stallSection) &&
+            BrowserTaskAutoResumePolicy.shouldAutoResume(
+                it.status, it.discarded, it.goal, it.updatedAtMs, nowMs
+            ) && !ChatLoopGuard.isNonResumableGoal(it.goal)
+        }
     }
 
     /**
@@ -4210,7 +4232,7 @@ class JarvisAgentEngine(
                 appendLine("(Pehli baat-cheet se yaad: $memoryContext)")
             }
             val recent = ContextWindowPolicy.window(
-                JarvisStateRepository.chatHistory.value.map { "${it.sender}: ${it.message}" }
+                JarvisStateRepository.sectionChatLines()
             )
             if (recent.isNotEmpty()) {
                 appendLine()
@@ -4505,14 +4527,54 @@ class JarvisAgentEngine(
         resumedIds: Set<String> = emptySet(),
         skillResumedId: String? = null
     ) {
+        // 1.79.0 (vc144, P1): auto-archive expired FAILED/PARKED
+        // (and greeting-goal) records on sight — record stays as
+        // DONE-discarded, never deleted, never re-shown. Then
+        // notice-once: the same unchanged set never re-posts.
+        val now0 = System.currentTimeMillis()
+        loadBrowserTaskRecords().filter { rec ->
+            !rec.discarded && (
+                ChatLoopGuard.isCardEntryExpired(rec.status, rec.updatedAtMs, now0) ||
+                    (rec.status in setOf("FAILED", "PARKED") &&
+                        ChatLoopGuard.isNonResumableGoal(rec.goal))
+                )
+        }.forEach { rec ->
+            runCatching { saveBrowserTaskRecord(BrowserTaskStore.markDiscarded(rec)) }
+            JarvisStateRepository.addDiagnostic(
+                "browser_tasks", "CARD_AUTO_ARCHIVE",
+                "expired adhura kaam auto-archived (notice-once lifecycle)"
+            )
+        }
+        val currentSection = JarvisStateRepository.currentSectionId()
         val unfinished = BrowserTaskStore.unfinishedForResumeCard(loadBrowserTaskRecords())
             .filter { it.taskId !in resumedIds }
+            // 1.79.0 (vc144): adhure-kaam notice sirf apne section
+            // me. Legacy blank-section tasks map to the current
+            // section at migration (stamped below, shown once).
+            .filter { SectionMemoryPolicy.taskInSection(it.sectionId, currentSection) }
+        unfinished.filter { it.sectionId.isBlank() && currentSection.isNotBlank() }
+            .forEach { rec ->
+                runCatching { saveBrowserTaskRecord(rec.copy(sectionId = currentSection)) }
+            }
         val now = System.currentTimeMillis()
         val skillEntries = TaskJournal.resumableForCard(
             TaskJournalStore.load().filter { it.kind == TaskKind.SKILL },
             now
         ).filter { it.id != skillResumedId }
         if (unfinished.isEmpty() && skillEntries.isEmpty()) return
+        // Notice-once per unchanged set (persisted hash).
+        val cardHash = ChatLoopGuard.cardSetHash(
+            unfinished.map { it.taskId } + skillEntries.map { it.id }
+        )
+        val prevHash = (JarvisStore.getSection(JarvisStore.SEC_RESUME_CARD_NOTICE) as? JSONObject)
+            ?.optString("hash", "")
+        if (!ChatLoopGuard.shouldPostCard(prevHash?.takeIf { it.isNotBlank() }, cardHash)) return
+        runCatching {
+            JarvisStore.setSection(
+                JarvisStore.SEC_RESUME_CARD_NOTICE,
+                JSONObject().put("hash", cardHash).put("postedAtMs", now)
+            )
+        }
         val body = StringBuilder("Adhure kaam (Force Stop / kill ke baad):\n")
         body.append("Jarvis band ho gaya tha (Force Stop ya system kill) — dobara kholo to kaam wapas shuru hoga.\n")
         if (unfinished.isNotEmpty()) {
@@ -5106,8 +5168,16 @@ class JarvisAgentEngine(
             }
         }
         if (traj.isEmpty() && journalEntry != null) traj.addAll(journalEntry.trajectory)
-        if (goal.isBlank()) {
-            postLoopDeathLine("")
+        if (goal.isBlank() || ChatLoopGuard.isNonResumableGoal(goal)) {
+            // 1.79.0 (vc144, P2): a greeting/chat turn is never
+            // resumed ("Pichla kaam dobara — 'हेलो जा वस'" x44).
+            // Clear silently, diagnostic only.
+            runCatching { JarvisStore.setSection(JarvisStore.SEC_LOOP_TASK, null) }
+            journalEntry?.let { TaskJournalStore.markStatus(it.id, JournalStatus.FAILED) }
+            JarvisStateRepository.addDiagnostic(
+                "loop", "LOOP_NONRESUMABLE_CLEARED",
+                "greeting/chat goal cleared, never resumed"
+            )
             return false
         }
         // 1.36.12 (B3): a loop task that started over 30 min ago is
@@ -5126,11 +5196,12 @@ class JarvisAgentEngine(
             // resume card (J3) instead of vanishing.
             runCatching { JarvisStore.setSection(JarvisStore.SEC_LOOP_TASK, null) }
             journalEntry?.let { TaskJournalStore.markStatus(it.id, JournalStatus.FAILED) }
-            JarvisStateRepository.addChatMessage(
-                "Jarvis",
-                "Pichla kaam '${goal.take(80)}' purana ho gaya — dobara shuru nahi kar raha. Dobara bolo to phir se karunga."
+            // 1.79.0 (vc144, P2): stale drop is SILENT — the
+            // per-record "purana ho gaya" drip (hourly, no user
+            // turn) was half the hijack spam. Diagnostic only.
+            JarvisStateRepository.addDiagnostic(
+                "loop", "LOOP_STALE_SILENT", "stale loop goal dropped silently"
             )
-            planPersistChat()
             JarvisStateRepository.addDiagnostic(
                 "loop", "LOOP_TASK_STALE",
                 "loop goal='${goal.take(80)}' dropped — startedAtMs=$startedAtMs ageMs=$ageMs"
@@ -6375,6 +6446,26 @@ class JarvisAgentEngine(
         attendance: RunOrigin.Attendance = RunOrigin.Attendance.PRESENT,
         executionSurface: String = "foreground"
     ) {
+        // 1.79.0 (vc144, P0 user-line): post the user's words
+        // SYNCHRONOUSLY at entry with a FRESH turn id, before the
+        // async intent router. Root cause of "mera message chat me
+        // nahi aata, adhure kaam wala aa jata hai": the waiting-run
+        // branch called postYouAtEntry BEFORE currentTurnId was
+        // reset, so it deduped against the PREVIOUS turn's id and
+        // swallowed the line — forever, since that branch returns
+        // before the reset. The router delay (up to 9 s) also let
+        // a stall-resume notice land before the user's own line.
+        val entryTrimmed = rawCommand.trim()
+        if (entryTrimmed.isNotEmpty() &&
+            !entryTrimmed.startsWith(RoutineStore.ROUTINE_RUN_MARKER) &&
+            !entryTrimmed.startsWith(AutomationStore.AUTOMATION_RUN_MARKER) &&
+            !entryTrimmed.startsWith(AutomationStore.AUTOMATION_APPROVE_POST_MARKER) &&
+            !entryTrimmed.startsWith(CafeEngine.STATUS_MARKER)
+        ) {
+            currentTurnId = "turn-${System.currentTimeMillis()}-${(0..9999).random()}"
+            entryPostedThisTurn = true
+            postYouAtEntry(entryTrimmed)
+        }
         // 1.76.0 (vc141 point 1): Gemini structured intent
         // router is PRIMARY for turns the vc140 deterministic
         // guard cannot decide. Guard-decided, bare stop/status
@@ -6432,21 +6523,38 @@ class JarvisAgentEngine(
         // question, so it passes through to the normal path; a
         // longer instruction queues. The queued item is never lost
         // — the next loop start drains it (FIFO).
+        // 1.79.0 (vc144, P4): a WAITING_USER run older than
+        // 30 min expires — it must never hijack every later turn
+        // into the follow-up queue (164x spam root).
         val waitingRun = loadInbox().runs.firstOrNull {
             it.state == RunInbox.RunState.WAITING_USER
+        }?.takeIf { run ->
+            if (ChatLoopGuard.isWaitingRunExpired(run.updatedAtMs, System.currentTimeMillis())) {
+                saveInbox(RunInbox.markTerminal(loadInbox(), run.id, done = false, System.currentTimeMillis()))
+                JarvisStateRepository.addDiagnostic(
+                    "inbox", "WAITING_EXPIRED",
+                    "waiting run expired after 30 min — turn proceeds normally"
+                )
+                false
+            } else true
         }
         if (waitingRun != null && trimmed.split(Regex("\\s+")).size > 3) {
+            val beforeQueue = loadTaskCenterQueue()
             val (queue, _) = TaskCenterQueue.enqueue(
-                loadTaskCenterQueue(),
-                TaskCenterQueue.MAIN_CONVERSATION_ID,
+                beforeQueue,
+                SectionMemoryPolicy.queueKey(JarvisStateRepository.currentSectionId()),
                 rawCommand, origin.name, System.currentTimeMillis()
             )
             saveTaskCenterQueue(queue)
             postYouAtEntry(trimmed)
-            JarvisStateRepository.addChatMessage(
-                "Jarvis",
-                "Pehle wale kaam ka jawab chahiye ('${waitingRun.goal.take(60)}') — ye follow-up queue me daal diya, jawab aate hi karunga."
-            )
+            // Notice only when the item was actually added —
+            // a deduped re-queue stays silent (loop-breaker).
+            if (queue.items.size > beforeQueue.items.size) {
+                JarvisStateRepository.addChatMessage(
+                    "Jarvis",
+                    "Pehle wale kaam ka jawab chahiye ('${waitingRun.goal.take(60)}') — ye follow-up queue me daal diya, jawab aate hi karunga."
+                )
+            }
             runCatching { persistChat() }
             return
         }
@@ -6456,7 +6564,14 @@ class JarvisAgentEngine(
         // R2.2 (1.17.0-PRO): every turn gets an id for the on-device
         // event log. The COMMAND TEXT is never logged — only the turn
         // start, the action kinds, the results and the verdicts.
-        currentTurnId = "turn-${System.currentTimeMillis()}-${(0..9999).random()}"
+        if (entryPostedThisTurn) {
+            entryPostedThisTurn = false // public entry posted; keep its id
+        } else {
+            // Direct internal entry: fresh id, or postYouAtEntry
+            // would dedupe against the previous turn and swallow
+            // this turn's user line (the P0 root cause).
+            currentTurnId = "turn-${System.currentTimeMillis()}-${(0..9999).random()}"
+        }
         JarvisEventLog.log(currentTurnId, "TURN", "STARTED", "", "User command aaya")
         // 1.36.18 (Unrestricted S-B): warm the Swara socket NOW,
         // while the LLM streams — one pre-connected socket per
@@ -8514,7 +8629,7 @@ class JarvisAgentEngine(
                     stepNumber = 1,
                     previousActions = emptyList(),
                     recentChat = ContextWindowPolicy.window(
-                        JarvisStateRepository.chatHistory.value.map { "${it.sender}: ${it.message}" }
+                        JarvisStateRepository.sectionChatLines()
                     ),
                     recentNotifications = JarvisStateRepository.recentNotifications.value.takeLast(5).map {
                         "[${it.packageName}] ${it.title}: ${it.text}"
@@ -8935,7 +9050,12 @@ class JarvisAgentEngine(
                 // the first LLM call. The blank snapshot keeps
                 // every downstream use (hash, payment flag,
                 // elements) safe without a capture.
-                val skipSnapshot = isChatTurn && !mentionsScreen(currentGoal)
+                // 1.79.0 (vc144, P5): per-action dependency map —
+                // torch/time/call-by-number/volume/battery/HUD-hide
+                // need no screen and no Accessibility; they skip
+                // the snapshot and the blind exit entirely.
+                val skipSnapshot = (isChatTurn && !mentionsScreen(currentGoal)) ||
+                    !ChatLoopGuard.goalNeedsScreen(currentGoal)
                 // 1.43.0 (F-3): the cached tree is reused while the
                 // screen is unchanged (no UI event since the capture,
                 // < 30 s old) — the snapshot is the slowest local
@@ -9156,7 +9276,7 @@ class JarvisAgentEngine(
                 }
 
                 val recentChat = ContextWindowPolicy.window(
-                    JarvisStateRepository.chatHistory.value.map { "${it.sender}: ${it.message}" }
+                    JarvisStateRepository.sectionChatLines()
                 )
                 // R3.1: live-screen OCR text rides with the node tree
                 // when the watch has a fresh, non-excluded frame —
