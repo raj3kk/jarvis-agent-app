@@ -53,6 +53,7 @@ import com.jarvis.autonomous.data.DocConfirmState
 import com.jarvis.autonomous.data.DocConfirmStatus
 import com.jarvis.autonomous.data.DocumentMemoryStore
 import com.jarvis.autonomous.data.FileDocumentStorage
+import com.jarvis.autonomous.data.JarvisPreferences
 import com.jarvis.autonomous.data.JarvisStateRepository
 import com.jarvis.autonomous.data.SemanticMemoryCoordinator
 import com.jarvis.autonomous.service.JarvisWhiteboardService
@@ -99,7 +100,9 @@ fun JarvisHomeScreen(
     // 1.75.0 (VOICE_FIX C3): persona tap wiring moved with
     // the 3D box from Command.
     onStartVoice: () -> Unit = {},
-    voiceDisabled: Boolean = false
+    voiceDisabled: Boolean = false,
+    // vc142: setup checklist resume (skip/adhoora setup).
+    onResumeOnboarding: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val appContext = context.applicationContext
@@ -123,6 +126,39 @@ fun JarvisHomeScreen(
             .verticalScroll(rememberScrollState())
             .padding(16.dp)
     ) {
+        // vc142: adhoora setup resume + manual update check.
+        val homePrefs = remember { JarvisPreferences(context) }
+        if (homePrefs.onboardingState == "skipped" ||
+            homePrefs.onboardingState == "in_progress"
+        ) {
+            Card(
+                modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+                colors = CardDefaults.cardColors(containerColor = JarvisTheme.Cream)
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        "Setup adhoora hai",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        "Licence, key aur permissions ki checklist jahan chhodi thi wahi se aage badhegi.",
+                        fontSize = 12.sp
+                    )
+                    Button(
+                        onClick = onResumeOnboarding,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = JarvisTheme.Primary
+                        )
+                    ) { Text("Setup poora karo", color = JarvisTheme.OnDark) }
+                }
+            }
+        }
+        AppUpdateCard(prefs = homePrefs, autoCheck = false)
+        Spacer(modifier = Modifier.height(12.dp))
         // Top Header Bar
         Row(
             modifier = Modifier.fillMaxWidth(),

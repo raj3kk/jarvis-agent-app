@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.sp
 import com.jarvis.autonomous.data.HubWsClient
 import com.jarvis.autonomous.data.JarvisPreferences
 import com.jarvis.autonomous.data.LicenceKeyStore
+import com.jarvis.autonomous.data.OnboardingPolicy
 import com.jarvis.autonomous.data.PairingManager
 import com.jarvis.autonomous.data.SkillsClient
 import java.text.SimpleDateFormat
@@ -95,16 +96,16 @@ fun PairingCard(prefs: JarvisPreferences) {
             LoadedPairingInfo(health.kind, pub, health.usable, health.diagnosis, lic.isNotBlank(), pend)
         }
         keyStoreLabel = when (loaded.kind) {
-            PairingManager.KeyStoreKind.ANDROID_KEYSTORE -> "Android Keystore"
-            PairingManager.KeyStoreKind.ENCRYPTED_PREFS -> "Encrypted prefs (API < 31)"
-            PairingManager.KeyStoreKind.SOFTWARE_FALLBACK -> "Software fallback (Keystore fail — dekho neeche)"
-            null -> "Key load nahi hui"
+            PairingManager.KeyStoreKind.ANDROID_KEYSTORE -> "phone ki surakshit jagah me hai"
+            PairingManager.KeyStoreKind.ENCRYPTED_PREFS -> "phone ki surakshit jagah me hai"
+            PairingManager.KeyStoreKind.SOFTWARE_FALLBACK -> "doosri surakshit jagah me hai (pehli jagah kaam nahi kar rahi)"
+            null -> "pehchan load nahi hui"
         }
         keyDiagnosis = loaded.diagnosis
         keyBroken = !loaded.usable
         keyIsSoftwareFallback = loaded.kind == PairingManager.KeyStoreKind.SOFTWARE_FALLBACK
         pubPrefix = loaded.pub?.take(8) ?: ""
-        selfTest = if (loaded.usable) "Sign self-test: PASS" else "Sign self-test: FAIL"
+        selfTest = if (loaded.usable) "Pehchan test: PASS ✅" else "Pehchan test: FAIL — app dobara kholo"
         hasLicence = loaded.hasLicence
         // Pending token survived an app kill — offer Confirm again
         // while its 5-min window is still open. 1.32.0 (PAIR-4):
@@ -119,7 +120,7 @@ fun PairingCard(prefs: JarvisPreferences) {
             // (Same formula as the hub — see pairing.ts.)
             code = deriveSixDigitLocal(pend.first)
             expiresAt = pend.second
-            message = "Pehli pairing adhoori reh gayi thi — code abhi bhi valid hai."
+            message = "Pehla jodna adhoora reh gaya tha — code abhi bhi chalega, Confirm karo dabao."
         }
     }
 
@@ -134,7 +135,7 @@ fun PairingCard(prefs: JarvisPreferences) {
             remainingSec = left.coerceAtLeast(0L)
             if (left <= 0L) {
                 code = ""
-                message = "Pairing code expire ho gaya — dobara Pair karo."
+                message = "Jodne ka code purana pad gaya — dobara \"Phone jodo\" dabao, naya code milega."
                 break
             }
             delay(1000)
@@ -146,31 +147,30 @@ fun PairingCard(prefs: JarvisPreferences) {
         colors = CardDefaults.cardColors(containerColor = JarvisTheme.Cream)
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Control-plane pairing", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+            Text("Phone ko Jarvis hub se jodo", fontWeight = FontWeight.Bold, fontSize = 13.sp)
             Text(
-                text = "Jarvis ko apne control plane (omnijarvis-hub) se jodne ke liye. " +
-                    "Device ki pehchan Ed25519 key se hoti hai — private key phone se bahar nahi jati.",
+                text = "Isse phone Jarvis ke hub se judta hai — skills apne aap taiyaar hoti hain " +
+                    "aur kaam phone tak pahunchta hai. Phone ki pehchan phone par hi rehti hai, bahar nahi jati.",
                 fontSize = 12.sp
             )
             Text(
-                text = "Paired: " + if (paired) "YES" +
-                    (if (prefs.pairingDeviceId.isNotBlank()) " (…${prefs.pairingDeviceId.takeLast(6)})" else "") else "NO",
+                text = "Phone juda hai: " + if (paired) "HAAN ✅" else "NAHI — neeche Phone jodo dabao",
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold
             )
             // 1.12.0 FCM: push status — ON once a token registered
             // with the hub (read at card open; no live refresh).
             Text(
-                text = "Push: " + if (prefs.fcmToken.isNotBlank()) "ON" else "OFF",
+                text = "Push khabar: " + if (prefs.fcmToken.isNotBlank()) "ON" else "OFF",
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold
             )
-            Text(text = "Key store: $keyStoreLabel", fontSize = 12.sp)
+            Text(text = "Phone ki pehchan: $keyStoreLabel", fontSize = 12.sp)
             // 1.32.0 (PAIR-6): when the key is broken or on the
             // software fallback, name the failing store + step —
             // never the generic "app dobara kholo" line.
             if ((keyBroken || keyIsSoftwareFallback) && keyDiagnosis.isNotBlank()) {
-                Text(text = "Key diagnosis: $keyDiagnosis", fontSize = 12.sp)
+                Text(text = "Pehchan ki jaankari: $keyDiagnosis", fontSize = 12.sp)
             }
             if (keyIsSoftwareFallback) {
                 Button(
@@ -183,16 +183,13 @@ fun PairingCard(prefs: JarvisPreferences) {
                             }
                             busy = false
                             keyReload++
-                            message = "Keystore dobara try kar raha hoon — upar dekho."
+                            message = "Dobara try ho raha hai — upar dekho."
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
                 ) {
-                    Text("Keystore dobara try karo", color = JarvisTheme.OnDark, fontWeight = FontWeight.Bold)
+                    Text("Pehli surakshit jagah dobara try karo", color = JarvisTheme.OnDark, fontWeight = FontWeight.Bold)
                 }
-            }
-            if (pubPrefix.isNotEmpty()) {
-                Text(text = "Public key: $pubPrefix…", fontSize = 12.sp)
             }
             if (selfTest.isNotEmpty()) {
                 Text(text = selfTest, fontSize = 12.sp)
@@ -200,14 +197,14 @@ fun PairingCard(prefs: JarvisPreferences) {
             // 2b-2: hub WebSocket status (presence = the connection
             // itself). Times are last HELLO_ACK / last STEP_RESULT.
             Text(
-                text = "Hub WS: " + when (wsStatus.state) {
+                text = "Hub connection: " + when (wsStatus.state) {
                     HubWsClient.WsState.OFFLINE -> "Band hai"
                     HubWsClient.WsState.CONNECTING -> "Jud raha hai…"
                     HubWsClient.WsState.CONNECTED -> "Juda hua"
                     HubWsClient.WsState.UNAUTH -> "Pairing dobara karo"
                     HubWsClient.WsState.NOT_PAIRED -> "Paired nahi hai"
                 } + if (wsStatus.state == HubWsClient.WsState.CONNECTED) {
-                    " · HELLO_ACK ${timeFormat.format(Date(wsStatus.lastHelloAckAtMs))}" +
+                    " · aakhri baat ${timeFormat.format(Date(wsStatus.lastHelloAckAtMs))}" +
                         // 3c: a status detail (e.g. the clock-skew
                         // hint) must show WHILE connected too — the
                         // old rule hid it exactly when it mattered.
@@ -224,7 +221,7 @@ fun PairingCard(prefs: JarvisPreferences) {
             )
             if (wsStatus.lastStepResultAtMs > 0L) {
                 Text(
-                    text = "Last hub result: ${timeFormat.format(Date(wsStatus.lastStepResultAtMs))}",
+                    text = "Hub se aakhri jawab: ${timeFormat.format(Date(wsStatus.lastStepResultAtMs))}",
                     fontSize = 12.sp
                 )
             }
@@ -236,7 +233,7 @@ fun PairingCard(prefs: JarvisPreferences) {
                     letterSpacing = 8.sp
                 )
                 Text(
-                    text = "$remainingSec second me expire hoga — Confirm dabao.",
+                    text = "$remainingSec second me code khatam ho jayega — Confirm karo dabao.",
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold
                 )
@@ -261,7 +258,7 @@ fun PairingCard(prefs: JarvisPreferences) {
                                 is PairingManager.InitResult.Ok -> {
                                     code = result.code
                                     expiresAt = result.expiresAtMs
-                                    message = "Code mila — 5 minute me Confirm karo."
+                                    message = "Code mila — 5 minute ke andar Confirm karo dabao."
                                 }
                                 is PairingManager.InitResult.Err ->
                                     message = pairingErrorText(result.kind, keyDiagnosis)
@@ -270,7 +267,7 @@ fun PairingCard(prefs: JarvisPreferences) {
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
                 ) {
-                    Text("Pair karo", color = JarvisTheme.OnDark, fontWeight = FontWeight.Bold)
+                    Text("Phone jodo", color = JarvisTheme.OnDark, fontWeight = FontWeight.Bold)
                 }
                 if (code.isNotEmpty()) {
                     Button(
@@ -304,7 +301,7 @@ fun PairingCard(prefs: JarvisPreferences) {
                                         prefs.pairingPairedAtMs = System.currentTimeMillis()
                                         paired = true
                                         code = ""
-                                        message = "Paired ho gaya ✅ — control plane se jud gaya. Skills automatic taiyaar ho rahi hain."
+                                        message = "Phone jud gaya ✅ — skills apne aap taiyaar ho rahi hain."
                                         // Zero-install A5: manual pairing
                                         // success provisions skills at once.
                                         scope.launch {
@@ -325,7 +322,7 @@ fun PairingCard(prefs: JarvisPreferences) {
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
                     ) {
-                        Text("Confirm pairing", color = JarvisTheme.OnDark, fontWeight = FontWeight.Bold)
+                        Text("Confirm karo", color = JarvisTheme.OnDark, fontWeight = FontWeight.Bold)
                     }
                 }
                 if (paired) {
@@ -341,17 +338,17 @@ fun PairingCard(prefs: JarvisPreferences) {
                             // would keep verifying a hub this device
                             // no longer trusts. Re-pair re-stores it.
                             PairingManager.clearHubPublicKey(cardContext)
-                            message = "Unpaired (local). Server par device abhi hataya nahi ja sakta — Phase 2 backlog."
+                            message = "Phone is app se alag kar diya gaya. Dobara jodna ho to \"Phone jodo\" dabao."
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Muted)
                     ) {
-                        Text("Unpair karo", color = JarvisTheme.OnDark, fontWeight = FontWeight.Bold)
+                        Text("Phone alag karo", color = JarvisTheme.OnDark, fontWeight = FontWeight.Bold)
                     }
                 }
             }
             if (!hasLicence) {
                 Text(
-                    text = "Pehle Licence tab me key activate karo — bina active licence ke pairing nahi hogi.",
+                    text = "Pehle Licence section me key activate karo — bina licence ke phone nahi judega.",
                     fontSize = 11.sp,
                     color = JarvisTheme.Muted
                 )
@@ -375,39 +372,10 @@ private data class LoadedPairingInfo(
     val pending: Pair<String, Long>?
 )
 
-private fun pairingErrorText(kind: PairingManager.PairingError, keyDiagnosis: String = ""): String {
-    return when (kind) {
-        PairingManager.PairingError.CONFIG_MISSING ->
-            "Server abhi licence check nahi kar paya — dobara try karo."
-        PairingManager.PairingError.LICENCE_INVALID ->
-            "Licence active nahi hai — Licence tab check karo."
-        PairingManager.PairingError.DEVICE_MISMATCH ->
-            "Ye licence kisi aur device se bound hai — pehle us device se Release karo (Licence tab), phir dobara Pair karo."
-        PairingManager.PairingError.DEVICE_LIMIT ->
-            "Device limit khatam hai — purana device unpair karo ya plan upgrade karo, phir dobara Pair karo."
-        PairingManager.PairingError.RATE_LIMITED ->
-            "Bahut jaldi try kar rahe ho — 1 minute ruk kar dobara try karo."
-        PairingManager.PairingError.TOKEN_INVALID ->
-            "Pairing code expire ho gaya — dobara Pair karo."
-        PairingManager.PairingError.NO_PENDING ->
-            "Koi pending pairing nahi hai — pehle Pair karo."
-        PairingManager.PairingError.NO_LICENCE ->
-            "Pehle Licence tab me key activate karo."
-        PairingManager.PairingError.NETWORK ->
-            "Network fail — connection check karke dobara try karo."
-        PairingManager.PairingError.KEY_ERROR ->
-            // 1.32.0 (PAIR-5): the real reason + the repair action,
-            // not the generic "app dobara kholo" line.
-            if (keyDiagnosis.isNotBlank()) {
-                "Device key load nahi hui — $keyDiagnosis App dobara kholo ya dobara Pair karo."
-            } else {
-                "Device key load nahi hui — app dobara kholo."
-            }
-        PairingManager.PairingError.BAD_REQUEST,
-        PairingManager.PairingError.SERVER ->
-            "Server error — dobara try karo."
-    }
-}
+private fun pairingErrorText(kind: PairingManager.PairingError, keyDiagnosis: String = ""): String =
+    // vc142 point 2: saaf Hinglish wajah + retry raasta, jargon nahi
+    // (OnboardingPolicy.pairingRecoveryText, unit-test pinned).
+    OnboardingPolicy.pairingRecoveryText(kind)
 
 /** Local 6-digit derivation (hub pairing.ts ke barabar): first 4 bytes
  *  of SHA-256(token) as big-endian uint32, mod 1,000,000, zero-padded.

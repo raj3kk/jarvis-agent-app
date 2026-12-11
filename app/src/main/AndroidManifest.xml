@@ -124,6 +124,11 @@
          from the user and NEVER uses it on another app's settings — the
          watchdog writes ONLY Jarvis's own Accessibility entry. -->
     <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" />
+    <!-- 1.77.0 (vc142 self-update): naya version download karke
+         purane ke upar install karne ke liye. Install hamesha user
+         confirm karta hai; bina iske Android installer khulne nahi
+         deta. Onboarding me wajah ke saath samjhaya jata hai. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <!-- 1.15.0 (R0): tools:replace="android:allowBackup" — the DSBridge
          AAR manifest declares allowBackup="true"; the app deliberately

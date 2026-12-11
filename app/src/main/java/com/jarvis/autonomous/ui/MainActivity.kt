@@ -187,6 +187,7 @@ import com.jarvis.autonomous.data.ChatSection
 import com.jarvis.autonomous.data.ChatSectionStore
 import com.jarvis.autonomous.data.ExportTurn
 import com.jarvis.autonomous.data.JarvisPreferences
+import com.jarvis.autonomous.data.OnboardingPolicy
 import com.jarvis.autonomous.data.MemoryClient
 import com.jarvis.autonomous.data.MemoryIndex
 import com.jarvis.autonomous.data.TrainedIngestion
@@ -866,6 +867,26 @@ fun JarvisMainApp(
     val prefs = remember { JarvisPreferences(context) }
     var selectedTab by remember { mutableIntStateOf(0) }
 
+    // 1.77.0-PRO (vc142): first-run checklist decision. Purana user
+    // (paired / licence active / key saved) silently completed mark
+    // hota hai — use checklist kabhi nahi dikhti. Fresh install par
+    // checklist full-screen aati hai; skip par Jarvis Home se resume.
+    var showOnboarding by remember {
+        val licenceActivated = context.getSharedPreferences(
+            LicencePrefs.PREFS_NAME, Context.MODE_PRIVATE
+        ).getBoolean(LicencePrefs.KEY_ACTIVATED, false)
+        val decision = OnboardingPolicy.decide(
+            state = prefs.onboardingState,
+            paired = prefs.pairingPaired,
+            licenceActivated = licenceActivated,
+            apiKeySaved = prefs.apiKey.isNotBlank()
+        )
+        if (decision == OnboardingPolicy.Decision.SKIP_EXISTING_USER) {
+            prefs.onboardingState = "completed"
+        }
+        mutableStateOf(decision == OnboardingPolicy.Decision.SHOW)
+    }
+
     // 1.39.0: hamburger drawer + full screen. drawerState/scope open
     // and close the drawer; browserFullscreen is reported by the
     // Browser tab (its Exit/Fullscreen toggle) and hides the
@@ -1035,6 +1056,10 @@ fun JarvisMainApp(
     }
 
     LaunchedEffect(Unit) {
+        // vc142: fresh install par permissions checklist me ek-ek
+        // karke wajah ke saath mangi jati hain — launch par ek saath
+        // barrage nahi. Purane/completed user par purana behaviour.
+        if (showOnboarding) return@LaunchedEffect
         val perms = mutableListOf(
             Manifest.permission.RECORD_AUDIO,
             Manifest.permission.CALL_PHONE,
@@ -1052,6 +1077,26 @@ fun JarvisMainApp(
     // the hamburger (top left) + the current section name; the
     // Browser tab hides it in fullscreen (hideTopBar) so the page
     // fills the whole app window.
+    if (showOnboarding) {
+        OnboardingScreen(
+            prefs = prefs,
+            onFinish = { showOnboarding = false },
+            onSkip = { showOnboarding = false },
+            onOpenLicence = {
+                // Checklist in_progress rehti hai — wapas launch par
+                // ya Jarvis Home se wahi step resume hoga.
+                showOnboarding = false
+                selectedTab = 6
+            },
+            onStarter = { starter ->
+                showOnboarding = false
+                selectedTab = 0
+                onSendTextCommand(starter)
+            }
+        )
+        return
+    }
+
     ModalNavigationDrawer(
         drawerState = drawerState,
         drawerContent = {
@@ -1196,7 +1241,8 @@ fun JarvisMainApp(
                     onNavigatePermissions = { selectedTab = 1 },
                     onStopMic = onStopMic,
                     onStartVoice = onStartVoice,
-                    voiceDisabled = micPermissionDenied
+                    voiceDisabled = micPermissionDenied,
+                    onResumeOnboarding = { showOnboarding = true }
                 )
 
                 // Cafe 1: CSC-on-phone section 18.
@@ -1207,6 +1253,15 @@ fun JarvisMainApp(
         }
         }
     }
+        // vc142: self-update prompt (auto check 6h me ek baar;
+        // force/min-version par har baar, dismiss par chup).
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 64.dp)
+        ) {
+            AppUpdateCard(prefs = prefs, autoCheck = true)
+        }
         // C-B13 mic-permission explainer banner (above content).
         if (micPermissionDenied) {
             Card(
