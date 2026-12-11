@@ -62,10 +62,9 @@ object TalkerProgressPolicy {
         nowMs - lastProgressAtMs >= STALLED_AFTER_MS
 
     /** Status-query appendix when the job looks stalled (DESIGN §3.6).
-     *  The Talker does NOT cancel and does NOT speak unprompted — this
-     *  line is only appended to a status answer the user asked for. */
+     *  NATURAL_SPEECH: plain, specific wording (no "halchal"). */
     fun stalledLine(): String =
-        "Pichle 5 minute se koi nayi halchal nahi dikh rahi — kaam chal raha hai, par slow lag raha hai."
+        "Paanch minute se kaam wahin atka lag raha hai, koi progress nahi dikh raha."
 
     /**
      * 1.36.16 (Audit 1 D4 / Audit 3 S3-6): PROACTIVE stall speak.
@@ -84,9 +83,21 @@ object TalkerProgressPolicy {
     fun shouldWarnStalled(lastProgressAtMs: Long, nowMs: Long, alreadyWarned: Boolean): Boolean =
         isStalled(lastProgressAtMs, nowMs) && !alreadyWarned
 
-    /** The spoken stall line — the SAME words as the status appendix,
-     *  so the user hears exactly what a status query would say. */
-    fun stallWarningLine(): String = stalledLine()
+    /**
+     * The spoken stall line (once per episode — see
+     * [shouldWarnStalled]). NATURAL_SPEECH: specific where
+     * feasible — when the current activity is known, the line
+     * names it ("GitHub push par kaam paanch minute se atka lag
+     * raha hai…"); otherwise the plain [stalledLine].
+     */
+    fun stallWarningLine(activity: String? = null): String {
+        val label = activity?.trim()?.take(80).orEmpty()
+        return if (label.isBlank()) {
+            stalledLine()
+        } else {
+            "$label par kaam paanch minute se atka lag raha hai, koi progress nahi dikh raha."
+        }
+    }
 
     /** ETA clause for a spoken/status line. Loops never carry an ETA. */
     fun etaClause(etaSeconds: Long): String {

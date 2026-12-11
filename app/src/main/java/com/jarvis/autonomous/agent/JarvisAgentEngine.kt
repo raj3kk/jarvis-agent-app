@@ -1677,30 +1677,41 @@ class JarvisAgentEngine(
         text: String,
         origin: String = "reply",
         alreadyPostedToChat: Boolean = false,
-        // 1.36.18 (Unrestricted S-C): priority lane — acks and
-        // short confirmations bypass the TTS queue capacity via
-        // onSpeakPriority (null = normal lane).
+        // 1.36.18 (Unrestricted S-C): priority lane — short
+        // confirmations bypass the TTS queue capacity via
+        // onSpeakPriority (null = normal lane). NATURAL_SPEECH:
+        // start-acks no longer use (or need) this lane.
         priority: Boolean = false
     ): Boolean {
         if (TalkerReplyPolicy.isInternalLine(text)) return false
         val sanitized = TalkerReplyPolicy.sanitizeReply(text, prefs.addressName)
         if (sanitized.isBlank()) return false
-        // 1.36.14 (F2): "speak only the result" — a thinking /
-        // process line is SHOWN (chat + card) but never spoken.
-        // `spoken` stays false so the fallback below posts it to
-        // chat when the caller has not already posted it.
-        val spoken = if (TalkerReplyPolicy.isThinkingOrProcessLine(sanitized)) {
+        // 1.36.14 (F2) + NATURAL_SPEECH: "speak only the result" —
+        // a thinking / process / ack line is SHOWN (chat + card)
+        // but never spoken. A line mixing a filler opener with
+        // real content speaks the content only (stripAckPrefix);
+        // an all-filler line stays silent and the fallback below
+        // posts it to chat when the caller has not already.
+        val speakable = TalkerReplyPolicy.stripAckPrefix(sanitized)
+        // NATURAL_SPEECH: spoken-form shaping (money/time/lakh-
+        // crore verbalisation, pause punctuation) — TTS text only,
+        // the chat line keeps the original words.
+        val shaped = SpeechTextShaper.shape(speakable)
+        val spoken = if (shaped.isBlank()) {
             false
         } else if (priority && onSpeakPriority != null) {
-            onSpeakPriority(sanitized, origin)
+            onSpeakPriority(shaped, origin)
         } else {
-            onSpeakAndAwait(sanitized, origin)
+            onSpeakAndAwait(shaped, origin)
         }
         if (spoken) {
-            lastSpokenLine = sanitized
+            lastSpokenLine = shaped
+            // NATURAL_SPEECH anti-repetition: remember the opener
+            // so the next prompt can ask for a different start.
+            NaturalSpeechPolicy.SpokenOpeners.record(shaped)
             // 1.34.1 (E6): track the last 3 spoken lines for the
             // parked-turn replay echo check.
-            recentSpokenLines.addLast(sanitized)
+            recentSpokenLines.addLast(shaped)
             while (recentSpokenLines.size > 3) recentSpokenLines.removeFirst()
         }
         // G8 F2: callers that already posted this exact line to chat
@@ -2425,10 +2436,10 @@ class JarvisAgentEngine(
      *  outcome itself. CHAT_ONLY results post to chat but are not
      *  spoken twice; NONE results are recorded on the bus only (the
      *  outcome is already fully in chat AND spoken by the Executor).
-     *  1.28.0 (F5/F22): the two lines are DIFFERENT text — chat
-     *  carries the summary ([TalkerReplyPolicy.resultChatLine]),
-     *  speech is the fixed template ([TalkerReplyPolicy.resultLine])
-     *  and never repeats a CANCELLED/non-DONE summary verbatim. */
+     *  NATURAL_SPEECH: speech carries the actual result sentence
+     *  ([TalkerReplyPolicy.resultLine] — first speakable sentence
+     *  of the summary, template only as fallback); chat carries
+     *  the full summary ([TalkerReplyPolicy.resultChatLine]). */
     private suspend fun deliverExecutorResult(result: ExecutorResult) {
         if (unannouncedResultIds.remove(result.commandId)) {
             JarvisStateRepository.setAgentState(AgentRunState.IDLE, "Ready for next command")
@@ -2882,7 +2893,6 @@ class JarvisAgentEngine(
                     // duplicate chat line. The check passed, so the
                     // result stands as spoken.
                     learnFromVerified(state, fixed)
-                    speak("Aur kya karna hai?")
                     postTrailLine(commandId, state, report)
                     clearVerificationState(commandId)
                 } else {
@@ -2901,7 +2911,6 @@ class JarvisAgentEngine(
                     // Learn only from VERIFIED outcomes (DESIGN §5.5) —
                     // never from unverified claims or failures.
                     learnFromVerified(state, fixed)
-                    speak("Aur kya karna hai?")
                     postTrailLine(commandId, state, report)
                     clearVerificationState(commandId)
                 }
@@ -2920,7 +2929,6 @@ class JarvisAgentEngine(
                 JarvisStateRepository.setAgentState(AgentRunState.SPEAKING, "Speaking: $line")
                 speak(line, alreadyPostedToChat = true)
                 JarvisStateRepository.setAgentState(AgentRunState.IDLE, "Ready for next command")
-                speak("Aur kya karna hai?")
                 // 1.43.0 (D-2): the provisional "ho gaya" was already
                 // spoken — this correction line stands, and the trail
                 // still lands on the telemetry card.
@@ -2984,13 +2992,13 @@ class JarvisAgentEngine(
         } else {
             TalkerVerificationPolicy.fixRetryLine(kinds)
         }
+        // NATURAL_SPEECH: fix-start/retry is process — CHAT-ONLY,
+        // explicit. The fix result (or exhaustion blocker) speaks.
         JarvisStateRepository.addChatMessage("Jarvis", line)
         JarvisStateRepository.addChatMessage(
             "Jarvis", TalkerVerificationPolicy.mismatchDetail(failed)
         )
         persistChat()
-        JarvisStateRepository.setAgentState(AgentRunState.SPEAKING, "Speaking: $line")
-        speak(line, alreadyPostedToChat = true)
         JarvisStateRepository.setAgentState(
             AgentRunState.EXECUTING_STEP, "Executor fixing — Talker waiting for fix result"
         )
@@ -3483,7 +3491,7 @@ class JarvisAgentEngine(
                 )
             ) continue
             stalledWarnedCommandIds.add(cmd.id)
-            val line = TalkerProgressPolicy.stallWarningLine()
+            val line = TalkerProgressPolicy.stallWarningLine(progress.stepLabel)
             JarvisStateRepository.addChatMessage("Jarvis", line)
             persistChat()
             runCatching {
@@ -3864,41 +3872,29 @@ class JarvisAgentEngine(
     }
 
     /**
-     * 1.28.3 (B-F1): answer a TALK turn the normal way — the spoken
-     * ack first (~300 ms), then the streaming chat turn, or the
-     * loop when the turn mentions the screen / is offline. Shared
-     * by the TALK branch and the parked-turn replay, so a replayed
-     * turn sounds exactly like a fresh one.
+     * 1.28.3 (B-F1): answer a TALK turn the normal way — the
+     * streaming chat turn, or the loop when the turn mentions the
+     * screen / is offline. Shared by the TALK branch and the
+     * parked-turn replay, so a replayed turn sounds exactly like
+     * a fresh one. NATURAL_SPEECH: NO start-ack (spoken or chat)
+     * — the visual THINKING state and the streaming first
+     * sentence are the response.
      */
     private fun answerTalkTurn(goal: String, docContext: String, recallHitCount: Int) {
         // 1.32.0 (SPK-1/SPK-4/SPK-5): a deterministic speak turn
         // ("10 sec baad bolna", "X bolo", "mujhe X bulao") is
-        // handled WITHOUT the LLM — before the talk ack, so the
-        // user never hears "Haan bhai, soch raha hoon." for a
-        // turn that needs no thinking. Covers fresh TALK turns
-        // and replayed parked turns alike.
+        // handled WITHOUT the LLM. Covers fresh TALK turns and
+        // replayed parked turns alike.
         val deterministicSpeak = TalkerReplyPolicy.parseDeterministicSpeakTurn(goal)
         if (deterministicSpeak != null) {
             delayedSpeakJob = scope.launch { handleDeterministicSpeakTurn(deterministicSpeak, goal) }
             return
         }
-        // 1.28.0 (F15/F3): spoken TALK ack — the user hears Jarvis
-        // within ~300 ms, before the cloud work starts. Fixed line,
-        // never the goal. Fire-and-forget: the stream / loop speaks
-        // behind it through the same queue. Not spoken offline — the
-        // loop's offline warning follows instead.
-        // 1.36.18 (Unrestricted S-A): the ack line changed to a
-        // speakable line ("Haan bhai, ho raha hai." — passes the
-        // F2 filter, "ho" is not a process verb), so the ack is
-        // SPOKEN again on the priority lane, not just posted to
-        // chat. The 1.36.14 chat-only behaviour was the silence
-        // bug: the old line was swallowed by the choke point.
-        if (isOnline()) {
-            val ack = TalkerReplyPolicy.talkAckLine()
-            JarvisStateRepository.addChatMessage("Jarvis", ack)
-            persistChat()
-            scope.launch { speak(ack, origin = "ack", alreadyPostedToChat = true, priority = true) }
-        }
+        // NATURAL_SPEECH: the 1.28.0/1.36.18 spoken TALK ack
+        // ("Haan bhai, ho raha hai.") is DELETED — user order
+        // 2026-12-11: no "ho raha hai" at the start, ever. The
+        // stream's first sentence (or the loop's result) is the
+        // first thing heard; thinking is shown, not spoken.
         // 1.28.0 (F15/F2): plain chat streams (sentences spoken as
         // they arrive); a turn that mentions the screen, or an
         // offline turn, takes the loop (it needs the snapshot /
@@ -4023,7 +4019,7 @@ class JarvisAgentEngine(
 
     /**
      * 1.28.0 (F15/F2): streaming chat turn for a TALK decision.
-     * The F3 ack is already spoken by the TALK branch; the reply
+     * NATURAL_SPEECH: no ack precedes it; the reply
      * streams sentence by sentence — each complete sentence is
      * spoken as it arrives (in order, via a sentence channel +
      * a speaker job), and the full text is posted to chat at the
@@ -6097,20 +6093,25 @@ class JarvisAgentEngine(
             // the system browser — it loads in the WebView with the
             // WhopClip UA (SharedWebViewClient / loadAndExtract
             // apply it). The normal branch below handles it.
+            var resultLine: String? = null
             if (openExternal) {
                 val ok = BrowserUrlOpener.openUrl(context, url)
                 JarvisStateRepository.addChatMessage("Jarvis", "Link khola: $url (success=$ok)")
+                resultLine = if (ok) "Link khol diya hai." else "Link khul nahi paya."
             } else if (showPage && onShowBrowserPage != null) {
                 JarvisStateRepository.setMiniScreenUrl(url)
                 JarvisStateRepository.requestShowHud()
                 onShowBrowserPage?.invoke(url)
                 JarvisStateRepository.addChatMessage("Jarvis", "Page dikha raha hoon: $url")
+                resultLine = "Page khol diya hai."
             } else {
                 val summary = executeBrowserLoad(url, speakSummary = true)
                 JarvisStateRepository.addLog(summary)
             }
             JarvisStateRepository.setAgentState(AgentRunState.IDLE, "Ready for next command")
-            speak("Aur kya karna hai?")
+            // NATURAL_SPEECH: the result, not a canned closer. The
+            // load branch already spoke its summary.
+            resultLine?.let { speak(it, alreadyPostedToChat = true) }
         })
     }
 
@@ -6239,7 +6240,7 @@ class JarvisAgentEngine(
             // CANCELLED result speaks this same line via the bus
             // listener — speaking it here too would double it.
             if (!hadExecutorCommand) {
-                scope.launch { speak("Theek hai bhai, ruk gaya.") }
+                scope.launch { speak("Ruk gaya.") }
             }
             return
         }
@@ -6373,9 +6374,11 @@ class JarvisAgentEngine(
                     // routed to the system browser — it loads in
                     // the WebView with the WhopClip UA. The normal
                     // branch below handles it.
+                    var resultLine: String? = null
                     if (openExternal) {
                         val ok = BrowserUrlOpener.openUrl(context, pendingUrl)
                         JarvisStateRepository.addChatMessage("Jarvis", "Link khola: $pendingUrl (success=$ok)")
+                        resultLine = if (ok) "Link khol diya hai." else "Link khul nahi paya."
                     } else if (showPage && onShowBrowserPage != null) {
                         // 1.38.0: a voice "yes" to showing the page
                         // publishes the mini-screen URL + shows the
@@ -6384,12 +6387,13 @@ class JarvisAgentEngine(
                         JarvisStateRepository.requestShowHud()
                         onShowBrowserPage?.invoke(pendingUrl)
                         JarvisStateRepository.addChatMessage("Jarvis", "Page dikha raha hoon: $pendingUrl")
+                        resultLine = "Page khol diya hai."
                     } else {
                         val summary = executeBrowserLoad(pendingUrl, speakSummary = true)
                         JarvisStateRepository.addLog(summary)
                     }
                     JarvisStateRepository.setAgentState(AgentRunState.IDLE, "Ready for next command")
-                    speak("Aur kya karna hai?")
+                    resultLine?.let { speak(it, alreadyPostedToChat = true) }
                 })
                 return
             } else {
@@ -6593,7 +6597,8 @@ class JarvisAgentEngine(
         // check is skipped here too — a "haan" IS the answer.
         if (pendingBrowserAgentNeed != null && matchedRoutine == null) {
             if (talkerDecision == TalkerDispatcher.TalkerDecision.TALK) {
-                val ack = "Theek hai, aage badh raha hoon."
+                // NATURAL_SPEECH: no continue-ack (spoken or chat) —
+                // the resumed work's result is the response.
                 // Samajhdar P2: a password answer is scrubbed from
                 // chat persistence — vault only, never the record.
                 val youLine = if (
@@ -6607,9 +6612,7 @@ class JarvisAgentEngine(
                     )
                 } else effectiveGoal
                 JarvisStateRepository.addChatMessage("You", youLine)
-                JarvisStateRepository.addChatMessage("Jarvis", ack)
                 persistChat()
-                scope.launch { speak(ack, alreadyPostedToChat = true) }
                 // NOTE: no supersedeRunningCommand() here — the
                 // agent's command already ended (BLOCKED) and
                 // supersede would clear the need this resume reads.
@@ -6767,7 +6770,7 @@ class JarvisAgentEngine(
                 onStopSpeaking?.invoke()
                 val hadExecutorCommand = cancelActiveTask("Stopped on voice command.")
                 if (!hadExecutorCommand) {
-                    scope.launch { speak("Theek hai bhai, ruk gaya.") }
+                    scope.launch { speak("Ruk gaya.") }
                 }
                 return
             }
@@ -6787,18 +6790,18 @@ class JarvisAgentEngine(
                     lastExecutorWorkKind == ExecutorWorkKind.PLAN
                 ) {
                     if (planExecutor.queuePlanGoal(effectiveGoal)) {
-                        val ack = "Pehla plan chal raha hai — ye uske baad karunga."
+                        // NATURAL_SPEECH: no queue-ack (spoken or
+                        // chat). The "You" line posts; the queued
+                        // plan's result speaks when it finishes.
                         JarvisStateRepository.addChatMessage("You", effectiveGoal)
-                        JarvisStateRepository.addChatMessage("Jarvis", ack)
                         persistChat()
-                        scope.launch { speak(ack, alreadyPostedToChat = true) }
                         return
                     }
                 }
                 // 1.9.0 (v2, DESIGN §5.3): index-only pattern /
                 // instruction lookup BEFORE submit — guidance rides
                 // in params (a hint, never an order). The lookup is
-                // measured: past 100 ms the ack is never delayed for
+                // measured: past 100 ms dispatch is never delayed for
                 // it (the diagnostic records the breach instead).
                 val lookupStartMs = System.currentTimeMillis()
                 val guidance = runCatching { lookupGuidance(effectiveGoal, workKind) }.getOrNull()
@@ -6806,7 +6809,7 @@ class JarvisAgentEngine(
                 if (lookupMs > 100) {
                     JarvisStateRepository.addDiagnostic(
                         "talker", "PATTERN_LOOKUP_MS",
-                        "Pattern lookup took ${lookupMs}ms (> 100ms budget) — ack was not delayed."
+                        "Pattern lookup took ${lookupMs}ms (> 100ms budget) — dispatch was not delayed."
                     )
                 }
                 val cmd = ExecutorCommand(
@@ -6815,8 +6818,8 @@ class JarvisAgentEngine(
                     goal = effectiveGoal,
                     params = guidance?.params ?: emptyMap()
                 )
-                // Validate + submit BEFORE posting the ack: a
-                // rejected command must never be acknowledged.
+                // Validate + submit before dispatch: a rejected
+                // command must never start work.
                 when (talkerBus.submit(cmd)) {
                     TalkerExecutorBus.SubmitResult.INVALID -> {
                         scope.launch {
@@ -6841,16 +6844,14 @@ class JarvisAgentEngine(
                 for (instructionId in lastAppliedInstructionIds) {
                     runCatching { learnedPatternStore.recordInstructionUse(instructionId) }
                 }
-                val ack = TalkerReplyPolicy.ackFor(cmd)
+                // NATURAL_SPEECH: NO start-ack (spoken or chat) —
+                // the old "Ho raha hai bhai." / "Plan ban raha
+                // hai." lines are deleted (user order 2026-12-11).
+                // The "You" line posts, the working state shows,
+                // and the result speech is the response.
                 JarvisStateRepository.addChatMessage("You", effectiveGoal)
-                JarvisStateRepository.addChatMessage("Jarvis", ack)
                 persistChat()
                 executorTurnAlreadyPosted = true
-                // 1.36.18 (Unrestricted S-A/S-C): the ack is spoken
-                // on the priority lane — the new ack lines pass the
-                // F2 filter, so the user hears Jarvis within ~300 ms
-                // instead of silence until the result lands.
-                scope.launch { speak(ack, alreadyPostedToChat = true, priority = true) }
                 // Samajhdar P4: the learned-pattern guidance note
                 // ("Seekha hua tareeka use kar raha hoon — …") is
                 // the same announcement class as skill naming, so
@@ -6865,8 +6866,8 @@ class JarvisAgentEngine(
                     )
                 }
                 JarvisStateRepository.addDiagnostic(
-                    "talker", "ACK_MS",
-                    "Talker ack posted ${System.currentTimeMillis() - turnReceivedMs}ms after turn received."
+                    "talker", "DISPATCH_MS",
+                    "Command dispatched ${System.currentTimeMillis() - turnReceivedMs}ms after turn received."
                 )
                 if (workKind == ExecutorWorkKind.PLAN) {
                     launchExecutorCommand(cmd) {
@@ -7017,12 +7018,11 @@ class JarvisAgentEngine(
                     supersedeRunningCommand()
                     lastDeliveredCommand = cmd
                     lastExecutorWorkKind = relaunchKind
-                    val ack = "Samajh gaya — '${relaunchGoal.take(80)}' dobara shuru kar raha hoon."
+                    // NATURAL_SPEECH: no relaunch-ack (spoken or
+                    // chat) — the relaunched work's result speaks.
                     JarvisStateRepository.addChatMessage("You", effectiveGoal)
-                    JarvisStateRepository.addChatMessage("Jarvis", ack)
                     persistChat()
                     executorTurnAlreadyPosted = true
-                    scope.launch { speak(ack, alreadyPostedToChat = true) }
                     if (relaunchKind == ExecutorWorkKind.PLAN) {
                         launchExecutorCommand(cmd) {
                             planExecutor.startNewPlan(relaunchGoal, "", "", docContext)
@@ -7502,7 +7502,7 @@ class JarvisAgentEngine(
             val acc = JarvisAccessibilityService.instance
             for (step in routine.steps) {
                 if (!isOnline() && learnedRoutineStore.isNetworkDependent(step.action)) {
-                    speak("Internet nahi hai — is kaam ke liye network chahiye, isliye replay yahin rok raha hoon. Net nahi hai, isliye yahin ruk raha hoon — jo kaam ho gaye hain wo upar dikh rahe hain, baaki net aane par dobara bolo.")
+                    speak("Internet nahi hai, isliye ye kaam yahin rok diya hai. Jo ho gaya wo upar dikh raha hai, baaki net aane par dobara bolo.")
                     clearTaskScopedState()
                     JarvisStateRepository.setAgentState(AgentRunState.IDLE, "Replay stopped offline")
                     return@launch
@@ -7558,7 +7558,7 @@ class JarvisAgentEngine(
             // 1.5.3-PRO: full replay passed — count the use.
             learnedRoutineStore.recordSkillUse(routine.id)
             JarvisStateRepository.setAgentState(AgentRunState.IDLE, "Learned replay done")
-            speak("Ho gaya — seekha hua kaam dobara kar diya. Aur kya karna hai?")
+            speak("Seekha hua kaam dobara kar diya hai.")
         })
         return true
     }
@@ -8463,11 +8463,11 @@ class JarvisAgentEngine(
                 // persist a routine), not a faked continuation.
                 // (1.20.0: no LOCAL-provider carve-out any more.)
                 if (!isOnline()) {
-                    speak("Internet chala gaya hai — kaam yahin rok raha hoon, complete nahi bol raha. Net aane par dobara bolo.")
+                    speak("Internet chala gaya hai, isliye kaam yahin rok diya hai. Net aane par dobara bolo.")
                     // 1.8.0: BLOCKED, chat-only — the warning above was spoken.
                     reportExecutorOutcome(
                         ExecutorResultStatus.BLOCKED,
-                        "Internet chala gaya hai — kaam yahin rok raha hoon.",
+                        "Internet chala gaya hai, isliye kaam yahin rok diya hai.",
                         "offline mid-task", speakResult = false
                     )
                     clearTaskScopedState()
@@ -9121,18 +9121,24 @@ class JarvisAgentEngine(
                             // PARSE_ERROR decision's thought
                             // ("Exception: <msg>").
                             pendingParseRepair = decision.thought.ifBlank { "Previous reply was not valid decision JSON." }
-                            speak("Jawab adhoora aaya, ek baar dobara koshish kar raha hoon.")
+                            // NATURAL_SPEECH: retry is process —
+                            // chat-only, explicit (was speak()-
+                            // attempted then filter-swallowed).
+                            JarvisStateRepository.addChatMessage(
+                                "Jarvis", "Jawab adhoora aaya — ek baar dobara koshish kar raha hoon."
+                            )
+                            persistChat()
                             // 1.43.0 (F-6): PARSE_ERROR retry sleep
                             // 2000 -> 500 ms — the model is ready
                             // immediately, the sleep is not load-bearing.
                             delay(500L)
                             continue
                         }
-                        speak("Jawab baar-baar adhoora aa raha hai, isliye kaam rok raha hoon.")
+                        speak("Jawab baar-baar adhoora aaya, isliye kaam rok diya hai.")
                         // 1.8.0: FAILED, chat-only — the line above was spoken.
                         reportExecutorOutcome(
                             ExecutorResultStatus.FAILED,
-                            "Jawab baar-baar adhoora aa raha hai, isliye kaam rok raha hoon.",
+                            "Jawab baar-baar adhoora aaya, isliye kaam rok diya hai.",
                             "decision PARSE_ERROR", speakResult = false
                         )
                         clearTaskScopedState()
@@ -9143,18 +9149,22 @@ class JarvisAgentEngine(
                     "RATE_LIMITED" -> {
                         if (rateLimitRetries < 2) {
                             rateLimitRetries++
-                            speak("Rate limit lag gaya hai, thodi der ruk kar dobara koshish kar raha hoon.")
+                            // NATURAL_SPEECH: retry is process — chat-only.
+                            JarvisStateRepository.addChatMessage(
+                                "Jarvis", "Rate limit lag gaya hai — thodi der ruk kar dobara koshish kar raha hoon."
+                            )
+                            persistChat()
                             // 1.43.0 (F-6): RATE_LIMITED retry sleep
                             // 5000 -> 1000 ms (the 2 s 429 backoff in
                             // LlmClient stays — quota protection).
                             delay(1000L)
                             continue
                         }
-                        speak("Rate limit baar-baar lag raha hai, isliye kaam rok raha hoon.")
+                        speak("Rate limit baar-baar lag raha hai, isliye kaam rok diya hai.")
                         // 1.8.0: FAILED, chat-only — the line above was spoken.
                         reportExecutorOutcome(
                             ExecutorResultStatus.FAILED,
-                            "Rate limit baar-baar lag raha hai, isliye kaam rok raha hoon.",
+                            "Rate limit baar-baar lag raha hai, isliye kaam rok diya hai.",
                             "decision RATE_LIMITED", speakResult = false
                         )
                         clearTaskScopedState()
@@ -9217,24 +9227,17 @@ class JarvisAgentEngine(
                         // approval context — the next turn's
                         // affirmation ("kro") answers it.
                         recordBrowserSearchOffer(decision.reply)
-                        // 1.36.18 (Unrestricted S-A): stream the work
-                        // path — a short non-completion reply is
-                        // spoken right after parse, before the action
-                        // runs, so the user hears progress instead
-                        // of silence. Completion claims stay held
-                        // (isCompletionClaim above + the claim-verb
-                        // check here — a reply that SAYS "bhej diya"
-                        // without the flag is still a claim); process
-                        // lines are blocked by the F2 filter inside
-                        // speak() anyway. Trade-off (noted in
-                        // BUILD_NOTES): speaking serialises TTS
-                        // before the next action — the ack + priority
-                        // lane keep the turn live while it happens.
-                        val shouldSpeak = decision.isCompleted || decision.askUser ||
-                            decision.action == "NONE" || prefs.speakIntermediateSteps ||
-                            (!isCompletionClaim && !containsClaimVerb(decision.reply) &&
-                                decision.reply.length < 200)
-                        if (shouldSpeak) {
+                        // NATURAL_SPEECH: intermediate loop replies
+                            // are CHAT-ONLY, never spoken — unless the
+                            // turn is completed / a question / pure
+                            // chat (NONE), or the user explicitly turned
+                            // speakIntermediateSteps ON. The 1.36.18
+                            // "<200 chars" clause that spoke every short
+                            // step reply (audit R4) is deleted: progress
+                            // is shown, the result is spoken.
+                            val shouldSpeak = decision.isCompleted || decision.askUser ||
+                                decision.action == "NONE" || prefs.speakIntermediateSteps
+                            if (shouldSpeak) {
                             JarvisStateRepository.setAgentState(
                                 AgentRunState.SPEAKING,
                                 "Speaking: ${decision.reply}"
@@ -9256,7 +9259,7 @@ class JarvisAgentEngine(
                         AgentRunState.SPEAKING,
                         "Speaking: fallback (blank reply)"
                     )
-                    speak("Samajh gaya, aage badh raha hoon.")
+                    speak("Samajh nahi aaya — ek baar phir bolo?")
                 }
 
                 // R1 (no-step): a mid-task question from the model
@@ -9807,13 +9810,11 @@ class JarvisAgentEngine(
                                 // 1.36.19 (F1): the provisional speak
                                 // already delivered the result — do
                                 // not speak the verified summary
-                                // again. "Aur kya karna hai?" below
-                                // still speaks (the follow-up, not a
-                                // duplicate).
+                                // again. NATURAL_SPEECH: no robotic
+                                // "Aur kya karna hai?" closer either.
                                 plainSpeakLine?.let {
                                     speak(it, alreadyPostedToChat = plainChatLine != null)
                                 }
-                                speak("Aur kya karna hai?")
                             }
                             return
                         }
