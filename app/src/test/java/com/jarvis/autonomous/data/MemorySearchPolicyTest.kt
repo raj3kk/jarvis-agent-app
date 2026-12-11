@@ -85,4 +85,45 @@ class MemorySearchPolicyTest {
     fun searchTopKIsBiggerThanRecallTopK() {
         assertTrue(MemorySearchPolicy.SEARCH_TOP_K > DocumentMemoryStore.TOP_K)
     }
+
+    // 1.67.0-PRO (vc 132) — S9: provider resolution — an explicit
+    // provider wins; null falls back to the real M1 adapter the
+    // screen builds from LocalContext (the 1.40.0 default, not Noop).
+    @Test
+    fun resolveSemanticProviderNullFallsBackToReal() {
+        assertEquals(
+            NoopSemanticSearchProvider,
+            MemorySearchPolicy.resolveSemanticProvider(null, NoopSemanticSearchProvider)
+        )
+    }
+
+    @Test
+    fun resolveSemanticProviderExplicitWinsOverReal() {
+        val explicit = object : SemanticSearchProvider {
+            override fun semanticDocHits(query: String, topK: Int): List<SemanticDocHit> = emptyList()
+        }
+        assertEquals(
+            explicit,
+            MemorySearchPolicy.resolveSemanticProvider(explicit, NoopSemanticSearchProvider)
+        )
+    }
+
+    @Test
+    fun resolveFieldProviderNullFallsBackToReal() {
+        assertEquals(
+            NoopFieldSearchProvider,
+            MemorySearchPolicy.resolveFieldProvider(null, NoopFieldSearchProvider)
+        )
+    }
+
+    @Test
+    fun resolveFieldProviderExplicitWinsOverReal() {
+        val explicit = object : FieldSearchProvider {
+            override fun searchFields(query: String): List<FieldHit> = emptyList()
+        }
+        assertEquals(
+            explicit,
+            MemorySearchPolicy.resolveFieldProvider(explicit, NoopFieldSearchProvider)
+        )
+    }
 }

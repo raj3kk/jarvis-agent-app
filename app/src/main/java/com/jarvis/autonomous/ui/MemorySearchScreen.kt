@@ -29,14 +29,19 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalContext
 import com.jarvis.autonomous.data.DocumentMemoryStore
 import com.jarvis.autonomous.data.DocumentMeta
+import com.jarvis.autonomous.data.FieldHit
 import com.jarvis.autonomous.data.FieldSearchProvider
+import com.jarvis.autonomous.data.FieldStore
+import com.jarvis.autonomous.data.FileFieldStorage
 import com.jarvis.autonomous.data.MemoryClient
 import com.jarvis.autonomous.data.MemorySearchPolicy
 import com.jarvis.autonomous.data.MemorySearchResults
-import com.jarvis.autonomous.data.NoopFieldSearchProvider
 import com.jarvis.autonomous.data.NoopSemanticSearchProvider
+import com.jarvis.autonomous.data.SemanticDocHit
+import com.jarvis.autonomous.data.SemanticMemoryCoordinator
 import com.jarvis.autonomous.data.SemanticSearchProvider
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -51,11 +56,13 @@ import kotlinx.coroutines.withContext
  *
  * Four legs, four sections (see [MemorySearchPolicy]):
  *  1. Exact milta — keyword hits from [DocumentMemoryStore.search].
- *  2. Milta-julta — semantic hits via [semanticProvider] (M1's
- *     SemanticMemoryCoordinator once merged; honestly empty until
- *     then — the section says so, never fakes a hit).
- *  3. Fields — structured fields via [fieldProvider] (M2's FieldStore
- *     once merged; empty until then).
+ *  2. Milta-julta — semantic hits via [semanticProvider]. 1.67.0
+ *     (S9): the default IS the real M1 adapter
+ *     ([SemanticMemoryCoordinator]); the section is honestly
+ *     empty only when a caller passes the Noop provider
+ *     explicitly — never faked.
+ *  3. Fields — structured fields via [fieldProvider]. 1.67.0
+ *     (S9): the default IS the real M2 [FieldStore] adapter.
  *  4. Archive ho gaya — evicted docs whose title matches (local
  *     index only; the hub holds the redacted summary).
  *
@@ -63,20 +70,54 @@ import kotlinx.coroutines.withContext
  * docs. Every doc hit can be opened (full text), pinned/unpinned,
  * or deleted (two-tap, F3: local first, then the hub copy, outcome
  * reported honestly). [onDocDeleted] is the M1 vector-prune hook —
- * null in this branch; at M1-merge time TrainedJarvisScreen passes
- * `{ SemanticMemoryCoordinator.getInstance(ctx).deleteForRefAsync(it) }`
- * (see 1.47.0 BUILD_NOTES). Stale vectors are harmless meanwhile:
- * M1's recall skips + prunes hits whose doc is gone.
+ * TrainedJarvisScreen passes
+ * `{ SemanticMemoryCoordinator.getInstance(ctx).deleteForRefAsync(it) }`.
+ * Stale vectors are harmless: M1's recall skips + prunes hits whose
+ * doc is gone.
+ *
+ * 1.67.0 (S9): [semanticProvider] / [fieldProvider] default to
+ * null, meaning "use the real adapter" — a future call site that
+ * omits them gets real search instead of an honestly-empty
+ * section. Pass an explicit provider (or an explicit Noop, in a
+ * test) to override.
  */
 @Composable
 fun MemorySearchScreen(
     documentMemory: DocumentMemoryStore,
     memoryClient: MemoryClient,
-    semanticProvider: SemanticSearchProvider = NoopSemanticSearchProvider,
-    fieldProvider: FieldSearchProvider = NoopFieldSearchProvider,
+    semanticProvider: SemanticSearchProvider? = null,
+    fieldProvider: FieldSearchProvider? = null,
     onDocDeleted: ((String) -> Unit)? = null,
     onClose: () -> Unit
 ) {
+    val context = LocalContext.current
+    // 1.67.0 (S9): the real default adapters — M1 semantic via
+    // SemanticMemoryCoordinator, M2 fields via FieldStore. Built
+    // once per composition; an explicit provider passed by the
+    // caller always wins (see MemorySearchPolicy.resolve*).
+    val semanticMemory = remember { SemanticMemoryCoordinator.getInstance(context) }
+    val fieldStore = remember { FieldStore(FileFieldStorage(context.applicationContext)) }
+    val realSemanticProvider = remember {
+        object : SemanticSearchProvider {
+            override fun semanticDocHits(query: String, topK: Int): List<SemanticDocHit> =
+                semanticMemory.semanticDocHits(query, topK).map {
+                    SemanticDocHit(it.refId, it.chunkIndex, it.similarity, it.source)
+                }
+        }
+    }
+    val realFieldProvider = remember {
+        object : FieldSearchProvider {
+            override fun searchFields(query: String): List<FieldHit> =
+                fieldStore.listFields().filter {
+                    it.name.contains(query, ignoreCase = true) ||
+                        it.value.contains(query, ignoreCase = true)
+                }.map { FieldHit(it.name, it.value, it.source) }
+        }
+    }
+    val resolvedSemanticProvider =
+        MemorySearchPolicy.resolveSemanticProvider(semanticProvider, realSemanticProvider)
+    val resolvedFieldProvider =
+        MemorySearchPolicy.resolveFieldProvider(fieldProvider, realFieldProvider)
     val scope = rememberCoroutineScope()
     var query by remember { mutableStateOf("") }
     var results by remember { mutableStateOf<MemorySearchResults?>(null) }
@@ -124,12 +165,12 @@ fun MemorySearchScreen(
                     else documentMemory.search(q, MemorySearchPolicy.SEARCH_TOP_K)
                     val semantic = if (q.isBlank()) emptyList()
                     else runCatching {
-                        semanticProvider.semanticDocHits(
+                        resolvedSemanticProvider.semanticDocHits(
                             q, MemorySearchPolicy.SEARCH_SEMANTIC_TOP_K
                         )
                     }.getOrDefault(emptyList())
                     val fields = if (q.isBlank()) emptyList()
-                    else runCatching { fieldProvider.searchFields(q) }
+                    else runCatching { resolvedFieldProvider.searchFields(q) }
                         .getOrDefault(emptyList())
                     val archived = MemorySearchPolicy.filterArchived(
                         documentMemory.listArchived(), q
@@ -233,10 +274,11 @@ fun MemorySearchScreen(
 
     LaunchedEffect(Unit) {
         refreshBrowse()
-        // The semantic leg reports readiness honestly: the provider is
-        // a noop until M1 merges, so the section labels itself
+        // The semantic leg reports readiness honestly: the resolved
+        // provider is the real M1 adapter by default, so the section
+        // searches; only an explicitly-passed Noop labels itself
         // "abhi nahi" instead of pretending to search.
-        semanticReady = semanticProvider !is NoopSemanticSearchProvider
+        semanticReady = resolvedSemanticProvider !is NoopSemanticSearchProvider
     }
 
     Column(
@@ -361,7 +403,7 @@ fun MemorySearchScreen(
             // 2. Semantic hits (milta-julta).
             Text(
                 text = "Milta-julta (${semanticDisplay.size})" +
-                    if (!semanticReady) " — abhi nahi (semantic memory M1 merge ke baad)" else "",
+                    if (!semanticReady) " — abhi nahi (semantic provider band hai)" else "",
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Bold
             )

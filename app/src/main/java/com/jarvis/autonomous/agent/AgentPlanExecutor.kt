@@ -4,6 +4,7 @@ import com.jarvis.autonomous.browser.JarvisJobEngine
 import com.jarvis.autonomous.ui.JarvisBackgroundBrowser
 import com.jarvis.autonomous.data.AgentPlan
 import com.jarvis.autonomous.data.AgentPlanStore
+import com.jarvis.autonomous.data.BackstopResumeMarkers
 import com.jarvis.autonomous.data.TaskJournalStore
 import com.jarvis.autonomous.data.BrowserTaskRecord
 import com.jarvis.autonomous.data.BrowserTaskStore
@@ -677,9 +678,28 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
      *  true when a plan was actually resumed — the FGS counts it
      *  into the FGS_RESUME_RAN diagnostic. */
     suspend fun resumePersistedPlan(): Boolean {
-        if (engine.isTaskRunning()) return false
         val context = engine.planContext()
         val loaded = AgentPlanStore.load(context) ?: return false
+        if (engine.isTaskRunning()) {
+            // 1.67.0 (S6d): the plan side used to silently no-op
+            // here — no diagnostic, no marker — so a deferred
+            // resume was invisible. Now it is visible: a
+            // RESUME_DEFERRED diagnostic (goal + running goal) and
+            // the BackstopResumeMarkers marker, so the backstop
+            // tick (S3.3) never counts this interval as a MISS.
+            // The retry itself already exists (the FGS 60 s
+            // stall-resume tick re-runs this when the engine goes
+            // idle) — this fix is visibility, not a second queue.
+            // (The load moved above the running check so the
+            // diagnostic can name the deferred plan's goal.)
+            val runningGoal = JarvisStateRepository.currentGoal.value.take(60)
+            JarvisStateRepository.addDiagnostic(
+                "plan", "RESUME_DEFERRED",
+                "Plan resume deferred — task chal raha hai (plan goal='${loaded.goal.take(60)}', running='$runningGoal'). Record rehta hai; engine khali hote hi dobara try hoga."
+            )
+            BackstopResumeMarkers.markDeferred(context)
+            return false
+        }
         if (loaded.completed) return false
         if (loaded.steps.none {
                 it.state == PlanState.PENDING || it.state == PlanState.RUNNING || it.state == PlanState.BLOCKED ||
@@ -743,6 +763,9 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
             AgentPlanStore.save(context, plan)
         }
         publish(plan)
+        // 1.67.0 (S6d): a resume that actually runs clears the
+        // deferred marker — the deferral is resolved.
+        BackstopResumeMarkers.clearDeferred(context)
         // Launch as the engine's activeTaskJob (same pattern as a
         // new task) so isTaskRunning() is true while it runs.
         engine.planLaunch { runPlan(plan) }

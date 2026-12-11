@@ -492,6 +492,43 @@ class JarvisPreferences(context: Context) {
         get() = prefs.getLong("guard_service_restart_at_ms", 0L)
         set(value) = prefs.edit().putLong("guard_service_restart_at_ms", value).apply()
 
+    // 1.67.0 (vc 132, S1/S1.6) — Oktobot watchdog prefs. The
+    // watchdog is OFF until the one-time grant verifies
+    // (`watchdogGrantVerified` — never assumed, always read back
+    // via WatchdogGrantVerifyPolicy). `guardReapplyAttemptsThisEpisode`
+    // counts re-apply attempts in the current guard episode (cap 5,
+    // ShizukuGuard.MAX_REAPPLY_ATTEMPTS_PER_EPISODE); the worker
+    // resets it when the episode ends (ClearFirstSeen / Pause /
+    // ServiceAbsentUnrecoverable / EpisodeExhausted).
+    var watchdogGrantVerified: Boolean
+        get() = prefs.getBoolean("watchdog_grant_verified", false)
+        set(value) = prefs.edit().putBoolean("watchdog_grant_verified", value).apply()
+
+    var guardReapplyAttemptsThisEpisode: Int
+        get() = prefs.getInt("guard_reapply_attempts_this_episode", 0)
+        set(value) = prefs.edit().putInt("guard_reapply_attempts_this_episode", value).apply()
+
+    // 1.67.0 (vc 132, S4.1) — Vivo keep-alive checklist manual
+    // ticks. Vivo exposes no public read for autostart, Recents
+    // lock, iManager cleaner or power saving, so a tick is the
+    // USER'S word ("maine khud check karke tick kiya"), never a
+    // system read — the UI says so next to every tick.
+    var checklistAutostartDone: Boolean
+        get() = prefs.getBoolean("checklist_autostart_done", false)
+        set(value) = prefs.edit().putBoolean("checklist_autostart_done", value).apply()
+
+    var checklistRecentsLockDone: Boolean
+        get() = prefs.getBoolean("checklist_recents_lock_done", false)
+        set(value) = prefs.edit().putBoolean("checklist_recents_lock_done", value).apply()
+
+    var checklistNoCleanerDone: Boolean
+        get() = prefs.getBoolean("checklist_no_cleaner_done", false)
+        set(value) = prefs.edit().putBoolean("checklist_no_cleaner_done", value).apply()
+
+    var checklistNoPowerSavingDone: Boolean
+        get() = prefs.getBoolean("checklist_no_power_saving_done", false)
+        set(value) = prefs.edit().putBoolean("checklist_no_power_saving_done", value).apply()
+
     var fgsShellRestartEnabled: Boolean
         get() = prefs.getBoolean("fgs_shell_restart_enabled", false)
         set(value) = prefs.edit().putBoolean("fgs_shell_restart_enabled", value).apply()

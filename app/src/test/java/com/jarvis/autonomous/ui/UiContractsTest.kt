@@ -102,4 +102,26 @@ class UiContractsTest {
             assertTrue("tab ${contract.tabId} has no state sources", contract.stateSources.isNotEmpty())
         }
     }
+
+    // 1.67.0-PRO (vc 132) — S4/S1.2: the Permissions tab carries
+    // the Vivo keep-alive checklist (four manual ticks, the
+    // user's word) and the watchdog grant wizard + status.
+    @Test fun `permissions contract carries the checklist and watchdog actions`() {
+        val permissions = UiContracts.contractFor(1)
+        assertNotNull(permissions)
+        val names = permissions!!.actions.map { it.name }
+        for (expected in listOf(
+            "confirmAutostartDone", "confirmRecentsLockDone",
+            "confirmNoCleanerDone", "confirmNoPowerSavingDone",
+            "openAppDetailsForChecklist", "showForceStopRule",
+            "runWatchdogGrant", "showWatchdogStatus", "toggleWatchdog"
+        )) {
+            assertTrue("tab 1 is missing action $expected", names.contains(expected))
+        }
+        assertTrue(permissions.stateSources.contains("JarvisPreferences"))
+        val grant = permissions.actions.first { it.name == "runWatchdogGrant" }
+        assertTrue(grant.needsUser)
+        val toggle = permissions.actions.first { it.name == "toggleWatchdog" }
+        assertTrue(toggle.gated)
+    }
 }

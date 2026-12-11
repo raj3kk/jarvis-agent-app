@@ -1199,6 +1199,9 @@ class JarvisAgentEngine(
         // task died mid-flight. The entry clear runs before the
         // new record is written (runAutonomousLoop entry).
         clearLoopTaskRecord()
+        // 1.67.0 (S6f): the live budget dies with the task too —
+        // a later persist must never carry a dead run's counters.
+        activeLoopBudget = null
     }
 
     // 1.28.0 (F10): minimal loop-task record — goal + startedAt —
@@ -1424,6 +1427,7 @@ class JarvisAgentEngine(
         // context instead of restarting from scratch.
         loopTaskStartedAtMs = System.currentTimeMillis()
         runCatching {
+            val snap = activeLoopBudget?.snapshot()
             JarvisStore.setSection(
                 JarvisStore.SEC_LOOP_TASK,
                 JSONObject().apply {
@@ -1431,6 +1435,12 @@ class JarvisAgentEngine(
                     put("startedAtMs", loopTaskStartedAtMs)
                     put("lastStepSummary", "")
                     put("trajectory", JSONArray())
+                    // 1.67.0 (S6f): the live budget counters ride
+                    // in the record (0 at loop start, real values
+                    // after updateLoopTaskRecord) so a kill-resume
+                    // continues them instead of resetting to zero.
+                    put("llmCallsUsed", snap?.llmCallsUsed ?: 0)
+                    put("workUnitsDone", snap?.workUnitsDone ?: 0)
                 }
             )
         }
@@ -1442,6 +1452,7 @@ class JarvisAgentEngine(
             val dayKey = TaskJournal.dayKeyFor(loopTaskStartedAtMs)
             val id = TaskJournal.entryId(TaskKind.LOOP, goal, dayKey)
             val existing = TaskJournalStore.load().firstOrNull { it.id == id }
+            val snap = activeLoopBudget?.snapshot()
             TaskJournalStore.upsert(
                 JournalEntry(
                     id = id,
@@ -1451,8 +1462,10 @@ class JarvisAgentEngine(
                     status = JournalStatus.RUNNING,
                     stepIndex = existing?.stepIndex ?: 0,
                     trajectory = existing?.trajectory ?: emptyList(),
-                    llmCallsUsed = 0,
-                    workUnitsDone = 0,
+                    // 1.67.0 (S6f): live counters, not 0/0 — the
+                    // resume path restores the budget from these.
+                    llmCallsUsed = snap?.llmCallsUsed ?: existing?.llmCallsUsed ?: 0,
+                    workUnitsDone = snap?.workUnitsDone ?: existing?.workUnitsDone ?: 0,
                     skillId = "",
                     remainingSkillSteps = emptyList(),
                     browserTaskId = "",
@@ -1477,6 +1490,14 @@ class JarvisAgentEngine(
     // updateLoopTaskRecord rewrites the record with the same start.
     private var loopTaskStartedAtMs: Long = 0L
 
+    // 1.67.0 (S6f): the live loop budget, so persist/update of
+    // the LOOP record + journal entry can carry the real
+    // counters (llmCallsUsed / workUnitsDone) instead of 0/0.
+    // Set when runAutonomousLoop creates its budget (fresh or
+    // restored); cleared by clearTaskScopedState() on every
+    // terminal exit, like the rest of the task-scoped state.
+    private var activeLoopBudget: TaskBudget? = null
+
     /** 1.30.0 (P2.1): re-persist the loop-task record with the
      *  latest completed step + trajectory (called after every
      *  executed step). Best-effort — a Store failure never fails
@@ -1488,6 +1509,7 @@ class JarvisAgentEngine(
         // Eligibility gate (action-verb count + handover check).
         currentRunTrajectory = trajectory.toList()
         runCatching {
+            val snap = activeLoopBudget?.snapshot()
             JarvisStore.setSection(
                 JarvisStore.SEC_LOOP_TASK,
                 JSONObject().apply {
@@ -1495,6 +1517,9 @@ class JarvisAgentEngine(
                     put("startedAtMs", loopTaskStartedAtMs)
                     put("lastStepSummary", lastStepSummary.take(300))
                     put("trajectory", JSONArray(trajectory.takeLast(8)))
+                    // 1.67.0 (S6f): live counters on every step.
+                    put("llmCallsUsed", snap?.llmCallsUsed ?: 0)
+                    put("workUnitsDone", snap?.workUnitsDone ?: 0)
                 }
             )
         }
@@ -1503,6 +1528,7 @@ class JarvisAgentEngine(
             val dayKey = TaskJournal.dayKeyFor(now)
             val id = TaskJournal.entryId(TaskKind.LOOP, goal, dayKey)
             val existing = TaskJournalStore.load().firstOrNull { it.id == id }
+            val snap = activeLoopBudget?.snapshot()
             TaskJournalStore.upsert(
                 JournalEntry(
                     id = id,
@@ -1512,8 +1538,10 @@ class JarvisAgentEngine(
                     status = JournalStatus.RUNNING,
                     stepIndex = trajectory.size,
                     trajectory = trajectory.takeLast(TaskJournal.MAX_TRAJECTORY),
-                    llmCallsUsed = existing?.llmCallsUsed ?: 0,
-                    workUnitsDone = existing?.workUnitsDone ?: 0,
+                    // 1.67.0 (S6f): live counters — a kill mid-loop
+                    // resumes with these continued, not reset.
+                    llmCallsUsed = snap?.llmCallsUsed ?: existing?.llmCallsUsed ?: 0,
+                    workUnitsDone = snap?.workUnitsDone ?: existing?.workUnitsDone ?: 0,
                     skillId = "",
                     remainingSkillSteps = emptyList(),
                     browserTaskId = "",
@@ -4232,6 +4260,16 @@ class JarvisAgentEngine(
                     "resumeLoopTaskIfAny fail: ${e.javaClass.simpleName}: ${(e.message ?: "").take(100)}"
                 )
             }.getOrDefault(false)
+            // 1.67.0 (S6e): skill resume — after the loop resume,
+            // before the browser auto-resume (same single
+            // coroutine, same order: plan → loop → skill → parked
+            // re-ask → browser auto-resume → card).
+            val skillResumedId = runCatching { resumeSkillJournalIfAny() }.onFailure { e ->
+                JarvisStateRepository.addDiagnostic(
+                    "skill", "SKILL_RESUME_FAIL",
+                    "resumeSkillJournalIfAny fail: ${e.javaClass.simpleName}: ${(e.message ?: "").take(100)}"
+                )
+            }.getOrNull()
             runCatching { reaskSurvivingParkedQuestion() }.onFailure { e ->
                 JarvisStateRepository.addDiagnostic(
                     "plan", "PARKED_REASK_FAIL",
@@ -4250,7 +4288,7 @@ class JarvisAgentEngine(
                     "autoResumeBrowserTasksIfAny fail: ${e.javaClass.simpleName}"
                 )
             }.getOrDefault(emptySet())
-            runCatching { postBrowserTasksResumeCard(autoResumed) }.onFailure { e ->
+            runCatching { postBrowserTasksResumeCard(autoResumed, skillResumedId) }.onFailure { e ->
                 JarvisStateRepository.addDiagnostic(
                     "browser_tasks", "RESUME_CARD_FAIL",
                     "postBrowserTasksResumeCard fail: ${e.javaClass.simpleName}"
@@ -4263,11 +4301,12 @@ class JarvisAgentEngine(
             // resume ran). The diagnostic carries the count; the
             // SharedPreferences timestamp is what the worker reads
             // (the worker cannot read the diagnostics log).
-            val resumedCount = (if (planResumed) 1 else 0) + (if (loopResumed) 1 else 0) + autoResumed.size
+            val resumedCount = (if (planResumed) 1 else 0) + (if (loopResumed) 1 else 0) +
+                (if (skillResumedId != null) 1 else 0) + autoResumed.size
             val now = System.currentTimeMillis()
             JarvisStateRepository.addDiagnostic(
                 "backstop", "FGS_RESUME_RAN",
-                "resumePersistedPlanIfAny ran — plan=$planResumed loop=$loopResumed browser=${autoResumed.size} resumedCount=$resumedCount"
+                "resumePersistedPlanIfAny ran — plan=$planResumed loop=$loopResumed skill=${skillResumedId != null} browser=${autoResumed.size} resumedCount=$resumedCount"
             )
             runCatching {
                 context.getSharedPreferences(BackstopResumeMarkers.PREFS, Context.MODE_PRIVATE)
@@ -4324,24 +4363,66 @@ class JarvisAgentEngine(
 
     /**
      * 1.34.0 (multitask §3.2, M9): the Force-Stop resume card.
-     * Lists every unfinished browser task (\"adhure kaam\") with a
+     * Lists every unfinished browser task ("adhure kaam") with a
      * Resume/Discard line per task. The card is chat-only (no
      * auto-resume — the user picks); a discarded task stays as
      * DONE-discarded, never silently deleted. 1.36.14 (F3): tasks
      * already auto-resumed (resumedIds) are excluded — they are
      * running again, not waiting for the user.
+     *
+     * 1.67.0 (S5.2): the card carries one honest line about the
+     * death itself — "Jarvis band ho gaya tha (Force Stop ya
+     * system kill)". The card only ever posts after a death, so
+     * the line is true in context, and it never claims to know
+     * which of the two killed it (no marker can distinguish
+     * them). The Force-Stop-terminal case is a LIMIT: nothing
+     * in the app can run to prompt until the user reopens it —
+     * this card IS the prompt, at reopen.
+     *
+     * 1.67.0 (S6e): the card also lists resumable SKILL journal
+     * entries (`resumableForCard` — RUNNING/QUEUED/CONTINUED
+     * plus FAILED-with-progress), excluding the skill that just
+     * auto-resumed ([skillResumedId]). The resume commands
+     * below are browser-task commands only — the skill lines
+     * promise no voice command for them (ResumeCardCommand is
+     * browser-only; that gap is recorded in BUILD_NOTES, not
+     * faked here): a RUNNING/QUEUED skill auto-resumes on the
+     * next app start, a FAILED one re-runs when its skill is
+     * named again.
      */
-    private fun postBrowserTasksResumeCard(resumedIds: Set<String> = emptySet()) {
+    private fun postBrowserTasksResumeCard(
+        resumedIds: Set<String> = emptySet(),
+        skillResumedId: String? = null
+    ) {
         val unfinished = BrowserTaskStore.unfinishedForResumeCard(loadBrowserTaskRecords())
             .filter { it.taskId !in resumedIds }
-        if (unfinished.isEmpty()) return
-        val lines = unfinished.mapIndexed { i, t ->
-            "${i + 1}. ${t.goal.take(60)} — ${t.displayStatus()} (step ${t.stepIndex + 1})"
+        val now = System.currentTimeMillis()
+        val skillEntries = TaskJournal.resumableForCard(
+            TaskJournalStore.load().filter { it.kind == TaskKind.SKILL },
+            now
+        ).filter { it.id != skillResumedId }
+        if (unfinished.isEmpty() && skillEntries.isEmpty()) return
+        val body = StringBuilder("Adhure kaam (Force Stop / kill ke baad):\n")
+        body.append("Jarvis band ho gaya tha (Force Stop ya system kill) — dobara kholo to kaam wapas shuru hoga.\n")
+        if (unfinished.isNotEmpty()) {
+            val lines = unfinished.mapIndexed { i, t ->
+                "${i + 1}. ${t.goal.take(60)} — ${t.displayStatus()} (step ${t.stepIndex + 1})"
+            }
+            body.append(lines.joinToString("\n"))
+            body.append("\n\"<kaam> dobara shuru karo\" ya \"<kaam> chhod do\" bolo — ya \"adhure kaam resume karo\" / \"adhure kaam discard karo\".")
         }
-        val body = "Adhure kaam (Force Stop / kill ke baad):\n" +
-            lines.joinToString("\n") +
-            "\n\"<kaam> dobara shuru karo\" ya \"<kaam> chhod do\" bolo — ya \"adhure kaam resume karo\" / \"adhure kaam discard karo\"."
-        JarvisStateRepository.addChatMessage("Jarvis", body)
+        if (skillEntries.isNotEmpty()) {
+            body.append("\nSkills:\n")
+            val skillLines = skillEntries.map { e ->
+                val stateWord = when (e.status) {
+                    JournalStatus.FAILED -> "step fail hua — skill ka naam bolo to dobara chalega"
+                    else -> "dobara shuru hoga"
+                }
+                "• ${e.goal.take(60)} — skill step ${e.stepIndex + 1} par ruka (${e.remainingSkillSteps.size} steps bache, $stateWord)"
+            }
+            body.append(skillLines.joinToString("\n"))
+        }
+        JarvisStateRepository.addChatMessage("Jarvis", body.toString())
         persistChat()
     }
 
@@ -4935,8 +5016,123 @@ class JarvisAgentEngine(
         // original intent), and a defer never loses the task.
         runCatching { JarvisStore.setSection(JarvisStore.SEC_LOOP_TASK, null) }
         journalEntry?.let { TaskJournalStore.markStatus(it.id, JournalStatus.CONTINUED) }
-        planLaunch { runAutonomousLoop(goal, seededPreviousActions = seeded) }
+        // 1.67.0 (S6d): a resume that actually runs clears the
+        // deferred marker — the deferral is resolved.
+        runCatching { BackstopResumeMarkers.clearDeferred(context) }
+        // 1.67.0 (S6f): restore the loop budget from the persisted
+        // counters — journal entry first (it carries the live
+        // counts from every step), the SEC_LOOP_TASK record as
+        // fallback. Same NS-2 rule as the plan path: the deadline
+        // extends by the dead interval (now − last progress).
+        val nowMs = System.currentTimeMillis()
+        val deadMs = if (journalEntry != null && journalEntry.updatedAtMs > 0L) {
+            (nowMs - journalEntry.updatedAtMs).coerceAtLeast(0L)
+        } else if (startedAtMs > 0L) {
+            (nowMs - startedAtMs).coerceAtLeast(0L)
+        } else 0L
+        val seededBudget = journalEntry?.let {
+            TaskBudgetState(
+                startedAtMs = it.createdAtMs.takeIf { t -> t > 0L } ?: startedAtMs,
+                llmCallsUsed = it.llmCallsUsed,
+                workUnitsDone = it.workUnitsDone,
+                fixAttempts = emptyMap()
+            )
+        } ?: record?.let {
+            TaskBudgetState(
+                startedAtMs = startedAtMs,
+                llmCallsUsed = it.optInt("llmCallsUsed", 0),
+                workUnitsDone = it.optInt("workUnitsDone", 0),
+                fixAttempts = emptyMap()
+            )
+        }
+        if (seededBudget != null && (seededBudget.llmCallsUsed > 0 || seededBudget.workUnitsDone > 0)) {
+            JarvisStateRepository.addDiagnostic(
+                "loop", "LOOP_BUDGET_RESTORED",
+                "Loop resume: budget continue kar raha hoon (llmCalls=${seededBudget.llmCallsUsed}, workUnits=${seededBudget.workUnitsDone}, dead ${deadMs / 1000}s)."
+            )
+        }
+        planLaunch {
+            runAutonomousLoop(
+                goal,
+                seededPreviousActions = seeded,
+                seededBudget = seededBudget,
+                seededBudgetDeadMs = deadMs
+            )
+        }
         return true
+    }
+
+    /**
+     * 1.67.0 (S6e): resume a durable SKILL journal entry — the
+     * read half the 1.36.19 L5 write half was missing. Takes the
+     * newest RUNNING/QUEUED SKILL entry within
+     * `AUTO_RESUME_MAX_AGE_MS` (72 h) and re-runs its
+     * `remainingSkillSteps` from `stepIndex` via the existing
+     * skill executor path (`executeSkillSteps`, the same
+     * `EXECUTE_SKILL` flow the loop uses — no second executor).
+     * The entry is marked CONTINUED on start; the executor
+     * marks it DONE (removed) on success, QUEUED on the step
+     * cap, FAILED with remaining on failure.
+     *
+     * Runs ONLY from resumePersistedPlanIfAny (plan → loop →
+     * skill → parked re-ask → browser auto-resume → card). Like
+     * the loop resume it defers when a task is already running
+     * — the entry stays, the next resume picks it up. A
+     * FAILED-with-progress entry is NOT auto-resumed (same rule
+     * as the spec: RUNNING/QUEUED only) — it stays on the resume
+     * card via `resumableForCard`. Returns the resumed entry's
+     * id, or null when nothing resumed (so the resume card can
+     * exclude the skill that is already running again — the same
+     * rule as the browser auto-resume).
+     */
+    fun resumeSkillJournalIfAny(): String? {
+        if (isTaskRunning()) {
+            // A plan or loop just resumed above — the skill waits.
+            // The entry is NOT cleared here; the next resume picks
+            // it up (same defer rule as the loop, S6c/J2).
+            JarvisStateRepository.addDiagnostic(
+                "skill", "SKILL_RESUME_DEFERRED",
+                "Skill resume deferred — task chal raha hai; entry rehti hai, agli resume par dobara try hoga."
+            )
+            return null
+        }
+        val now = System.currentTimeMillis()
+        val entry = TaskJournal.resumableForAutoResume(
+            TaskJournalStore.load().filter { it.kind == TaskKind.SKILL },
+            now
+        ).firstOrNull() ?: return null
+        if (entry.skillId.isBlank() || entry.remainingSkillSteps.isEmpty()) return null
+        runCatching { TaskJournalStore.markStatus(entry.id, JournalStatus.CONTINUED) }
+        JarvisStateRepository.addChatMessage(
+            "Jarvis",
+            "Skill dobara shuru kar raha hoon — '${entry.goal.take(60)}' (step ${entry.stepIndex + 1} se, ${entry.remainingSkillSteps.size} steps bache)."
+        )
+        planPersistChat()
+        // Same executor as the loop's EXECUTE_SKILL step, launched
+        // as the engine's activeTaskJob (so a concurrent turn sees
+        // "task running" instead of racing it). The resume entry
+        // travels with the call so the journal upserts land on the
+        // ORIGINAL entry id, not a fresh one.
+        planLaunch {
+            runCatching {
+                executeSkillSteps(
+                    AgentDecision(
+                        reply = "",
+                        thought = "",
+                        action = "EXECUTE_SKILL",
+                        skillId = entry.skillId
+                    ),
+                    JarvisAccessibilityService.instance,
+                    resumeEntry = entry
+                )
+            }.onFailure { e ->
+                JarvisStateRepository.addDiagnostic(
+                    "skill", "SKILL_RESUME_FAIL",
+                    "Skill resume fail hua (${entry.skillId}): ${e.javaClass.simpleName}: ${(e.message ?: "").take(100)}"
+                )
+            }
+        }
+        return entry.id
     }
 
     /** 1.30.0 (T-3): re-ask a parked question that survived a
@@ -7965,7 +8161,16 @@ class JarvisAgentEngine(
         // 1.30.0 (P2.1): trajectory seeded by a resume — the steps
         // the task had already done before the kill, so the
         // planner re-plans from where it got to, not from scratch.
-        seededPreviousActions: List<String> = emptyList()
+        seededPreviousActions: List<String> = emptyList(),
+        // 1.67.0 (S6f): budget seeded by a kill-resume — the
+        // persisted counters from the LOOP journal entry / record
+        // (restored via TaskBudget.restore with the NS-2 dead
+        // interval, exactly like the plan path). Null = a fresh
+        // run gets a fresh budget. A ceiling-hit chunk still gets
+        // a FRESH budget (1.36.19 L2/C1) — this seed is only for
+        // kill-resume, never for dodging ceilings.
+        seededBudget: TaskBudgetState? = null,
+        seededBudgetDeadMs: Long = 0L
     ) {
         var currentGoal = initialGoal
         loopUserCommand = initialGoal
@@ -8010,6 +8215,11 @@ class JarvisAgentEngine(
         // offline gate above returns before this, so an offline
         // turn never records a task that never started. Cleared
         // by clearTaskScopedState() on every terminal exit.
+        // 1.67.0 (S6f): the budget is created BEFORE the persist
+        // now, so the record + journal entry carry the restored
+        // counters on a resume instead of 0/0.
+        var budget = seededBudget?.let { TaskBudget.restore(it, seededBudgetDeadMs) } ?: TaskBudget()
+        activeLoopBudget = budget
         persistLoopTaskRecord(currentGoal)
         // 1.15.0 memory-loss fix (F2): the in-loop restore is now just
         // the shared ensureChatRestored() (no-op after the first call).
@@ -8090,11 +8300,14 @@ class JarvisAgentEngine(
         // Gemini/Groq directly (BYOK). 1.36.19 (L2/C1): the budget
         // is a var — a continuation chunk resets it (fresh 15 min
         // / 20 calls) and the loop continues in place.
-        var budget = TaskBudget()
         currentLoopBudget = budget
         delegateDisabledForRun = false
         runWasSeeded = seededPreviousActions.isNotEmpty()
         currentRunTrajectory = seededPreviousActions.toList()
+        // 1.67.0 (S6f): budget counters persist into the LOOP
+        // record + journal on every step; a kill-resume restores
+        // them via seededBudget (TaskBudget.restore). A
+        // ceiling-hit chunk still gets a FRESH budget (L2/C1).
         var step = 1
         var lastScreenHash = 0
         var consecutiveSameScreenCount = 0
@@ -8135,6 +8348,7 @@ class JarvisAgentEngine(
                         LoopCeilingOutcome.CONTINUED -> {
                             budget = TaskBudget()
                             currentLoopBudget = budget
+                            activeLoopBudget = budget
                             // L4/A1: the continuation re-stamps the
                             // loop record — the 30-min resume window
                             // renews, so an actively-progressing
@@ -11685,7 +11899,13 @@ class JarvisAgentEngine(
      */
     private suspend fun executeSkillSteps(
         d: AgentDecision,
-        acc: JarvisAccessibilityService?
+        acc: JarvisAccessibilityService?,
+        // 1.67.0 (S6e): a kill-resume re-enters here with the
+        // durable journal entry — the remaining steps run from
+        // its stepIndex, and every journal upsert lands on the
+        // ORIGINAL entry id (never a fresh one). Null = a fresh
+        // run (the loop's normal EXECUTE_SKILL path).
+        resumeEntry: JournalEntry? = null
     ): ActionResult {
         InstalledSkills.init(context)
         var skill = InstalledSkills.snapshot().firstOrNull { it.id == d.skillId }
@@ -11762,18 +11982,35 @@ class JarvisAgentEngine(
         // 1.36.18 (U10): the deterministic per-skill override
         // (cat-learn-skill → LEARN_SKILL) replaces the manifest
         // steps when one exists; otherwise the manifest steps run.
+        // 1.67.0 (S6e): a resume runs only the entry's remaining
+        // steps (already the un-run tail) instead of the manifest
+        // from step 0 — the cap does not re-truncate a resume.
         val manifestSteps = SkillStepExecutor.stepsForSkill(skill.id, skill.steps)
-        val steps = SkillStepExecutor.stepsToRun(manifestSteps)
+        val steps = resumeEntry?.remainingSkillSteps
+            ?: SkillStepExecutor.stepsToRun(manifestSteps)
+        // The "full steps" list the remaining computation drops
+        // from: the manifest for a fresh run, the resume tail for
+        // a resume (already-run steps never come back as
+        // "remaining").
+        val fullStepsForRemaining = resumeEntry?.remainingSkillSteps ?: skill.steps
+        val resumeBaseStepIndex = resumeEntry?.stepIndex ?: 0
         // 1.36.19 (L5): record the skill run in the journal
         // BEFORE running — a kill mid-skill resumes from the
         // recorded stepIndex, and the steps not yet run persist
         // (steps beyond the per-turn cap of 20, plus — on a
         // failure — the un-run steps from the failed step). The
         // entry is cleared on success when nothing remains.
-        val skillGoal = JarvisStateRepository.currentGoal.value.ifBlank { skill.name }
-        val skillDayKey = TaskJournal.dayKeyFor(System.currentTimeMillis())
-        val skillEntryId = TaskJournal.entryId(TaskKind.SKILL, skillGoal, skillDayKey)
-        val skillStartedAtMs = System.currentTimeMillis()
+        // 1.67.0 (S6e): a resume keeps the ORIGINAL entry's id /
+        // goal / day / start — a fresh id would orphan the entry
+        // resumeSkillJournalIfAny marked CONTINUED.
+        val skillGoal = resumeEntry?.goal
+            ?: JarvisStateRepository.currentGoal.value.ifBlank { skill.name }
+        val skillDayKey = resumeEntry?.dayKey?.takeIf { it.isNotBlank() }
+            ?: TaskJournal.dayKeyFor(System.currentTimeMillis())
+        val skillEntryId = resumeEntry?.id
+            ?: TaskJournal.entryId(TaskKind.SKILL, skillGoal, skillDayKey)
+        val skillStartedAtMs = resumeEntry?.createdAtMs?.takeIf { it > 0L }
+            ?: System.currentTimeMillis()
         fun upsertSkillJournal(stepIndex: Int, status: JournalStatus, remaining: List<String>) {
             runCatching {
                 TaskJournalStore.upsert(
@@ -11798,13 +12035,10 @@ class JarvisAgentEngine(
                 )
             }
         }
-        upsertSkillJournal(0, JournalStatus.RUNNING, skill.steps)
+        upsertSkillJournal(resumeBaseStepIndex, JournalStatus.RUNNING, fullStepsForRemaining)
         // 1.66.0 (superpowers Phase 3): durable per-step skill-run
-        // record — the journal above keeps only the step INDEX +
-        // remaining steps (the resume pointer); the run record
-        // keeps every step's RESULT (the audit trail), so a kill
-        // mid-skill leaves evidence of what ran, not just where
-        // it stopped. Started BEFORE the first step runs.
+        // record — started BEFORE the first step runs (on a
+        // 1.67.0 S6e resume, before the first remaining step).
         val skillRunId = SkillRunRecord.runId(skill.id, skillStartedAtMs)
         runCatching { SkillRunStore.start(skillRunId, skill.id, skillGoal, skillStartedAtMs) }
         if (steps.isEmpty()) {
@@ -11900,10 +12134,15 @@ class JarvisAgentEngine(
             }
             // Per-step journal update — a kill mid-skill resumes
             // from the recorded index with the un-run steps.
-            upsertSkillJournal(index + 1, JournalStatus.RUNNING, skill.steps.drop(index + 1))
+            // 1.67.0 (S6e): on a resume the journal index is
+            // offset by the entry's recorded stepIndex.
+            upsertSkillJournal(
+                resumeBaseStepIndex + index + 1,
+                JournalStatus.RUNNING,
+                fullStepsForRemaining.drop(index + 1)
+            )
             // 1.66.0: the same step's result goes in the durable
-            // run record (the audit trail) — a kill after this
-            // line leaves the step's outcome, not just its index.
+            // run record (the audit trail).
             runCatching {
                 val stepOutcome = outcomes.getOrNull(outcomeCountBefore)
                     ?: "step '$step' -> unknown"
@@ -11912,7 +12151,9 @@ class JarvisAgentEngine(
         }
         // 1.36.18 (U3): a truncated manifest is reported, never
         // silently dropped — the user hears which steps ran.
-        if (SkillStepExecutor.stepsTruncated(manifestSteps)) {
+        // (1.67.0 S6e: a resume runs the entry's tail, never a
+        // truncated manifest — the note does not apply.)
+        if (resumeEntry == null && SkillStepExecutor.stepsTruncated(manifestSteps)) {
             outcomes += "note: skill ke ${manifestSteps.size} steps me se sirf ${SkillStepExecutor.MAX_SKILL_STEPS} chalaye (cap)"
         }
         val line = "'${skill.name}' skill: ${outcomes.joinToString("; ")}"
@@ -11924,21 +12165,35 @@ class JarvisAgentEngine(
         // run record is the evidence of what ran and what it did.
         runCatching { SkillRunStore.finish(skillRunId, ok) }
         if (ok) {
-            val remaining = SkillStepExecutor.remainingSteps(skill.steps)
+            // 1.67.0 (S6e): a resume ran the whole remaining tail
+            // — nothing is left beyond the cap to queue.
+            val remaining = if (resumeEntry != null) {
+                emptyList()
+            } else {
+                SkillStepExecutor.remainingSteps(skill.steps)
+            }
             if (remaining.isEmpty()) {
                 // All steps done, nothing beyond the cap — clear.
                 runCatching { TaskJournalStore.remove(skillEntryId) }
             } else {
                 // Steps beyond the per-turn cap persist as a
                 // resumable skill task (QUEUED, not RUNNING).
-                upsertSkillJournal(steps.size, JournalStatus.QUEUED, remaining)
+                upsertSkillJournal(
+                    resumeBaseStepIndex + steps.size,
+                    JournalStatus.QUEUED,
+                    remaining
+                )
             }
         } else {
             // Failed with steps un-run — resumable by hand from
             // the card (the failed step re-runs on resume).
             val failedAt = outcomes.indexOfFirst { it.contains("fail") || it.contains("gate ne roka") }
                 .takeIf { it >= 0 } ?: steps.size
-            upsertSkillJournal(failedAt, JournalStatus.FAILED, skill.steps.drop(failedAt))
+            upsertSkillJournal(
+                resumeBaseStepIndex + failedAt,
+                JournalStatus.FAILED,
+                fullStepsForRemaining.drop(failedAt)
+            )
         }
         return ActionResult(ok, "EXECUTE_SKILL('${skill.id}') -> ${outcomes.joinToString("; ")}")
     }

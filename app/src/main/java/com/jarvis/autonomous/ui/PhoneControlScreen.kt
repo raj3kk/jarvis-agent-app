@@ -326,7 +326,16 @@ fun PhoneControlScreen() {
                                     watchdogGrantedAtMs = System.currentTimeMillis()
                                 )
                             } else state
-                            if (result.verified) PhoneControlStore.save(context, next)
+                            if (result.verified) {
+                                PhoneControlStore.save(context, next)
+                                // 1.67.0: the watchdog prefs the boot
+                                // receiver + guard tick read — a
+                                // verified grant turns self-heal ON.
+                                JarvisPreferences(context).also {
+                                    it.watchdogGrantVerified = true
+                                    it.watchdogEnabled = true
+                                }
+                            }
                             withContext(Dispatchers.Main) {
                                 state = next
                                 grantLine = if (result.verified) {
