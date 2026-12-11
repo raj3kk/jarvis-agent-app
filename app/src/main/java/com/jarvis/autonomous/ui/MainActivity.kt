@@ -1196,6 +1196,11 @@ fun JarvisMainApp(
                     onNavigatePermissions = { selectedTab = 1 },
                     onStopMic = onStopMic
                 )
+
+                // Cafe 1: CSC-on-phone section 18.
+                18 -> CafeScreen(
+                    onSendTextCommand = onSendTextCommand
+                )
             }
         }
         }

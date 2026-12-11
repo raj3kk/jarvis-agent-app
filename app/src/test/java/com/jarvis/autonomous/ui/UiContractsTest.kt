@@ -7,15 +7,15 @@ import org.junit.Test
 
 class UiContractsTest {
 
-    /** The release gate: every tab 0..17 has a well-formed contract. */
+    /** The release gate: every tab 0..18 has a well-formed contract. */
     @Test fun `validate passes — no contract, no merge`() {
         val violations = UiContracts.validate()
         assertTrue("UI contract violations: $violations", violations.isEmpty())
     }
 
-    @Test fun `every tab 0 to 17 has a contract`() {
-        assertEquals((0..17).toList(), UiContracts.tabIds())
-        for (tabId in 0..17) {
+    @Test fun `every tab 0 to 18 has a contract`() {
+        assertEquals((0..18).toList(), UiContracts.tabIds())
+        for (tabId in 0..18) {
             assertNotNull("tab $tabId has no contract", UiContracts.contractFor(tabId))
         }
     }

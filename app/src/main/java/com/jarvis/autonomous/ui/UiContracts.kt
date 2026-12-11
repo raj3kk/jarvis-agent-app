@@ -71,7 +71,7 @@ data class UiContract(
 object UiContracts {
 
     /** Tabs 0..17 live in this tree (15 Automation, 16 Phone Control — 1.65.0; 17 Jarvis Home — 1.68.0 amendment). */
-    val EXPECTED_TAB_IDS: List<Int> = (0..17).toList()
+    val EXPECTED_TAB_IDS: List<Int> = (0..18).toList()
 
     val ALL: List<UiContract> = listOf(
         UiContract(
@@ -366,6 +366,21 @@ object UiContracts {
             ),
             stateSources = listOf("JarvisStateRepository", "DocConfirmClient", "DocumentMemoryStore", "SemanticMemoryCoordinator"),
             notes = "Jarvis Home holds what Command used to show above the chat; Command (tab 0) is chat-only. Delete here is the same delete as before (no new confirmation was added or removed — gated in the contract because it destroys a saved document). The TrustStrip and Automation (phone) cards are informational (no actions)."
+        ),
+        // Cafe 1 (tab 18): CSC-on-phone. Consent per person+service,
+        // masked identifiers, human-only OTP/captcha/payment/submit.
+        UiContract(
+            tabId = 18, tabName = "Cafe", screenFile = "ui/CafeScreen.kt",
+            actions = listOf(
+                UiAction("listServices", "List Cafe services (certificates, NSP, Bihar PMS, MedhaSoft, generic form).", "CafeServices"),
+                UiAction("startIntake", "Start a consent-bound case for a person + service (person present, explicit consent).", "CafeEngine + CafeCaseStore", gated = true, needsUser = true),
+                UiAction("listCases", "List cases with status, ack number, parked step (identifiers masked).", "CafeCaseStore"),
+                UiAction("caseStatus", "Read one case status and next-check date.", "CafeCaseStore"),
+                UiAction("resumeCase", "Resume a parked case at its exact step after the person finished OTP/captcha/payment/declaration.", "CafeEngine", needsUser = true),
+                UiAction("deletePersonData", "Erase one person's cases + attachment files, with counts.", "CafeCaseStore", gated = true)
+            ),
+            stateSources = listOf("CafeServices", "CafeEngine", "CafeCaseStore", "CafePortalPolicy"),
+            notes = "Jarvis is not a CSC/VLE and never claims to be. Certificates/scholarships are free on the portal; fee demands warn/block. Other persons' Aadhaar/PAN are not stored by default (TTL purge), never hub-synced, shown masked only."
         )
     )
 
