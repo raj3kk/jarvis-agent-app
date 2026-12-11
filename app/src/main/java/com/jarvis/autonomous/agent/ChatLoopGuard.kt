@@ -1,0 +1,216 @@
+package com.jarvis.autonomous.agent
+
+/**
+ * 1.79.0-PRO (vc144) — root fixes for the 2026-12-11 chat export
+ * (work/CHAT_ANALYSIS_2026-12-11.md). Pure Kotlin, no Android
+ * imports — every class regression-tests on a plain JVM.
+ *
+ * The export's core disease: old work hijacked every new turn.
+ * The adhure-kaam card re-posted ~59 times, greetings were
+ * "resumed" as tasks 44 times, one follow-up notice spammed 164
+ * times. Each policy here bounds one loop: expiry, dedupe,
+ * notice-once, and a surface shaper at the single chat choke
+ * point (JarvisStateRepository.addChatMessage) so no path can
+ * leak raw errors / internals / credential asks to the user.
+ */
+object ChatLoopGuard {
+
+    // ---- P2: greeting / chat is never a resumable task ----
+
+    private val GREETING_WORDS = setOf(
+        "hello", "helo", "hlo", "hi", "hii", "hey", "namaste", "namaskar",
+        "हेलो", "हैलो", "नमस्ते", "jarvis", "जावस", "जार्विस", "जावर्स", "जा", "वस", "जाव", "स"
+    )
+    private val ACK_WORDS = setOf(
+        "ok", "okay", "hn", "hnn", "haan", "ha", "h", "j", "theek", "thik",
+        "acha", "achha", "sahi", "anumati", "nhi", "nahi", "dikha", "dikh",
+        "video", "kon", "kaun", "sa", "kya", "kyu", "kyun", "batao", "bata", "he", "hai", "kl", "kal", "aaj", "ka", "ki", "se",
+        "हां", "हाँ", "ठीक", "अच्छा", "नहीं", "दिखा", "क्या", "कौन"
+    )
+    /** Words that make a turn real work even when short. */
+    private val ACTION_WORDS = setOf(
+        "kro", "karo", "kar", "kholo", "khol", "chalao", "chala", "bhejo",
+        "call", "login", "setup", "search", "dhundo", "banao", "likho",
+        "padho", "sunao", "dikhao", "band", "on", "off", "hide", "resume",
+        "discard", "book", "ticket", "form", "apply", "download", "photo",
+        "करो", "खोलो", "चलाओ", "भेजो", "बताओ", "दिखाओ", "बनाओ", "पढ़ो"
+    )
+
+    fun normalize(text: String): String =
+        text.lowercase().replace(Regex("[^\\p{L}\\p{M}\\p{N} ]"), " ")
+            .replace(Regex("\\s+"), " ").trim()
+
+    /**
+     * True when [goal] is a greeting / ack / chat fragment that must
+     * never be persisted, resumed, or listed as unfinished work
+     * ("हेलो जा वस", "ok", "nhi dikha", "kon sa video", "anumati h").
+     * A turn with a real action word is work, however short
+     * ("hud hide kro", "login kro", "camera kholo").
+     */
+    fun isNonResumableGoal(goal: String): Boolean {
+        val norm = normalize(goal)
+        if (norm.isBlank()) return true
+        val words = norm.split(" ")
+        if (words.any { it in ACTION_WORDS }) return false
+        if (words.all { it in GREETING_WORDS }) return true
+        if (words.size <= 3 && words.all { it in GREETING_WORDS || it in ACK_WORDS || it.all { c -> c.isDigit() } }) return true
+        // Pure question fragment with no action ("kon sa video",
+        // "10 he", single stray token) — chat, not a task.
+        if (words.size == 1) return true
+        // Date fragment ("Patna kl ka") — chat continuation, not work.
+        if (words.size <= 3 && words.any { it in setOf("kl", "kal", "aaj") } &&
+            words.any { it in setOf("ka", "ki", "se") }
+        ) return true
+        return false
+    }
+
+    // ---- P1: resume-card lifecycle ----
+
+    /** FAILED/PARKED browser tasks leave the card after this age. */
+    const val CARD_EXPIRY_MS = 24L * 60L * 60L * 1000L
+
+    /** A card entry is expired when terminal-ish and older than [CARD_EXPIRY_MS]. */
+    fun isCardEntryExpired(status: String, updatedAtMs: Long, nowMs: Long): Boolean {
+        if (status != "FAILED" && status != "PARKED") return false
+        if (updatedAtMs <= 0L) return true // no timestamp = ancient record
+        return nowMs - updatedAtMs > CARD_EXPIRY_MS
+    }
+
+    /** Stable hash of the card's task set — same set, same notice. */
+    fun cardSetHash(taskIds: List<String>): String =
+        taskIds.sorted().joinToString(",").hashCode().toString()
+
+    /** Notice-once: post the card only when the set changed. */
+    fun shouldPostCard(previousHash: String?, currentHash: String): Boolean =
+        previousHash != currentHash
+
+    // ---- P4: follow-up queue + waiting-run bounds ----
+
+    const val FOLLOW_UP_MAX = 5
+    const val FOLLOW_UP_EXPIRY_MS = 2L * 60L * 60L * 1000L
+    const val WAITING_RUN_EXPIRY_MS = 30L * 60L * 1000L
+
+    fun isWaitingRunExpired(updatedAtMs: Long, nowMs: Long): Boolean =
+        updatedAtMs <= 0L || nowMs - updatedAtMs > WAITING_RUN_EXPIRY_MS
+
+    // ---- P5: per-action dependency map ----
+
+    private val NO_SCREEN_PATTERNS = listOf(
+        "torch", "flashlight", "टॉर्च", "time bata", "samay", "waqt",
+        "kitne baje", "aaj ki date", "tarikh", "volume", "battery",
+        "charge kitna", "gaana band", "music band", "pause karo"
+    )
+
+    /**
+     * False when the goal needs no screen perception at all —
+     * torch, time/date, volume, battery, media pause, or a call
+     * to a bare number. Such turns must never be blocked by
+     * "Accessibility band hai" (export [20:50] torch).
+     */
+    fun goalNeedsScreen(goal: String): Boolean {
+        val lower = goal.lowercase()
+        if (NO_SCREEN_PATTERNS.any { lower.contains(it) }) return false
+        // Call to a bare phone number needs no screen.
+        if (lower.contains("call") && lower.count { it.isDigit() } >= 7) return false
+        if (lower.contains("hud hide") || lower.contains("hud band") ||
+            lower.contains("एचडी को हाइड")
+        ) return false // own overlay — no Accessibility needed
+        return true
+    }
+
+    // ---- P6/P7/P9/P10: surface shaping at the chat choke ----
+
+    const val VAULT_LINE =
+        "Bhai, password/OTP chat me kabhi mat do — login page par khud daal do, " +
+            "ya Jarvis ke vault me save kar do, main wahin se bhar dunga. " +
+            "Page khol diya hai, wahan enter karo, phir main aage badha dunga."
+    const val BUSY_LINE =
+        "Bhai, model abhi busy hai — thodi der me main khud dobara koshish karunga, " +
+            "tumhe dobara bolne ki zaroorat nahi."
+    const val ERROR_LINE =
+        "Bhai, jawab laane me dikkat aa gayi — main khud dobara koshish kar raha hoon."
+
+    private val CREDENTIAL_ASK = Regex(
+        "(password|otp|pin)\\b[^.\\n]{0,60}\\b(batao|bata|bhej|bhejo|do|de do|daal|dal|chahiye|share)",
+        RegexOption.IGNORE_CASE
+    )
+    private val CREDENTIAL_CLAIM = Regex(
+        "(password|otp)\\b[^.\\n]{0,40}(pehle hi de diya|de diya tha|mil gaya)",
+        RegexOption.IGNORE_CASE
+    )
+    private val INTERNAL_PATTERNS = listOf(
+        Regex("question not spoken", RegexOption.IGNORE_CASE),
+        Regex("Browser step fail", RegexOption.IGNORE_CASE),
+        Regex("Ruk gaya — kiya:", RegexOption.IGNORE_CASE),
+        Regex("Step \\d+:\\s*(SHOW_SCREEN|BROWSER_AGENT|CAFE|FILE_READ|TAP_NODE|batch)"),
+        Regex("com\\.jarvis\\.autonomous|com\\.android\\.chrome"),
+        Regex("querySelectorAll|function\\(\\)\\{"),
+        Regex("Bahari actions: \\d+"),
+        Regex("^Step \\d+: (link click|page khola|batch)"),
+        Regex("click_link not found|tap_element failed|js timeout", RegexOption.IGNORE_CASE)
+    )
+    private val ACK_ONLY = setOf(
+        "ho raha hai bhai", "haan bhai ho raha hai", "ho raha hai",
+        "haan bhai soch raha hoon", "soch raha hoon", "theek hai aage badh raha hoon",
+        "pehla model busy hai doosra try kar raha hoon",
+        "jawab adhoora aaya ek baar dobara koshish kar raha hoon",
+        "jawab adhoora aaya — ek baar dobara koshish kar raha hoon"
+    )
+
+    /**
+     * Shape one Jarvis chat line. Returns the line to post, or
+     * null to suppress it entirely (bare ack/process lines).
+     * Raw API errors, credential asks/claims and internal
+     * leakage are replaced with one plain honest line.
+     */
+    fun shapeChatLine(message: String): String? {
+        val trimmed = message.trim()
+        if (trimmed.isBlank()) return null
+        val norm = normalize(trimmed)
+        if (norm in ACK_ONLY) return null
+        // Credential safety first (SL-15): never ask, never claim.
+        if (CREDENTIAL_ASK.containsMatchIn(trimmed) ||
+            CREDENTIAL_CLAIM.containsMatchIn(trimmed)
+        ) return VAULT_LINE
+        // Raw provider errors never reach the user verbatim.
+        if (trimmed.contains("API error", ignoreCase = true) ||
+            trimmed.contains("HTTP 503") || trimmed.contains("HTTP 429") ||
+            trimmed.contains("high demand", ignoreCase = true)
+        ) {
+            return if (trimmed.contains("503") || trimmed.contains("429") ||
+                trimmed.contains("busy", ignoreCase = true) ||
+                trimmed.contains("timeout", ignoreCase = true) ||
+                trimmed.contains("high demand", ignoreCase = true)
+            ) BUSY_LINE else ERROR_LINE
+        }
+        // Internal mechanics never user-visible.
+        if (INTERNAL_PATTERNS.any { it.containsMatchIn(trimmed) }) {
+            return "Bhai, wo step pura nahi ho paya — main doosre tareeke se koshish kar raha hoon."
+        }
+        return trimmed
+    }
+
+    /**
+     * Duplicate/loop breaker at the surface: suppress a Jarvis
+     * line identical to one posted within [windowMs] (the
+     * 164× follow-up notice, double saves, triple shutter lines).
+     * The adhure-kaam card and blind line get a long window.
+     */
+    fun duplicateWindowMs(message: String): Long = when {
+        message.startsWith("Adhure kaam") -> 24L * 60L * 60L * 1000L
+        message.contains("follow-up queue me daal diya") -> 10L * 60L * 1000L
+        message.contains("Accessibility service band hai") -> 6L * 60L * 60L * 1000L
+        message.contains("Queued follow-up bhi kar raha hoon") -> 10L * 60L * 1000L
+        message.contains("Pichla kaam dobara shuru") -> 10L * 60L * 1000L
+        else -> 60L * 1000L
+    }
+
+    fun isDuplicate(
+        message: String,
+        lastPostedAtMs: Map<String, Long>,
+        nowMs: Long
+    ): Boolean {
+        val last = lastPostedAtMs[message] ?: return false
+        return nowMs - last < duplicateWindowMs(message)
+    }
+}

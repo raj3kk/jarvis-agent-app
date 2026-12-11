@@ -1352,6 +1352,19 @@ fun CommandCenterScreen(
     // capture must be declared before the lambda.
     val chatSections by JarvisStateRepository.chatSections.collectAsState()
     var selectedSectionId by remember { mutableStateOf<String?>(null) }
+    // 1.79.0 (vc144): har section alag — default view is the
+    // CURRENT section only, never the mixed "Sabhi chats".
+    // (Panel se "Sabhi" ab bhi chun sakte hain, par shuruaat
+    // hamesha apne section se; naya chat bilkul blank.)
+    var sectionDefaultApplied by remember { mutableStateOf(false) }
+    LaunchedEffect(chatSections) {
+        if (!sectionDefaultApplied && chatSections.isNotEmpty()) {
+            sectionDefaultApplied = true
+            if (selectedSectionId == null) {
+                selectedSectionId = chatSections.last().id
+            }
+        }
+    }
     var showExportSheet by remember { mutableStateOf(false) }
     var renameSection by remember { mutableStateOf<ChatSection?>(null) }
     var renameText by remember { mutableStateOf("") }
@@ -1969,6 +1982,45 @@ fun CommandCenterScreen(
             Spacer(modifier = Modifier.height(6.dp))
         }
 
+        // 1.79.0 (vc144): FIXED top chat-section bar — hamesha
+        // visible, scroll ke saath gayab nahi. Current section
+        // naam + Chats (sections panel) + Naya chat (blank).
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = selectedSectionId?.let { sectionById[it]?.title } ?: "Sabhi chats",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                color = JarvisTheme.Primary,
+                modifier = Modifier.weight(1f)
+            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Button(
+                    onClick = { showChatPanel = true },
+                    colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
+                ) {
+                    Text("Chats", color = JarvisTheme.OnDark, fontSize = 12.sp)
+                }
+                Button(
+                    onClick = {
+                        val newId = JarvisStateRepository.createEmptySection()
+                        persistChatNow()
+                        selectedSectionId = newId
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
+                ) {
+                    Text("Naya chat", color = JarvisTheme.OnDark, fontSize = 12.sp)
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+
         Column(
             modifier = Modifier
                 .weight(1f)
@@ -2020,12 +2072,6 @@ fun CommandCenterScreen(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Button(
-                    onClick = { showChatPanel = true },
-                    colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
-                ) {
-                    Text("Chats", color = JarvisTheme.OnDark, fontSize = 12.sp)
-                }
                 Button(
                     onClick = { showExportSheet = true },
                     colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
