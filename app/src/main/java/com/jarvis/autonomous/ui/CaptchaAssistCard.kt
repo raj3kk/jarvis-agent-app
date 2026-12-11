@@ -112,7 +112,7 @@ fun CaptchaAssistCard(
                 text = "Jarvis ko madad chahiye — captcha aaya hai",
                 fontWeight = FontWeight.Bold,
                 fontSize = 15.sp,
-                color = JarvisTheme.GoldDark
+                color = JarvisTheme.Ink
             )
             Text(
                 text = "Site: ${state.site.ifBlank { "unknown" }}",
@@ -150,7 +150,7 @@ fun CaptchaAssistCard(
                     Text(
                         text = "Ye auto-solve nahi hota — khud solve karo, main intezaar kar raha hoon.",
                         fontSize = 13.sp,
-                        color = JarvisTheme.GoldDark
+                        color = JarvisTheme.Ink
                     )
                 }
             }
@@ -183,7 +183,7 @@ fun CaptchaAssistCard(
                         Button(
                             onClick = onReopenClick,
                             colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
-                        ) { Text("Abhi solve karo", color = Color.White, fontWeight = FontWeight.Bold) }
+                        ) { Text("Abhi solve karo", color = JarvisTheme.OnDark, fontWeight = FontWeight.Bold) }
                         OutlinedButton(onClick = onDismiss) { Text("Baad me") }
                     }
                 }
@@ -285,7 +285,7 @@ fun CaptchaAssistCard(
                             Button(
                                 onClick = onAbortClick,
                                 colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Error)
-                            ) { Text("Haan, rok do", color = Color.White, fontWeight = FontWeight.Bold) }
+                            ) { Text("Haan, rok do", color = JarvisTheme.OnDark, fontWeight = FontWeight.Bold) }
                             OutlinedButton(onClick = { confirmAbort = false }) { Text("Wapas") }
                         }
                     } else {
@@ -293,7 +293,7 @@ fun CaptchaAssistCard(
                             Button(
                                 onClick = onSolveClick,
                                 colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
-                            ) { Text("Main solve karta hun", color = Color.White, fontWeight = FontWeight.Bold) }
+                            ) { Text("Main solve karta hun", color = JarvisTheme.OnDark, fontWeight = FontWeight.Bold) }
                             OutlinedButton(onClick = { confirmAbort = true }) { Text("Task rok do") }
                         }
                         OutlinedButton(onClick = onRecheckClick) { Text("Dobara check karo") }

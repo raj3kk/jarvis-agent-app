@@ -7,15 +7,15 @@ import org.junit.Test
 
 class UiContractsTest {
 
-    /** The release gate: every tab 0..16 has a well-formed contract. */
+    /** The release gate: every tab 0..17 has a well-formed contract. */
     @Test fun `validate passes — no contract, no merge`() {
         val violations = UiContracts.validate()
         assertTrue("UI contract violations: $violations", violations.isEmpty())
     }
 
-    @Test fun `every tab 0 to 16 has a contract`() {
-        assertEquals((0..16).toList(), UiContracts.tabIds())
-        for (tabId in 0..16) {
+    @Test fun `every tab 0 to 17 has a contract`() {
+        assertEquals((0..17).toList(), UiContracts.tabIds())
+        for (tabId in 0..17) {
             assertNotNull("tab $tabId has no contract", UiContracts.contractFor(tabId))
         }
     }
@@ -38,6 +38,18 @@ class UiContractsTest {
         assertEquals("Live", UiContracts.contractFor(14)?.tabName)
         assertEquals("Automation", UiContracts.contractFor(15)?.tabName)
         assertEquals("Phone Control", UiContracts.contractFor(16)?.tabName)
+        assertEquals("Jarvis Home", UiContracts.contractFor(17)?.tabName)
+    }
+
+    @Test fun `jarvis home contract carries the moved command blocks`() {
+        val names = UiContracts.agentActions(17).map { it.name }
+        assertTrue(names.contains("readStatus"))
+        assertTrue(names.contains("stopTask"))
+        assertTrue(names.contains("extractDocument"))
+        assertTrue(names.contains("confirmDocument"))
+        assertTrue(names.contains("saveOnDeviceDoc"))
+        assertTrue(names.contains("deleteOnDeviceDoc"))
+        assertTrue(names.contains("openWhiteboard"))
     }
 
     @Test fun `browser contract carries the agent actions`() {

@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 1.68.0 — display font family (Playfair Display, SIL Open Font License 1.1).
+     Bundled in the APK, never downloaded at runtime. Bold (700) for
+     headings, ExtraBold (800) for the app title / section titles,
+     Black (900) for the wordmark. Static instances cut from the
+     variable font (ofl/playfairdisplay/PlayfairDisplay[wght].ttf)
+     with fontTools varLib.instancer. OFL text:
+     app/src/main/assets/licenses/playfair-display-OFL.txt -->
+<font-family xmlns:android="http://schemas.android.com/apk/res/android">
+    <font
+        android:font="@font/playfair_display_bold"
+        android:fontStyle="normal"
+        android:fontWeight="700" />
+    <font
+        android:font="@font/playfair_display_extrabold"
+        android:fontStyle="normal"
+        android:fontWeight="800" />
+    <font
+        android:font="@font/playfair_display_black"
+        android:fontStyle="normal"
+        android:fontWeight="900" />
+</font-family>

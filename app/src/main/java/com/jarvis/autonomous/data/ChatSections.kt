@@ -61,6 +61,55 @@ object ChatSectionStore {
 }
 
 /**
+ * 1.68.0 (§5.2) — pure section operations the side panel and the
+ * repository share, so the harness tests the real rules (no
+ * Android imports — same as the rest of this file).
+ *
+ * Delete rule: deleting a section deletes its messages too. A
+ * blank message sectionId counts under the FIRST section (§4.1),
+ * so deleting the first section deletes those lines as well.
+ * The migration section ("Purani baat-cheet") can be renamed but
+ * NEVER deleted — it holds pre-section history. Unknown id →
+ * nothing deleted. The repository delegates its [deleteSection]
+ * here and maps the kept indices back onto the chat history.
+ */
+object ChatSectionOps {
+    /**
+     * Delete [sectionId] from [sections] and drop its messages.
+     * [messageSectionIds] is the history's sectionId per entry,
+     * in order. Returns the kept sections + the kept message
+     * INDICES (in order), or null when nothing was deleted.
+     */
+    fun deleteSectionPure(
+        sections: List<ChatSection>,
+        messageSectionIds: List<String>,
+        sectionId: String
+    ): Pair<List<ChatSection>, List<Int>>? {
+        val section = sections.firstOrNull { it.id == sectionId } ?: return null
+        if (section.title == ChatSectionStore.MIGRATION_TITLE) return null
+        val firstId = sections.firstOrNull()?.id ?: ""
+        val keptIndices = messageSectionIds.indices.filter { idx ->
+            messageSectionIds[idx].ifBlank { firstId } != sectionId
+        }
+        return sections.filter { it.id != sectionId } to keptIndices
+    }
+
+    /** Side panel order (§5.3): latest chat first. */
+    fun latestFirst(sections: List<ChatSection>): List<ChatSection> =
+        sections.reversed()
+
+    /** Side panel search (§5.3): filters TITLES only, case-insensitive. */
+    fun filterSectionsByTitle(
+        sections: List<ChatSection>,
+        query: String
+    ): List<ChatSection> {
+        val q = query.trim().lowercase()
+        if (q.isBlank()) return sections
+        return sections.filter { it.title.lowercase().contains(q) }
+    }
+}
+
+/**
  * Section titles (§1.3): primary = ChatSummary of the first user turn,
  * shortened to ≤ 6 words; fallback = top 2 keywords; last resort =
  * date label — never blank, never guessed. No LLM call in v1.

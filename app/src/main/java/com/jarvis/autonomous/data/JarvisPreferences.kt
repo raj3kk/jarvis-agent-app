@@ -828,6 +828,25 @@ class JarvisPreferences(context: Context) {
         JarvisStore.setSection(JarvisStore.SEC_CHAT_ARCHIVE, ChatArchivePolicy.trim(arr))
     }
 
+    /**
+     * 1.68.0 (§5.2): prune one section's archived turns (the
+     * delete-section path — the live messages go through
+     * `JarvisStateRepository.deleteSection`, the archive through
+     * here, so a deleted chat leaves nothing behind). Entries
+     * with a blank sectionId are NOT pruned (they predate
+     * sections and cannot be attributed to one).
+     */
+    fun removeChatArchiveSection(sectionId: String) {
+        if (!JarvisStore.isMigrated() || sectionId.isBlank()) return
+        val arr = (JarvisStore.getSection(JarvisStore.SEC_CHAT_ARCHIVE) as? JSONArray) ?: return
+        val kept = JSONArray()
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            if (obj.optString("sectionId", "") != sectionId) kept.put(obj)
+        }
+        JarvisStore.setSection(JarvisStore.SEC_CHAT_ARCHIVE, kept)
+    }
+
     // Long-term Friend Memory Notes
     fun getMemories(): List<String> {
         if (JarvisStore.isMigrated()) {

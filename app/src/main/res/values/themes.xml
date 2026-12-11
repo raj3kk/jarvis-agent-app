@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <style name="Theme.JarvisAutonomous" parent="android:Theme.Material.NoActionBar">
-        <item name="android:statusBarColor">#0A1128</item>
-        <item name="android:navigationBarColor">#0A1128</item>
+        <!-- 1.68.0 AUREON: system bars are black with light icons. -->
+        <item name="android:statusBarColor">#000000</item>
+        <item name="android:navigationBarColor">#000000</item>
     </style>
 </resources>

@@ -94,7 +94,7 @@ fun ShizukuCard(onApplied: () -> Unit = {}) {
                 text = "Shizuku — Accessibility khud ON karo (ek baar)",
                 fontSize = 15.sp,
                 fontWeight = FontWeight.Bold,
-                color = Color.White
+                color = JarvisTheme.OnDark
             )
             Spacer(modifier = Modifier.height(6.dp))
             Text(
@@ -115,7 +115,7 @@ fun ShizukuCard(onApplied: () -> Unit = {}) {
                     text = "Accessibility guard — band ho jaye to dobara ON karo",
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Bold,
-                    color = Color.White,
+                    color = JarvisTheme.OnDark,
                     modifier = Modifier.weight(1f)
                 )
                 Switch(
@@ -181,7 +181,7 @@ fun ShizukuCard(onApplied: () -> Unit = {}) {
                     ) {
                         Text(
                             text = "Shizuku install karo",
-                            color = Color.White,
+                            color = JarvisTheme.OnDark,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -203,7 +203,7 @@ fun ShizukuCard(onApplied: () -> Unit = {}) {
                         ) {
                             Text(
                                 text = "Shizuku kholo",
-                                color = Color.White,
+                                color = JarvisTheme.OnDark,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold
                             )
@@ -231,7 +231,7 @@ fun ShizukuCard(onApplied: () -> Unit = {}) {
                     ) {
                         Text(
                             text = "Shizuku kholo",
-                            color = Color.White,
+                            color = JarvisTheme.OnDark,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -253,7 +253,7 @@ fun ShizukuCard(onApplied: () -> Unit = {}) {
                         ) {
                             Text(
                                 text = "Shizuku kholo",
-                                color = Color.White,
+                                color = JarvisTheme.OnDark,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold
                             )
@@ -275,7 +275,7 @@ fun ShizukuCard(onApplied: () -> Unit = {}) {
                         ) {
                             Text(
                                 text = "Shizuku permission do",
-                                color = Color.White,
+                                color = JarvisTheme.OnDark,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold
                             )
@@ -322,7 +322,7 @@ fun ShizukuCard(onApplied: () -> Unit = {}) {
                                 } else {
                                     "Shizuku se Accessibility ON karo"
                                 },
-                                color = Color.White,
+                                color = JarvisTheme.OnDark,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold
                             )
@@ -361,7 +361,7 @@ fun ShizukuCard(onApplied: () -> Unit = {}) {
                         text = "Extra grants",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
-                        color = Color.White
+                        color = JarvisTheme.OnDark
                     )
                     for (step in extraSteps) {
                         ProtectionStepLine(step)
@@ -408,7 +408,7 @@ fun ShizukuCard(onApplied: () -> Unit = {}) {
                         ) {
                             Text(
                                 text = label,
-                                color = Color.White,
+                                color = JarvisTheme.OnDark,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold
                             )

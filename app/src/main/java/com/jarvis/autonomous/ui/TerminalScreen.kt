@@ -72,7 +72,7 @@ fun TerminalScreen() {
             Button(
                 onClick = { webViewRef?.evaluateJavascript("window.clearTerminal()", null) },
                 colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
-            ) { Text("Clear", color = Color.White, fontSize = 12.sp) }
+            ) { Text("Clear", color = JarvisTheme.OnDark, fontSize = 12.sp) }
             Spacer(modifier = Modifier.width(8.dp))
             Button(
                 onClick = {
@@ -80,7 +80,7 @@ fun TerminalScreen() {
                     startError = session.start()
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
-            ) { Text("Restart shell", color = Color.White, fontSize = 12.sp) }
+            ) { Text("Restart shell", color = JarvisTheme.OnDark, fontSize = 12.sp) }
         }
         Spacer(modifier = Modifier.height(8.dp))
         if (startError != null) {

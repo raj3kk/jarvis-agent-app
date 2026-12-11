@@ -19,9 +19,15 @@ package com.jarvis.autonomous.ui
  * where it runs.
  *
  * RELEASE GATE — "no contract, no merge" from 1.41.0 on: every tab
- * 0..16 has a contract here. A PR that adds a tab must add its
+ * 0..17 has a contract here. A PR that adds a tab must add its
  * contract (and extend the expected range in [UiContractsTest]) or
  * the harness fails. [validate] is the check.
+ *
+ * Tab 17 (Jarvis Home) is new in the 1.68.0 amendment: Command
+ * (tab 0) is chat-only, and the permanent non-chat blocks moved
+ * to tab 17. Transient urgent cards (Talker approval, captcha,
+ * doc-confirm, bounce/breaker, mic-fatal, overlay grant) stay in
+ * Command ONLY while active.
  *
  * Tab 15 (Automation) had NO contract at the 1.54.0 tip — the
  * 1.65.0 release retrofits it (spec §10 tip-vs-plan correction
@@ -48,7 +54,7 @@ data class UiAction(
 )
 
 data class UiContract(
-    /** Tab id in MainActivity's drawer (0..16). */
+    /** Tab id in MainActivity's drawer (0..17). */
     val tabId: Int,
     /** Tab label as the user sees it. */
     val tabName: String,
@@ -64,8 +70,8 @@ data class UiContract(
 
 object UiContracts {
 
-    /** Tabs 0..16 live in this tree (15 Automation, 16 Phone Control — 1.65.0). */
-    val EXPECTED_TAB_IDS: List<Int> = (0..16).toList()
+    /** Tabs 0..17 live in this tree (15 Automation, 16 Phone Control — 1.65.0; 17 Jarvis Home — 1.68.0 amendment). */
+    val EXPECTED_TAB_IDS: List<Int> = (0..17).toList()
 
     val ALL: List<UiContract> = listOf(
         UiContract(
@@ -79,10 +85,24 @@ object UiContracts {
                 UiAction("openBrowser", "Go to the Browser tab.", "MainActivity selectedTab"),
                 UiAction("renameSection", "Rename a chat section.", "ChatSectionStore"),
                 UiAction("moveSection", "Move a message to another chat section.", "ChatSectionStore"),
-                UiAction("exportChat", "Export the chat as PDF / Text / Markdown / JSON (on-device only).", "Chat export")
+                UiAction("exportChat", "Export the chat as PDF / Text / Markdown / JSON (on-device only).", "Chat export"),
+                // 1.68.0 (vc 133): 3D character + chat side panel +
+                // auto-scroll + bottom bar + hold-to-talk + screen
+                // frame. Every new capability gets its contract
+                // ("no contract, no merge").
+                UiAction("view3dCharacter", "See the 3D Jarvis character (Filament GLB, Idle/Blink/Speak/Wave/Bow) with the 2D persona as fallback.", "Jarvis3DCharacter"),
+                UiAction("openChatPanel", "Open the chat side panel (all chats, latest first, search, rename/delete on long-press).", "ChatSidePanel"),
+                UiAction("createChat", "Create a new chat (section) and switch to it.", "JarvisStateRepository"),
+                UiAction("deleteChat", "Delete a chat (section + its messages + archive). Confirms first; the migration section cannot be deleted.", "JarvisStateRepository", gated = true),
+                UiAction("jumpToLatest", "Jump to the latest message (\"Neeche jao ↓\" — shown after a manual scroll-up).", "CommandCenterScreen scroll state"),
+                UiAction("uploadDocument", "Upload a document to Trained memory (PDF/text → ingestion + \"Memory me save ho gaya\" chat line).", "TrainedIngestion"),
+                UiAction("uploadImage", "Upload an image to Trained memory (on-device OCR → ingestion + chat line).", "TrainedIngestion"),
+                UiAction("takePhoto", "Take a photo (camera, FileProvider cache URI) → Trained memory. Deny → picker fallback.", "TrainedIngestion"),
+                UiAction("holdToTalk", "Press-and-hold the mic: Jarvis listens (live partials in the field), release sends the transcript as text. Short tap starts the always-on loop instead.", "MicArbiter"),
+                UiAction("showScreen", "Read the screen (\"Screen dikhao\") — OCR text line + the retained screen-frame image under it (excluded screens: text refusal only, never an image).", "JarvisStateRepository.screenFrame")
             ),
-            stateSources = listOf("JarvisStateRepository", "ChatSectionStore"),
-            notes = "The chat is the home tab. Export is on-device only — never spoken, never synced."
+            stateSources = listOf("JarvisStateRepository", "ChatSectionStore", "MicArbiter", "TrainedIngestion"),
+            notes = "Command is chat-only (1.68.0 amendment): 3D character + transcript/header/chips/side panel/export/quick prompts + bottom bar, plus transient urgent cards ONLY while active (Talker approval, captcha, doc-confirm, bounce/breaker, mic-fatal/reconnecting, overlay grant). Permanent non-chat blocks (header/accessibility, Mic off, TrustStrip, telemetry/STOP, plan, Automation info, Whiteboard entry, Documents/Phone-par-yaad-rakho) live on Jarvis Home (tab 17). Export is on-device only — never spoken, never synced. The 3D character keeps the previewed navy/gold on a maroon box (AUREON chrome, character unchanged — 1.68.0 decision A). Hold-to-talk is the only press-and-hold; the mic has one owner at a time (MicArbiter)."
         ),
         UiContract(
             tabId = 1, tabName = "Permissions", screenFile = "ui/MainActivity.kt (PermissionsChecklistScreen)",
@@ -310,6 +330,29 @@ object UiContracts {
             ),
             stateSources = listOf("PhoneControlStore", "PhoneControlSelfCheck", "WatchdogBootstrap", "PhoneSeats", "PauseControl"),
             notes = "Not paired = foreground only, and the tab says so honestly. The watchdog grant is verified by read-back before the tab claims it. Direct in-app ADB pairing is NOT available in 1.65.0 (SPAKE2 needs native BoringSSL) — pairing runs in the Shizuku app."
+        ),
+        // 1.68.0 amendment (Jarvis Home — the new tab 17): the
+        // permanent non-chat blocks moved out of Command. Every
+        // action names the same state source it had in Command;
+        // nothing was duplicated, only relocated.
+        UiContract(
+            tabId = 17, tabName = "Jarvis Home", screenFile = "ui/JarvisHomeScreen.kt",
+            actions = listOf(
+                UiAction("readStatus", "Read the live status / goal / step line (Live Telemetry card).", "JarvisStateRepository"),
+                UiAction("stopTask", "Stop the current task (telemetry STOP, shown while not IDLE).", "JarvisAgentEngine"),
+                UiAction("readPlan", "Read the plan card (goal + current activity; shown when IDLE).", "JarvisStateRepository.planState"),
+                UiAction("openPermissions", "Accessibility badge tap — go to the Permissions tab.", "MainActivity selectedTab"),
+                UiAction("stopMic", "Turn the mic loop off (normal Mic off control, loop running with no mic fault).", "MainActivity mic state"),
+                UiAction("openWhiteboard", "Open the floating whiteboard (overlay permission is never bypassed — without it the system grant screen opens).", "JarvisWhiteboardService", needsUser = true),
+                UiAction("extractDocument", "Documents (test): doc job id + field names -> extract -> confirm card.", "DocConfirmClient"),
+                UiAction("confirmDocument", "Confirm extracted document fields (also saved on-device, source doc-confirm). The same card shows transiently in Command while pending.", "DocConfirmClient + DocumentMemoryStore"),
+                UiAction("saveOnDeviceDoc", "Phone par yaad rakho: paste document text, saved on-device only (never uploaded).", "DocumentMemoryStore"),
+                UiAction("listOnDeviceDocs", "List the on-device saved documents (title, date, chars, source, pinned).", "DocumentMemoryStore"),
+                UiAction("pinOnDeviceDoc", "Pin / unpin a saved document (a pinned doc is never evicted).", "DocumentMemoryStore"),
+                UiAction("deleteOnDeviceDoc", "Delete a saved document (its semantic vectors go too). Delete semantics unchanged from Command.", "DocumentMemoryStore + SemanticMemoryCoordinator", gated = true)
+            ),
+            stateSources = listOf("JarvisStateRepository", "DocConfirmClient", "DocumentMemoryStore", "SemanticMemoryCoordinator"),
+            notes = "Jarvis Home holds what Command used to show above the chat; Command (tab 0) is chat-only. Delete here is the same delete as before (no new confirmation was added or removed — gated in the contract because it destroys a saved document). The TrustStrip and Automation (phone) cards are informational (no actions)."
         )
     )
 

@@ -1,5 +1,6 @@
 package com.jarvis.autonomous.service
 
+import com.jarvis.autonomous.data.JarvisStateRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -95,8 +96,19 @@ class LiveScreenWatcher(
      * not active). A sensitive screen returns an EXCLUDED frame, never
      * null — callers must check [LiveScreenFrame.excluded] before
      * using text/boxes.
+     *
+     * 1.68.0 (§8.2): when [publishFrame] is true (the SHOW_SCREEN
+     * path), a downscaled JPEG copy of the bitmap is retained
+     * BEFORE recycle and published as `JarvisStateRepository
+     * .screenFrame` — the OCR text line gets its picture. The
+     * exclusion checks run BEFORE the copy: an excluded, empty or
+     * failed frame clears the published frame instead, so no
+     * stale image ever stands under a refusal line. The watch loop
+     * calls with publishFrame=false (its frames are not a
+     * SHOW_SCREEN result — publishing them would put a newer
+     * screen under an older OCR line).
      */
-    suspend fun readScreen(): LiveScreenFrame? {
+    suspend fun readScreen(publishFrame: Boolean = false): LiveScreenFrame? {
         val atMs = System.currentTimeMillis()
         val snapshot = runCatching { service.captureScreenSnapshot() }.getOrNull()
         val pkg = snapshot?.packageName ?: "unknown"
@@ -104,19 +116,24 @@ class LiveScreenWatcher(
         // --- Sensitive check 1: node tree (BEFORE any screenshot) ---
         val kindFromTree = classifyFromTree(snapshot, pkg)
         if (kindFromTree != null) {
+            if (publishFrame) JarvisStateRepository.setScreenFrame(null)
             return LiveScreenFrame(
                 text = "", boxes = emptyList(), packageName = pkg,
                 screenKind = kindFromTree, excluded = true, atMs = atMs
             )
         }
         if (snapshot != null && snapshot.elements.isEmpty()) {
+            if (publishFrame) JarvisStateRepository.setScreenFrame(null)
             return LiveScreenFrame(
                 text = "", boxes = emptyList(), packageName = pkg,
                 screenKind = "empty", excluded = false, atMs = atMs
             )
         }
 
-        val bitmap = service.captureScreenshotBitmap() ?: return null
+        val bitmap = service.captureScreenshotBitmap() ?: run {
+            if (publishFrame) JarvisStateRepository.setScreenFrame(null)
+            return null
+        }
         return try {
             // 1.36.18 (U8): OCR lives in ScreenOcr now (shared
             // with the SHOW_SCREEN browser-tab fallback) — same
@@ -127,9 +144,37 @@ class LiveScreenWatcher(
                 maxBoxes = MAX_BOXES
             )
             if (ocr.excludedKind != null) {
+                if (publishFrame) JarvisStateRepository.setScreenFrame(null)
                 return LiveScreenFrame(
                     text = "", boxes = emptyList(), packageName = pkg,
                     screenKind = ocr.excludedKind, excluded = true, atMs = atMs
+                )
+            }
+            // 1.68.0 (§8.2): retain the display copy — the bitmap
+            // is already max 720 px (≤ 768 px bound), JPEG q70.
+            // Encoded BEFORE the finally recycles it; never
+            // written to a file, never synced, never uploaded.
+            // The publish rule (ScreenFramePolicy) is the same
+            // one the browser-tab path uses: excluded / blank /
+            // corrupt → no image, the text line stands alone.
+            if (publishFrame) {
+                val jpeg = runCatching {
+                    val out = java.io.ByteArrayOutputStream()
+                    bitmap.compress(
+                        android.graphics.Bitmap.CompressFormat.JPEG, 70, out
+                    )
+                    out.toByteArray()
+                }.getOrNull()
+                val publish = com.jarvis.autonomous.data.ScreenFramePolicy.shouldPublish(
+                    excluded = false,
+                    textBlank = ocr.text.isBlank(),
+                    jpegBytes = jpeg
+                )
+                JarvisStateRepository.setScreenFrame(
+                    if (publish) JarvisStateRepository.ScreenFrame(
+                        jpegBytes = jpeg!!, atMs = atMs, packageName = pkg,
+                        screenKind = "normal", source = "Phone screen"
+                    ) else null
                 )
             }
             LiveScreenFrame(

@@ -20,6 +20,7 @@ import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import com.jarvis.autonomous.browser.JarvisBrowserFileHost
 import androidx.compose.animation.animateColorAsState
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -30,6 +31,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -51,6 +53,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CheckCircle
@@ -60,6 +63,8 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Mic
@@ -100,6 +105,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -107,7 +113,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
@@ -116,12 +124,16 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import android.provider.OpenableColumns
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -164,7 +176,10 @@ import com.jarvis.autonomous.data.ChatSection
 import com.jarvis.autonomous.data.ChatSectionStore
 import com.jarvis.autonomous.data.ExportTurn
 import com.jarvis.autonomous.data.JarvisPreferences
+import com.jarvis.autonomous.data.MemoryClient
 import com.jarvis.autonomous.data.MemoryIndex
+import com.jarvis.autonomous.data.TrainedIngestion
+import kotlinx.coroutines.delay
 import com.jarvis.autonomous.data.SemanticMemoryCoordinator
 import com.jarvis.autonomous.data.SkillApprovalClient
 import com.jarvis.autonomous.data.JarvisStateRepository
@@ -188,20 +203,34 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-// Royal theme (1.54.0, LIVE_3D_PLAN Phase 4): royal deep navy + gold
-// accents on the creamy whitish base the user asked to keep (standing
-// order 2026-11-02). The old warm/earthy scheme (terracotta primary,
-// leaf-green secondary, dark-brown text) is retired — every literal in
+// AUREON theme (1.68.0 + amendment): black #000000 + beige
+// #ECD3B5 + maroon #7E101D on every surface (user order
+// 2026-12-11, third colour clarified as maroon as displayed —
+// replaces the 1.54.0 royal navy/gold/cream). Every literal in
 // the app now resolves through JarvisTheme (ui/JarvisTheme.kt).
+// Containers are set explicitly so no Material default (purple
+// secondaryContainer on the selected drawer item / chip) survives:
+// selected = maroon with beige content (7.35:1).
 private val JarvisColorScheme = lightColorScheme(
     primary = JarvisTheme.Primary,
+    onPrimary = JarvisTheme.OnDark,
+    primaryContainer = JarvisTheme.Primary,
+    onPrimaryContainer = JarvisTheme.OnDark,
     secondary = JarvisTheme.Accent,
+    onSecondary = JarvisTheme.OnAccent,
+    secondaryContainer = JarvisTheme.Accent,
+    onSecondaryContainer = JarvisTheme.OnAccent,
     tertiary = JarvisTheme.Tertiary,
+    onTertiary = JarvisTheme.OnDark,
     background = JarvisTheme.Cream,
-    surface = JarvisTheme.Surface,
-    onPrimary = Color.White,
     onBackground = JarvisTheme.Ink,
-    onSurface = JarvisTheme.Ink
+    surface = JarvisTheme.Surface,
+    onSurface = JarvisTheme.Ink,
+    surfaceVariant = JarvisTheme.Cream,
+    onSurfaceVariant = JarvisTheme.Ink,
+    outline = JarvisTheme.Accent,
+    error = JarvisTheme.Error,
+    onError = JarvisTheme.OnDark
 )
 
 class MainActivity : ComponentActivity() {
@@ -1121,6 +1150,19 @@ fun JarvisMainApp(
                 // seat queue, triage whitelist, global pause.
                 // Section 16 on this tip (Automation takes 15).
                 16 -> PhoneControlScreen()
+
+                // 1.68.0 amendment: Jarvis Home — the permanent
+                // non-chat blocks that used to sit above the chat
+                // in Command (header/accessibility, Mic off,
+                // TrustStrip, telemetry/STOP, plan, Automation
+                // info, Whiteboard entry, Documents/Phone-par-
+                // yaad-rakho). Command (0) is chat-only now.
+                // Section 17: indices 0..16 never renumber.
+                17 -> JarvisHomeScreen(
+                    onStopTask = onStopTask,
+                    onNavigatePermissions = { selectedTab = 1 },
+                    onStopMic = onStopMic
+                )
             }
         }
         }
@@ -1181,26 +1223,59 @@ fun CommandCenterScreen(
     // label must follow THIS for speaking, not agentState
     // (which is set at speak-request time, before audio).
     val playbackState by JarvisStateRepository.playbackState.collectAsState()
-    val currentGoal by JarvisStateRepository.currentGoal.collectAsState()
-    val stepInfo by JarvisStateRepository.currentStepInfo.collectAsState()
-    // 1.4.21 Agent Mode: persisted plan snapshot for the plan card.
-    val planState by JarvisStateRepository.planState.collectAsState()
-    val isAccConnected by JarvisStateRepository.isAccessibilityConnected.collectAsState()
+    // 1.68.0 amendment: currentGoal / stepInfo / planState /
+    // isAccessibilityConnected are collected in JarvisHomeScreen
+    // (section 17) now — Command is chat-only and no longer reads
+    // them. agentState/playbackState stay (3D character ring).
     val chatHistory by JarvisStateRepository.chatHistory.collectAsState()
+    // 1.68.0 (§8.2): the retained screen frame for the latest
+    // SHOW_SCREEN result — rendered under that OCR text line.
+    val screenFrame by JarvisStateRepository.screenFrame.collectAsState()
+
+    var textInput by remember { mutableStateOf("") }
+    val whiteboardContext = LocalContext.current
+
+    // 1.35.0 (chat sections §3 + export §4): section state, chip
+    // row, export sheet, and the section-grouped transcript.
+    // 1.68.0: hoisted from the scroll Column to function scope —
+    // the auto-scroll effects, upload launchers, hold-to-talk and
+    // the side panel (all function-scope, above/below the Column)
+    // use selectedSectionId / persistChatNow / chatSections, and
+    // vals declared inside the Column lambda are invisible there
+    // (that scoping broke CI compileDebugKotlin). The Column body
+    // below still reads them — function scope encloses it.
+    // whiteboardContext/appContext sit above this block too —
+    // persistChatNow's lambda captures whiteboardContext, and a
+    // capture must be declared before the lambda.
+    val chatSections by JarvisStateRepository.chatSections.collectAsState()
+    var selectedSectionId by remember { mutableStateOf<String?>(null) }
+    var showExportSheet by remember { mutableStateOf(false) }
+    var renameSection by remember { mutableStateOf<ChatSection?>(null) }
+    var renameText by remember { mutableStateOf("") }
+    var moveMessage by remember { mutableStateOf<ChatEntry?>(null) }
+    val exportScope = rememberCoroutineScope()
+    val sectionById = chatSections.associateBy { it.id }
+    // Blank sectionId (greeting seed, pre-section lines) counts
+    // under the first section.
+    val effectiveSectionId: (ChatEntry) -> String = { entry ->
+        entry.sectionId.ifBlank { chatSections.firstOrNull()?.id ?: "" }
+    }
+    val persistChatNow: () -> Unit = {
+        runCatching {
+            val prefs = JarvisPreferences(whiteboardContext)
+            prefs.saveChatHistory(JarvisStateRepository.chatHistory.value)
+            prefs.saveChatSections(JarvisStateRepository.chatSections.value)
+        }
+    }
     // 1.4.2: terminal mic death banner state (service-written).
     val micFatal by JarvisStateRepository.micFatal.collectAsState()
-    val micLoopEnabled by JarvisStateRepository.micLoopEnabled.collectAsState()
+    // (micLoopEnabled's normal "Mic off" control moved to Jarvis
+    // Home; the mic-fatal/reconnecting banners below are transient
+    // and stay here, active-only.)
     // 1.4.5 (item 4): reconnecting banner state (service-written
     // while the user-enabled loop auto-revives; null = connected
     // or loop off).
     val micReconnecting by JarvisStateRepository.micReconnecting.collectAsState()
-
-    var textInput by remember { mutableStateOf("") }
-    val whiteboardContext = LocalContext.current
-    // 1.40.0 (M1): app Context for the semantic-memory singleton —
-    // hoisted (LocalContext.current is a @Composable call and must
-    // NOT sit inside the clickable {} lambda below).
-    val appContext = LocalContext.current.applicationContext
 
     val quickChips = listOf(
         "Aur bhai kya haal hai?",
@@ -1208,13 +1283,288 @@ fun CommandCenterScreen(
         "YouTube khol ke Arijit Singh songs play kar",
         "Instagram khol ke Reels scroll kar",
         "Flashlight ON kar de",
-        "Volume 80 percent kar de"
+        "Volume 80 percent kar de",
+        "Screen dikhao"
     )
 
-    Column(
+    // 1.68.0 (§4.3): auto-scroll — the latest chat is visible
+    // without manual scrolling. A manual scroll-up suppresses it
+    // (the "Neeche jao ↓" button re-arms it); a section switch, a
+    // user send, or tapping the input bar re-arms it. First
+    // composition lands at the bottom.
+    val commandScrollState = rememberScrollState()
+    var autoScrollArmed by remember { mutableStateOf(true) }
+    val userScrolledUp by remember {
+        derivedStateOf { commandScrollState.value < commandScrollState.maxValue - 200 }
+    }
+    LaunchedEffect(chatHistory.size) {
+        if (!autoScrollArmed) return@LaunchedEffect
+        // maxValue is 0 until the first layout — wait for it.
+        snapshotFlow { commandScrollState.maxValue }.first { it > 0 }
+        val distance = commandScrollState.maxValue - commandScrollState.value
+        if (distance > 3 * commandScrollState.viewportSize) {
+            commandScrollState.scrollTo(commandScrollState.maxValue)
+        } else {
+            commandScrollState.animateScrollTo(commandScrollState.maxValue)
+        }
+    }
+    LaunchedEffect(userScrolledUp) {
+        if (userScrolledUp) autoScrollArmed = false
+    }
+    LaunchedEffect(selectedSectionId) {
+        autoScrollArmed = true
+        snapshotFlow { commandScrollState.maxValue }.first { it > 0 }
+        commandScrollState.scrollTo(commandScrollState.maxValue)
+    }
+
+    // 1.68.0 (§5): chat side panel state. Back closes the panel
+    // first (never the app). Archive counts are read only when the
+    // panel opens (≤500 entries — cheap; never on every recomposition).
+    var showChatPanel by remember { mutableStateOf(false) }
+    BackHandler(enabled = showChatPanel) { showChatPanel = false }
+    val archiveCounts = remember(showChatPanel) {
+        if (showChatPanel) {
+            JarvisPreferences(whiteboardContext).getChatArchive()
+                .groupingBy { it.sectionId }.eachCount()
+        } else emptyMap()
+    }
+    // 1.68.0 (§5.3): swipe from the right edge of the transcript
+    // opens the panel (the "Chats" button is the reliable path;
+    // the swipe is a convenience). Only a drag that STARTS within
+    // 48 dp of the right edge counts — a chip-row horizontal
+    // scroll is a child gesture and never reaches this detector.
+    var swipeWidthPx by remember { mutableIntStateOf(0) }
+    var swipeFromEdge by remember { mutableStateOf(false) }
+    var swipeTotalPx by remember { mutableFloatStateOf(0f) }
+
+    // 1.68.0 (§7.2): chat-scoped upload launchers — separate from
+    // the WebView's pendingFileChooserCallback (the two must never
+    // share a callback slot). Results go through the Trained
+    // ingestion path (same as the Trained tab) + a chat line
+    // "📎/🖼 <name> — Memory me save ho gaya"; the extracted text
+    // becomes context for the next engine turn via the existing
+    // Trained-merge path (no new context channel).
+    val chatIngestion = remember {
+        TrainedIngestion(
+            whiteboardContext,
+            DocumentMemoryStore(FileDocumentStorage(whiteboardContext)),
+            MemoryClient(whiteboardContext.applicationContext),
+            SemanticMemoryCoordinator.getInstance(whiteboardContext)
+        )
+    }
+    var chatUploading by remember { mutableStateOf(false) }
+    var chatPhotoUri by remember { mutableStateOf<Uri?>(null) }
+    val uploadScope = rememberCoroutineScope()
+    // 1.68.0: hoisted from the scroll Column to function scope —
+    // the "Neeche jao ↓" button below the Column uses it too (a
+    // val declared inside the Column lambda is invisible there).
+    val uiScope = rememberCoroutineScope()
+    fun chatDisplayName(uri: Uri): String {
+        return runCatching {
+            whiteboardContext.contentResolver.query(uri, null, null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) c.getString(idx) else null
+                } else null
+            }
+        }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/') ?: "file"
+    }
+    fun runChatIngest(
+        label: String,
+        icon: String,
+        block: suspend () -> TrainedIngestion.IngestResult
+    ) {
+        uploadScope.launch {
+            chatUploading = true
+            val result = runCatching { block() }
+                .getOrElse { TrainedIngestion.IngestResult.Err(it.javaClass.simpleName) }
+            chatUploading = false
+            when (result) {
+                is TrainedIngestion.IngestResult.Ok -> {
+                    JarvisStateRepository.addChatMessage(
+                        "Jarvis", "$icon $label — Memory me save ho gaya"
+                    )
+                    persistChatNow()
+                }
+                is TrainedIngestion.IngestResult.Err -> {
+                    JarvisStateRepository.addChatMessage(
+                        "Jarvis", "$label save nahi hua — dobara try karo (${result.reason})"
+                    )
+                    persistChatNow()
+                }
+            }
+        }
+    }
+    fun ingestChatUri(uri: Uri) {
+        val mime = runCatching {
+            whiteboardContext.contentResolver.getType(uri)
+        }.getOrNull() ?: ""
+        val name = chatDisplayName(uri)
+        when {
+            mime == "application/pdf" || uri.toString().endsWith(".pdf", ignoreCase = true) ->
+                runChatIngest(name, "📎") { chatIngestion.ingestPdf(uri, name) }
+            mime.startsWith("image/") ->
+                runChatIngest(name, "🖼") { chatIngestion.ingestImage(uri, name) }
+            else -> {
+                val text = runCatching {
+                    whiteboardContext.contentResolver.openInputStream(uri)?.use {
+                        it.readBytes().toString(Charsets.UTF_8)
+                    }
+                }.getOrNull() ?: ""
+                runChatIngest(name, "📎") { chatIngestion.ingestText(name, text, "pasted") }
+            }
+        }
+    }
+    val pickChatDocs = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris -> uris.forEach { ingestChatUri(it) } }
+    val pickChatImage = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri -> if (uri != null) ingestChatUri(uri) }
+    val takeChatPhoto = rememberLauncherForActivityResult(
+        ActivityResultContracts.TakePicture()
+    ) { ok ->
+        val uri = chatPhotoUri
+        if (ok && uri != null) {
+            runChatIngest("photo", "🖼") { chatIngestion.ingestImage(uri, "photo") }
+        }
+    }
+    fun launchChatCamera() {
+        // Same pattern as launchBrowserCamera (FileProvider cache
+        // URI) but chat-scoped: the photo goes to Trained
+        // ingestion, never to the WebView's file-chooser callback.
+        val file = java.io.File(
+            whiteboardContext.cacheDir,
+            "chat-photo-${System.currentTimeMillis()}.jpg"
+        )
+        val uri = runCatching {
+            FileProvider.getUriForFile(
+                whiteboardContext, "${whiteboardContext.packageName}.fileprovider", file
+            )
+        }.getOrNull()
+        if (uri == null) {
+            JarvisStateRepository.addChatMessage(
+                "Jarvis", "Camera photo URI nahi bani — picker khul raha hai."
+            )
+            persistChatNow()
+            pickChatImage.launch("image/*")
+            return
+        }
+        chatPhotoUri = uri
+        runCatching { takeChatPhoto.launch(uri) }.onFailure {
+            chatPhotoUri = null
+            pickChatImage.launch("image/*")
+        }
+    }
+    val requestChatCameraPermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            launchChatCamera()
+        } else {
+            // Deny → picker fallback honestly, never a crash.
+            JarvisStateRepository.addChatMessage(
+                "Jarvis", "Camera permission nahi mili — picker khul raha hai."
+            )
+            persistChatNow()
+            pickChatImage.launch("image/*")
+        }
+    }
+    fun launchChatCameraOrRequest() {
+        if (ContextCompat.checkSelfPermission(
+                whiteboardContext, Manifest.permission.CAMERA
+            ) == PackageManager.PERMISSION_GRANTED
+        ) {
+            launchChatCamera()
+        } else {
+            runCatching {
+                requestChatCameraPermission.launch(Manifest.permission.CAMERA)
+            }.onFailure { pickChatImage.launch("image/*") }
+        }
+    }
+
+    // 1.68.0 (§7.3): hold-to-talk state. `holding` is the finger
+    // (press ≥ 300 ms); `holdPartialText` is the live partial from
+    // the FGS (shown greyed in the field as "Sun raha hoon…
+    // <partial>"); `pendingHoldText` is a final that arrived
+    // mid-hold (sent on finger-up); `holdSendPending` waits for
+    // the FGS round-trip when the finger lifts before any final.
+    var holding by remember { mutableStateOf(false) }
+    var pendingHoldText by remember { mutableStateOf<String?>(null) }
+    var holdSendPending by remember { mutableStateOf(false) }
+    // Holding pulse — the mic button fills + pulses while the
+    // user holds it (§7.3), so the hold is visible at a glance.
+    val holdPulseTransition = rememberInfiniteTransition(label = "hold_pulse")
+    val holdPulseScale by holdPulseTransition.animateFloat(
+        initialValue = 1f,
+        targetValue = 1.12f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 650),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "hold_pulse_scale"
+    )
+    val holdPartialText by JarvisStateRepository.holdPartial.collectAsState()
+    val holdFinalValue by JarvisStateRepository.holdFinal.collectAsState()
+    fun sendHoldText(text: String) {
+        autoScrollArmed = true
+        onSendTextCommand(text)
+    }
+    LaunchedEffect(holdFinalValue) {
+        val final = holdFinalValue ?: return@LaunchedEffect
+        if (holdSendPending) {
+            holdSendPending = false
+            val text = JarvisStateRepository.takeHoldFinal()
+            if (!text.isNullOrBlank()) sendHoldText(text)
+        } else {
+            // Final arrived while still holding — keep it for
+            // finger-up; never send mid-hold.
+            pendingHoldText = final
+        }
+    }
+    fun startHold() {
+        if (holding || voiceDisabled) return
+        holding = true
+        pendingHoldText = null
+        JarvisStateRepository.takeHoldFinal()
+        whiteboardContext.startService(
+            Intent(whiteboardContext, JarvisForegroundService::class.java).apply {
+                action = JarvisForegroundService.ACTION_HOLD_START
+            }
+        )
+    }
+    fun endHold() {
+        if (!holding) return
+        holding = false
+        whiteboardContext.startService(
+            Intent(whiteboardContext, JarvisForegroundService::class.java).apply {
+                action = JarvisForegroundService.ACTION_HOLD_STOP
+            }
+        )
+        val text = pendingHoldText
+        if (!text.isNullOrBlank()) {
+            pendingHoldText = null
+            JarvisStateRepository.takeHoldFinal()
+            sendHoldText(text)
+        } else {
+            // No final yet — the FGS publishes one on STOP; the
+            // LaunchedEffect above sends it. Guarded: a lost
+            // round-trip never sends a stale turn later.
+            holdSendPending = true
+            uploadScope.launch {
+                delay(5000)
+                holdSendPending = false
+            }
+        }
+    }
+
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .padding(16.dp)
+    ) {
+    Column(
+        modifier = Modifier.fillMaxSize()
     ) {
         // 1.4.3: the whole content above the input bar scrolls as
         // ONE column — previously only the chat LazyColumn scrolled
@@ -1224,7 +1574,28 @@ fun CommandCenterScreen(
         Column(
             modifier = Modifier
                 .weight(1f)
-                .verticalScroll(rememberScrollState())
+                .onSizeChanged { swipeWidthPx = it.width }
+                .pointerInput(Unit) {
+                    detectHorizontalDragGestures(
+                        onDragStart = { offset ->
+                            swipeFromEdge = offset.x > swipeWidthPx - 48.dp.toPx()
+                            swipeTotalPx = 0f
+                        },
+                        onDragEnd = { swipeFromEdge = false; swipeTotalPx = 0f },
+                        onDragCancel = { swipeFromEdge = false; swipeTotalPx = 0f },
+                        onHorizontalDrag = { _, dragAmount ->
+                            if (swipeFromEdge) {
+                                swipeTotalPx += dragAmount
+                                if (swipeTotalPx < -120.dp.toPx()) {
+                                    showChatPanel = true
+                                    swipeFromEdge = false
+                                    swipeTotalPx = 0f
+                                }
+                            }
+                        }
+                    )
+                }
+                .verticalScroll(commandScrollState)
         ) {
         // 1.4.4 launch-bounce catcher — FIRST card, before greeting
         // and tasks: if the previous session bounced (died during
@@ -1288,7 +1659,7 @@ fun CommandCenterScreen(
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         "Pichhli baar greeting bolte waqt app band hua, isliye is baar greeting skip ki gayi taaki app khula rahe",
-                        fontWeight = FontWeight.Bold, fontSize = 14.sp, fontFamily = JarvisTheme.DisplayFont, color = JarvisTheme.GoldDark
+                        fontWeight = FontWeight.Bold, fontSize = 14.sp, fontFamily = JarvisTheme.DisplayFont, color = JarvisTheme.Ink
                     )
                     Text(
                         "Agar is baar app khula rehta hai to ye proof hai ki greeting speak hi trigger tha. " +
@@ -1313,7 +1684,7 @@ fun CommandCenterScreen(
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
                         ) {
-                            Text("Copy poori report", color = Color.White, fontSize = 12.sp)
+                            Text("Copy poori report", color = JarvisTheme.OnDark, fontSize = 12.sp)
                         }
                         Button(
                             onClick = {
@@ -1322,7 +1693,7 @@ fun CommandCenterScreen(
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Muted)
                         ) {
-                            Text("Band karo", color = Color.White, fontSize = 12.sp)
+                            Text("Band karo", color = JarvisTheme.OnDark, fontSize = 12.sp)
                         }
                     }
                     if (breakerCopiedNote.isNotBlank()) {
@@ -1362,7 +1733,7 @@ fun CommandCenterScreen(
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Error)
                         ) {
-                            Text("Copy bounce report", color = Color.White, fontSize = 12.sp)
+                            Text("Copy bounce report", color = JarvisTheme.OnDark, fontSize = 12.sp)
                         }
                         Button(
                             onClick = {
@@ -1371,7 +1742,7 @@ fun CommandCenterScreen(
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Muted)
                         ) {
-                            Text("Band karo", color = Color.White, fontSize = 12.sp)
+                            Text("Band karo", color = JarvisTheme.OnDark, fontSize = 12.sp)
                         }
                     }
                     if (bounceCopiedNote.isNotBlank()) {
@@ -1386,9 +1757,8 @@ fun CommandCenterScreen(
         // open the Command tab. Neither card blocks the rest of the
         // tab; both are one-shot (a dismiss hides the card, the
         // underlying task stays paused/aborted as reported).
-        val uiScope = rememberCoroutineScope()
         val captchaAssist by JarvisStateRepository.captchaAssist.collectAsState()
-        val docConfirm by JarvisStateRepository.docConfirm.collectAsState()
+        // (docConfirm is collected inside DocConfirmTransientCard.)
         // R3.10: the Talker card (progress / approval / doc) sits
         // above the captcha + doc cards — it is the Talker's live
         // state for this turn. Approve / Reject go to the FGS,
@@ -1453,267 +1823,14 @@ fun CommandCenterScreen(
                 onDismiss = { JarvisStateRepository.setCaptchaAssist(null) }
             )
         }
-        // 3c: Documents test section (3b /docs/extract + /confirm).
-        // The doc job itself comes from the 3b pipeline (ingest
-        // needs the Render worker live, U-2); this section is the
-        // minimal in-app trigger — job id + field names -> extract
-        // -> ConfirmCard -> confirm. No docs flow existed in-app
-        // before 3c; this is the whole trigger, kept deliberately
-        // small.
-        var docJobIdInput by remember { mutableStateOf("") }
-        var docFieldsInput by remember { mutableStateOf("name, dob, document_number") }
-        var docLoading by remember { mutableStateOf(false) }
-        // I1 (1.7.1): on-device document memory — the store instance
-        // is shared by the ConfirmCard branch (auto-save on confirm)
-        // and the save form below. Same files the engine reads; the
-        // store keeps no in-memory cache, so both see the same data.
-        val docStore = remember {
-            DocumentMemoryStore(FileDocumentStorage(whiteboardContext))
-        }
-        var docSaveTitle by remember { mutableStateOf("") }
-        var docSaveText by remember { mutableStateOf("") }
-        var docSaveNote by remember { mutableStateOf("") }
-        var docListVersion by remember { mutableStateOf(0) }
-        val savedDocs = remember(docListVersion) {
-            runCatching { docStore.listDocuments() }.getOrDefault(emptyList())
-        }
-        if (docConfirm != null) {
-            val doc = docConfirm!!
-            ConfirmCard(
-                state = doc,
-                onConfirm = { fields ->
-                    uiScope.launch {
-                        val result = DocConfirmClient.confirmDoc(
-                            whiteboardContext, doc.docJobId, fields,
-                            (doc.missing + doc.fields.keys.toList()).distinct()
-                        )
-                        when (result) {
-                            is DocConfirmClient.ConfirmResult.Ok -> {
-                                JarvisStateRepository.setDocConfirm(
-                                    doc.copy(
-                                        status = DocConfirmStatus.CONFIRMED,
-                                        fields = result.fields,
-                                        message = "confirmed"
-                                    )
-                                )
-                                JarvisStateRepository.addChatMessage(
-                                    "Jarvis",
-                                    "Document confirm ho gaya — doc job #${doc.docJobId}."
-                                )
-                                // I1: confirmed fields are ALSO saved
-                                // on-device (source "doc-confirm") so a
-                                // later turn can recall them offline.
-                                // The fields were already extracted
-                                // server-side — this adds no new upload.
-                                val fieldsText = result.fields.entries
-                                    .joinToString("\n") { "${it.key}: ${it.value}" }
-                                withContext(Dispatchers.IO) {
-                                    docStore.saveDocument(
-                                        "Document #${doc.docJobId}",
-                                        fieldsText,
-                                        "doc-confirm"
-                                    )
-                                }
-                                docListVersion++
-                            }
-                            is DocConfirmClient.ConfirmResult.Missing -> {
-                                JarvisStateRepository.setDocConfirm(
-                                    doc.copy(
-                                        fields = result.fields, missing = result.missing,
-                                        status = DocConfirmStatus.PENDING,
-                                        message = "Kuch fields abhi bhi missing hain."
-                                    )
-                                )
-                            }
-                            is DocConfirmClient.ConfirmResult.Err -> {
-                                JarvisStateRepository.setDocConfirm(
-                                    doc.copy(status = DocConfirmStatus.ERROR, message = result.message)
-                                )
-                            }
-                        }
-                    }
-                },
-                onDismiss = { JarvisStateRepository.setDocConfirm(null) }
-            )
-        } else {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = JarvisTheme.SuccessTint)
-            ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        "Documents (test)",
-                        fontWeight = FontWeight.Bold, fontSize = 14.sp, fontFamily = JarvisTheme.DisplayFont, color = JarvisTheme.Success
-                    )
-                    Text(
-                        "Doc job id + field names daalo — extract dikhega, phir ek click confirm.",
-                        fontSize = 12.sp, color = JarvisTheme.Ink
-                    )
-                    OutlinedTextField(
-                        value = docJobIdInput,
-                        onValueChange = { docJobIdInput = it },
-                        label = { Text("Doc job id") },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true
-                    )
-                    OutlinedTextField(
-                        value = docFieldsInput,
-                        onValueChange = { docFieldsInput = it },
-                        label = { Text("Fields (comma se alag)") },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true
-                    )
-                    Button(
-                        onClick = {
-                            val jobId = docJobIdInput.toLongOrNull() ?: return@Button
-                            val names = docFieldsInput.split(",")
-                                .map { it.trim() }.filter { it.isNotBlank() }
-                            uiScope.launch {
-                                docLoading = true
-                                val result = DocConfirmClient.loadExtract(whiteboardContext, jobId, names)
-                                docLoading = false
-                                when (result) {
-                                    is DocConfirmClient.ExtractResult.Ok -> {
-                                        JarvisStateRepository.setDocConfirm(
-                                            DocConfirmState(
-                                                docJobId = result.docJobId, fields = result.fields,
-                                                missing = result.missing, confidence = result.confidence,
-                                                status = DocConfirmStatus.PENDING
-                                            )
-                                        )
-                                    }
-                                    is DocConfirmClient.ExtractResult.Err -> {
-                                        JarvisStateRepository.setDocConfirm(
-                                            DocConfirmState(
-                                                docJobId = jobId, fields = emptyMap(), missing = names,
-                                                confidence = 0.0, status = DocConfirmStatus.ERROR,
-                                                message = result.message
-                                            )
-                                        )
-                                    }
-                                }
-                            }
-                        },
-                        enabled = docJobIdInput.toLongOrNull() != null && !docLoading,
-                        colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
-                    ) {
-                        Text(
-                            if (docLoading) "Extract ho raha hai…" else "Extract dikhao",
-                            color = Color.White, fontWeight = FontWeight.Bold
-                        )
-                    }
-                    // I1 (1.7.1): on-device document memory — paste
-                    // text once, Jarvis phone par yaad rakhta hai.
-                    // Server par kuch nahi bheja jata; offline bhi
-                    // recall hota hai; app uninstall par delete.
-                    Text(
-                        "Phone par yaad rakho (on-device)",
-                        fontWeight = FontWeight.Bold, fontSize = 13.sp, color = JarvisTheme.Success
-                    )
-                    Text(
-                        "Document ka text yahan paste karo — sirf is phone par save hoga, server par nahi jayega. Baad me uske baare me puchho to Jarvis isi se yaad karke batayega (offline bhi).",
-                        fontSize = 12.sp, color = JarvisTheme.Ink
-                    )
-                    OutlinedTextField(
-                        value = docSaveTitle,
-                        onValueChange = { docSaveTitle = it },
-                        label = { Text("Title (jaise: Aadhaar card, Bijli bill)") },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true
-                    )
-                    OutlinedTextField(
-                        value = docSaveText,
-                        onValueChange = { docSaveText = it },
-                        label = { Text("Document ka text paste karo") },
-                        modifier = Modifier.fillMaxWidth(),
-                        minLines = 3
-                    )
-                    Button(
-                        onClick = {
-                            val title = docSaveTitle
-                            val text = docSaveText
-                            uiScope.launch {
-                                val result = withContext(Dispatchers.IO) {
-                                    docStore.saveDocument(title, text, "pasted")
-                                }
-                                if (result.ok) {
-                                    docSaveTitle = ""
-                                    docSaveText = ""
-                                    docSaveNote = "Yaad rakh liya: '${result.title}' (${result.chunkCount} hisse). App band karke bhi rahega."
-                                    docListVersion++
-                                } else {
-                                    docSaveNote = "Save nahi hua — khaali text save nahi hota."
-                                }
-                            }
-                        },
-                        enabled = docSaveText.isNotBlank(),
-                        colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
-                    ) {
-                        Text("Yaad rakho", color = Color.White, fontWeight = FontWeight.Bold)
-                    }
-                    if (docSaveNote.isNotBlank()) {
-                        Text(docSaveNote, fontSize = 12.sp, color = JarvisTheme.Success)
-                    }
-                    if (savedDocs.isNotEmpty()) {
-                        Text(
-                            "Yaad rakhe documents (${savedDocs.size}/${DocumentMemoryStore.MAX_DOCUMENTS})",
-                            fontWeight = FontWeight.Bold, fontSize = 13.sp, color = JarvisTheme.Success
-                        )
-                        for (saved in savedDocs) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        saved.title + if (saved.pinned) " · Pinned" else "",
-                                        fontSize = 12.sp, fontWeight = FontWeight.Bold
-                                    )
-                                    Text(
-                                        "${SimpleDateFormat("dd MMM yyyy", Locale.getDefault()).format(Date(saved.createdAtMs))} · ${saved.charCount} chars · ${saved.source}",
-                                        fontSize = 11.sp, color = JarvisTheme.Muted
-                                    )
-                                }
-                                // M4: pin — a pinned doc is never evicted.
-                                Text(
-                                    if (saved.pinned) "Pinned ✓" else "Pin",
-                                    fontSize = 12.sp, color = JarvisTheme.Success,
-                                    modifier = Modifier.clickable {
-                                        val id = saved.id
-                                        val pinned = saved.pinned
-                                        uiScope.launch {
-                                            withContext(Dispatchers.IO) {
-                                                if (pinned) docStore.unpinDocument(id)
-                                                else docStore.pinDocument(id)
-                                            }
-                                            docListVersion++
-                                        }
-                                    }
-                                )
-                                Text(
-                                    "Delete",
-                                    fontSize = 12.sp, color = JarvisTheme.Primary,
-                                    modifier = Modifier.clickable {
-                                        val id = saved.id
-                                        uiScope.launch {
-                                            withContext(Dispatchers.IO) {
-                                                docStore.deleteDocument(id)
-                                            }
-                                            // 1.40.0 (M1): the deleted
-                                            // doc's vectors go too.
-                                            SemanticMemoryCoordinator.getInstance(
-                                                appContext
-                                            ).deleteForRefAsync(id)
-                                            docListVersion++
-                                        }
-                                    }
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        // 1.68.0 amendment: Documents (test) + "Phone par yaad
+        // rakho" moved to Jarvis Home (section 17) — Command is
+        // chat-only. The doc-CONFIRM card stays here as a
+        // transient, active-only card (shared composable, same
+        // confirm behaviour) so a pending confirm is never
+        // hidden behind a tab switch; it renders nothing when
+        // no confirm is pending.
+        DocConfirmTransientCard()
         // 1.4.4 overlay-visibility fix (user evidence: "overlay
         // permission NAHI mili hai"): the grant flow itself was
         // already correct (Permissions tab intent + ON_RESUME
@@ -1724,7 +1841,10 @@ fun CommandCenterScreen(
         // one-tap grant. Shown only while the HUD toggle is ON
         // (AI Brain me OFF karne se ye band ho jata hai) and
         // re-checked on every resume, so granting in Settings
-        // clears it on return. NOTE: this banner is unreachable
+        // clears it on return. (Transient, active-only: it stays
+        // in Command under the 1.68.0 amendment — a grant the user
+        // must answer is never hidden on another tab.) NOTE: this
+        // banner is unreachable
         // while every launch bounces (user cannot open the app)
         // — it helps AFTER the bounce is fixed, it is NOT part
         // of the bounce fix path (see LaunchBounceCatcher header).
@@ -1752,7 +1872,7 @@ fun CommandCenterScreen(
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         "Overlay permission nahi mili — HUD pill nahi dikhega",
-                        fontWeight = FontWeight.Bold, fontSize = 14.sp, fontFamily = JarvisTheme.DisplayFont, color = JarvisTheme.GoldDark
+                        fontWeight = FontWeight.Bold, fontSize = 14.sp, fontFamily = JarvisTheme.DisplayFont, color = JarvisTheme.Ink
                     )
                     Text(
                         "Floating pill ke liye 'Draw over apps' chahiye. Grant dabakar system screen me Jarvis ke liye toggle ON karo. (Nahi chahiye to AI Brain me Floating HUD OFF kar do.) " +
@@ -1770,60 +1890,11 @@ fun CommandCenterScreen(
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
                     ) {
-                        Text("Grant Overlay Permission", color = Color.White, fontSize = 12.sp)
+                        Text("Grant Overlay Permission", color = JarvisTheme.OnDark, fontSize = 12.sp)
                     }
                 }
             }
         }
-        // Top Header Bar
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column {
-                Text(
-                    text = "J.A.R.V.I.S.",
-                    fontSize = 22.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    fontFamily = JarvisTheme.DisplayFont,
-                    color = JarvisTheme.Primary
-                )
-                Text(
-                    text = "Autonomous Mobile Agent",
-                    fontSize = 12.sp,
-                    color = JarvisTheme.Muted
-                )
-            }
-
-            // Accessibility status badge
-            Surface(
-                shape = RoundedCornerShape(50),
-                color = if (isAccConnected) JarvisTheme.SuccessTint else JarvisTheme.ErrorTint,
-                modifier = Modifier.clickable { onNavigatePermissions() }
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = if (isAccConnected) Icons.Default.CheckCircle else Icons.Default.Warning,
-                        contentDescription = null,
-                        tint = if (isAccConnected) JarvisTheme.Success else JarvisTheme.Error,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = if (isAccConnected) "Screen Control ON" else "Enable Accessibility",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = JarvisTheme.Ink
-                    )
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(6.dp))
 
         // 1.4.2 terminal mic death banner: the old UI showed
         // NOTHING when the recognizer died terminally — the user
@@ -1865,13 +1936,13 @@ fun CommandCenterScreen(
                             onClick = onRetryMic,
                             colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
                         ) {
-                            Text("Retry mic", color = Color.White, fontSize = 12.sp)
+                            Text("Retry mic", color = JarvisTheme.OnDark, fontSize = 12.sp)
                         }
                         Button(
                             onClick = onStopMic,
                             colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Muted)
                         ) {
-                            Text("Mic off", color = Color.White, fontSize = 12.sp)
+                            Text("Mic off", color = JarvisTheme.OnDark, fontSize = 12.sp)
                         }
                     }
                 }
@@ -1891,7 +1962,7 @@ fun CommandCenterScreen(
                         text = "Mic dobara connect ho raha hai…",
                         fontWeight = FontWeight.Bold,
                         fontSize = 14.sp,
-                        color = JarvisTheme.GoldDark
+                        color = JarvisTheme.Ink
                     )
                     Text(
                         text = micReconnecting ?: "",
@@ -1903,55 +1974,33 @@ fun CommandCenterScreen(
                             onClick = onRetryMic,
                             colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
                         ) {
-                            Text("Retry mic", color = Color.White, fontSize = 12.sp)
+                            Text("Retry mic", color = JarvisTheme.OnDark, fontSize = 12.sp)
                         }
                         Button(
                             onClick = onStopMic,
                             colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Muted)
                         ) {
-                            Text("Mic off", color = Color.White, fontSize = 12.sp)
+                            Text("Mic off", color = JarvisTheme.OnDark, fontSize = 12.sp)
                         }
                     }
                 }
             }
             Spacer(modifier = Modifier.height(6.dp))
-        } else if (micLoopEnabled) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End
-            ) {
-                Button(
-                    onClick = onStopMic,
-                    colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Muted),
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(
-                        horizontal = 12.dp,
-                        vertical = 4.dp
-                    ),
-                    modifier = Modifier.height(30.dp)
-                ) {
-                    Icon(Icons.Default.Mic, contentDescription = null, modifier = Modifier.size(14.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Mic off", fontSize = 11.sp)
-                }
-            }
-            Spacer(modifier = Modifier.height(6.dp))
         }
 
-        // Jarvis persona avatar (uploaded image) with a 3D-look:
-        // Compact on purpose (was 190x220): on small phones the tall
-        // avatar pushed the chips + input bar off-screen, so options
-        // below it looked missing. Now it sits at the top, always
-        // visible, with chips + chat + input guaranteed below it.
-        // deep shadow, glossy state-coloured ring and a live pulse that
-        // speeds up while listening/speaking. A single 2D photo cannot
-        // become a true 3D mesh on the phone, so this is a depth-styled
-        // avatar, not a glTF model — the face, outfit and pose are exactly
-        // the uploaded Jarvis image.
+        // 1.68.0 — the 3D Jarvis character (Filament + bundled GLB)
+        // replaces the 2D persona box at the same 150×175 dp
+        // footprint, with the same ring + pulse + label + tap. If
+        // the GLB fails to load, the component falls back to the
+        // 2D persona in the same box — never a blank box. The
+        // character keeps its approved navy/gold colours (§1.4
+        // decision A: the UI chrome is AUREON, the persona is not
+        // chrome); the box behind it is maroon (AureonMaroon).
         Box(
             modifier = Modifier.fillMaxWidth(),
             contentAlignment = Alignment.Center
         ) {
-            JarvisPersonaAvatar(
+            Jarvis3DCharacter(
                 state = agentState,
                 playbackState = playbackState,
                 onClick = {
@@ -1967,138 +2016,9 @@ fun CommandCenterScreen(
             )
         }
 
+
         Spacer(modifier = Modifier.height(6.dp))
 
-        // 1.54.0 (P4-2) — trust strip: verified badge + version +
-        // on-device privacy line + secure-connection indicator.
-        TrustStrip()
-
-        Spacer(modifier = Modifier.height(8.dp))
-
-        // Live Telemetry Card
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = JarvisTheme.Surface),
-            shape = RoundedCornerShape(14.dp)
-        ) {
-            Column(modifier = Modifier.padding(12.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        // 1.43.0 (D-1): one calm state while working —
-                        // THINKING / EXECUTING_STEP show WORKING, never
-                        // the churning step names.
-                        text = "STATUS: ${if (agentState == AgentRunState.THINKING || agentState == AgentRunState.EXECUTING_STEP) "WORKING" else agentState.name}",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = JarvisTheme.Primary
-                    )
-                    if (agentState != AgentRunState.IDLE) {
-                        Button(
-                            onClick = onStopTask,
-                            colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.StopRed),
-                            contentPadding = androidx.compose.foundation.layout.PaddingValues(
-                                horizontal = 12.dp,
-                                vertical = 4.dp
-                            ),
-                            modifier = Modifier.height(30.dp)
-                        ) {
-                            Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(14.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("STOP", fontSize = 11.sp)
-                        }
-                    }
-                }
-                if (currentGoal.isNotBlank()) {
-                    Text(
-                        text = "Goal: $currentGoal",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = JarvisTheme.Primary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                // 1.43.0 (D-1/D-2): during work the card shows only
-                // STATUS + goal — no stepInfo churn. When the result
-                // lands, stepInfo carries the one-line trail.
-                if (agentState != AgentRunState.THINKING && agentState != AgentRunState.EXECUTING_STEP) {
-                    Text(
-                        text = stepInfo,
-                        fontSize = 13.sp,
-                        color = JarvisTheme.Ink
-                    )
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(8.dp))
-
-        // 1.4.21 Agent Mode: plan card, directly under the
-        // telemetry card — title + numbered steps with states and
-        // one-line evidence. Reads the repository plan flow; null
-        // = no plan, no card.
-        // 1.43.0 (D-2): the plan card renders only when the engine
-        // is IDLE — the trail is shown AFTER the result, never as
-        // a live feed during the work.
-        if (planState != null && agentState == AgentRunState.IDLE) {
-            PlanCard(plan = planState!!)
-            Spacer(modifier = Modifier.height(8.dp))
-        }
-
-        // 1.26.0 (power features): Automation — what Jarvis can now
-        // do on the phone itself, from a plan or live mode. Shell
-        // first, Accessibility as fallback; destructive app actions
-        // (uninstall/clear/disable) always ask first. This card is
-        // informational — the steps run from a command, not from
-        // buttons here.
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = JarvisTheme.Surface)
-        ) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("Automation (phone)", fontWeight = FontWeight.Bold, fontSize = 14.sp, fontFamily = JarvisTheme.DisplayFont, color = JarvisTheme.Primary)
-                Text(
-                    text = "Jarvis ab phone ko khud chala sakta hai — tap, type, screenshot, app kholo/band karo, " +
-                        "brightness/wifi/data/bluetooth badlo. Bolo: \"WhatsApp kholo\", \"brightness 50 karo\", " +
-                        "\"screenshot lo\". Destructive kaam (uninstall, clear, disable) hamesha pooch kar hota hai. " +
-                        "Shizuku server chahiye; nahi ho to Accessibility fallback chalta hai.",
-                    fontSize = 12.sp,
-                    color = JarvisTheme.Muted
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.height(8.dp))
-
-        // Whiteboard entry point (1.4.0): overlay permission is
-        // NEVER bypassed — without it the system permission screen
-        // opens; with it the floating board service starts.
-        Button(
-            onClick = {
-                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
-                    Settings.canDrawOverlays(whiteboardContext)
-                ) {
-                    JarvisWhiteboardService.show(whiteboardContext)
-                } else {
-                    whiteboardContext.startActivity(
-                        Intent(
-                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                            Uri.parse("package:${whiteboardContext.packageName}")
-                        ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
-                    )
-                }
-            },
-            modifier = Modifier.fillMaxWidth(),
-            colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
-        ) {
-            Text("Whiteboard kholo (floating board)", color = Color.White)
-        }
-
-        Spacer(modifier = Modifier.height(8.dp))
 
         // Quick Action Chips
         Row(
@@ -2118,33 +2038,13 @@ fun CommandCenterScreen(
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        // 1.35.0 (chat sections §3 + export §4): section state, chip
-        // row, export sheet, and the section-grouped transcript.
-        val chatSections by JarvisStateRepository.chatSections.collectAsState()
-        var selectedSectionId by remember { mutableStateOf<String?>(null) }
-        var showExportSheet by remember { mutableStateOf(false) }
-        var renameSection by remember { mutableStateOf<ChatSection?>(null) }
-        var renameText by remember { mutableStateOf("") }
-        var moveMessage by remember { mutableStateOf<ChatEntry?>(null) }
-        val exportScope = rememberCoroutineScope()
-        val sectionById = chatSections.associateBy { it.id }
-        // Blank sectionId (greeting seed, pre-section lines) counts
-        // under the first section.
-        val effectiveSectionId: (ChatEntry) -> String = { entry ->
-            entry.sectionId.ifBlank { chatSections.firstOrNull()?.id ?: "" }
-        }
-        val persistChatNow: () -> Unit = {
-            runCatching {
-                val prefs = JarvisPreferences(whiteboardContext)
-                prefs.saveChatHistory(JarvisStateRepository.chatHistory.value)
-                prefs.saveChatSections(JarvisStateRepository.chatSections.value)
-            }
-        }
         val filteredHistory = if (selectedSectionId == null) chatHistory
             else chatHistory.filter { effectiveSectionId(it) == selectedSectionId }
         val selectedSection = selectedSectionId?.let { sectionById[it] }
 
-        // Header row: transcript title + Export karo button.
+        // Header row: transcript title + Chats + Export buttons.
+        // 1.68.0 (§5.3): "Chats" opens the chat side panel (all
+        // chats, separate and switchable, like Muse's sidebar).
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -2156,11 +2056,22 @@ fun CommandCenterScreen(
                 fontWeight = FontWeight.Bold,
                 color = JarvisTheme.Primary
             )
-            Button(
-                onClick = { showExportSheet = true },
-                colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Export karo", color = Color.White, fontSize = 12.sp)
+                Button(
+                    onClick = { showChatPanel = true },
+                    colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
+                ) {
+                    Text("Chats", color = JarvisTheme.OnDark, fontSize = 12.sp)
+                }
+                Button(
+                    onClick = { showExportSheet = true },
+                    colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
+                ) {
+                    Text("Export karo", color = JarvisTheme.OnDark, fontSize = 12.sp)
+                }
             }
         }
 
@@ -2201,8 +2112,11 @@ fun CommandCenterScreen(
             FilterChip(
                 selected = false,
                 onClick = {
-                    JarvisStateRepository.createEmptySection()
+                    // 1.68.0 (§5.2): creating a chat switches to it
+                    // immediately (createEmptySection returns the id).
+                    val newId = JarvisStateRepository.createEmptySection()
                     persistChatNow()
+                    selectedSectionId = newId
                 },
                 label = { Text("+", fontSize = 11.sp) }
             )
@@ -2293,7 +2207,7 @@ fun CommandCenterScreen(
                         Text(
                             "Live 80 + archive (500 tak) verbatim. Purana chat sirf summaries me. " +
                                 "1.35.0 se pehle ke timestamps unknown hain. Sirf chat text — documents alag se share karein.",
-                            fontSize = 11.sp, color = Color.Gray
+                            fontSize = 11.sp, color = JarvisTheme.Muted
                         )
                         if (exportBusy) {
                             Text("Ban raha hai…", fontSize = 12.sp)
@@ -2418,7 +2332,7 @@ fun CommandCenterScreen(
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(
                             "Merge: is section ko pichle se jodo — iske saare messages pichle section me chale jayenge.",
-                            fontSize = 11.sp, color = Color.Gray
+                            fontSize = 11.sp, color = JarvisTheme.Muted
                         )
                     }
                 },
@@ -2499,6 +2413,12 @@ fun CommandCenterScreen(
             }
             out
         }
+        // 1.68.0 (§8.2): the ScreenFrameCard renders under the
+        // LATEST "Screen par ye dikh raha hai:" line only — the
+        // retained frame belongs to that SHOW_SCREEN result, and
+        // an older line must never show a newer screen.
+        val lastScreenLineId = filteredHistory
+            .lastOrNull { it.message.startsWith("Screen par ye dikh raha hai:") }?.id
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -2541,10 +2461,24 @@ fun CommandCenterScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start
                         ) {
+                            // 1.68.0 amendment: user bubble = maroon
+                            // (Accent) with beige text (7.35:1);
+                            // Jarvis bubble = beige with a maroon
+                            // border, so the two are distinct on
+                            // the beige transcript (both were the
+                            // same tint before).
                             Surface(
-                                color = if (isUser) JarvisTheme.AmberTint else JarvisTheme.Surface,
+                                color = if (isUser) JarvisTheme.Accent else JarvisTheme.Surface,
                                 shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.fillMaxWidth(0.86f)
+                                modifier = Modifier
+                                    .fillMaxWidth(0.86f)
+                                    .then(
+                                        if (isUser) Modifier
+                                        else Modifier.border(
+                                            1.dp, JarvisTheme.Accent,
+                                            RoundedCornerShape(12.dp)
+                                        )
+                                    )
                             ) {
                                 Column(modifier = Modifier.padding(10.dp)) {
                                     Row(
@@ -2555,24 +2489,31 @@ fun CommandCenterScreen(
                                             text = item.sender,
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.Bold,
-                                            color = if (isUser) JarvisTheme.Primary else JarvisTheme.Success
+                                            color = if (isUser) JarvisTheme.OnAccent else JarvisTheme.Success
                                         )
                                         // tsMs == -1 (migrated old): no time, never fabricated.
                                         Text(
                                             text = item.timestamp,
                                             fontSize = 10.sp,
-                                            color = Color.Gray
+                                            color = if (isUser) JarvisTheme.OnAccent else JarvisTheme.Muted
                                         )
                                     }
                                     Spacer(modifier = Modifier.height(3.dp))
                                     Text(
                                         text = item.message,
                                         fontSize = 13.sp,
-                                        color = JarvisTheme.Ink
+                                        color = if (isUser) JarvisTheme.OnAccent else JarvisTheme.Ink
                                     )
                                 }
                             }
                         }
+                    }
+                    // 1.68.0 (§8.2): the retained screen frame under
+                    // the latest SHOW_SCREEN OCR line (image + time
+                    // + source). No frame → the text line stands
+                    // alone; a corrupt JPEG → the card is absent.
+                    if (item.id == lastScreenLineId && screenFrame != null) {
+                        ScreenFrameCard(screenFrame!!)
                     }
                 }
             }
@@ -2582,47 +2523,197 @@ fun CommandCenterScreen(
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        // Bottom Command Input Bar (pinned below the scroll area)
+        // 1.68.0 (§4.3): while auto-scroll is suppressed (the user
+        // scrolled up to read), a "Neeche jao ↓" button sits above
+        // the input bar; tapping it re-arms auto-scroll and jumps
+        // to the latest message.
+        if (userScrolledUp && !autoScrollArmed) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
+            ) {
+                Button(
+                    onClick = {
+                        autoScrollArmed = true
+                        uiScope.launch {
+                            commandScrollState.animateScrollTo(commandScrollState.maxValue)
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
+                ) {
+                    Text("Neeche jao ↓", color = JarvisTheme.OnDark, fontSize = 12.sp)
+                }
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+        }
+
+        // 1.68.0 (§7.4): uploading state — the bar shows
+        // "…save ho raha hai", never a dead bar.
+        if (chatUploading) {
+            Text(
+                text = "…save ho raha hai",
+                fontSize = 12.sp,
+                color = JarvisTheme.Muted
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+        }
+
+        // Bottom Command Input Bar (pinned below the scroll area).
+        // 1.68.0 (§7.2): [doc] [image] [camera] [field]
+        // [send / mic-hold] — 3×40 + 48 + field fits at 360 px
+        // (the field shrinks first, never the buttons).
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            IconButton(
+                onClick = { pickChatDocs.launch(arrayOf("*/*")) },
+                modifier = Modifier.size(40.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.AttachFile,
+                    contentDescription = "Document upload",
+                    tint = JarvisTheme.Primary
+                )
+            }
+            IconButton(
+                onClick = { pickChatImage.launch("image/*") },
+                modifier = Modifier.size(40.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Image,
+                    contentDescription = "Image upload",
+                    tint = JarvisTheme.Primary
+                )
+            }
+            IconButton(
+                onClick = { launchChatCameraOrRequest() },
+                modifier = Modifier.size(40.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.PhotoCamera,
+                    contentDescription = "Camera",
+                    tint = JarvisTheme.Primary
+                )
+            }
             OutlinedTextField(
-                value = textInput,
-                onValueChange = { textInput = it },
+                value = if (holding) {
+                    "Sun raha hoon…" + if (holdPartialText.isNotBlank()) " $holdPartialText" else ""
+                } else textInput,
+                onValueChange = {
+                    // While a hold owns the turn, typing is a
+                    // no-op (§7.2) — the field shows the live
+                    // partial instead.
+                    if (!holding) {
+                        textInput = it
+                        autoScrollArmed = true
+                    }
+                },
                 placeholder = { Text("Type command or talk to Jarvis...", fontSize = 13.sp) },
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .onFocusChanged { if (it.isFocused) autoScrollArmed = true },
                 singleLine = true,
+                readOnly = holding,
+                textStyle = TextStyle(
+                    color = if (holding) JarvisTheme.Muted else JarvisTheme.Ink,
+                    fontSize = 13.sp
+                ),
                 shape = RoundedCornerShape(24.dp)
             )
             Spacer(modifier = Modifier.width(8.dp))
-            IconButton(
-                enabled = textInput.isNotBlank() || !voiceDisabled,
-                onClick = {
-                    if (textInput.isNotBlank()) {
-                        onSendTextCommand(textInput)
-                        textInput = ""
-                    } else {
-                        onStartVoice()
-                    }
-                },
+            // 1.68.0 (§7.3): one button, two gestures. Short tap
+            // (< 300 ms) keeps today's behaviour (tap = start the
+            // always-on loop, ACTION_START_LISTENING); press-and-
+            // hold listens, release sends the transcript as text.
+            // While held the button is filled + pulsing so the
+            // user can see it.
+            Box(
                 modifier = Modifier
                     .size(48.dp)
+                    .scale(if (holding) holdPulseScale else 1f)
                     .clip(CircleShape)
-                    .background(JarvisTheme.Primary)
+                    .background(
+                        when {
+                            holding -> JarvisTheme.Executing
+                            textInput.isNotBlank() || !voiceDisabled -> JarvisTheme.Primary
+                            else -> JarvisTheme.Muted
+                        }
+                    )
+                    .pointerInput(textInput.isNotBlank()) {
+                        detectTapGestures(
+                            onPress = {
+                                if (textInput.isNotBlank()) {
+                                    val released = tryAwaitRelease()
+                                    if (released) {
+                                        autoScrollArmed = true
+                                        onSendTextCommand(textInput)
+                                        textInput = ""
+                                    }
+                                } else {
+                                    if (voiceDisabled) return@detectTapGestures
+                                    val holdJob = uploadScope.launch {
+                                        delay(300)
+                                        startHold()
+                                    }
+                                    val released = tryAwaitRelease()
+                                    holdJob.cancel()
+                                    if (released) {
+                                        if (holding) endHold() else onStartVoice()
+                                    } else {
+                                        if (holding) endHold()
+                                    }
+                                }
+                            }
+                        )
+                    },
+                contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = if (textInput.isNotBlank()) Icons.Default.Send else Icons.Default.Mic,
-                    contentDescription = "Send or Speak",
-                    tint = Color.White
+                    contentDescription = if (textInput.isNotBlank()) "Send"
+                    else "Speak — tap for the mic loop, hold to talk",
+                    tint = JarvisTheme.OnDark
                 )
             }
         }
     }
+
+        // 1.68.0 (§5): the chat side panel overlays the whole
+        // Command tab (right-edge slide-over + scrim, Command tab
+        // only). It never resizes the transcript — closing it
+        // returns to the exact scroll position.
+        ChatSidePanel(
+            visible = showChatPanel,
+            sections = chatSections,
+            chatHistory = chatHistory,
+            archiveCounts = archiveCounts,
+            selectedSectionId = selectedSectionId,
+            onSelectSection = { selectedSectionId = it },
+            onCreateSection = {
+                val newId = JarvisStateRepository.createEmptySection()
+                persistChatNow()
+                selectedSectionId = newId
+            },
+            onRenameSection = { id, title ->
+                JarvisStateRepository.renameSection(id, title)
+                persistChatNow()
+            },
+            onDeleteSection = { id ->
+                if (JarvisStateRepository.deleteSection(id)) {
+                    JarvisPreferences(whiteboardContext).removeChatArchiveSection(id)
+                    persistChatNow()
+                    if (selectedSectionId == id) selectedSectionId = null
+                }
+            },
+            onClose = { showChatPanel = false }
+        )
+    }
 }
 
-// 1.4.21 Agent Mode: plan card (Command tab, under the telemetry
-// card). Same Card style as the telemetry card. Terse Hinglish,
+// 1.4.21 Agent Mode: plan card (Jarvis Home tab 17 since the
+// 1.68.0 amendment, under the telemetry card). Same Card style as
+// the telemetry card. Terse Hinglish,
 // same voice as the app: title, numbered steps, per-step state +
 // one-line evidence. Silent progress is visual only — this card
 // (plus chat lines) is where a running plan is seen.
@@ -2657,7 +2748,7 @@ fun PlanCard(plan: PlanView) {
                     PlanState.BLOCKED -> "Abhi ${current.title} ruk gaya" to JarvisTheme.Error
                     PlanState.FAILED -> "Abhi ${current.title} ruk gaya" to JarvisTheme.Error
                     PlanState.AWAITING_USER -> "Abhi ${current.title} — tumhara intezaar hai" to JarvisTheme.Primary
-                    else -> "" to Color.Gray
+                    else -> "" to JarvisTheme.Muted
                 }
                 Text(
                     text = line,
@@ -2686,18 +2777,46 @@ fun PlanCard(plan: PlanView) {
     }
 }
 
-@Composable
-fun JarvisPersonaAvatar(
+/**
+ * 1.68.0 — shared persona visuals: the 2D avatar and the 3D
+ * character use the SAME ring colour, pulse and label, so a state
+ * never looks different between the LIVE 3D view and its 2D
+ * fallback. Ring colours by state (playback wins for speaking):
+ * SPEAKING blue, PREPARING grey-blue, IDLE pink, LISTENING green,
+ * THINKING purple, EXECUTING amber. State colours are the §2.6
+ * named exception — they encode live machine state, not decoration.
+ */
+fun personaRingColor(
     state: AgentRunState,
-    onClick: () -> Unit,
-    // WAVE-2 (§D-8): true playback state (default IDLE keeps
-    // any other caller compiling). Playback wins over
-    // agentState for the speaking ring: SPEAKING (blue) only
-    // while audio really plays; PREPARING gets its own
-    // distinct grey-blue ring and is never shown as speaking.
-    playbackState: com.jarvis.autonomous.data.PlaybackState =
-        com.jarvis.autonomous.data.PlaybackState.IDLE
-) {
+    playbackState: com.jarvis.autonomous.data.PlaybackState
+): Color = when (playbackState) {
+    com.jarvis.autonomous.data.PlaybackState.SPEAKING -> JarvisTheme.Speaking
+    com.jarvis.autonomous.data.PlaybackState.PREPARING -> JarvisTheme.Muted
+    com.jarvis.autonomous.data.PlaybackState.IDLE -> when (state) {
+        AgentRunState.IDLE -> JarvisTheme.PersonaPink
+        AgentRunState.LISTENING -> JarvisTheme.Success
+        AgentRunState.THINKING -> JarvisTheme.Thinking
+        AgentRunState.EXECUTING_STEP -> JarvisTheme.Executing
+        AgentRunState.WAITING_USER_REPLY -> JarvisTheme.Success
+        AgentRunState.SPEAKING -> JarvisTheme.Speaking
+    }
+}
+
+fun personaLabelText(
+    state: AgentRunState,
+    playbackState: com.jarvis.autonomous.data.PlaybackState
+): String = when (playbackState) {
+    com.jarvis.autonomous.data.PlaybackState.PREPARING -> "BOLNE KI TAYYARI…"
+    com.jarvis.autonomous.data.PlaybackState.SPEAKING -> "TAP TO STOP"
+    com.jarvis.autonomous.data.PlaybackState.IDLE ->
+        if (state == AgentRunState.IDLE) "TAP TO SPEAK" else "TAP TO STOP"
+}
+
+@Composable
+fun rememberPersonaPulseScale(
+    state: AgentRunState,
+    playbackState: com.jarvis.autonomous.data.PlaybackState
+): Float {
     val infiniteTransition = rememberInfiniteTransition(label = "persona_pulse")
     // WAVE-2 (§D-8): a greeting speak runs with agentState
     // IDLE, so activity follows playback too, not state alone.
@@ -2715,19 +2834,24 @@ fun JarvisPersonaAvatar(
         ),
         label = "persona_scale"
     )
+    return scale
+}
+
+@Composable
+fun JarvisPersonaAvatar(
+    state: AgentRunState,
+    onClick: () -> Unit,
+    // WAVE-2 (§D-8): true playback state (default IDLE keeps
+    // any other caller compiling). Playback wins over
+    // agentState for the speaking ring: SPEAKING (blue) only
+    // while audio really plays; PREPARING gets its own
+    // distinct grey-blue ring and is never shown as speaking.
+    playbackState: com.jarvis.autonomous.data.PlaybackState =
+        com.jarvis.autonomous.data.PlaybackState.IDLE
+) {
+    val scale = rememberPersonaPulseScale(state, playbackState)
     val ringColor by animateColorAsState(
-        targetValue = when (playbackState) {
-            com.jarvis.autonomous.data.PlaybackState.SPEAKING -> JarvisTheme.Speaking
-            com.jarvis.autonomous.data.PlaybackState.PREPARING -> JarvisTheme.Muted
-            com.jarvis.autonomous.data.PlaybackState.IDLE -> when (state) {
-                AgentRunState.IDLE -> JarvisTheme.PersonaPink
-                AgentRunState.LISTENING -> JarvisTheme.Success
-                AgentRunState.THINKING -> JarvisTheme.Thinking
-                AgentRunState.EXECUTING_STEP -> JarvisTheme.Executing
-                AgentRunState.WAITING_USER_REPLY -> JarvisTheme.Success
-                AgentRunState.SPEAKING -> JarvisTheme.Speaking
-            }
-        },
+        targetValue = personaRingColor(state, playbackState),
         label = "persona_ring"
     )
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -2738,7 +2862,7 @@ fun JarvisPersonaAvatar(
                 .scale(scale)
                 .shadow(28.dp, RoundedCornerShape(28.dp))
                 .clip(RoundedCornerShape(28.dp))
-                .background(Color.White)
+                .background(JarvisTheme.Surface)
                 .border(3.dp, ringColor, RoundedCornerShape(28.dp))
                 .clickable { onClick() }
         ) {
@@ -2754,12 +2878,7 @@ fun JarvisPersonaAvatar(
             // WAVE-2 (§D-8): PREPARING is a distinct visible
             // label, not hidden and not "speaking"; it still
             // taps to stop (a speak is in flight).
-            text = when (playbackState) {
-                com.jarvis.autonomous.data.PlaybackState.PREPARING -> "BOLNE KI TAYYARI…"
-                com.jarvis.autonomous.data.PlaybackState.SPEAKING -> "TAP TO STOP"
-                com.jarvis.autonomous.data.PlaybackState.IDLE ->
-                    if (state == AgentRunState.IDLE) "TAP TO SPEAK" else "TAP TO STOP"
-            },
+            text = personaLabelText(state, playbackState),
             fontSize = 10.sp,
             fontWeight = FontWeight.Bold,
             fontFamily = JarvisTheme.DisplayFont,
@@ -2862,7 +2981,7 @@ fun PermissionsChecklistScreen() {
                     text = "Restricted Settings — Accessibility toggle greyed out ho to ye karo",
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Bold,
-                    color = Color.White
+                    color = JarvisTheme.OnDark
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
@@ -2887,7 +3006,7 @@ fun PermissionsChecklistScreen() {
                 ) {
                     Text(
                         text = "App Settings kholo",
-                        color = Color.White,
+                        color = JarvisTheme.OnDark,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold
                     )
@@ -3202,7 +3321,7 @@ fun PermissionItemCard(
                     text = title,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Bold,
-                    color = Color.White,
+                    color = JarvisTheme.OnDark,
                     modifier = Modifier.weight(1f)
                 )
                 Text(
@@ -3223,7 +3342,7 @@ fun PermissionItemCard(
             ) {
                 Text(
                     text = if (isGranted) "Re-check / Configure" else buttonText,
-                    color = Color.White,
+                    color = JarvisTheme.OnDark,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold
                 )
@@ -3832,7 +3951,7 @@ fun AiBrainSettingsScreen(
             modifier = Modifier.fillMaxWidth(),
             colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
         ) {
-            Text("SAVE & APPLY CONFIGURATION", color = Color.White, fontWeight = FontWeight.Bold)
+            Text("SAVE & APPLY CONFIGURATION", color = JarvisTheme.OnDark, fontWeight = FontWeight.Bold)
         }
 
         if (saveBanner.isNotEmpty()) {
@@ -3890,7 +4009,7 @@ fun AiBrainSettingsScreen(
                         modifier = Modifier.fillMaxWidth(),
                         colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
                     ) {
-                        Text("Test key", color = Color.White, fontWeight = FontWeight.Bold)
+                        Text("Test key", color = JarvisTheme.OnDark, fontWeight = FontWeight.Bold)
                     }
                     if (testResult.isNotBlank()) {
                         Text(testResult, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
@@ -4002,7 +4121,7 @@ fun AiBrainSettingsScreen(
                         modifier = Modifier.fillMaxWidth(),
                         colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
                     ) {
-                        Text("Test Supabase", color = Color.White, fontWeight = FontWeight.Bold)
+                        Text("Test Supabase", color = JarvisTheme.OnDark, fontWeight = FontWeight.Bold)
                     }
                     if (supabaseTest.isNotBlank()) {
                         Text(supabaseTest, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
@@ -4044,7 +4163,7 @@ fun AiBrainSettingsScreen(
                         modifier = Modifier.fillMaxWidth(),
                         colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
                     ) {
-                        Text("Test Vercel", color = Color.White, fontWeight = FontWeight.Bold)
+                        Text("Test Vercel", color = JarvisTheme.OnDark, fontWeight = FontWeight.Bold)
                     }
                     if (vercelTest.isNotBlank()) {
                         Text(vercelTest, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
@@ -4066,7 +4185,7 @@ fun AiBrainSettingsScreen(
                         modifier = Modifier.fillMaxWidth(),
                         colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
                     ) {
-                        Text("SAVE AGENT MODE ACCOUNTS", color = Color.White, fontWeight = FontWeight.Bold)
+                        Text("SAVE AGENT MODE ACCOUNTS", color = JarvisTheme.OnDark, fontWeight = FontWeight.Bold)
                     }
                     if (agentSaveBanner.isNotBlank()) {
                         Text(agentSaveBanner, color = JarvisTheme.Success, fontSize = 13.sp, fontWeight = FontWeight.Bold)
@@ -4236,7 +4355,7 @@ fun MemoryRoutinesLogsScreen(
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
                         ) {
-                            Text("Copy bug report", color = Color.White, fontSize = 12.sp)
+                            Text("Copy bug report", color = JarvisTheme.OnDark, fontSize = 12.sp)
                         }
                         Button(
                             onClick = {
@@ -4246,7 +4365,7 @@ fun MemoryRoutinesLogsScreen(
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Muted)
                         ) {
-                            Text("Clear", color = Color.White, fontSize = 12.sp)
+                            Text("Clear", color = JarvisTheme.OnDark, fontSize = 12.sp)
                         }
                         // U7 (R1 audit follow-up, A7): one cheap RAM
                         // sample (total/avail/heap/low-memory) as a
@@ -4260,7 +4379,7 @@ fun MemoryRoutinesLogsScreen(
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Muted)
                         ) {
-                            Text("RAM check", color = Color.White, fontSize = 12.sp)
+                            Text("RAM check", color = JarvisTheme.OnDark, fontSize = 12.sp)
                         }
                     }
                     if (copiedNote.isNotBlank()) {
@@ -4490,7 +4609,7 @@ fun MemoryRoutinesLogsScreen(
                                     },
                                     colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
                                 ) {
-                                    Text("Approve", color = Color.White, fontSize = 12.sp)
+                                    Text("Approve", color = JarvisTheme.OnDark, fontSize = 12.sp)
                                 }
                                 OutlinedButton(
                                     onClick = {
@@ -4542,7 +4661,7 @@ fun MemoryRoutinesLogsScreen(
                             prefs.removeMemory(note)
                             memories = prefs.getMemories()
                         }) {
-                            Icon(Icons.Default.Delete, contentDescription = null, tint = Color.Gray, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Default.Delete, contentDescription = null, tint = JarvisTheme.Muted, modifier = Modifier.size(18.dp))
                         }
                     }
                 }
@@ -4589,7 +4708,7 @@ fun MemoryRoutinesLogsScreen(
                 }
                 Spacer(modifier = Modifier.height(8.dp))
                 if (logs.isEmpty()) {
-                    Text("No logs yet.", fontSize = 11.sp, color = Color.Gray)
+                    Text("No logs yet.", fontSize = 11.sp, color = JarvisTheme.Muted)
                 } else {
                     logs.takeLast(35).reversed().forEach { line ->
                         Text(

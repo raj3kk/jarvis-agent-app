@@ -14369,10 +14369,20 @@ class JarvisAgentEngine(
                         persistChat()
                         ActionResult(false, "SHOW_SCREEN -> Accessibility off, no browser tab")
                     } else {
+                        // 1.68.0 (§8.2): the browser-tab capture
+                        // already IS a downscaled JPEG
+                        // (BrowserVision) — retain those bytes for
+                        // the ScreenFrameCard instead of decoding
+                        // and discarding them. Published only after
+                        // the exclusion + empty checks pass below;
+                        // an excluded/empty/failed frame clears
+                        // the published frame instead.
+                        var retainedJpeg: ByteArray? = null
                         val ocr = withContext(Dispatchers.IO) {
                             runCatching {
                                 val jpeg = BrowserVision.capture(tabView) ?: return@runCatching null
                                 val bytes = android.util.Base64.decode(jpeg, android.util.Base64.DEFAULT)
+                                retainedJpeg = bytes
                                 val bitmap = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
                                     ?: return@runCatching null
                                 try {
@@ -14384,24 +14394,45 @@ class JarvisAgentEngine(
                         }
                         when {
                             ocr == null -> {
+                                JarvisStateRepository.setScreenFrame(null)
                                 val line = "Browser tab padh nahi paya — screenshot nahi mila."
                                 JarvisStateRepository.addChatMessage("Jarvis", line)
                                 persistChat()
                                 ActionResult(false, "SHOW_SCREEN -> browser tab capture failed")
                             }
                             ocr.excludedKind != null -> {
+                                JarvisStateRepository.setScreenFrame(null)
                                 val line = "Ye screen nahi padh sakta — OTP/banking/password wali screen hai."
                                 JarvisStateRepository.addChatMessage("Jarvis", line)
                                 persistChat()
                                 ActionResult(false, "SHOW_SCREEN -> excluded (${ocr.excludedKind})")
                             }
                             ocr.text.isBlank() -> {
+                                JarvisStateRepository.setScreenFrame(null)
                                 val line = "Browser tab khali dikh raha hai — kuch padhne layak nahi mila."
                                 JarvisStateRepository.addChatMessage("Jarvis", line)
                                 persistChat()
                                 ActionResult(false, "SHOW_SCREEN -> empty browser tab")
                             }
                             else -> {
+                                // 1.68.0 (§8.2): the publish rule
+                                // (ScreenFramePolicy) is the same one
+                                // the Accessibility path uses.
+                                val jpeg = retainedJpeg
+                                val publish = com.jarvis.autonomous.data.ScreenFramePolicy.shouldPublish(
+                                    excluded = false,
+                                    textBlank = ocr.text.isBlank(),
+                                    jpegBytes = jpeg
+                                )
+                                JarvisStateRepository.setScreenFrame(
+                                    if (publish) JarvisStateRepository.ScreenFrame(
+                                        jpegBytes = jpeg!!,
+                                        atMs = System.currentTimeMillis(),
+                                        packageName = "browser",
+                                        screenKind = "normal",
+                                        source = "Browser tab"
+                                    ) else null
+                                )
                                 val text = ocr.text.take(1000)
                                 val tail = if (ocr.text.length > 1000) " …aur ${ocr.text.length - 1000} chars." else ""
                                 val line = "Screen par ye dikh raha hai:\n$text$tail"
@@ -14413,7 +14444,9 @@ class JarvisAgentEngine(
                     }
                 } else {
                     val frame = withContext(Dispatchers.IO) {
-                        runCatching { watcher.readScreen() }.getOrNull()
+                        // 1.68.0 (§8.2): publish the retained
+                        // frame for the ScreenFrameCard.
+                        runCatching { watcher.readScreen(publishFrame = true) }.getOrNull()
                     }
                     when {
                         frame == null -> {

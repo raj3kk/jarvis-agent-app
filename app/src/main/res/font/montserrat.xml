@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 1.68.0 — body/UI font family (Montserrat, SIL Open Font License 1.1).
+     Bundled in the APK, never downloaded at runtime. Regular (400) /
+     Medium (500) for long body text, Bold (700) / ExtraBold (800) for
+     key lines (buttons, sender names). Static instances cut from the
+     variable font (ofl/montserrat/Montserrat[wght].ttf) with fontTools
+     varLib.instancer. OFL text:
+     app/src/main/assets/licenses/montserrat-OFL.txt -->
+<font-family xmlns:android="http://schemas.android.com/apk/res/android">
+    <font
+        android:font="@font/montserrat_regular"
+        android:fontStyle="normal"
+        android:fontWeight="400" />
+    <font
+        android:font="@font/montserrat_medium"
+        android:fontStyle="normal"
+        android:fontWeight="500" />
+    <font
+        android:font="@font/montserrat_bold"
+        android:fontStyle="normal"
+        android:fontWeight="700" />
+    <font
+        android:font="@font/montserrat_extrabold"
+        android:fontStyle="normal"
+        android:fontWeight="800" />
+</font-family>

@@ -215,7 +215,7 @@ fun GoogleConnectCard(prefs: JarvisPreferences) {
                 modifier = Modifier.fillMaxWidth(),
                 colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
             ) {
-                Text("Google se sign in karo (app me hi)", color = Color.White, fontWeight = FontWeight.Bold)
+                Text("Google se sign in karo (app me hi)", color = JarvisTheme.OnDark, fontWeight = FontWeight.Bold)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
@@ -260,7 +260,7 @@ fun GoogleConnectCard(prefs: JarvisPreferences) {
                     modifier = Modifier.weight(1f),
                     colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
                 ) {
-                    Text("Browser se connect karo", color = Color.White, fontWeight = FontWeight.Bold)
+                    Text("Browser se connect karo", color = JarvisTheme.OnDark, fontWeight = FontWeight.Bold)
                 }
                 Button(
                     enabled = !busy && connected,
@@ -281,7 +281,7 @@ fun GoogleConnectCard(prefs: JarvisPreferences) {
                     modifier = Modifier.weight(1f),
                     colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
                 ) {
-                    Text("Disconnect", color = Color.White, fontWeight = FontWeight.Bold)
+                    Text("Disconnect", color = JarvisTheme.OnDark, fontWeight = FontWeight.Bold)
                 }
             }
             Button(
@@ -290,7 +290,7 @@ fun GoogleConnectCard(prefs: JarvisPreferences) {
                 modifier = Modifier.fillMaxWidth(),
                 colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Muted)
             ) {
-                Text("Refresh status", color = Color.White, fontWeight = FontWeight.Bold)
+                Text("Refresh status", color = JarvisTheme.OnDark, fontWeight = FontWeight.Bold)
             }
         }
     }

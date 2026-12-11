@@ -4,14 +4,18 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Folder
@@ -24,6 +28,7 @@ import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Work
 import androidx.compose.material3.Icon
@@ -33,7 +38,6 @@ import androidx.compose.material3.NavigationDrawerItemDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -51,6 +55,20 @@ import com.jarvis.autonomous.BuildConfig
  * MainActivity's `when (selectedTab)` covers exactly these indices.
  * No section is removed, renamed, or reordered here.
  *
+ * 1.68.0 (drawer scroll + grouping): the drawer is now fixed
+ * header + scrollable middle + pinned footer — the old drawer had
+ * NO scroll modifier, so with 17 items (~1,160 dp) against a
+ * ~700–800 dp viewport the bottom sections (Work, Live,
+ * Automation, Phone Control) were unreachable. The grouping below
+ * changes the DISPLAY order only: indices never change (the engine
+ * opens tabs by index — `JarvisStateRepository.requestOpenTab`,
+ * `JarvisForegroundService` — so renumbering is rejected, §6.3).
+ * A future 18th section works with zero drawer changes: the
+ * grouped renderer iterates the list. That 18th section arrived
+ * with the 1.68.0 amendment (2026-12-11 ~13:08 IST): Jarvis Home
+ * (index 17) holds the permanent non-chat blocks moved out of
+ * Command, which is chat-only now. Indices 0..16 never renumber.
+ *
  * Future tab (1.37.0, PR #44, merges AFTER 1.36.18/1.36.19):
  * Live (index 14, Icons.Default.Videocam, "Live") was ONE line in
  * APP_SECTIONS + one `when` branch in MainActivity at rebase time.
@@ -60,39 +78,62 @@ import com.jarvis.autonomous.BuildConfig
 data class AppSection(
     val index: Int,
     val icon: ImageVector,
-    val label: String
+    val label: String,
+    /** Display group (1.68.0 §6.3) — display order only, never an index. */
+    val group: String
+)
+
+/**
+ * Canonical drawer groups (1.68.0 §6.3), in display order. Each
+ * entry is a group header + the section indices it holds, in
+ * display order within the group.
+ */
+val APP_SECTION_GROUPS: List<Pair<String, List<Int>>> = listOf(
+    "Baat" to listOf(0, 17),
+    "Kaam" to listOf(13, 15, 4),
+    "Browser & Live" to listOf(5, 14),
+    "Seekhna & Yaad" to listOf(3, 9, 10),
+    "Phone" to listOf(12, 16, 11),
+    "System" to listOf(1, 2, 6, 7, 8)
 )
 
 val APP_SECTIONS: List<AppSection> = listOf(
-    AppSection(0, Icons.Default.Home, "Command"),
-    AppSection(1, Icons.Default.Security, "Permissions"),
-    AppSection(2, Icons.Default.Settings, "AI Brain"),
-    AppSection(3, Icons.Default.List, "Memory & Logs"),
-    AppSection(4, Icons.Default.Build, "Projects"),
-    AppSection(5, Icons.Default.Send, "Browser"),
-    AppSection(6, Icons.Default.Security, "Licence"),
-    AppSection(7, Icons.Default.Edit, "Whiteboard"),
-    AppSection(8, Icons.Default.Terminal, "Terminal"),
-    AppSection(9, Icons.Default.School, "Trained"),
-    AppSection(10, Icons.Default.Extension, "Skills"),
-    AppSection(11, Icons.Default.Folder, "Files"),
-    AppSection(12, Icons.Default.Call, "Calls"),
-    AppSection(13, Icons.Default.Work, "Work"),
+    AppSection(0, Icons.Default.Home, "Command", "Baat"),
+    AppSection(1, Icons.Default.Security, "Permissions", "System"),
+    AppSection(2, Icons.Default.Settings, "AI Brain", "System"),
+    AppSection(3, Icons.Default.List, "Memory & Logs", "Seekhna & Yaad"),
+    AppSection(4, Icons.Default.Build, "Projects", "Kaam"),
+    AppSection(5, Icons.Default.Send, "Browser", "Browser & Live"),
+    // 1.68.0: Licence gets its own icon — it shared Security with
+    // Permissions before, so the two were indistinguishable.
+    AppSection(6, Icons.Default.Verified, "Licence", "System"),
+    AppSection(7, Icons.Default.Edit, "Whiteboard", "System"),
+    AppSection(8, Icons.Default.Terminal, "Terminal", "System"),
+    AppSection(9, Icons.Default.School, "Trained", "Seekhna & Yaad"),
+    AppSection(10, Icons.Default.Extension, "Skills", "Seekhna & Yaad"),
+    AppSection(11, Icons.Default.Folder, "Files", "Phone"),
+    AppSection(12, Icons.Default.Call, "Calls", "Phone"),
+    AppSection(13, Icons.Default.Work, "Work", "Kaam"),
     // 1.37.0-PRO: Live — YouTube live stream control panel (LiveScreen).
     // Added at the 1.39.0 rebase onto 2cd6dca5; the `when` branch
     // (14 -> LiveScreen()) already came in with the new base.
-    AppSection(14, Icons.Default.Videocam, "Live"),
+    AppSection(14, Icons.Default.Videocam, "Live", "Browser & Live"),
     // 1.52.0-PRO: Automation — the durable "set once, runs daily"
     // entity + Flow→post chains (AutomationScreen). Section 15:
     // on the 5d4c0be0 base this was tab 14, but 1.37.0's Live tab
     // already takes 14 on the current tip, so the rebase at filing
     // (onto 054b5070) renumbers Automation to 15.
-    AppSection(15, Icons.Default.Schedule, "Automation"),
+    AppSection(15, Icons.Default.Schedule, "Automation", "Kaam"),
     // 1.65.0-PRO: Phone Control — the hidden-display agent, the
     // watchdog bootstrap, the 9-line self-check, the seat queue,
     // triage whitelist, and the global pause (PhoneControlScreen).
     // Section 16: Automation already takes 15 on this tip.
-    AppSection(16, Icons.Default.PhoneAndroid, "Phone Control")
+    AppSection(16, Icons.Default.PhoneAndroid, "Phone Control", "Phone"),
+    // 1.68.0 amendment: Jarvis Home — header/accessibility, Mic
+    // off, TrustStrip, telemetry/STOP, plan, Automation info,
+    // Whiteboard entry, Documents/Phone-par-yaad-rakho. Command
+    // (0) is chat-only. Grouped under "Baat" next to Command.
+    AppSection(17, Icons.Default.Dashboard, "Jarvis Home", "Baat")
 )
 
 /** The TopAppBar title for a tab index; "Jarvis" for an unknown index. */
@@ -108,6 +149,12 @@ fun sectionLabel(index: Int): String =
  * decoration. [googleEmail] / [licenceActivated] are refreshed every
  * time the drawer opens (MainActivity), so an activation done in the
  * Licence screen is never stale here.
+ *
+ * 1.68.0 structure: fixed header + scrollable middle (the grouped
+ * section list — its own scroll state, never shared with the
+ * content) + pinned footer (version, never scrolls away). The old
+ * `Spacer(weight(1f))` could push the version text down but could
+ * never make the list scroll — it was the mechanism of the bug.
  */
 @Composable
 fun AppDrawer(
@@ -118,63 +165,88 @@ fun AppDrawer(
     modifier: Modifier = Modifier
 ) {
     ModalDrawerSheet(modifier = modifier) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(JarvisTheme.Cream)
-                .clickable { onSelectTab(6) }
-                .padding(16.dp)
-        ) {
-            Icon(
-                Icons.Default.AccountCircle,
-                contentDescription = "Profile",
-                tint = JarvisTheme.Primary,
-                modifier = Modifier.size(56.dp)
-            )
+        Column(modifier = Modifier.fillMaxHeight()) {
+            // Fixed header (unchanged).
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(JarvisTheme.Cream)
+                    .clickable { onSelectTab(6) }
+                    .padding(16.dp)
+            ) {
+                Icon(
+                    Icons.Default.AccountCircle,
+                    contentDescription = "Profile",
+                    tint = JarvisTheme.Primary,
+                    modifier = Modifier.size(56.dp)
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    "Jarvis",
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = JarvisTheme.DisplayFont,
+                    color = JarvisTheme.Ink
+                )
+                Text(
+                    googleEmail ?: "Google connect nahi hai",
+                    fontSize = 13.sp,
+                    color = JarvisTheme.Muted
+                )
+                Text(
+                    if (licenceActivated) "PRO • Licence active"
+                    else "Licence inactive — kholne ke liye tap karo",
+                    fontSize = 13.sp,
+                    color = if (licenceActivated) JarvisTheme.Success
+                    else JarvisTheme.Primary
+                )
+            }
             Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                "Jarvis",
-                fontSize = 20.sp,
-                fontWeight = FontWeight.Bold,
-                fontFamily = JarvisTheme.DisplayFont,
-                color = JarvisTheme.Ink
-            )
-            Text(
-                googleEmail ?: "Google connect nahi hai",
-                fontSize = 13.sp,
-                color = JarvisTheme.Muted
-            )
-            Text(
-                if (licenceActivated) "PRO • Licence active"
-                else "Licence inactive — kholne ke liye tap karo",
-                fontSize = 13.sp,
-                color = if (licenceActivated) JarvisTheme.Success
-                else JarvisTheme.Primary
-            )
-        }
-        Spacer(modifier = Modifier.height(8.dp))
-        APP_SECTIONS.forEach { section ->
-            NavigationDrawerItem(
-                label = {
+            // Scrollable middle: grouped sections in canonical
+            // display order (§6.3). No fixed height, no item cap,
+            // no "show more" — it scrolls however many sections
+            // there are.
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                val byIndex = APP_SECTIONS.associateBy { it.index }
+                for ((groupName, indices) in APP_SECTION_GROUPS) {
                     Text(
-                        section.label,
+                        text = groupName,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
                         fontFamily = JarvisTheme.DisplayFont,
-                        fontWeight = if (selectedTab == section.index) FontWeight.Bold
-                        else FontWeight.Normal
+                        color = JarvisTheme.Primary,
+                        modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp)
                     )
-                },
-                icon = { Icon(section.icon, contentDescription = null) },
-                selected = selectedTab == section.index,
-                onClick = { onSelectTab(section.index) },
-                modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
+                    for (index in indices) {
+                        val section = byIndex[index] ?: continue
+                        NavigationDrawerItem(
+                            label = {
+                                Text(
+                                    section.label,
+                                    fontFamily = JarvisTheme.DisplayFont,
+                                    fontWeight = if (selectedTab == section.index) FontWeight.Bold
+                                    else FontWeight.Normal
+                                )
+                            },
+                            icon = { Icon(section.icon, contentDescription = null) },
+                            selected = selectedTab == section.index,
+                            onClick = { onSelectTab(section.index) },
+                            modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
+                        )
+                    }
+                }
+            }
+            // Pinned footer: version, never scrolls away.
+            Text(
+                "Jarvis ${BuildConfig.VERSION_NAME} (vc ${BuildConfig.VERSION_CODE})",
+                fontSize = 12.sp,
+                color = JarvisTheme.Muted,
+                modifier = Modifier.padding(16.dp)
             )
         }
-        Spacer(modifier = Modifier.weight(1f))
-        Text(
-            "Jarvis ${BuildConfig.VERSION_NAME} (vc ${BuildConfig.VERSION_CODE})",
-            fontSize = 12.sp,
-            color = JarvisTheme.Muted,
-            modifier = Modifier.padding(16.dp)
-        )
     }
 }

@@ -112,7 +112,7 @@ fun CronManagerCard() {
             for (job in jobs) {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = Color.White)
+                    colors = CardDefaults.cardColors(containerColor = JarvisTheme.Surface)
                 ) {
                     Column(
                         modifier = Modifier.padding(10.dp),
@@ -151,7 +151,7 @@ fun CronManagerCard() {
                                 modifier = Modifier.weight(1f),
                                 colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Muted)
                             ) {
-                                Text("Edit", color = Color.White, fontWeight = FontWeight.Bold)
+                                Text("Edit", color = JarvisTheme.OnDark, fontWeight = FontWeight.Bold)
                             }
                             Button(
                                 enabled = !busy,
@@ -174,7 +174,7 @@ fun CronManagerCard() {
                                 modifier = Modifier.weight(1f),
                                 colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
                             ) {
-                                Text(if (job.enabled) "Band karo" else "Chalu karo", color = Color.White, fontWeight = FontWeight.Bold)
+                                Text(if (job.enabled) "Band karo" else "Chalu karo", color = JarvisTheme.OnDark, fontWeight = FontWeight.Bold)
                             }
                             Button(
                                 enabled = !busy,
@@ -203,7 +203,7 @@ fun CronManagerCard() {
                             ) {
                                 Text(
                                     if (confirmDeleteId == job.id) "Pakka delete?" else "Delete",
-                                    color = Color.White, fontWeight = FontWeight.Bold
+                                    color = JarvisTheme.OnDark, fontWeight = FontWeight.Bold
                                 )
                             }
                         }
@@ -260,7 +260,7 @@ fun CronManagerCard() {
                 modifier = Modifier.fillMaxWidth(),
                 colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
             ) {
-                Text("Time samjho", color = Color.White, fontWeight = FontWeight.Bold)
+                Text("Time samjho", color = JarvisTheme.OnDark, fontWeight = FontWeight.Bold)
             }
             Button(
                 enabled = !busy && parsedExpr != null && commandText.isNotBlank(),
@@ -313,7 +313,7 @@ fun CronManagerCard() {
             ) {
                 Text(
                     if (editingJobId != null) "Save edit" else "Schedule karo",
-                    color = Color.White,
+                    color = JarvisTheme.OnDark,
                     fontWeight = FontWeight.Bold
                 )
             }
@@ -332,7 +332,7 @@ fun CronManagerCard() {
                     modifier = Modifier.fillMaxWidth(),
                     colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Muted)
                 ) {
-                    Text("Edit cancel karo", color = Color.White, fontWeight = FontWeight.Bold)
+                    Text("Edit cancel karo", color = JarvisTheme.OnDark, fontWeight = FontWeight.Bold)
                 }
             }
             Button(
@@ -341,7 +341,7 @@ fun CronManagerCard() {
                 modifier = Modifier.fillMaxWidth(),
                 colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Muted)
             ) {
-                Text("Refresh jobs", color = Color.White, fontWeight = FontWeight.Bold)
+                Text("Refresh jobs", color = JarvisTheme.OnDark, fontWeight = FontWeight.Bold)
             }
         }
     }

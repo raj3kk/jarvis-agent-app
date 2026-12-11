@@ -439,7 +439,7 @@ fun FilesScreen() {
                 onClick = { load(FilePower.parentPath(path)) },
                 enabled = !loading && path != "/sdcard" && path != "/",
                 colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Muted)
-            ) { Text("Up", color = Color.White, fontSize = 12.sp) }
+            ) { Text("Up", color = JarvisTheme.OnDark, fontSize = 12.sp) }
             Text(
                 text = path,
                 fontSize = 12.sp,
@@ -550,7 +550,7 @@ fun FilesScreen() {
                         onClick = { backupApk() },
                         enabled = !loading,
                         colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
-                    ) { Text("Backup", color = Color.White, fontSize = 12.sp) }
+                    ) { Text("Backup", color = JarvisTheme.OnDark, fontSize = 12.sp) }
                 }
                 if (apkResult.isNotBlank()) {
                     Text(apkResult, fontSize = 12.sp, color = JarvisTheme.Ink)
@@ -604,7 +604,7 @@ fun FilesScreen() {
                 Button(
                     onClick = { confirmInstall = null; installApk(installTarget) },
                     colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
-                ) { Text("Install", color = Color.White, fontSize = 12.sp) }
+                ) { Text("Install", color = JarvisTheme.OnDark, fontSize = 12.sp) }
             },
             dismissButton = {
                 TextButton(onClick = { confirmInstall = null }) { Text("Cancel", fontSize = 12.sp) }
@@ -629,7 +629,7 @@ fun FilesScreen() {
                 Button(
                     onClick = { confirmDelete = null; delete(deleteTarget) },
                     colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
-                ) { Text("Delete", color = Color.White, fontSize = 12.sp) }
+                ) { Text("Delete", color = JarvisTheme.OnDark, fontSize = 12.sp) }
             },
             dismissButton = {
                 TextButton(onClick = { confirmDelete = null }) { Text("Cancel", fontSize = 12.sp) }
@@ -688,7 +688,7 @@ fun FilesScreen() {
                         loadDownloads()
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
-                ) { Text("Delete", color = Color.White, fontSize = 12.sp) }
+                ) { Text("Delete", color = JarvisTheme.OnDark, fontSize = 12.sp) }
             },
             dismissButton = {
                 TextButton(onClick = { confirmDownloadDelete = null }) { Text("Cancel", fontSize = 12.sp) }

@@ -85,7 +85,7 @@ fun CallControlCard() {
                     },
                     enabled = !busy && shizukuState is ShizukuManager.ShizukuState.Ready,
                     colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
-                ) { Text("Companion setup karo", color = Color.White, fontSize = 12.sp) }
+                ) { Text("Companion setup karo", color = JarvisTheme.OnDark, fontSize = 12.sp) }
                 Button(
                     onClick = {
                         scope.launch {
@@ -97,7 +97,7 @@ fun CallControlCard() {
                     },
                     enabled = !busy && shizukuState is ShizukuManager.ShizukuState.Ready,
                     colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Muted)
-                ) { Text("Status check karo", color = Color.White, fontSize = 12.sp) }
+                ) { Text("Status check karo", color = JarvisTheme.OnDark, fontSize = 12.sp) }
             }
             if (shizukuState !is ShizukuManager.ShizukuState.Ready) {
                 Text(

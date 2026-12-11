@@ -61,6 +61,10 @@ import com.jarvis.autonomous.ui.overlay.HudPermissionPolicy
 import com.jarvis.autonomous.voice.AlwaysOnMicListener
 import com.jarvis.autonomous.voice.AlwaysOnMicManager
 import com.jarvis.autonomous.voice.GeminiLiveSession
+import com.jarvis.autonomous.voice.MicArbiter
+import com.jarvis.autonomous.voice.MicArbiterHolder
+import com.jarvis.autonomous.voice.MicControl
+import com.jarvis.autonomous.voice.MicOwner
 import com.jarvis.autonomous.voice.SwaraTtsClient
 import com.jarvis.autonomous.voice.VoiceManager
 import kotlinx.coroutines.CompletableDeferred
@@ -84,6 +88,13 @@ class JarvisForegroundService : Service() {
         // line through the normal speak path.
         const val ACTION_SPEAK_TEST = "com.jarvis.autonomous.ACTION_SPEAK_TEST"
         const val ACTION_STOP_LISTENING = "com.jarvis.autonomous.ACTION_STOP_LISTENING"
+        // 1.68.0 (§7.3): hold-to-talk — press-and-hold the mic
+        // button on the Command tab. START arbitrates CHAT_HOLD
+        // (loop paused, one-shot with live partials); STOP ends
+        // the session and publishes the final transcript for the
+        // UI to send as a text turn.
+        const val ACTION_HOLD_START = "com.jarvis.autonomous.ACTION_HOLD_START"
+        const val ACTION_HOLD_STOP = "com.jarvis.autonomous.ACTION_HOLD_STOP"
         // 1.28.0 (F8c): sent with ACTION_STOP_LISTENING by the call
         // companion — a call-initiated stop pauses the loop without
         // clearing the persisted mic flag. A user mic-off sends the
@@ -167,6 +178,10 @@ class JarvisForegroundService : Service() {
     private lateinit var prefs: JarvisPreferences
     private lateinit var voiceManager: VoiceManager
     private lateinit var agentEngine: JarvisAgentEngine
+    // 1.68.0 (§7.3): the ONE mic owner-arbitrator for the whole
+    // app. Every mic path — loop, hold-to-talk, one-shot, Live,
+    // call — goes through it; there is no second path to the mic.
+    private lateinit var micArbiter: MicArbiter
     // 2b-2: control-plane WS client (FGS-managed). Created in onCreate
     // after the engine, stopped in onDestroy. Single-use instance.
     private var hubWsClient: HubWsClient? = null
@@ -711,6 +726,64 @@ class JarvisForegroundService : Service() {
         // stall check — every 60 s from now on.
         wakeLockHandler.postDelayed(stallCheckRunnable, STALL_CHECK_INTERVAL_MS)
 
+        // 1.68.0 (§7.3): MicArbiter — created BEFORE VoiceManager
+        // (its lambdas reference the arbiter; they run later, so
+        // the construction order is safe — same pattern as the
+        // isMicLoopEnabled gate below). The control is the FGS's
+        // hardware side of the handover: LOOP stops/restores
+        // through the manager; CHAT_HOLD/ONE_SHOT cancel the
+        // one-shot; GEMINI_LIVE stops through the Live session;
+        // LIVE_CAPTURE and CALL can never be stopped from here
+        // (they live in another service / the call companion).
+        micArbiter = MicArbiter(object : MicControl {
+            override fun stopOwner(owner: MicOwner): Boolean {
+                return when (owner) {
+                    MicOwner.LOOP -> {
+                        if (!::micManager.isInitialized) return false
+                        micManager.stop()
+                        JarvisStateRepository.setMicLoopEnabled(false)
+                        refreshForegroundTypes()
+                        true
+                    }
+                    MicOwner.CHAT_HOLD, MicOwner.ONE_SHOT -> {
+                        if (!::micManager.isInitialized) return false
+                        micManager.cancelListenOnce()
+                        JarvisStateRepository.setHoldPartial("")
+                        refreshForegroundTypes()
+                        true
+                    }
+                    MicOwner.GEMINI_LIVE -> {
+                        stopLiveInternal(
+                            GeminiLiveSession.EndKind.MANUAL, fallback = false
+                        )
+                        true
+                    }
+                    MicOwner.LIVE_CAPTURE, MicOwner.CALL -> false
+                }
+            }
+
+            override fun restoreOwner(owner: MicOwner): Boolean {
+                if (owner != MicOwner.LOOP) return false
+                if (!::micManager.isInitialized) return false
+                // RC-C: wake stops synchronously before the loop
+                // starts, so two recognizers never fight over the
+                // mic; a dead-while-enabled loop is stopped first.
+                voiceManager.stopListeningNow()
+                if (micManager.isEnabled() && !micManager.isLoopHealthy()) {
+                    micManager.stop()
+                }
+                val ok = micManager.start()
+                if (ok) {
+                    JarvisStateRepository.setMicLoopEnabled(true)
+                    refreshForegroundTypes()
+                }
+                return ok
+            }
+        }) { _, code, detail ->
+            JarvisStateRepository.addDiagnostic("mic", code, detail)
+        }
+        MicArbiterHolder.arbiter = micArbiter
+
         voiceManager = VoiceManager(
             context = this,
             prefs = prefs,
@@ -751,7 +824,20 @@ class JarvisForegroundService : Service() {
             },
             listenOnceSession = { cb ->
                 if (::micManager.isInitialized) {
-                    micManager.listenOnceAsync(12_000L, cb)
+                    // 1.68.0 (§7.3): the engine's single-reply listen
+                    // is an arbiter owner (ONE_SHOT). The A-H3 gate
+                    // still applies upstream (VoiceManager returns
+                    // null while the loop is enabled), so this only
+                    // runs with the loop off; the release restores
+                    // whatever was on before (usually nothing).
+                    if (micArbiter.acquire(MicOwner.ONE_SHOT)) {
+                        micManager.listenOnceAsync(12_000L) { text ->
+                            micArbiter.release(MicOwner.ONE_SHOT)
+                            cb(text)
+                        }
+                    } else {
+                        cb(null)
+                    }
                     refreshForegroundTypes()
                 } else {
                     cb(null)
@@ -760,6 +846,7 @@ class JarvisForegroundService : Service() {
             cancelListenOnceSession = {
                 if (::micManager.isInitialized) {
                     micManager.cancelListenOnce()
+                    micArbiter.release(MicOwner.ONE_SHOT)
                     refreshForegroundTypes()
                 }
             },
@@ -1617,9 +1704,6 @@ class JarvisForegroundService : Service() {
                     // (dead session, stuck reconnect) could never be
                     // revived from the UI. Now an unhealthy enabled
                     // loop is stopped first, then started fresh.
-                    if (micManager.isEnabled() && !micManager.isLoopHealthy()) {
-                        micManager.stop()
-                    }
                     // 1.36.3-PRO (tap-to-interrupt): voice barge-in
                     // is gone (the recognizer is suspended during
                     // TTS) — the mic tap is the interrupt. When
@@ -1634,19 +1718,33 @@ class JarvisForegroundService : Service() {
                         voiceManager.stopSpeaking("mic tap interrupt")
                         micManager.markUserDirectedTurn()
                     }
-                    if (micManager.start()) {
-                        // 1.4.18: loop-enable tap is fresh user
-                        // direction — the next turn is never
-                        // media-gated.
-                        micManager.markUserDirectedTurn()
-                        setMicLoopPersisted(true)
-                        JarvisStateRepository.setMicFatal(null)
-                        JarvisStateRepository.setMicLoopEnabled(true)
-                        // 1.4.9 (Step 1g): mic is live now —
-                        // qualify for the microphone type.
-                        refreshForegroundTypes()
-                    } else {
-                        voiceManager.triggerManualVoiceCommand()
+                    // 1.68.0 (§7.3): the loop starts through the
+                    // arbiter — acquire(LOOP) stops the current
+                    // owner first, synchronously (a hold or a
+                    // one-shot in flight). A same-owner acquire is
+                    // a no-op and the revival below still runs; a
+                    // refusal (CALL / Live owns the mic) leaves
+                    // the mic alone (the arbiter logged why).
+                    micArbiter.acquire(MicOwner.LOOP)
+                    if (micArbiter.currentOwner() == MicOwner.LOOP) {
+                        if (micManager.isEnabled() && !micManager.isLoopHealthy()) {
+                            micManager.stop()
+                        }
+                        if (micManager.start()) {
+                            // 1.4.18: loop-enable tap is fresh user
+                            // direction — the next turn is never
+                            // media-gated.
+                            micManager.markUserDirectedTurn()
+                            setMicLoopPersisted(true)
+                            JarvisStateRepository.setMicFatal(null)
+                            JarvisStateRepository.setMicLoopEnabled(true)
+                            // 1.4.9 (Step 1g): mic is live now —
+                            // qualify for the microphone type.
+                            refreshForegroundTypes()
+                        } else {
+                            micArbiter.abandon(MicOwner.LOOP)
+                            voiceManager.triggerManualVoiceCommand()
+                        }
                     }
                 } else {
                     voiceManager.triggerManualVoiceCommand()
@@ -1675,6 +1773,13 @@ class JarvisForegroundService : Service() {
                         GeminiLiveSession.EndKind.MANUAL, fallback = false
                     )
                 }
+                // 1.68.0 (§7.3): mic-off stops whatever owns the
+                // mic and restores nothing. Live was stopped
+                // out-of-band just above — stopLiveInternal is
+                // the single funnel that also forgets the
+                // GEMINI_LIVE ownership, so this stop must NOT
+                // bring the loop back.
+                micArbiter.releaseAll()
                 if (::micManager.isInitialized) {
                     micManager.stop()
                 }
@@ -1707,8 +1812,14 @@ class JarvisForegroundService : Service() {
                     // handover as ACTION_START_LISTENING —
                     // wake stops before micManager.stop()/start().
                     voiceManager.stopListeningNow()
+                    // 1.68.0 (§7.3): Retry goes through the
+                    // arbiter — releaseAll stops the current
+                    // owner (a hold / one-shot in flight) and
+                    // restores nothing; acquire(LOOP) takes the
+                    // mic back for the fresh start.
+                    micArbiter.releaseAll()
                     micManager.stop()
-                    if (micManager.start()) {
+                    if (micArbiter.acquire(MicOwner.LOOP) && micManager.start()) {
                         // 1.4.18: Retry tap is fresh user direction.
                         micManager.markUserDirectedTurn()
                         setMicLoopPersisted(true)
@@ -1721,6 +1832,62 @@ class JarvisForegroundService : Service() {
                     } else {
                         JarvisStateRepository.addLog("Mic Retry failed to start the loop.")
                     }
+                }
+            }
+
+            // 1.68.0 (§7.3): hold-to-talk. START arbitrates
+            // CHAT_HOLD (the loop is paused, not destroyed, and
+            // resumes on release) and runs the one-shot with live
+            // partials — the SAME recognizer path as the engine's
+            // one-shot, no new SpeechRecognizer. The final result
+            // is published as holdFinal; the finger-up STOP cancels
+            // the session and publishes the best transcript (final
+            // if delivered, else the last partial). Empty transcript
+            // on release → nothing is sent, no error (the UI sends
+            // only a non-blank final as a text turn).
+            ACTION_HOLD_START -> {
+                if (::micManager.isInitialized) {
+                    // Self-hearing guard (rule 3): hold while Jarvis
+                    // is speaking first stops the speak (same as the
+                    // mic-tap interrupt), then starts listening — the
+                    // chat mic must never hear Jarvis's own voice.
+                    if (com.jarvis.autonomous.data.JarvisStateRepository.playbackState.value ==
+                        com.jarvis.autonomous.data.PlaybackState.SPEAKING
+                    ) {
+                        voiceManager.stopSpeaking("hold-to-talk interrupt")
+                    }
+                    if (micArbiter.acquire(MicOwner.CHAT_HOLD)) {
+                        JarvisStateRepository.clearHold()
+                        micManager.listenOnceWithPartialsAsync(
+                            30_000L,
+                            onPartial = { partial ->
+                                JarvisStateRepository.setHoldPartial(partial)
+                            },
+                            callback = { text ->
+                                // A final that arrives mid-hold is
+                                // published, not sent — the user is
+                                // still holding; the turn is sent on
+                                // finger-up. Ownership stays CHAT_HOLD
+                                // until HOLD_STOP (the loop must not
+                                // restart under the user's finger).
+                                val final = text
+                                    ?: micManager.lastOneShotPartialText()
+                                JarvisStateRepository.setHoldFinal(
+                                    final.takeIf { it.isNotBlank() }
+                                )
+                            }
+                        )
+                        refreshForegroundTypes()
+                    }
+                }
+            }
+
+            ACTION_HOLD_STOP -> {
+                if (::micManager.isInitialized) {
+                    val text = micManager.finishHoldNow()
+                    micArbiter.release(MicOwner.CHAT_HOLD)
+                    JarvisStateRepository.setHoldFinal(text)
+                    refreshForegroundTypes()
                 }
             }
 
@@ -2297,6 +2464,17 @@ class JarvisForegroundService : Service() {
             liveSnapshot = snapshot
             liveRecord = record
             liveTrack = track
+            // 1.68.0 (§7.3, F9): the Live mic goes through the
+            // arbiter. Ownership starts HERE — after the loop was
+            // suspended by pauseForLive (the acquire's LOOP→
+            // GEMINI_LIVE special case records the handover without
+            // stopping the loop again). A refusal (CALL / a live
+            // stream owns the mic) aborts the start and the loop
+            // is restored from the snapshot.
+            if (!micArbiter.acquire(MicOwner.GEMINI_LIVE)) {
+                abortLiveStart(snapshot)
+                return@launch
+            }
             liveActive = true
             JarvisStateRepository.setCurrentStepInfo("Live mode — baat chal rahi hai")
             refreshForegroundTypes()
@@ -2396,6 +2574,23 @@ class JarvisForegroundService : Service() {
         JarvisStateRepository.setCurrentStepInfo("Ready — Say 'Hey Jarvis' or tap the Core")
         if (resumeLoop && snapshot != null && ::micManager.isInitialized) {
             runCatching { micManager.resumeFromLive(snapshot) }
+        }
+        // 1.68.0 (§7.3): the single funnel for ending Live — the
+        // loop was already resumed from the snapshot above, so the
+        // arbiter just forgets the GEMINI_LIVE ownership (no
+        // second restore). Every end path (manual, mic-off,
+        // destroy, cap, error) flows through here. If the loop is
+        // running again, it owns the mic — recorded, so a later
+        // hold arbitrates against it instead of thinking the mic
+        // is free. (Mic-off mid-Live leaves enabled false, so
+        // nothing is re-acquired — mic-off wins.)
+        if (::micArbiter.isInitialized) {
+            micArbiter.abandon(MicOwner.GEMINI_LIVE)
+            if (resumeLoop && snapshot != null && ::micManager.isInitialized &&
+                micManager.isEnabled()
+            ) {
+                micArbiter.acquire(MicOwner.LOOP)
+            }
         }
         if (refreshTypes) refreshForegroundTypes()
         JarvisStateRepository.addDiagnostic(

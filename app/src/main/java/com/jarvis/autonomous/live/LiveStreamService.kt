@@ -20,6 +20,8 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.jarvis.autonomous.R
 import com.jarvis.autonomous.ui.MainActivity
+import com.jarvis.autonomous.voice.MicArbiterHolder
+import com.jarvis.autonomous.voice.MicOwner
 import com.jarvis.autonomous.voice.SwaraTtsClient
 import com.pedro.common.ConnectChecker
 import com.pedro.encoder.input.sources.audio.BufferAudioSource
@@ -216,6 +218,24 @@ class LiveStreamService : Service() {
     private var latestTtsChunk: ByteArray? = null
     private var lastTtsAtMs: Long = 0L
     private var micCapture: LiveMicCapture? = null
+
+    /**
+     * 1.68.0 (§7.3, F9): the stream mic goes through the
+     * MicArbiter — no SpeechRecognizer + AudioRecord pair is
+     * ever alive at once. The arbiter pauses the always-on loop
+     * for the capture and restores it on release. When the FGS
+     * is not running there is no loop to conflict with, so the
+     * capture proceeds unarbitrated (the arbiter is null only
+     * when its owner is not alive).
+     */
+    private fun acquireLiveMic(): Boolean {
+        val arbiter = MicArbiterHolder.arbiter ?: return true
+        return arbiter.acquire(MicOwner.LIVE_CAPTURE)
+    }
+
+    private fun releaseLiveMic() {
+        MicArbiterHolder.arbiter?.release(MicOwner.LIVE_CAPTURE)
+    }
     @Volatile
     private var micActive: Boolean = false
 
@@ -482,9 +502,14 @@ class LiveStreamService : Service() {
         micActive = false
         if (wantMic) {
             micActive = runCatching {
+                // 1.68.0 (§7.3): arbitrate first — a refused
+                // acquire (a call owns the mic) degrades to
+                // TTS-only, honestly (same rule as a mic that
+                // cannot start).
+                if (!acquireLiveMic()) return@runCatching false
                 val capture = LiveMicCapture(::onMicPcm)
                 val ok = capture.start()
-                if (ok) micCapture = capture
+                if (ok) micCapture = capture else releaseLiveMic()
                 ok
             }.getOrDefault(false)
         }
@@ -553,6 +578,9 @@ class LiveStreamService : Service() {
         micCapture?.stop()
         micCapture = null
         micActive = false
+        // 1.68.0 (§7.3): give the mic back — the arbiter
+        // restores the always-on loop if it was on before.
+        releaseLiveMic()
         for (ds in destStreams) {
             runCatching { ds.stream.stopStream() }
             ds.state = LiveState.PRIVACY_PAUSED
@@ -589,9 +617,10 @@ class LiveStreamService : Service() {
         micActive = false
         if (wantMic) {
             micActive = runCatching {
+                if (!acquireLiveMic()) return@runCatching false
                 val capture = LiveMicCapture(::onMicPcm)
                 val ok = capture.start()
-                if (ok) micCapture = capture
+                if (ok) micCapture = capture else releaseLiveMic()
                 ok
             }.getOrDefault(false)
         }
@@ -621,6 +650,9 @@ class LiveStreamService : Service() {
         micCapture?.stop()
         micCapture = null
         micActive = false
+        // 1.68.0 (§7.3): give the mic back — the arbiter
+        // restores the always-on loop if it was on before.
+        releaseLiveMic()
         SwaraTtsClient.clearLiveStreamListener(this)
         for (ds in destStreams) {
             runCatching { ds.stream.stopStream() }

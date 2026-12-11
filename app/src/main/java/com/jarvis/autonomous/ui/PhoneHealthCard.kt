@@ -110,7 +110,7 @@ fun PhoneHealthCard(prefs: JarvisPreferences) {
                 enabled = !running && shizukuState is ShizukuManager.ShizukuState.Ready,
                 colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
             ) {
-                Text("Probe chalao", color = Color.White, fontSize = 12.sp)
+                Text("Probe chalao", color = JarvisTheme.OnDark, fontSize = 12.sp)
             }
             // 1.36.10 (audit 0031 §3 gap #5): Health Connect jodo
             // — the HEALTH_READ skill needs the Health Connect
@@ -126,7 +126,7 @@ fun PhoneHealthCard(prefs: JarvisPreferences) {
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
             ) {
-                Text("Health Connect jodo", color = Color.White, fontSize = 12.sp)
+                Text("Health Connect jodo", color = JarvisTheme.OnDark, fontSize = 12.sp)
             }
             Text(
                 text = "Neend, steps aur workout poochhne ke liye Health Connect jodo — ek baar allow karo, phir voice se poochho.",
