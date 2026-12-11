@@ -70,6 +70,8 @@ class BootCompletedReceiver : BroadcastReceiver() {
             // Never throws; a 0-change run just means no enabled
             // routines existed.
             com.jarvis.autonomous.data.RoutineScheduler.rearmAll(context)
+            // 1.83.0 (vc148): context-automation geofences re-arm (Android clears them on reboot).
+            runCatching { com.jarvis.autonomous.data.ContextTriggerEngine.rearmAll(context) }
             // 1.25.0 (Shizuku): silent re-apply of the shell-level
             // protections (accessibility + Doze whitelist + standby
             // bucket + appops). ONLY when the Shizuku server is

@@ -30,6 +30,9 @@ import com.jarvis.autonomous.data.AgentRunState
 import com.jarvis.autonomous.data.AiProvider
 import com.jarvis.autonomous.data.AutomationScheduler
 import com.jarvis.autonomous.data.AutomationStore
+import com.jarvis.autonomous.data.AutomationNeev
+import com.jarvis.autonomous.data.ContextTriggerEngine
+import com.jarvis.autonomous.data.MuseSurfaces
 import com.jarvis.autonomous.data.CallPower
 import com.jarvis.autonomous.data.ChatExportFormat
 import com.jarvis.autonomous.data.ChatExportPdf
@@ -6669,6 +6672,40 @@ class JarvisAgentEngine(
             }
             return
         }
+        // 1.83.0 (vc148): ASK-mode approval tap, Daily Brief,
+        // Watch check — internal markers, never user language,
+        // intercepted before any planner parsing (same rule as
+        // the automation markers above).
+        if (trimmed.startsWith(AutomationNeev.APPROVE_RUN_MARKER)) {
+            val id = trimmed.removePrefix(AutomationNeev.APPROVE_RUN_MARKER).trim()
+            if (id.isNotBlank()) {
+                scope.launch { approvePendingRun(id) }
+            }
+            return
+        }
+        if (trimmed == MuseSurfaces.DAILY_BRIEF_MARKER) {
+            scope.launch { runDailyBrief() }
+            return
+        }
+        // 1.83.0 (vc148): the brief's natural words (also what
+        // the subah-brief template replays) run the on-device
+        // brief directly — exact phrases only, no hijack of
+        // longer commands.
+        if (trimmed.lowercase() in setOf(
+                "aaj ka brief batao", "aaj ka brief", "daily brief",
+                "din ka brief batao", "brief batao"
+            )
+        ) {
+            scope.launch { runDailyBrief() }
+            return
+        }
+        if (trimmed.startsWith(MuseSurfaces.WATCH_CHECK_MARKER)) {
+            val id = trimmed.removePrefix(MuseSurfaces.WATCH_CHECK_MARKER).trim()
+            if (id.isNotBlank()) {
+                scope.launch { runWatchCheck(id) }
+            }
+            return
+        }
         // Cafe 1: scheduled status-check reminder. Never a
         // background OTP/captcha — it only reminds and re-arms.
         if (trimmed.startsWith(CafeEngine.STATUS_MARKER)) {
@@ -11046,6 +11083,46 @@ class JarvisAgentEngine(
             )
             return
         }
+        // 1.83.0 (vc148) modes: NOTIFY sirf batata hai, kaam
+        // nahi karta. ASK pehle approval park karta hai — kaam
+        // tabhi chalega jab user Automation tab se Approve kare.
+        when (AutomationNeev.Mode.byId(automation.mode)) {
+            AutomationNeev.Mode.NOTIFY -> {
+                val line = "Automation '${automation.name}': ${automation.command} — " +
+                    "sirf bataya hai, kaam nahi kiya (mode: sirf batao)."
+                postAutomationChat(line)
+                runCatching { speak(line, alreadyPostedToChat = true) }
+                recordAutomationRun(
+                    automation, startedAtMs,
+                    AutomationStore.RunOutcome.OK,
+                    "Sirf bataya (notify mode) — kaam nahi chala."
+                )
+                return
+            }
+            AutomationNeev.Mode.ASK -> {
+                AutomationNeev.addPendingApproval(
+                    context,
+                    AutomationNeev.PendingApproval(
+                        id = "pending-run-${automation.id}-${System.currentTimeMillis()}",
+                        automationId = automation.id,
+                        automationName = automation.name,
+                        command = automation.command,
+                        askedAtMs = System.currentTimeMillis()
+                    )
+                )
+                val line = "Automation '${automation.name}' chalane ki approval chahiye — " +
+                    "Automation tab me Approve dabao. Kaam: ${automation.command}"
+                postAutomationChat(line)
+                runCatching { speak(line, alreadyPostedToChat = true) }
+                recordAutomationRun(
+                    automation, startedAtMs,
+                    AutomationStore.RunOutcome.WAITING_APPROVAL,
+                    "Approval ka intezaar (ask mode)."
+                )
+                return
+            }
+            AutomationNeev.Mode.AUTO -> Unit
+        }
         // 1.65.0 (§3.11/§4.1): a scheduled run is a TRIGGER run —
         // unattended, strictest capabilities (no pay, no send to a
         // new recipient, no delete, no security change, no schedule
@@ -11221,6 +11298,112 @@ class JarvisAgentEngine(
      * post names the file in chat so the user can re-post it by
      * name instead of losing it silently.
      */
+    /**
+     * 1.83.0 (vc148): ASK-mode approval — the tap IS the
+     * per-run approval. The pending record is removed BEFORE
+     * running (at-most-once), then the command replays through
+     * the normal planner chain as a TRIGGER run.
+     */
+    private suspend fun approvePendingRun(pendingId: String) {
+        val pending = AutomationNeev.removePendingApproval(context, pendingId) ?: return
+        val automation = AutomationStore.get(context, pending.automationId)
+        val startedAtMs = System.currentTimeMillis()
+        handleUserCommand(
+            pending.command,
+            RunOrigin.Origin.TRIGGER,
+            RunOrigin.Attendance.UNATTENDED,
+            automation?.executionSurface?.ifBlank { "foreground" } ?: "foreground"
+        )
+        if (automation != null) {
+            recordAutomationRun(
+                automation, startedAtMs,
+                AutomationStore.RunOutcome.OK,
+                "Approval ke baad chala (ask mode)."
+            )
+        }
+    }
+
+    /**
+     * 1.83.0 (vc148): Daily Brief — composed on-device from
+     * Goals/Tracking/Watch/Automations, tracking auto-close
+     * applied first. Speaks the brief once (result only).
+     */
+    private suspend fun runDailyBrief() {
+        val now = System.currentTimeMillis()
+        val closed = MuseSurfaces.runTrackingAutoClose(context, now)
+        val dayStart = AutomationNeev.dayStartMs(now, AutomationScheduler.deviceTzOffsetMinutes())
+        var brief = MuseSurfaces.composeBrief(
+            MuseSurfaces.loadPersonalisation(context),
+            MuseSurfaces.listGoals(context),
+            MuseSurfaces.listTracking(context),
+            MuseSurfaces.listWatches(context),
+            AutomationStore.list(context),
+            now, dayStart
+        )
+        if (closed.isNotEmpty()) {
+            brief += "\nTracking band hua: " + closed.joinToString(", ") { it.title }
+        }
+        postAutomationChat(brief)
+        runCatching { speak(brief, alreadyPostedToChat = true) }
+    }
+
+    /** 1.83.0 (vc148): current on-device value for a Watch kind. */
+    private fun watchValue(watch: MuseSurfaces.Watch): String =
+        when (MuseSurfaces.WatchKind.byId(watch.kind)) {
+            MuseSurfaces.WatchKind.BATTERY -> runCatching {
+                val bm = context.getSystemService(Context.BATTERY_SERVICE)
+                    as? android.os.BatteryManager
+                val pct = bm?.getIntProperty(
+                    android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY
+                ) ?: -1
+                if (pct >= 0) "$pct%" else "battery pata nahi"
+            }.getOrDefault("battery pata nahi")
+            MuseSurfaces.WatchKind.WIFI ->
+                ContextTriggerEngine.currentSsid(context) ?: "Wi-Fi band/naam nahi mila"
+            MuseSurfaces.WatchKind.GOAL_PROGRESS ->
+                MuseSurfaces.listGoals(context)
+                    .firstOrNull { it.id == watch.entityId }
+                    ?.let { "${it.title}: ${it.status}, ${it.progress.size} progress note" }
+                    ?: "goal nahi mila"
+            MuseSurfaces.WatchKind.TRACKING_STATUS ->
+                MuseSurfaces.listTracking(context)
+                    .firstOrNull { it.id == watch.entityId }
+                    ?.let {
+                        if (it.isOpen) "${it.title}: khula — ${it.statusText}"
+                        else "${it.title}: band — ${it.closeReason}"
+                    } ?: "tracking nahi mili"
+            MuseSurfaces.WatchKind.AUTOMATION_OUTCOME ->
+                AutomationStore.get(context, watch.entityId)
+                    ?.let {
+                        "${it.name}: " + (it.runs.lastOrNull()?.outcome?.name
+                            ?: "abhi tak nahi chala")
+                    } ?: "automation nahi mili"
+            MuseSurfaces.WatchKind.CUSTOM -> watch.lastValue
+        }
+
+    /**
+     * 1.83.0 (vc148): Watch check — change-only notify. First
+     * check records the baseline silently; a later check speaks
+     * ONLY when the value actually changed. No change = no
+     * message, no spam.
+     */
+    private suspend fun runWatchCheck(watchId: String) {
+        val watch = MuseSurfaces.getWatch(context, watchId) ?: return
+        if (!watch.enabled) return
+        val now = System.currentTimeMillis()
+        val value = watchValue(watch)
+        val (updated, changed) = MuseSurfaces.applyWatchCheck(watch, value, now)
+        MuseSurfaces.updateWatch(context, updated)
+        if (changed) {
+            val line = "Watch '${watch.title}' badla: ${watch.lastValue} -> $value"
+            postAutomationChat(line)
+            val proactivity = MuseSurfaces.loadPersonalisation(context).proactivity
+            if (proactivity != "kam") {
+                runCatching { speak(line, alreadyPostedToChat = true) }
+            }
+        }
+    }
+
     private suspend fun approvePendingPost(pendingId: String) {
         val pending = AutomationStore.listPendingPosts(context)
             .firstOrNull { it.id == pendingId.trim() }
@@ -11357,6 +11540,16 @@ class JarvisAgentEngine(
         // Fires once, when the streak first reaches 3.
         val streak = updated.firstOrNull { it.id == automation.id }?.failureStreak ?: 0
         if (outcome == AutomationStore.RunOutcome.FAILED && streak == AutomationStore.MAX_FAILURE_STREAK) {
+            // 1.83.0 (vc148): asal auto-pause — applyRecordRun ne
+            // enabled=false kar diya; yahan firing bhi band karo
+            // (alarm cancel / geofence remove) taaki band
+            // automation dobara fire na ho.
+            automation.schedulerJobId?.let {
+                runCatching { LocalScheduler.cancelScheduled(context, it) }
+            }
+            if (automation.triggerKind == "context") {
+                runCatching { ContextTriggerEngine.disarm(context, automation) }
+            }
             val line = "Automation '${automation.name}' 3 baar fail hui — band kar diya, check karo."
             JarvisStateRepository.addChatMessage("Jarvis", line)
             JarvisStateRepository.addDiagnostic(

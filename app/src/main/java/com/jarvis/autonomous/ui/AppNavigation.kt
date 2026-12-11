@@ -15,6 +15,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Edit
@@ -91,9 +92,9 @@ data class AppSection(
  */
 val APP_SECTION_GROUPS: List<Pair<String, List<Int>>> = listOf(
     "Baat" to listOf(0, 17),
-    "Kaam" to listOf(13, 15, 4, 18),
+    "Kaam" to listOf(13, 15, 4, 18, 19),
     "Browser & Live" to listOf(5, 14),
-    "Seekhna & Yaad" to listOf(3, 9, 10),
+    "Seekhna & Yaad" to listOf(3, 9, 10, 20),
     "Phone" to listOf(12, 16, 11),
     "System" to listOf(1, 2, 6, 7, 8)
 )
@@ -137,7 +138,11 @@ val APP_SECTIONS: List<AppSection> = listOf(
     AppSection(17, Icons.Default.Dashboard, "Jarvis Home", "Baat"),
     // Cafe 1: CSC-on-phone — form/certificate/scholarship apply
     // with consent-bound cases (CafeScreen). Section 18.
-    AppSection(18, Icons.Default.AccountBalance, "Cafe", "Kaam")
+    AppSection(18, Icons.Default.AccountBalance, "Cafe", "Kaam"),
+    // 1.83.0 (vc148): Muse surfaces v1 — Goals/Tracking/Watch/Brief.
+    AppSection(19, Icons.Default.CheckCircle, "Goals & Watch", "Kaam"),
+    // 1.83.0 (vc148): Memory UI — kya/kyun yaad, edit/delete/forget.
+    AppSection(20, Icons.Default.List, "Meri Yaad", "Seekhna & Yaad")
 )
 
 /** The TopAppBar title for a tab index; "Jarvis" for an unknown index. */

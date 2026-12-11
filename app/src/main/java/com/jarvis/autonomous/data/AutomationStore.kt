@@ -213,7 +213,18 @@ object AutomationStore {
         // automation whose streak hits [MAX_FAILURE_STREAK].
         val executionSurface: String = "",
         val origin: String = "",
-        val failureStreak: Int = 0
+        val failureStreak: Int = 0,
+        // 1.83.0 (vc148, Automation neev): "time" (schedule) ya
+        // "context" (event trigger — Wi-Fi/BT/geofence/charger/
+        // screen/battery, encoded spec in [contextSpec]); mode
+        // "auto" | "notify" (sirf batao) | "ask" (har baar
+        // poochho); cooldown + roz ki cap background budget hai.
+        // Purane record me ye field nahi — default time/auto.
+        val triggerKind: String = "time",
+        val contextSpec: String = "",
+        val mode: String = "auto",
+        val cooldownMin: Int = AutomationNeev.DEFAULT_COOLDOWN_MIN,
+        val dailyCap: Int = AutomationNeev.DEFAULT_DAILY_CAP
     ) {
         fun toJson(): JSONObject = JSONObject().apply {
             put("v", 1)
@@ -238,6 +249,11 @@ object AutomationStore {
             put("executionSurface", executionSurface)
             put("origin", origin)
             put("failureStreak", failureStreak)
+            put("triggerKind", triggerKind)
+            put("contextSpec", contextSpec)
+            put("mode", mode)
+            put("cooldownMin", cooldownMin)
+            put("dailyCap", dailyCap)
         }
 
         companion object {
@@ -268,7 +284,16 @@ object AutomationStore {
                     lastError = obj.optString("lastError", "").takeIf { it.isNotBlank() },
                     executionSurface = obj.optString("executionSurface", ""),
                     origin = obj.optString("origin", ""),
-                    failureStreak = obj.optInt("failureStreak", 0)
+                    failureStreak = obj.optInt("failureStreak", 0),
+                    triggerKind = obj.optString("triggerKind", "time")
+                        .takeIf { it in setOf("time", "context") } ?: "time",
+                    contextSpec = obj.optString("contextSpec", ""),
+                    mode = obj.optString("mode", "auto")
+                        .takeIf { it in setOf("auto", "notify", "ask") } ?: "auto",
+                    cooldownMin = obj.optInt("cooldownMin", AutomationNeev.DEFAULT_COOLDOWN_MIN)
+                        .coerceIn(1, 1440),
+                    dailyCap = obj.optInt("dailyCap", AutomationNeev.DEFAULT_DAILY_CAP)
+                        .coerceIn(1, AutomationNeev.GLOBAL_DAILY_RUN_CAP)
                 ).takeIf { it.id.isNotBlank() && it.name.isNotBlank() }
             }.getOrNull()
         }
@@ -288,7 +313,13 @@ object AutomationStore {
         // and where it came from ("ui" | "channel" | "trigger").
         // Defaults: foreground + UI (the 1.52.0 behaviour).
         val executionSurface: String = "",
-        val origin: String = ""
+        val origin: String = "",
+        // 1.83.0 (vc148): context trigger + mode + budget caps.
+        val triggerKind: String = "time",
+        val contextSpec: String = "",
+        val mode: String = "auto",
+        val cooldownMin: Int = AutomationNeev.DEFAULT_COOLDOWN_MIN,
+        val dailyCap: Int = AutomationNeev.DEFAULT_DAILY_CAP
     )
 
     /** Max consecutive FAILED runs before the scheduler stops re-firing an automation. */
@@ -411,10 +442,30 @@ object AutomationStore {
         if (existing.any { it.name.equals(draft.name.trim(), ignoreCase = true) }) {
             return "Is naam ki automation pehle se hai — alag naam do."
         }
-        val parsed = parseSchedule(draft.scheduleRaw, nowMs, tzOffsetMinutes)
-            ?: return "Schedule samajh nahi aaya — '08:00 daily' ya '0 8 * * *' jaise likho."
-        if (parsed.cronExpr == null && parsed.oneShotAtMs == null) {
-            return "Schedule samajh nahi aaya."
+        if (draft.triggerKind == "context") {
+            val spec = AutomationNeev.ContextSpec.decode(draft.contextSpec)
+                ?: return "Context trigger samajh nahi aaya — Wi-Fi, charger, screen, Bluetooth ya jagah chuno."
+            AutomationNeev.validateContextSpec(spec)?.let { return it }
+            val schemaErrors = AutomationNeev.validateSchema(
+                draft.name, draft.command, AutomationNeev.Mode.byId(draft.mode),
+                draft.cooldownMin, draft.dailyCap, spec, ""
+            )
+            if (schemaErrors.isNotEmpty()) return schemaErrors.first()
+        } else {
+            val parsed = parseSchedule(draft.scheduleRaw, nowMs, tzOffsetMinutes)
+                ?: return "Schedule samajh nahi aaya — '08:00 daily' ya '0 8 * * *' jaise likho."
+            if (parsed.cronExpr == null && parsed.oneShotAtMs == null) {
+                return "Schedule samajh nahi aaya."
+            }
+            // 1.83.0: schema safety (paisa/OTP/PIN/captcha auto
+            // kabhi nahi) time automations par bhi laagu hai.
+            if (draft.kind == AutomationKind.COMMAND) {
+                val schemaErrors = AutomationNeev.validateSchema(
+                    draft.name, draft.command, AutomationNeev.Mode.byId(draft.mode),
+                    draft.cooldownMin, draft.dailyCap, null, draft.scheduleRaw
+                )
+                if (schemaErrors.isNotEmpty()) return schemaErrors.first()
+            }
         }
         return when (draft.kind) {
             AutomationKind.COMMAND -> {
@@ -437,8 +488,12 @@ object AutomationStore {
 
     /** Pure: create the automation from a validated draft (id + derived schedule assigned). */
     fun applyCreate(existing: List<Automation>, draft: Draft, nowMs: Long, tzOffsetMinutes: Int): List<Automation> {
-        val parsed = parseSchedule(draft.scheduleRaw, nowMs, tzOffsetMinutes)
-            ?: return existing
+        val isContext = draft.triggerKind == "context"
+        val parsed = if (isContext) {
+            ParsedSchedule(cronExpr = null, oneShotAtMs = null)
+        } else {
+            parseSchedule(draft.scheduleRaw, nowMs, tzOffsetMinutes) ?: return existing
+        }
         val automation = Automation(
             id = "automation-" + UUID.randomUUID().toString(),
             name = draft.name.trim(),
@@ -461,7 +516,13 @@ object AutomationStore {
             lastError = null,
             executionSurface = draft.executionSurface.trim().lowercase().takeIf { it in setOf("foreground", "hidden") } ?: "",
             origin = draft.origin.trim().lowercase().takeIf { it in setOf("ui", "channel", "trigger", "child") } ?: "",
-            failureStreak = 0
+            failureStreak = 0,
+            triggerKind = if (isContext) "context" else "time",
+            contextSpec = if (isContext) draft.contextSpec.trim() else "",
+            mode = draft.mode.trim().lowercase()
+                .takeIf { it in setOf("auto", "notify", "ask") } ?: "auto",
+            cooldownMin = draft.cooldownMin.coerceIn(1, 1440),
+            dailyCap = draft.dailyCap.coerceIn(1, AutomationNeev.GLOBAL_DAILY_RUN_CAP)
         )
         return existing + automation
     }
@@ -493,7 +554,15 @@ object AutomationStore {
                     RunOutcome.OK -> 0
                     RunOutcome.FAILED -> it.failureStreak + 1
                     else -> it.failureStreak
-                }
+                },
+                // 1.83.0 (vc148): asal auto-pause — streak 3 par
+                // automation band ho jati hai (pehle sirf notice
+                // aata tha, schedule chalta rehta tha). Dobara
+                // enable user khud karega, wajah theek karke.
+                enabled = if (
+                    run.outcome == RunOutcome.FAILED &&
+                    it.failureStreak + 1 >= MAX_FAILURE_STREAK
+                ) false else it.enabled
             )
         }
 
@@ -585,7 +654,12 @@ object AutomationStore {
 
     /** Pure: one plain-words line describing an automation (shown in chat + the list). */
     fun describe(automation: Automation, nowMs: Long): String {
-        val next = nextRunMs(automation, nowMs)?.let { "Agla run: ${formatTime(it)}" } ?: "Agla run: —"
+        val next = if (automation.triggerKind == "context") {
+            "Trigger: " + (AutomationNeev.ContextSpec.decode(automation.contextSpec)
+                ?.humanLabel() ?: "context")
+        } else {
+            nextRunMs(automation, nowMs)?.let { "Agla run: ${formatTime(it)}" } ?: "Agla run: —"
+        }
         val last = automation.lastRunMs?.let {
             val outcome = automation.runs.lastOrNull()?.outcome?.name ?: "?"
             "Pichla run: ${formatTime(it)} ($outcome)"
@@ -595,6 +669,7 @@ object AutomationStore {
             AutomationKind.FLOW_POST -> "Flow video (${automation.videoDurationSec}s) → ${automation.platforms.joinToString(", ")}"
         }
         return "${automation.name} — ${automation.scheduleRaw} — $what — $next — $last — " +
+            "mode: ${AutomationNeev.Mode.byId(automation.mode).label} — " +
             if (automation.enabled) "Chalu" else "Band"
     }
 

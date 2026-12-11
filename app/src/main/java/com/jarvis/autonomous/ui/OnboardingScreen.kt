@@ -24,6 +24,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -44,6 +45,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.jarvis.autonomous.data.AiProvider
 import com.jarvis.autonomous.data.JarvisPreferences
+import com.jarvis.autonomous.data.MuseSurfaces
 import com.jarvis.autonomous.data.OnboardingPolicy
 import com.jarvis.autonomous.data.SemanticModelDownloader
 import kotlinx.coroutines.Dispatchers
@@ -482,7 +484,47 @@ private fun ModelStep() {
 
 @Composable
 private fun StartersStep(onStarter: (String) -> Unit) {
+    val context = LocalContext.current
+    var personalisation by remember {
+        mutableStateOf(MuseSurfaces.loadPersonalisation(context))
+    }
+    var callName by remember { mutableStateOf(personalisation.callName) }
     StepCard("Pehla kaam try karo") {
+        // 1.83.0 (vc148): onboarding personalisation — naam +
+        // dilchaspi; brief aur templates isi hisaab se bante hain.
+        Text("Jarvis tumhe kya bulaye, aur dilchaspi kisme hai?", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+        OutlinedTextField(
+            value = callName,
+            onValueChange = { callName = it },
+            label = { Text("Tumhara naam / bulane ka naam") },
+            modifier = Modifier.fillMaxWidth()
+        )
+        MuseSurfaces.INTEREST_OPTIONS.forEach { interest ->
+            Row {
+                Checkbox(
+                    checked = interest in personalisation.interests,
+                    onCheckedChange = { checked ->
+                        personalisation = personalisation.copy(
+                            interests = if (checked) {
+                                personalisation.interests + interest
+                            } else {
+                                personalisation.interests - interest
+                            }
+                        )
+                    }
+                )
+                Text(interest, fontSize = 13.sp)
+            }
+        }
+        Button(
+            onClick = {
+                val updated = personalisation.copy(callName = callName.trim())
+                personalisation = updated
+                MuseSurfaces.savePersonalisation(context, updated)
+            },
+            colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary),
+            modifier = Modifier.fillMaxWidth()
+        ) { Text("Pasand save karo", color = JarvisTheme.OnDark) }
         Text(
             "Setup ho gaya. Ek kaam chuno — Jarvis turant karke dikhayega. Ya \"Setup poora\" dabakar seedha chat me jao.",
             fontSize = 13.sp

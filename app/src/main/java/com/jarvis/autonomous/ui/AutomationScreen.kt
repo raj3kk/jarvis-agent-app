@@ -29,8 +29,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.jarvis.autonomous.data.AutomationNeev
 import com.jarvis.autonomous.data.AutomationScheduler
 import com.jarvis.autonomous.data.AutomationStore
+import com.jarvis.autonomous.data.ContextTriggerEngine
+import com.jarvis.autonomous.data.MuseSurfaces
 import com.jarvis.autonomous.skills.social.SocialPostPolicy
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -78,6 +81,13 @@ fun AutomationScreen(
     var alarmGuidance by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var confirmDeleteId by remember { mutableStateOf<String?>(null) }
+    // 1.83.0 (vc148): describe-to-automate + pending approvals.
+    var describeText by remember { mutableStateOf("") }
+    var described by remember { mutableStateOf<AutomationNeev.Described?>(null) }
+    var pendingApprovals by remember {
+        mutableStateOf<List<AutomationNeev.PendingApproval>>(emptyList())
+    }
+    var historyOpenId by remember { mutableStateOf<String?>(null) }
 
     // Create form.
     var kindFlowPost by remember { mutableStateOf(false) }
@@ -97,8 +107,10 @@ fun AutomationScreen(
             val pending = AutomationStore.listPendingPosts(context)
             val currentGrants = AutomationStore.getPostGrants(context)
             val guidance = AutomationScheduler.exactAlarmGuidance(context)
+            val approvals = AutomationNeev.listPendingApprovals(context)
             withContext(Dispatchers.Main) {
                 automations = list
+                pendingApprovals = approvals
                 pendingPosts = pending
                 grants = currentGrants
                 alarmGuidance = guidance
@@ -139,6 +151,146 @@ fun AutomationScreen(
             Text(alarmGuidance, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
         }
         Text(statusText, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+
+        // ---- 1.83.0: ASK-mode pending approvals ----
+        if (pendingApprovals.isNotEmpty()) {
+            Text("Approval ka intezaar — automation runs", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+            for (pending in pendingApprovals) {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = JarvisTheme.Cream)
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(pending.automationName, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text("Kaam: ${pending.command}", fontSize = 12.sp)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                enabled = !busy,
+                                onClick = {
+                                    onSendTextCommand(AutomationNeev.APPROVE_RUN_MARKER + pending.id)
+                                    statusText = "Approve ho gaya — kaam chal raha hai, result chat me aayega."
+                                }
+                            ) { Text("Approve — Chalao") }
+                            Button(
+                                enabled = !busy,
+                                onClick = {
+                                    scope.launch(Dispatchers.IO) {
+                                        AutomationNeev.removePendingApproval(context, pending.id)
+                                        refresh()
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Muted)
+                            ) { Text("Mat chalao") }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ---- 1.83.0: describe-to-automate (Hinglish -> preview -> approve) ----
+        Text("Apne shabdon me automation banao", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+        Text(
+            "Jaise: 'roz subah 7 baje mausam batao' ya 'charger lagte hi battery batao' " +
+                "ya 'wifi connect hote hi aaj ka brief batao'. Pehle preview dikhega — " +
+                "Approve dabane par hi automation banegi. Paisa/OTP/PIN/captcha kabhi auto nahi hoga.",
+            fontSize = 12.sp
+        )
+        OutlinedTextField(
+            value = describeText,
+            onValueChange = { describeText = it },
+            label = { Text("Automation apne shabdon me likho") },
+            modifier = Modifier.fillMaxWidth()
+        )
+        Button(
+            enabled = !busy && describeText.isNotBlank(),
+            onClick = { described = AutomationNeev.describe(describeText) }
+        ) { Text("Preview dekho") }
+        described?.let { draft ->
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = JarvisTheme.Cream)
+            ) {
+                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Preview — ye automation banegi:", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    draft.previewLines().forEach { Text(it, fontSize = 12.sp) }
+                    val errors = AutomationNeev.validateSchema(
+                        draft.name, draft.command, draft.mode,
+                        AutomationNeev.DEFAULT_COOLDOWN_MIN, AutomationNeev.DEFAULT_DAILY_CAP,
+                        draft.contextSpec, draft.scheduleRaw
+                    )
+                    errors.forEach {
+                        Text(it, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            enabled = !busy && errors.isEmpty(),
+                            onClick = {
+                                busy = true
+                                scope.launch(Dispatchers.IO) {
+                                    val result = AutomationScheduler.create(
+                                        context,
+                                        AutomationStore.Draft(
+                                            name = draft.name,
+                                            kind = AutomationStore.AutomationKind.COMMAND,
+                                            scheduleRaw = draft.contextSpec?.humanLabel()
+                                                ?: draft.scheduleRaw,
+                                            command = draft.command,
+                                            triggerKind = if (draft.contextSpec != null) "context" else "time",
+                                            contextSpec = draft.contextSpec?.encode() ?: "",
+                                            mode = draft.mode.id
+                                        )
+                                    )
+                                    withContext(Dispatchers.Main) {
+                                        busy = false
+                                        when (result) {
+                                            is AutomationScheduler.ScheduleResult.Ok -> {
+                                                statusText = "Automation ban gayi — ${result.automation.name}."
+                                                described = null
+                                                describeText = ""
+                                            }
+                                            is AutomationScheduler.ScheduleResult.Err ->
+                                                statusText = result.message
+                                        }
+                                    }
+                                    refresh()
+                                }
+                            }
+                        ) { Text("Approve — Banao") }
+                        Button(
+                            enabled = !busy,
+                            onClick = { described = null },
+                            colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Muted)
+                        ) { Text("Cancel") }
+                    }
+                }
+            }
+        }
+
+        // ---- 1.83.0: India template gallery (personalised order) ----
+        Text("Taiyaar templates (India)", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+        val templates = MuseSurfaces.personalisedTemplates(
+            MuseSurfaces.loadPersonalisation(context)
+        )
+        for (template in templates) {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = JarvisTheme.Surface)
+            ) {
+                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(template.title, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Text(template.detail, fontSize = 12.sp)
+                    Button(
+                        enabled = !busy,
+                        onClick = {
+                            describeText = template.describeText
+                            described = AutomationNeev.describe(template.describeText)
+                            statusText = "Template ka preview upar hai — Approve dabao to banegi."
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
+                    ) { Text("Preview dekho") }
+                }
+            }
+        }
 
         // ---- Pending posts (SL-13 approval queue) ----
         if (pendingPosts.isNotEmpty()) {
@@ -234,6 +386,23 @@ fun AutomationScreen(
                         fontSize = 12.sp
                     )
                     Text("Schedule: ${automation.scheduleRaw}", fontSize = 12.sp)
+                    Text(
+                        "Mode: ${AutomationNeev.Mode.byId(automation.mode).label}" +
+                            if (automation.triggerKind == "context") {
+                                " • Trigger: " + (AutomationNeev.ContextSpec
+                                    .decode(automation.contextSpec)?.humanLabel() ?: "context")
+                            } else {
+                                ""
+                            } +
+                            " • Roz limit: ${automation.dailyCap}, gap: ${automation.cooldownMin} min",
+                        fontSize = 12.sp
+                    )
+                    if (automation.failureStreak >= AutomationStore.MAX_FAILURE_STREAK) {
+                        Text(
+                            "Fail hone par auto-pause hai — wajah theek karke Chalu karo.",
+                            fontSize = 12.sp, fontWeight = FontWeight.SemiBold
+                        )
+                    }
                     val nowMs = System.currentTimeMillis()
                     val next = AutomationStore.nextRunMs(automation, nowMs)
                     Text(
@@ -295,6 +464,83 @@ fun AutomationScreen(
                                 onClick = { confirmDeleteId = automation.id },
                                 colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Muted)
                             ) { Text("Hatao") }
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            enabled = !busy,
+                            onClick = {
+                                historyOpenId =
+                                    if (historyOpenId == automation.id) null else automation.id
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Muted)
+                        ) { Text("Run history (${automation.runs.size})") }
+                        Button(
+                            enabled = !busy,
+                            onClick = {
+                                busy = true
+                                scope.launch(Dispatchers.IO) {
+                                    AutomationNeev.takeSnapshot(context, automation, "mode badalne se pehle")
+                                    val nextMode = when (AutomationNeev.Mode.byId(automation.mode)) {
+                                        AutomationNeev.Mode.AUTO -> AutomationNeev.Mode.NOTIFY
+                                        AutomationNeev.Mode.NOTIFY -> AutomationNeev.Mode.ASK
+                                        AutomationNeev.Mode.ASK -> AutomationNeev.Mode.AUTO
+                                    }
+                                    AutomationStore.update(
+                                        context, automation.copy(mode = nextMode.id)
+                                    )
+                                    withContext(Dispatchers.Main) {
+                                        busy = false
+                                        statusText = "${automation.name} ka mode: ${nextMode.label}"
+                                    }
+                                    refresh()
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Muted)
+                        ) { Text("Mode badlo") }
+                        Button(
+                            enabled = !busy,
+                            onClick = {
+                                busy = true
+                                scope.launch(Dispatchers.IO) {
+                                    val restored = AutomationNeev
+                                        .latestSnapshotAutomation(context, automation.id)
+                                    val message = if (restored == null) {
+                                        "Rollback ke liye purana snapshot nahi hai."
+                                    } else {
+                                        automation.schedulerJobId?.let {
+                                            com.jarvis.autonomous.data.LocalScheduler
+                                                .cancelScheduled(context, it)
+                                        }
+                                        if (automation.triggerKind == "context") {
+                                            ContextTriggerEngine.disarm(context, automation)
+                                        }
+                                        val toStore = restored.copy(schedulerJobId = null)
+                                        AutomationStore.update(context, toStore)
+                                        if (toStore.enabled) {
+                                            AutomationScheduler.scheduleFiring(context, toStore)
+                                        }
+                                        "Rollback ho gaya — ${automation.name} purani haalat me hai."
+                                    }
+                                    withContext(Dispatchers.Main) {
+                                        busy = false
+                                        statusText = message
+                                    }
+                                    refresh()
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Muted)
+                        ) { Text("Rollback") }
+                    }
+                    if (historyOpenId == automation.id) {
+                        if (automation.runs.isEmpty()) {
+                            Text("Abhi tak koi run nahi hua.", fontSize = 12.sp)
+                        }
+                        automation.runs.reversed().forEach { run ->
+                            Text(
+                                "${AutomationStore.formatTime(run.startedAtMs)} — ${run.outcome} — ${run.detail}",
+                                fontSize = 12.sp
+                            )
                         }
                     }
                 }

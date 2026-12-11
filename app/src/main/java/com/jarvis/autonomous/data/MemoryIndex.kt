@@ -276,6 +276,28 @@ class MemoryIndex(context: Context) {
         return summaries[id.trim()]
     }
 
+    /** 1.83.0 (vc148, Memory UI): delete ONE memory by id. True when removed. */
+    fun deleteOne(id: String): Boolean =
+        deleteSummaries(setOf(id.trim())) > 0
+
+    /**
+     * 1.83.0 (vc148, Memory UI): edit ONE memory's text in
+     * place — same id, same section, keywords re-derived so
+     * recall follows the edited words. False when the id is
+     * unknown or the new text is blank.
+     */
+    fun editOne(id: String, newText: String): Boolean {
+        val cleanId = id.trim()
+        val text = newText.trim()
+        if (cleanId.isEmpty() || text.isEmpty()) return false
+        if (!loadStringMap(KEY_SUMMARIES).containsKey(cleanId)) return false
+        indexTurn(cleanId, text, sectionOf(cleanId))
+        return true
+    }
+
+    /** 1.83.0 (vc148, Memory UI): id -> section for every summary. */
+    fun sectionsById(): Map<String, String> = loadStringMap(KEY_TURN_SECTIONS)
+
     /**
      * Integrity check + repair. Returns true only when a rebuild
      * actually happened. Healthy index: returns false, no rewrite.

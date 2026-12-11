@@ -624,6 +624,8 @@ class JarvisForegroundService : Service() {
                 .putBoolean("deepgram_key_wiped_1_4_23", true).apply()
         }
         createNotificationChannel()
+        // 1.83.0 (vc148): context-trigger events (screen/power/Wi-Fi/BT/battery) — event-based, no polling.
+        runCatching { com.jarvis.autonomous.data.ContextTriggerEngine.registerRuntimeReceiver(this) }
         // 1.4.9 (Step 1g): NEVER the raw 2-arg startForeground
         // here — it applies all manifest types
         // (microphone|specialUse) and crashes on SDK 34+ when
