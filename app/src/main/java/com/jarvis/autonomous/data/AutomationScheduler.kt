@@ -76,6 +76,9 @@ object AutomationScheduler {
         if (automation.enabled == enabled) return ScheduleResult.Ok(automation)
         if (!enabled) {
             automation.schedulerJobId?.let { LocalScheduler.cancelScheduled(context, it) }
+            if (automation.triggerKind == "context") {
+                ContextTriggerEngine.disarm(context, automation)
+            }
             val updated = automation.copy(enabled = false, schedulerJobId = null)
             AutomationStore.update(context, updated)
             return ScheduleResult.Ok(updated)
@@ -89,8 +92,16 @@ object AutomationScheduler {
 
     /** Delete: cancel the firing job first, then remove the record (and its pending post). */
     fun delete(context: Context, id: String): Boolean {
+        val existing = AutomationStore.get(context, id)
+        if (existing != null) {
+            // 1.83.0: snapshot before delete — rollback se wapas aa sakti hai.
+            AutomationNeev.takeSnapshot(context, existing, "delete se pehle")
+        }
         val removed = AutomationStore.delete(context, id) ?: return false
         removed.schedulerJobId?.let { LocalScheduler.cancelScheduled(context, it) }
+        if (removed.triggerKind == "context") {
+            ContextTriggerEngine.disarm(context, removed)
+        }
         AutomationStore.listPendingPosts(context)
             .filter { it.automationId == removed.id }
             .forEach { AutomationStore.removePendingPost(context, it.id) }
@@ -155,6 +166,13 @@ object AutomationScheduler {
      * that slipped past validation, or no alarm at all).
      */
     fun scheduleFiring(context: Context, automation: AutomationStore.Automation): AutomationStore.Automation? {
+        // 1.83.0 (vc148): context automations have no alarm —
+        // the event receiver / geofence is the trigger. Arming
+        // is ContextTriggerEngine's job; success = stored.
+        if (automation.triggerKind == "context") {
+            ContextTriggerEngine.arm(context, automation)
+            return automation
+        }
         val markerCommand = AutomationStore.AUTOMATION_RUN_MARKER + automation.id
         val result = if (automation.cronExpr != null) {
             LocalScheduler.createCron(

@@ -1259,6 +1259,14 @@ fun JarvisMainApp(
                 18 -> CafeScreen(
                     onSendTextCommand = onSendTextCommand
                 )
+
+                // 1.83.0 (vc148): Muse surfaces v1 section 19.
+                19 -> SurfacesScreen(
+                    onSendTextCommand = onSendTextCommand
+                )
+
+                // 1.83.0 (vc148): Memory UI section 20.
+                20 -> MemoryUiScreen()
             }
         }
         }

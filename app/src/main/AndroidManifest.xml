@@ -380,6 +380,16 @@
             </intent-filter>
         </receiver>
 
+        <!-- 1.83.0 (vc148, Automation neev): context-automation
+             geofence receiver, nested in ContextTriggerEngine.
+             NOT exported — only this app's GeofencingClient
+             PendingIntents target it. Screen/power/Wi-Fi/BT
+             events ride a runtime receiver in the FGS. -->
+        <receiver
+            android:name=".data.ContextTriggerEngine$GeofenceReceiver"
+            android:enabled="true"
+            android:exported="false" />
+
         <!-- FCM push receiver (1.12.0): data-only messages from the
              hub. No new permission — POST_NOTIFICATIONS is already
              declared. -->
