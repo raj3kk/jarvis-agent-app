@@ -164,6 +164,9 @@ import com.jarvis.autonomous.data.AgentRunState
 import com.jarvis.autonomous.data.AgentSecrets
 import com.jarvis.autonomous.data.CaptchaSolveLog
 import com.jarvis.autonomous.data.CaptchaStatus
+import com.jarvis.autonomous.data.CrashUploadClient
+import com.jarvis.autonomous.agent.FailureKind
+import com.jarvis.autonomous.agent.NeverSilent1780
 import com.jarvis.autonomous.data.DocConfirmClient
 import com.jarvis.autonomous.data.DocConfirmState
 import com.jarvis.autonomous.data.DocConfirmStatus
@@ -1735,6 +1738,31 @@ fun CommandCenterScreen(
                             putExtra(JarvisForegroundService.EXTRA_APPROVAL_GRANTED, false)
                         }
                     )
+                },
+                onDismiss = { JarvisStateRepository.clearTalkerCard() },
+                onUploadFailure = {
+                    // 1.78.0: explicit tap = consent. Redacted only.
+                    val cardNow = talkerCard
+                    if (cardNow != null) {
+                        val kind = runCatching {
+                            FailureKind.valueOf(cardNow.failureKind)
+                        }.getOrDefault(FailureKind.UNKNOWN)
+                        val data = NeverSilent1780.card(
+                            kind, cardNow.body,
+                            System.currentTimeMillis(), "1.78.0-PRO"
+                        )
+                        exportScope.launch {
+                            val ok = CrashUploadClient.upload(
+                                whiteboardContext, data, consent = true
+                            )
+                            JarvisStateRepository.addChatMessage(
+                                "Jarvis",
+                                if (ok) "Report bhej diya. Dhanyavaad."
+                                else "Report nahi gaya — COPY karke bhej do."
+                            )
+                            if (ok) JarvisStateRepository.clearTalkerCard()
+                        }
+                    }
                 }
             )
         }

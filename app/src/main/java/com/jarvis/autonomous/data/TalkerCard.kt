@@ -11,7 +11,7 @@ package com.jarvis.autonomous.data
  *    the tap answer (Approve / Reject), the U8 phone-side record.
  *  - DOC: a recalled document was used in this turn.
  */
-enum class TalkerCardKind { PROGRESS, APPROVAL, DOC }
+enum class TalkerCardKind { PROGRESS, APPROVAL, DOC, FAILURE }
 
 data class TalkerCard(
     val kind: TalkerCardKind,
@@ -19,5 +19,9 @@ data class TalkerCard(
     val body: String,
     val sourceLabel: String = "",
     /** Approval only: the URL the card answers. */
-    val approvalUrl: String = ""
+    val approvalUrl: String = "",
+    /** 1.78.0 FAILURE only: redacted COPY/share text. */
+    val copyText: String = "",
+    /** 1.78.0 FAILURE only: failure kind name for consent upload. */
+    val failureKind: String = ""
 )
