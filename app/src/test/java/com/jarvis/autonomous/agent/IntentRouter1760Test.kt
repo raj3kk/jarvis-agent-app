@@ -456,3 +456,32 @@ class HiddenBackendBrowserPolicyTest {
         )
     }
 }
+
+class ShapingRuleTest {
+    @Test
+    fun lengthBudgetAndDetailOnAsk() {
+        val long = "Ye ek lambi line hai jo jawab ko bada karti hai. ".repeat(30)
+        val shaped = AiModeSessionPolicy.enforceBudget(
+            long, AiModeSessionPolicy.AnswerShape.SHORT_FACT
+        )
+        assertTrue(shaped.length <= 280)
+        assertEquals(
+            AiModeSessionPolicy.AnswerShape.DETAIL,
+            AiModeSessionPolicy.shapeFor("detail me batao sone ka bhav")
+        )
+        assertTrue(
+            AiModeSessionPolicy.lengthBudget(
+                AiModeSessionPolicy.AnswerShape.DETAIL
+            ) > AiModeSessionPolicy.lengthBudget(
+                AiModeSessionPolicy.AnswerShape.SHORT_FACT
+            )
+        )
+        // Shaped extractive line differs from raw source dump.
+        val source = "Navigation menu Home Search Settings. " +
+            "Gold price today in India is quoted per ten grams " +
+            "with making charges extra over the base rate today."
+        assertFalse(
+            AiModeSessionPolicy.spokenLine(source) == source
+        )
+    }
+}

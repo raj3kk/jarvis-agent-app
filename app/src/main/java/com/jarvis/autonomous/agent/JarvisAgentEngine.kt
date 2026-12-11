@@ -5939,15 +5939,21 @@ class JarvisAgentEngine(
                             AiModeSessionPolicy.hasSources(aiText)
                         ) {
                             val stampDate = java.time.LocalDate.now().toString()
+                            // Shaping: own Hinglish words, sirf
+                            // kaam ki cheez — page copy-paste nahi.
+                            val shaped = llmClient.shapeLiveAnswer(
+                                trimmed, aiText,
+                                AiModeSessionPolicy.shapeFor(trimmed)
+                            )
                             JarvisStateRepository.addChatMessage(
                                 "Jarvis",
                                 AiModeSessionPolicy.sourceStamp(
                                     "Google AI Mode", stampDate
-                                ) + "\n" + aiText.take(1800)
+                                ) + "\n" + shaped
                             )
                             persistChat()
                             val spoken = AiModeSessionPolicy
-                                .spokenLine(aiText)
+                                .spokenLine(shaped)
                             if (spoken.isNotBlank()) {
                                 speak(spoken, alreadyPostedToChat = true)
                             }

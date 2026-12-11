@@ -2031,6 +2031,39 @@ class LlmClient(private val prefs: JarvisPreferences) {
     }
 
     /**
+     * 1.76.0 shaping rule: live answer ko copy-paste kabhi
+     * nahi — sirf kaam ki cheez, Jarvis ke apne Hinglish
+     * shabdon me, shape ke length budget ke andar. Rewrite
+     * fail ho to extractive short line (phir bhi poora page
+     * copy nahi hota).
+     */
+    suspend fun shapeLiveAnswer(
+        question: String,
+        sourceText: String,
+        shape: AiModeSessionPolicy.AnswerShape
+    ): String {
+        val budget = AiModeSessionPolicy.lengthBudget(shape)
+        val prompt = """
+            User ka sawal: $question
+            Neeche live source ka text hai. Isme se SIRF sawal ka
+            useful jawab nikalo aur apne shabdon me Hinglish me
+            likho — copy-paste bilkul nahi, source ki lines waise
+            ki waise mat uthao. Zyada se zyada $budget characters.
+            Sirf jawab likho, koi heading/source/link nahi.
+            Agar source me jawab nahi hai to saaf likho:
+            Is par pakki jaankari nahi mili bhai.
+            Source text:
+            ${sourceText.take(4000)}
+        """.trimIndent()
+        val rewritten = runCatching { researchCandidates(prompt) }
+            .getOrNull()?.trim().orEmpty()
+        val shaped = rewritten.ifBlank {
+            AiModeSessionPolicy.spokenLine(sourceText)
+        }
+        return AiModeSessionPolicy.enforceBudget(shaped, shape)
+    }
+
+    /**
      * 1.76.0 (vc141 point 4) — Gemini audio STT fallback.
      * Called ONLY when the platform recognizer returned empty
      * (SttFallbackPolicy.shouldFallback). PCM16 16 kHz mono is

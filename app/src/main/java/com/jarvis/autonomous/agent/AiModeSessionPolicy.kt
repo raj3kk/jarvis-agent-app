@@ -59,6 +59,7 @@ object AiModeSessionPolicy {
 
     fun shapeFor(text: String): AnswerShape {
         val lower = text.lowercase()
+        if (wantsDetail(text)) return AnswerShape.DETAIL
         return when {
             listOf("bhav", "price", "rate", "kitne ka", "daam")
                 .any { it in lower } -> AnswerShape.PRICE
@@ -302,6 +303,38 @@ object AiModeSessionPolicy {
      * Ambiguous follow-up: reuse the session WITH clarifying
      * context instead of losing the thread silently.
      */
+    /** Shaping length budget per shape (chars, chat). Short
+     *  sawal = short jawab; detail only on ask. */
+    fun lengthBudget(shape: AnswerShape): Int = when (shape) {
+        AnswerShape.SHORT_FACT -> 280
+        AnswerShape.PRICE, AnswerShape.STATUS -> 320
+        AnswerShape.LIST, AnswerShape.COMPARE -> 700
+        AnswerShape.STEPS -> 800
+        AnswerShape.DETAIL -> 1500
+    }
+
+    fun wantsDetail(text: String): Boolean {
+        val lower = text.lowercase()
+        return listOf(
+            "detail me", "detail mein", "poora batao", "sab batao",
+            "vistaar", "lambe me", "full detail"
+        ).any { it in lower }
+    }
+
+    /** Enforce budget at a sentence boundary where possible. */
+    fun enforceBudget(text: String, shape: AnswerShape): String {
+        val budget = lengthBudget(shape)
+        val clean = text.trim()
+        if (clean.length <= budget) return clean
+        val cut = clean.take(budget)
+        val lastStop = cut.lastIndexOfAny(charArrayOf('.', '!', '?'))
+        return if (lastStop > budget / 2) {
+            cut.take(lastStop + 1)
+        } else {
+            cut.trimEnd() + "…"
+        }
+    }
+
     fun ambiguousFollowUpContext(session: Session?): String =
         if (session == null) "" else
             "Pichla topic: ${session.lastQueryEn}. " +
