@@ -869,6 +869,13 @@ fun JarvisMainApp(
     val context = LocalContext.current
     val prefs = remember { JarvisPreferences(context) }
     var selectedTab by remember { mutableIntStateOf(0) }
+    // 1.80.0: website build verified -> Projects tab (preview auto-opens there).
+    LaunchedEffect(Unit) {
+        while (true) {
+            if (com.jarvis.autonomous.data.ProjectStore.pendingPreviewProject != null) selectedTab = 4
+            kotlinx.coroutines.delay(700)
+        }
+    }
 
     // 1.77.0-PRO (vc142): first-run checklist decision. Purana user
     // (paired / licence active / key saved) silently completed mark

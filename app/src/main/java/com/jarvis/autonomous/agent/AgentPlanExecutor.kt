@@ -2239,6 +2239,7 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
         val (_, ready) = ProjectPreviewServer.ensureRunningReady(context)
         if (!ready) return StepOutcome.Failed("Preview server start nahi hua.")
         val code = httpGetStatus(ProjectStore.localhostUrl(projectName))
+        if (code == 200) ProjectStore.requestPreview(projectName)
         if (code != 200) return StepOutcome.Failed("Preview GET HTTP $code — preview nahi khula.")
         val files = ProjectStore.listProjects(context)
             .firstOrNull { it.name == projectName }?.files ?: emptyList()
