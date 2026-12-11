@@ -46,6 +46,9 @@ import com.jarvis.autonomous.data.JarvisStateRepository
 import com.jarvis.autonomous.data.LaunchSession
 import com.jarvis.autonomous.data.JarvisStore
 import com.jarvis.autonomous.data.LoopRelaunchStore
+import com.jarvis.autonomous.data.SkillEmbeddingCache
+import com.jarvis.autonomous.data.SkillRelevance
+import com.jarvis.autonomous.data.SkillRunStore
 import com.jarvis.autonomous.data.TaskJournalStore
 import com.jarvis.autonomous.data.BrowserTaskRecord
 import com.jarvis.autonomous.data.BrowserTaskStore
@@ -4749,9 +4752,18 @@ class JarvisAgentEngine(
     }
 
     /** 1.30.0 (S2): the installed-skills prompt context for one
-     *  goal — the skills child's prompt API (keyword-overlap
-     *  matching, one line per skill, ~2000 chars cap). Empty
-     *  when no skill matches or the catalog is empty. */
+     *  goal — the skills child's prompt API (relevance pre-filter,
+     *  one line per skill, ~2000 chars cap). Empty when no skill
+     *  matches or the catalog is empty.
+     *
+     *  1.66.0 (superpowers Phase 3): the embedding leg of the
+     *  pre-filter — the goal is encoded once per turn (bounded
+     *  250 ms via [SemanticMemoryCoordinator.encodeQuery], null
+     *  when the model is not ready) and scored against the
+     *  cached skill vectors ([SkillEmbeddingCache]); null =
+     *  keyword-only. The encode is noise against the ~21.8 s LLM
+     *  chain (same bound as the M1 semantic recall on this path)
+     *  and never blocks on the model download. */
     internal fun planSkillsContext(goal: String): String {
         return runCatching {
             // 1.65.0 (§11): archived trial skills are not offered.
@@ -4760,7 +4772,13 @@ class JarvisAgentEngine(
                     JarvisStore.getSection(JarvisStore.SEC_SKILL_LIFECYCLE) as? String
                 ).archivedIds()
             }.getOrDefault(emptySet())
-            SkillsClient.promptContextForInstalled(context, goal, archived)
+            val embeddingScores = runCatching {
+                val goalVec = semanticMemory.encodeQuery(goal) ?: return@runCatching null
+                val cached = SkillEmbeddingCache.load()
+                if (cached.isEmpty()) return@runCatching null
+                SkillRelevance.embeddingScoresFor(goalVec, cached)
+            }.getOrNull()
+            SkillsClient.promptContextForInstalled(context, goal, archived, embeddingScores)
         }.getOrDefault("")
     }
 
@@ -11781,13 +11799,23 @@ class JarvisAgentEngine(
             }
         }
         upsertSkillJournal(0, JournalStatus.RUNNING, skill.steps)
+        // 1.66.0 (superpowers Phase 3): durable per-step skill-run
+        // record — the journal above keeps only the step INDEX +
+        // remaining steps (the resume pointer); the run record
+        // keeps every step's RESULT (the audit trail), so a kill
+        // mid-skill leaves evidence of what ran, not just where
+        // it stopped. Started BEFORE the first step runs.
+        val skillRunId = SkillRunRecord.runId(skill.id, skillStartedAtMs)
+        runCatching { SkillRunStore.start(skillRunId, skill.id, skillGoal, skillStartedAtMs) }
         if (steps.isEmpty()) {
             val line = "'${skill.name}' skill ke instructions follow kar raha hoon."
             JarvisStateRepository.addChatMessage("Jarvis", line)
             persistChat()
             // A playbook-only skill has no steps to resume —
-            // nothing to keep in the journal.
+            // nothing to keep in the journal. The run record
+            // still closes (playbook armed = done).
             runCatching { TaskJournalStore.remove(skillEntryId) }
+            runCatching { SkillRunStore.finish(skillRunId, true) }
             return ActionResult(true, "EXECUTE_SKILL('${skill.id}') -> playbook armed")
         }
         val outcomes = ArrayList<String>()
@@ -11799,6 +11827,11 @@ class JarvisAgentEngine(
         // when verified, is usable from the next decision round.
         var learnAttempted = false
         for ((index, step) in steps.withIndex()) {
+            // 1.66.0: the first outcome line this iteration appends
+            // is THIS step's own result — a "seekhna:" line may
+            // follow it, so the record takes the line at the
+            // pre-step count, never the last line.
+            val outcomeCountBefore = outcomes.size
             when {
                 SkillStepExecutor.isFollowInstructionsStep(step) -> {
                     outcomes += "playbook armed"
@@ -11868,6 +11901,14 @@ class JarvisAgentEngine(
             // Per-step journal update — a kill mid-skill resumes
             // from the recorded index with the un-run steps.
             upsertSkillJournal(index + 1, JournalStatus.RUNNING, skill.steps.drop(index + 1))
+            // 1.66.0: the same step's result goes in the durable
+            // run record (the audit trail) — a kill after this
+            // line leaves the step's outcome, not just its index.
+            runCatching {
+                val stepOutcome = outcomes.getOrNull(outcomeCountBefore)
+                    ?: "step '$step' -> unknown"
+                SkillRunStore.recordStep(skillRunId, step, stepOutcome, System.currentTimeMillis())
+            }
         }
         // 1.36.18 (U3): a truncated manifest is reported, never
         // silently dropped — the user hears which steps ran.
@@ -11878,6 +11919,10 @@ class JarvisAgentEngine(
         JarvisStateRepository.addChatMessage("Jarvis", line)
         persistChat()
         val ok = outcomes.none { it.contains("fail") || it.contains("gate ne roka") }
+        // 1.66.0: close the durable run record (DONE / FAILED) —
+        // the journal entries below are the resume pointer; the
+        // run record is the evidence of what ran and what it did.
+        runCatching { SkillRunStore.finish(skillRunId, ok) }
         if (ok) {
             val remaining = SkillStepExecutor.remainingSteps(skill.steps)
             if (remaining.isEmpty()) {

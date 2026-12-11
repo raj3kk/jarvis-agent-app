@@ -726,9 +726,14 @@ object SkillsClient {
      * admit 9+ short skill lines once all 52 skills are
      * pre-installed, bloating every turn and worsening the
      * 21.8s chain. Top ~5 (plan §4.1.7) is the bound; the char
-     * cap stays as the second bound. Embedding relevance is a
-     * later release (M1, 1.40.0) — no on-device embedder exists
-     * yet, so the P0 filter is keyword-only.
+     * cap stays as the second bound.
+     *
+     * 1.66.0 (superpowers Phase 3): the embedding leg lands —
+     * the M1 embedder the 1.36.18 comment said did not exist yet
+     * is live (bge-small-en-v1.5, data/SemanticMemoryCoordinator),
+     * so the ranker is now keyword + embedding
+     * (data/SkillRelevance): keyword matches first, embedding-only
+     * matches (cosine >= 0.55) after. The top-5 cap is unchanged.
      */
     const val PROMPT_CONTEXT_MAX_SKILLS = 5
 
@@ -772,12 +777,14 @@ object SkillsClient {
     }
 
     /** The installed-skills prompt context for ONE goal.
-     *  Keyword-overlap matching on the goal vs the skill's
-     *  trigger + name + description (goal words of 3+ chars);
-     *  a skill matches when any goal word appears. Matched
-     *  skills sort by overlap (best first), one line each,
-     *  capped at [PROMPT_CONTEXT_MAX_CHARS]. Empty when no
-     *  skill matches or nothing is installed. Locally disabled
+     *  Relevance pre-filter (1.36.18 keyword + 1.66.0 embedding):
+     *  keyword matches first (IDF-weighted overlap, Hinglish
+     *  synonyms — see [SkillRelevance]), embedding-only matches
+     *  (cosine >= 0.55 against the cached skill vectors) after,
+     *  one line each, capped at [PROMPT_CONTEXT_MAX_SKILLS] and
+     *  [PROMPT_CONTEXT_MAX_CHARS]. [embeddingScores] null =
+     *  keyword-only (model not ready / cache empty). Empty when
+     *  no skill matches or nothing is installed. Locally disabled
      *  skills are excluded — the planner must never offer one. */
     fun promptContextForInstalled(
         context: Context,
@@ -786,7 +793,8 @@ object SkillsClient {
         // not offered — the engine passes the lifecycle store's
         // archived ids; the default keeps every existing caller
         // (including the harness tests) working unchanged.
-        archivedIds: Set<String> = emptySet()
+        archivedIds: Set<String> = emptySet(),
+        embeddingScores: Map<String, Double>? = null
     ): String {
         InstalledSkills.init(context)
         val installed = InstalledSkills.snapshot()
@@ -794,7 +802,7 @@ object SkillsClient {
             .filterNot { it.id in archivedIds }
         if (installed.isEmpty()) return ""
         if (goal.isBlank()) return promptContextAllInstalled(context, archivedIds)
-        return buildPromptContext(rankSkillsForGoal(goal, installed))
+        return buildPromptContext(rankSkillsForGoal(goal, installed, embeddingScores))
     }
 
     /**
@@ -818,23 +826,20 @@ object SkillsClient {
 
     /** Pure matcher (JVM unit-test seam — no Android, no
      *  network): the goal's words (3+ chars) vs each skill's
-     *  trigger + name + description; matches sort by overlap,
-     *  best first. Blank goal = all skills, hub order. A
-     *  non-blank goal with no 3+ char word matches nothing —
-     *  it must NOT fall back to the full catalog. */
-    internal fun rankSkillsForGoal(goal: String, skills: List<InstalledSkill>): List<InstalledSkill> {
-        if (goal.isBlank()) return skills
-        val goalWords = goal.lowercase()
-            .split(Regex("[^a-z0-9]+"))
-            .filter { it.length >= 3 }
-            .toSet()
-        if (goalWords.isEmpty()) return emptyList()
-        return skills.mapNotNull { skill ->
-            val hay = "${skill.trigger} ${skill.name} ${skill.description}".lowercase()
-            val score = goalWords.count { hay.contains(it) }
-            if (score > 0) skill to score else null
-        }.sortedByDescending { it.second }.map { it.first }
-    }
+     *  trigger + name + description + instructions (see
+     *  [SkillRelevance]); matches sort by overlap (best first).
+     *  Blank goal = all skills, hub order. A non-blank goal with
+     *  no 3+ char word matches nothing — it must NOT fall back
+     *  to the full catalog. [embeddingScores] (skill id -> cosine
+     *  vs the goal embedding, null = keyword-only) admits
+     *  embedding-only matches at/above 0.55 AFTER the keyword
+     *  matches — see [SkillRelevance.rankSkillsForGoal]. */
+    internal fun rankSkillsForGoal(
+        goal: String,
+        skills: List<InstalledSkill>,
+        embeddingScores: Map<String, Double>? = null
+    ): List<InstalledSkill> =
+        SkillRelevance.rankSkillsForGoal(goal, skills, embeddingScores)
 
     /** Every installed skill, one line each, same cap — the
      *  no-goal form (chat path / "mere kaam" debugging). */
