@@ -114,7 +114,12 @@ object AiModeSessionPolicy {
     /** Topic signature from content words of the English query. */
     fun topicSignature(queryEn: String): String =
         BrowserSearchAnswer.tokenize(queryEn)
-            .filter { it.length >= 3 }
+            .filter {
+                it.length >= 3 && it !in setOf(
+                    "today", "india", "price", "status", "current",
+                    "latest", "tomorrow", "rate"
+                )
+            }
             .sorted()
             .take(6)
             .joinToString("-")
@@ -203,8 +208,18 @@ object AiModeSessionPolicy {
         return Extraction.ANSWER
     }
 
-    /** Spoken line: result only, sources shown not spoken. */
-    fun spokenLine(answerText: String): String {
+    /**
+     * Spoken line: result only, sources shown not spoken.
+     * ADAPTIVE length (user 2026-12-11): NO fixed sentence or
+     * character cap — short fact short, detail/options/
+     * important result spoken in full, wisely per shape.
+     * Only a runaway safety ceiling (4000 chars) remains so a
+     * page dump can never be read aloud whole.
+     */
+    fun spokenLine(
+        answerText: String,
+        shape: AnswerShape = AnswerShape.SHORT_FACT
+    ): String {
         val clean = answerText.lines()
             .map { it.trim() }
             .filter { it.length > 20 && !it.startsWith("http") }
@@ -214,7 +229,16 @@ object AiModeSessionPolicy {
         val sentences = clean.split(Regex("(?<=[.!?])\\s+"))
             .map { it.trim() }
             .filter { it.isNotBlank() }
-        return sentences.take(2).joinToString(" ").take(320)
+        val full = when (shape) {
+            AnswerShape.DETAIL, AnswerShape.LIST,
+            AnswerShape.COMPARE, AnswerShape.STEPS ->
+                sentences.joinToString(" ")
+            AnswerShape.SHORT_FACT, AnswerShape.PRICE,
+            AnswerShape.STATUS ->
+                sentences.take(3).joinToString(" ")
+        }
+        return if (full.length <= 4000) full
+        else enforceBudget(full, AnswerShape.DETAIL)
     }
 
     /** Fallback ordering, pinned by test. */
@@ -321,9 +345,14 @@ object AiModeSessionPolicy {
         ).any { it in lower }
     }
 
-    /** Enforce budget at a sentence boundary where possible. */
+    /**
+     * Budget is GUIDANCE for the shaping prompt, not a hard
+     * truncation (adaptive length rule): only a runaway
+     * ceiling (4x guidance, min 4000) trims, at a sentence
+     * boundary, never mid-meaning.
+     */
     fun enforceBudget(text: String, shape: AnswerShape): String {
-        val budget = lengthBudget(shape)
+        val budget = maxOf(lengthBudget(shape) * 4, 4000)
         val clean = text.trim()
         if (clean.length <= budget) return clean
         val cut = clean.take(budget)

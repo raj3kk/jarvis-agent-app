@@ -5952,8 +5952,10 @@ class JarvisAgentEngine(
                                 ) + "\n" + shaped
                             )
                             persistChat()
-                            val spoken = AiModeSessionPolicy
-                                .spokenLine(shaped)
+                            val spoken = AiModeSessionPolicy.spokenLine(
+                                    shaped,
+                                    AiModeSessionPolicy.shapeFor(trimmed)
+                                )
                             if (spoken.isNotBlank()) {
                                 speak(spoken, alreadyPostedToChat = true)
                             }
@@ -5973,10 +5975,17 @@ class JarvisAgentEngine(
                                 .split(Regex("""(?<=[.!?])\s+"""))
                                 .map { it.trim() }
                                 .filter { it.isNotBlank() }
+                            // Adaptive length: detail/options
+                            // pura, short fact short — fixed
+                            // sentence cap nahi.
                             val spokenBase = if (sentences.isEmpty()) {
-                                result.answer.take(280)
+                                result.answer
+                            } else if (
+                                AiModeSessionPolicy.wantsDetail(trimmed)
+                            ) {
+                                sentences.joinToString(" ")
                             } else {
-                                sentences.take(2).joinToString(" ")
+                                sentences.take(3).joinToString(" ")
                             }
                             val sourceName = result.sources.firstOrNull()
                                 ?.title?.ifBlank { null }

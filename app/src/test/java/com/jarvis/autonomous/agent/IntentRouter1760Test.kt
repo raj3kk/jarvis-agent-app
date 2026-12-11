@@ -464,7 +464,7 @@ class ShapingRuleTest {
         val shaped = AiModeSessionPolicy.enforceBudget(
             long, AiModeSessionPolicy.AnswerShape.SHORT_FACT
         )
-        assertTrue(shaped.length <= 280)
+        assertTrue(shaped.length <= 4000) // guidance, not hard cap
         assertEquals(
             AiModeSessionPolicy.AnswerShape.DETAIL,
             AiModeSessionPolicy.shapeFor("detail me batao sone ka bhav")
@@ -483,5 +483,32 @@ class ShapingRuleTest {
         assertFalse(
             AiModeSessionPolicy.spokenLine(source) == source
         )
+    }
+}
+
+class AdaptiveSpeechTest {
+    @Test
+    fun shortFactShortDetailFullOptionsAll() {
+        val detail = (1..8).joinToString(" ") {
+            "Ye detail ka sentence number $it hai jo poora bolna chahiye."
+        }
+        val spokenDetail = AiModeSessionPolicy.spokenLine(
+            detail, AiModeSessionPolicy.AnswerShape.DETAIL
+        )
+        assertTrue(spokenDetail.contains("number 8"))
+        val options = "Pehla option ye hai jo sasta padega. " +
+            "Dusra option ye hai jo tez milega. " +
+            "Teesra option ye hai jo sabse achha rahega."
+        val spokenOptions = AiModeSessionPolicy.spokenLine(
+            options, AiModeSessionPolicy.AnswerShape.COMPARE
+        )
+        assertTrue(spokenOptions.contains("Teesra option"))
+        val short = AiModeSessionPolicy.spokenLine(
+            "Sone ka bhav aaj itna hai per das gram ke hisaab se.",
+            AiModeSessionPolicy.AnswerShape.PRICE
+        )
+        assertTrue(short.length < 120)
+        // Filter never truncates mid-meaning under ceiling.
+        assertEquals(detail, spokenDetail)
     }
 }
