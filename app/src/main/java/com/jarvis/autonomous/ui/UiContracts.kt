@@ -81,6 +81,13 @@ object UiContracts {
                 UiAction("startVoice", "Start the microphone / voice input.", "MainActivity mic state"),
                 UiAction("stopVoice", "Stop the microphone.", "MainActivity mic state"),
                 UiAction("stopTask", "Stop the current task.", "JarvisAgentEngine"),
+                // See & Ask (demand-audit top slice, D7): photo +
+                // question → Gemini vision answer, spoken + shown.
+                // The photo goes ONLY to the user's own BYOK Gemini
+                // endpoint, never to memory (see SeeAskEngine).
+                UiAction("takeSeeAskPhoto", "Take a photo with the camera and ask Jarvis about it (See & Ask sheet).", "SeeAskEngine via JarvisForegroundService.ACTION_SEE_ASK"),
+                UiAction("pickSeeAskPhoto", "Pick a photo from the gallery and ask Jarvis about it (See & Ask sheet).", "SeeAskEngine via JarvisForegroundService.ACTION_SEE_ASK"),
+                UiAction("askAboutPhoto", "Ask the question about the pending photo (typed, spoken, or the default question).", "SeeAskEngine via JarvisForegroundService.ACTION_SEE_ASK"),
                 UiAction("openPermissions", "Go to the Permissions tab.", "MainActivity selectedTab"),
                 UiAction("openBrowser", "Go to the Browser tab.", "MainActivity selectedTab"),
                 UiAction("renameSection", "Rename a chat section.", "ChatSectionStore"),
@@ -102,7 +109,7 @@ object UiContracts {
                 UiAction("showScreen", "Read the screen (\"Screen dikhao\") — OCR text line + the retained screen-frame image under it (excluded screens: text refusal only, never an image).", "JarvisStateRepository.screenFrame")
             ),
             stateSources = listOf("JarvisStateRepository", "ChatSectionStore", "MicArbiter", "TrainedIngestion"),
-            notes = "Command is chat-only (1.68.0 amendment): 3D character + transcript/header/chips/side panel/export/quick prompts + bottom bar, plus transient urgent cards ONLY while active (Talker approval, captcha, doc-confirm, bounce/breaker, mic-fatal/reconnecting, overlay grant). Permanent non-chat blocks (header/accessibility, Mic off, TrustStrip, telemetry/STOP, plan, Automation info, Whiteboard entry, Documents/Phone-par-yaad-rakho) live on Jarvis Home (tab 17). Export is on-device only — never spoken, never synced. The 3D character keeps the previewed navy/gold on a maroon box (AUREON chrome, character unchanged — 1.68.0 decision A). Hold-to-talk is the only press-and-hold; the mic has one owner at a time (MicArbiter)."
+            notes = "Command is chat-only (1.68.0 amendment): 3D character + transcript/header/chips/side panel/export/quick prompts + bottom bar, plus transient urgent cards ONLY while active (Talker approval, captcha, doc-confirm, bounce/breaker, mic-fatal/reconnecting, overlay grant). Permanent non-chat blocks (header/accessibility, Mic off, TrustStrip, telemetry/STOP, plan, Automation info, Whiteboard entry, Documents/Phone-par-yaad-rakho) live on Jarvis Home (tab 17). Export is on-device only — never spoken, never synced. The 3D character keeps the previewed navy/gold on a maroon box (AUREON chrome, character unchanged — 1.68.0 decision A). Hold-to-talk is the only press-and-hold; the mic has one owner at a time (MicArbiter). See & Ask (1.69.0): photos go only to the user's own BYOK Gemini endpoint — never to memory, never synced; the camera cache file is deleted after the ask; its camera/gallery buttons reuse the 1.68.0 chat launchers in ask mode (never Trained ingestion)."
         ),
         UiContract(
             tabId = 1, tabName = "Permissions", screenFile = "ui/MainActivity.kt (PermissionsChecklistScreen)",

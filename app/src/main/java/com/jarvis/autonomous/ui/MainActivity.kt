@@ -6,12 +6,17 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -68,6 +73,8 @@ import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Send
@@ -90,6 +97,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -101,6 +109,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.material3.rememberDrawerState
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -126,6 +135,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.res.painterResource
@@ -148,6 +158,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import com.jarvis.autonomous.BuildConfig
 import com.jarvis.autonomous.R
 import com.jarvis.autonomous.agent.LlmClient
+import com.jarvis.autonomous.agent.SeeAskPolicy
 import com.jarvis.autonomous.data.AgentPlanStore
 import com.jarvis.autonomous.data.AgentRunState
 import com.jarvis.autonomous.data.AgentSecrets
@@ -696,7 +707,18 @@ class MainActivity : ComponentActivity() {
                         // member launchExportSave is not visible from
                         // the top-level JarvisMainApp composable, so
                         // it is threaded in here (Activity scope).
-                        onSaveExportFile = { bytes, name -> launchExportSave(bytes, name) }
+                        onSaveExportFile = { bytes, name -> launchExportSave(bytes, name) },
+                        // See & Ask (demand-audit top slice, D7):
+                        // photo Uri + question → the service action
+                        // (same Intent pattern as onSendTextCommand).
+                        onAskSeeAsk = { uri, question ->
+                            val intent = Intent(this, JarvisForegroundService::class.java).apply {
+                                action = JarvisForegroundService.ACTION_SEE_ASK
+                                putExtra(JarvisForegroundService.EXTRA_SEE_ASK_URI, uri.toString())
+                                putExtra(JarvisForegroundService.EXTRA_SEE_ASK_QUESTION, question)
+                            }
+                            startServiceCompat(intent)
+                        }
                     )
                     } else {
                         Box(
@@ -829,6 +851,10 @@ fun JarvisMainApp(
     onStopMic: () -> Unit = {},
     onRetryMic: () -> Unit = {},
     onSaveExportFile: (ByteArray, String) -> Unit = { _, _ -> },
+    // See & Ask (demand-audit top slice, D7): photo Uri +
+    // question → the service (threaded from setContent like
+    // onSendTextCommand).
+    onAskSeeAsk: (Uri, String) -> Unit = { _, _ -> },
     // 1.36.7-PRO: Work tab buttons — direct service actions
     // (Resume / Restart / Discard), threaded from setContent
     // like onSendTextCommand.
@@ -930,6 +956,7 @@ fun JarvisMainApp(
             )
         }
     }
+
     val pendingPermissionRequest by JarvisStateRepository.pendingPermissionRequest.collectAsState()
     LaunchedEffect(pendingPermissionRequest) {
         val kind = pendingPermissionRequest ?: return@LaunchedEffect
@@ -1085,7 +1112,13 @@ fun JarvisMainApp(
                     onStopMic = onStopMic,
                     onRetryMic = onRetryMic,
                     onSaveExportFile = onSaveExportFile,
-                    onNavigateBrowser = { selectedTab = 5 }
+                    onNavigateBrowser = { selectedTab = 5 },
+                    // See & Ask (1.69.0, D7): only the ask action
+                    // is threaded in — the photo state + launchers
+                    // live in CommandCenterScreen, reusing the
+                    // 1.68.0 chat camera/gallery plumbing in ask
+                    // mode (SPEC §3.5 launcher swap).
+                    onAskSeeAsk = onAskSeeAsk
                 )
 
                 1 -> PermissionsChecklistScreen()
@@ -1216,7 +1249,12 @@ fun CommandCenterScreen(
     /** 3c: captcha card's [Main solve karta hun] — opens tab 5. */
     onNavigateBrowser: () -> Unit = {},
     /** 1.35.0: export file save (SAF) — the Activity owns the launcher. */
-    onSaveExportFile: (ByteArray, String) -> Unit = { _, _ -> }
+    onSaveExportFile: (ByteArray, String) -> Unit = { _, _ -> },
+    /** See & Ask (1.69.0, D7): photo Uri + question → the
+     *  service. The photo state lives in this screen (the sheet
+     *  trigger); the camera/gallery launchers are the shared
+     *  1.68.0 chat launchers below, run in ask mode. */
+    onAskSeeAsk: (Uri, String) -> Unit = { _, _ -> }
 ) {
     val agentState by JarvisStateRepository.agentState.collectAsState()
     // WAVE-2 (§D-8): true playback state — the avatar ring /
@@ -1354,6 +1392,15 @@ fun CommandCenterScreen(
     }
     var chatUploading by remember { mutableStateOf(false) }
     var chatPhotoUri by remember { mutableStateOf<Uri?>(null) }
+    // See & Ask (1.69.0, SPEC §3.5 launcher swap): the 1.68.0
+    // chat camera/gallery launchers below are SHARED. In ingest
+    // mode (default) a photo goes to Trained memory; in ask mode
+    // (pendingPhotoForSeeAsk, set by the See & Ask buttons before
+    // launching) the same launcher result opens the See & Ask
+    // sheet instead and NEVER touches ingestion/memory. One set
+    // of launchers, two explicit modes — no duplicate plumbing.
+    var seeAskPhotoUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingPhotoForSeeAsk by remember { mutableStateOf(false) }
     val uploadScope = rememberCoroutineScope()
     // 1.68.0: hoisted from the scroll Column to function scope —
     // the "Neeche jao ↓" button below the Column uses it too (a
@@ -1420,22 +1467,41 @@ fun CommandCenterScreen(
     ) { uris -> uris.forEach { ingestChatUri(it) } }
     val pickChatImage = rememberLauncherForActivityResult(
         ActivityResultContracts.GetContent()
-    ) { uri -> if (uri != null) ingestChatUri(uri) }
+    ) { uri ->
+        if (pendingPhotoForSeeAsk) {
+            pendingPhotoForSeeAsk = false
+            if (uri != null) seeAskPhotoUri = uri
+        } else if (uri != null) {
+            ingestChatUri(uri)
+        }
+    }
     val takeChatPhoto = rememberLauncherForActivityResult(
         ActivityResultContracts.TakePicture()
     ) { ok ->
-        val uri = chatPhotoUri
-        if (ok && uri != null) {
-            runChatIngest("photo", "🖼") { chatIngestion.ingestImage(uri, "photo") }
+        if (pendingPhotoForSeeAsk) {
+            pendingPhotoForSeeAsk = false
+            // seeAskPhotoUri was set before launch (sheet
+            // trigger); a cancelled capture clears it.
+            if (!ok) seeAskPhotoUri = null
+        } else {
+            val uri = chatPhotoUri
+            if (ok && uri != null) {
+                runChatIngest("photo", "🖼") { chatIngestion.ingestImage(uri, "photo") }
+            }
         }
     }
-    fun launchChatCamera() {
+    fun launchChatCamera(forSeeAsk: Boolean = false) {
         // Same pattern as launchBrowserCamera (FileProvider cache
-        // URI) but chat-scoped: the photo goes to Trained
-        // ingestion, never to the WebView's file-chooser callback.
+        // URI) but chat-scoped: ingest mode goes to Trained
+        // ingestion, ask mode to the See & Ask sheet — never to
+        // the WebView's file-chooser callback. The ask-mode cache
+        // file keeps the seeask-photo-* name so the service
+        // deletes it after the ask (privacy, SPEC P8).
+        pendingPhotoForSeeAsk = forSeeAsk
         val file = java.io.File(
             whiteboardContext.cacheDir,
-            "chat-photo-${System.currentTimeMillis()}.jpg"
+            if (forSeeAsk) "seeask-photo-${System.currentTimeMillis()}.jpg"
+            else "chat-photo-${System.currentTimeMillis()}.jpg"
         )
         val uri = runCatching {
             FileProvider.getUriForFile(
@@ -1450,9 +1516,9 @@ fun CommandCenterScreen(
             pickChatImage.launch("image/*")
             return
         }
-        chatPhotoUri = uri
+        if (forSeeAsk) seeAskPhotoUri = uri else chatPhotoUri = uri
         runCatching { takeChatPhoto.launch(uri) }.onFailure {
-            chatPhotoUri = null
+            if (forSeeAsk) seeAskPhotoUri = null else chatPhotoUri = null
             pickChatImage.launch("image/*")
         }
     }
@@ -1460,9 +1526,10 @@ fun CommandCenterScreen(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (granted) {
-            launchChatCamera()
+            launchChatCamera(pendingPhotoForSeeAsk)
         } else {
-            // Deny → picker fallback honestly, never a crash.
+            // Deny → picker fallback honestly, never a crash
+            // (ask mode keeps ask mode: DA-8).
             JarvisStateRepository.addChatMessage(
                 "Jarvis", "Camera permission nahi mili — picker khul raha hai."
             )
@@ -1470,17 +1537,22 @@ fun CommandCenterScreen(
             pickChatImage.launch("image/*")
         }
     }
-    fun launchChatCameraOrRequest() {
+    fun launchChatCameraOrRequest(forSeeAsk: Boolean = false) {
+        pendingPhotoForSeeAsk = forSeeAsk
         if (ContextCompat.checkSelfPermission(
                 whiteboardContext, Manifest.permission.CAMERA
             ) == PackageManager.PERMISSION_GRANTED
         ) {
-            launchChatCamera()
+            launchChatCamera(forSeeAsk)
         } else {
             runCatching {
                 requestChatCameraPermission.launch(Manifest.permission.CAMERA)
             }.onFailure { pickChatImage.launch("image/*") }
         }
+    }
+    fun launchSeeAskGallery() {
+        pendingPhotoForSeeAsk = true
+        pickChatImage.launch("image/*")
     }
 
     // 1.68.0 (§7.3): hold-to-talk state. `holding` is the finger
@@ -2558,10 +2630,50 @@ fun CommandCenterScreen(
             Spacer(modifier = Modifier.height(4.dp))
         }
 
+        // See & Ask (1.69.0, D7): two labelled buttons in their
+        // own row above the input bar — the 1.68.0 bar below is
+        // already full at 360 px (3×40 + 48 + field), so adding
+        // two more icon buttons there would crush the field
+        // (DA-10). These reuse the SAME chat camera/gallery
+        // launchers in ask mode (SPEC §3.5): the photo opens
+        // the See & Ask sheet and is never ingested to memory.
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedButton(
+                onClick = { launchChatCameraOrRequest(forSeeAsk = true) },
+                modifier = Modifier.weight(1f).height(48.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.PhotoCamera,
+                    contentDescription = "Photo lo, poocho",
+                    tint = JarvisTheme.Primary
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Photo lo, poochho", color = JarvisTheme.Primary, fontSize = 13.sp)
+            }
+            OutlinedButton(
+                onClick = { launchSeeAskGallery() },
+                modifier = Modifier.weight(1f).height(48.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.PhotoLibrary,
+                    contentDescription = "Gallery se photo",
+                    tint = JarvisTheme.Primary
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Gallery se photo", color = JarvisTheme.Primary, fontSize = 13.sp)
+            }
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+
         // Bottom Command Input Bar (pinned below the scroll area).
         // 1.68.0 (§7.2): [doc] [image] [camera] [field]
         // [send / mic-hold] — 3×40 + 48 + field fits at 360 px
-        // (the field shrinks first, never the buttons).
+        // (the field shrinks first, never the buttons). The
+        // image/camera buttons here are ingest mode (Trained
+        // memory); See & Ask above is ask mode, same launchers.
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
@@ -2577,7 +2689,10 @@ fun CommandCenterScreen(
                 )
             }
             IconButton(
-                onClick = { pickChatImage.launch("image/*") },
+                onClick = {
+                    pendingPhotoForSeeAsk = false
+                    pickChatImage.launch("image/*")
+                },
                 modifier = Modifier.size(40.dp)
             ) {
                 Icon(
@@ -2587,7 +2702,7 @@ fun CommandCenterScreen(
                 )
             }
             IconButton(
-                onClick = { launchChatCameraOrRequest() },
+                onClick = { launchChatCameraOrRequest(forSeeAsk = false) },
                 modifier = Modifier.size(40.dp)
             ) {
                 Icon(
@@ -2677,6 +2792,21 @@ fun CommandCenterScreen(
                 )
             }
         }
+
+        // See & Ask (1.69.0, D7): the sheet opens only while a
+        // photo is pending; dismiss/ask clears the pending Uri.
+        val pendingSeeAskUri = seeAskPhotoUri
+        if (pendingSeeAskUri != null) {
+            SeeAskSheet(
+                photoUri = pendingSeeAskUri,
+                onDismiss = { seeAskPhotoUri = null },
+                onStopMic = onStopMic,
+                onAsk = { question ->
+                    onAskSeeAsk(pendingSeeAskUri, question)
+                    seeAskPhotoUri = null
+                }
+            )
+        }
     }
 
         // 1.68.0 (§5): the chat side panel overlays the whole
@@ -2709,6 +2839,272 @@ fun CommandCenterScreen(
             onClose = { showChatPanel = false }
         )
     }
+}
+
+// See & Ask (demand-audit top slice, D7) — the sheet, the one-shot
+// voice input, and the thumbnail loader. They live here (next to
+// CommandCenterScreen) because the sheet is Command-tab UI; the
+// answering itself lives in the service (SeeAskEngine), never here.
+
+/**
+ * See & Ask sheet: the photo the user picked, a question field
+ * (typed or spoken), Poocho / Cancel, and the privacy line. The
+ * sheet never sends anything itself — Poocho hands (Uri, question)
+ * to the service via [onAsk]; the answer arrives in chat + speech
+ * from the service.
+ *
+ * Spoken question: a ONE-SHOT SpeechRecognizer (hi-IN), NOT the
+ * always-on mic loop — the loop owns the mic while it runs, so
+ * the mic button first runs [onStopMic] (the same mic-off control
+ * as the chat bar; one tap on the chat-bar mic turns the loop back
+ * on). If the recognizer is unavailable or errors, the sheet says
+ * so honestly and the user types instead. A blank question is
+ * fine — the service asks the default ("Is photo me kya hai").
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SeeAskSheet(
+    photoUri: Uri,
+    onDismiss: () -> Unit,
+    onStopMic: () -> Unit,
+    onAsk: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val appContext = context.applicationContext
+    var question by remember { mutableStateOf("") }
+    var listening by remember { mutableStateOf(false) }
+    var voiceNote by remember { mutableStateOf("") }
+    var thumbnail by remember { mutableStateOf<Bitmap?>(null) }
+    val voiceInput = remember {
+        SeeAskVoiceInput(appContext) { result ->
+            listening = false
+            when (result) {
+                is SeeAskVoiceResult.Heard -> {
+                    question = result.text
+                    voiceNote = ""
+                }
+                is SeeAskVoiceResult.Failed -> voiceNote = result.reason
+            }
+        }
+    }
+    DisposableEffect(voiceInput) { onDispose { voiceInput.destroy() } }
+    LaunchedEffect(photoUri) {
+        thumbnail = withContext(Dispatchers.IO) { loadSeeAskThumbnail(appContext, photoUri) }
+    }
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Photo ke baare me poochho",
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = JarvisTheme.DisplayFont,
+                    color = JarvisTheme.Primary
+                )
+                IconButton(onClick = onDismiss) {
+                    Icon(imageVector = Icons.Default.Close, contentDescription = "Band karo")
+                }
+            }
+            val thumb = thumbnail
+            if (thumb != null) {
+                Image(
+                    bitmap = thumb.asImageBitmap(),
+                    contentDescription = "Chuni hui photo",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(220.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                )
+            } else {
+                // The thumbnail decodes on IO; a photo that never
+                // decodes still asks — the engine reads the Uri
+                // itself and reports honestly if it cannot.
+                Text(
+                    text = "Photo load ho rahi hai…",
+                    fontSize = 13.sp,
+                    color = Color.Gray
+                )
+            }
+            OutlinedTextField(
+                value = question,
+                onValueChange = { question = it },
+                placeholder = { Text("Sawal likho — jaise 'Is bill me total kitna hai?'", fontSize = 13.sp) },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = false,
+                minLines = 2,
+                shape = RoundedCornerShape(12.dp)
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(
+                    onClick = {
+                        voiceNote = ""
+                        listening = true
+                        onStopMic()
+                        voiceInput.start()
+                    },
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .background(if (listening) JarvisTheme.AmberTint else JarvisTheme.Surface),
+                    enabled = !listening
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Mic,
+                        contentDescription = "Sawal bolo",
+                        tint = JarvisTheme.Primary
+                    )
+                }
+                Button(
+                    onClick = { onAsk(question) },
+                    modifier = Modifier.weight(1f),
+                    colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
+                ) {
+                    Text("Poocho", color = Color.White, fontSize = 14.sp)
+                }
+                TextButton(onClick = onDismiss) {
+                    Text("Cancel", color = JarvisTheme.Primary, fontSize = 14.sp)
+                }
+            }
+            if (listening) {
+                Text(text = "Sun raha hoon… bolo.", fontSize = 12.sp, color = JarvisTheme.Primary)
+            }
+            if (voiceNote.isNotBlank()) {
+                Text(text = voiceNote, fontSize = 12.sp, color = JarvisTheme.Error)
+            }
+            Text(
+                text = SeeAskPolicy.PRIVACY_LINE,
+                fontSize = 12.sp,
+                color = Color.Gray
+            )
+            Text(
+                text = "Mic dabane par loop mic band hoga — dobara on karne ke liye chat bar ka mic dabao.",
+                fontSize = 12.sp,
+                color = Color.Gray
+            )
+        }
+    }
+}
+
+/** One-shot speech result for the See & Ask sheet. */
+sealed interface SeeAskVoiceResult {
+    data class Heard(val text: String) : SeeAskVoiceResult
+    data class Failed(val reason: String) : SeeAskVoiceResult
+}
+
+/**
+ * One-shot SpeechRecognizer for the See & Ask sheet (hi-IN).
+ * Deliberately separate from the always-on mic loop (VoiceManager):
+ * the loop owns the mic while it runs, so the sheet stops it first
+ * (see SeeAskSheet) and this recognizer runs alone. One instance,
+ * destroyed with the sheet. Every failure reports honestly through
+ * [onResult] — never silence, never a crash.
+ */
+class SeeAskVoiceInput(
+    private val appContext: Context,
+    private val onResult: (SeeAskVoiceResult) -> Unit
+) {
+    private var recognizer: SpeechRecognizer? = null
+
+    fun start() {
+        if (!SpeechRecognizer.isRecognitionAvailable(appContext)) {
+            onResult(SeeAskVoiceResult.Failed("Voice input is phone par nahi mila — sawal likh lo."))
+            return
+        }
+        stop()
+        val rec = runCatching { SpeechRecognizer.createSpeechRecognizer(appContext) }.getOrNull()
+        if (rec == null) {
+            onResult(SeeAskVoiceResult.Failed("Voice input shuru nahi hua — sawal likh lo."))
+            return
+        }
+        recognizer = rec
+        rec.setRecognitionListener(object : RecognitionListener {
+            override fun onReadyForSpeech(params: Bundle?) = Unit
+            override fun onBeginningOfSpeech() = Unit
+            override fun onRmsChanged(rmsdB: Float) = Unit
+            override fun onBufferReceived(buffer: ByteArray?) = Unit
+            override fun onEndOfSpeech() = Unit
+            override fun onPartialResults(partialResults: Bundle?) = Unit
+            override fun onEvent(eventType: Int, params: Bundle?) = Unit
+            override fun onError(error: Int) {
+                val reason = when (error) {
+                    SpeechRecognizer.ERROR_NO_MATCH -> "Kuch sunai nahi diya — dobara bolo ya sawal likh lo."
+                    SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "Kuch bola nahi — dobara bolo ya sawal likh lo."
+                    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Mic permission nahi hai — sawal likh lo."
+                    else -> "Voice input fail hua — sawal likh lo."
+                }
+                onResult(SeeAskVoiceResult.Failed(reason))
+            }
+            override fun onResults(results: Bundle?) {
+                val heard = results
+                    ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    ?.firstOrNull { it.isNotBlank() }
+                if (heard.isNullOrBlank()) {
+                    onResult(SeeAskVoiceResult.Failed("Kuch sunai nahi diya — dobara bolo ya sawal likh lo."))
+                } else {
+                    onResult(SeeAskVoiceResult.Heard(heard))
+                }
+            }
+        })
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "hi-IN")
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+        }
+        runCatching { rec.startListening(intent) }.onFailure {
+            onResult(SeeAskVoiceResult.Failed("Voice input shuru nahi hua — sawal likh lo."))
+        }
+    }
+
+    fun stop() {
+        runCatching { recognizer?.stopListening() }
+        runCatching { recognizer?.destroy() }
+        recognizer = null
+    }
+
+    fun destroy() = stop()
+}
+
+/**
+ * Thumbnail for the See & Ask sheet: downsampled to a 512 px
+ * longest side (bounds-first decode, never the full frame in
+ * memory). Null = undecodable — the sheet still asks, and the
+ * engine reports the real failure honestly.
+ */
+fun loadSeeAskThumbnail(context: Context, uri: Uri): Bitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    runCatching {
+        context.contentResolver.openInputStream(uri)?.use {
+            BitmapFactory.decodeStream(it, null, bounds)
+        }
+    }
+    val longest = maxOf(bounds.outWidth, bounds.outHeight)
+    if (longest <= 0) return null
+    var sample = 1
+    while (longest / sample > 512) sample *= 2
+    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+    return runCatching {
+        context.contentResolver.openInputStream(uri)?.use {
+            BitmapFactory.decodeStream(it, null, opts)
+        }
+    }.getOrNull()
 }
 
 // 1.4.21 Agent Mode: plan card (Jarvis Home tab 17 since the

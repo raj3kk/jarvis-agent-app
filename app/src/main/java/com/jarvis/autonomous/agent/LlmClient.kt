@@ -2000,7 +2000,16 @@ class LlmClient(private val prefs: JarvisPreferences) {
         // 1.36.19 (S-D/D1): per-model timeout for this attempt
         // (see [clientForTimeout]). Null = the shared 25/45 s
         // client (the last candidate's behaviour, unchanged).
-        timeoutMs: Long? = null
+        timeoutMs: Long? = null,
+        // See & Ask (demand-audit top slice, D7): the vision
+        // call is PROSE, not a decision — [proseResponse] omits
+        // responseMimeType application/json (with it, Gemini
+        // returns JSON-shaped text), and [joinAllParts] joins
+        // every parts[].text (a prose answer may span parts).
+        // Both default false: every existing caller (decision,
+        // schema-less retry) is byte-identical.
+        joinAllParts: Boolean = false,
+        proseResponse: Boolean = false
     ): String {
         // 1.4.5 (item 8): key via HEADER, never the URL query.
         // The step-call path put the key in ?key= (logged URLs,
@@ -2031,7 +2040,12 @@ class LlmClient(private val prefs: JarvisPreferences) {
             }))
             put("generationConfig", JSONObject().apply {
                 put("temperature", 0.25)
-                put("responseMimeType", "application/json")
+                // See & Ask: a prose call omits the JSON MIME
+                // hint (the decision path and its schema-less
+                // retry keep it — see the param comment above).
+                if (!proseResponse) {
+                    put("responseMimeType", "application/json")
+                }
                 // 1.36.0 (F7): the schema turns the MIME hint into
                 // a contract — Gemini validates the decision object
                 // against it before returning. Only the decision
@@ -2062,12 +2076,27 @@ class LlmClient(private val prefs: JarvisPreferences) {
                     "HTTP 200 but no candidates: ${respBody.take(400)}"
                 )
             }
-            return candidates
-                .getJSONObject(0)
-                .getJSONObject("content")
-                .getJSONArray("parts")
-                .getJSONObject(0)
-                .getString("text")
+            return if (!joinAllParts) {
+                candidates
+                    .getJSONObject(0)
+                    .getJSONObject("content")
+                    .getJSONArray("parts")
+                    .getJSONObject(0)
+                    .getString("text")
+            } else {
+                // See & Ask: a prose answer may span parts —
+                // join every parts[].text (same as the
+                // live-search path), never just part 0.
+                val parts = candidates
+                    .getJSONObject(0)
+                    .getJSONObject("content")
+                    .getJSONArray("parts")
+                buildString {
+                    for (i in 0 until parts.length()) {
+                        append(parts.getJSONObject(i).optString("text"))
+                    }
+                }
+            }
         }
     }
 
@@ -2532,6 +2561,131 @@ class LlmClient(private val prefs: JarvisPreferences) {
             }
         }
 
+    // ---- See & Ask (demand-audit top slice, D7 / §2.1): photo +
+    // question → vision answer, plain prose. Deliberately NOT part
+    // of decideNextStep and NOT part of callGeminiDecisionApi: the
+    // decision parser needs strict JSON and would reject prose,
+    // and the decision call's extractor drops everything but the
+    // decision object. This call is its own shape, modelled on
+    // answerWithLiveSearch: same saved BYOK key, same
+    // x-goog-api-key header, same OkHttpClient, same
+    // .../v1beta/models/<model>:generateContent URL shape — but
+    // NO responseSchema and NO responseMimeType application/json
+    // (prose, not a decision object). The image rides as
+    // inlineData (Gemini) or image_url data URL (OpenAI-compatible
+    // providers, via the 1.36.16 openAiUserContent helper).
+    // Vision support was verified in code, not assumed: the
+    // decision path already sends screen screenshots as inlineData
+    // to gemini-3.5-flash-lite in production (JarvisAgentEngine
+    // passes screenImageBase64) — same model, same endpoint, same
+    // shape. A vision failure (400 naming image input, 429/5xx,
+    // no candidates, empty text) is a Failed, never a wrong
+    // answer — the caller (SeeAskEngine) falls back to ML Kit OCR
+    // and labels it honestly.
+    suspend fun answerWithVision(
+        imageBase64: String?,
+        question: String,
+        // OCR-fallback mode: a TEXT-ONLY call (imageBase64 must
+        // be null then) whose prompt carries the OCR text. The
+        // two modes share the chain, the deadline and the
+        // diagnostics.
+        ocrText: String? = null
+    ): VisionAnswer = withContext(Dispatchers.IO) {
+        val apiKey = prefs.apiKey
+        if (apiKey.isBlank()) {
+            return@withContext VisionAnswer.Failed(
+                "API key nahi hai. AI Brain tab me apni Gemini API key daalo, phir dobara poochho."
+            )
+        }
+        // OCR mode = OCR system prompt + OCR user prompt;
+        // vision mode = image + vision prompts.
+        val systemPrompt = if (ocrText != null) {
+            SeeAskPolicy.OCR_SYSTEM_PROMPT
+        } else {
+            SeeAskPolicy.VISION_SYSTEM_PROMPT
+        }
+        val userPrompt = if (ocrText != null) {
+            buildOcrFallbackQuestion(question, ocrText)
+        } else {
+            buildVisionUserPrompt(question)
+        }
+        val candidates = (listOf(prefs.modelName) + prefs.provider.fallbackModels)
+            .map { it.trim().removePrefix("models/") }
+            .filter { it.isNotBlank() }.distinct()
+        runCatching {
+            JarvisStateRepository.addDiagnostic(
+                "llm", "LLM_VISION_START",
+                "provider=${prefs.provider.name} candidates=${candidates.size} image=${!imageBase64.isNullOrBlank()}"
+            )
+        }
+        var lastError: Exception? = null
+        val answered = withTimeoutOrNull(SeeAskPolicy.VISION_TIMEOUT_MS) {
+            for (candidate in candidates) {
+                try {
+                    val raw = when (prefs.provider) {
+                        AiProvider.GEMINI -> callGeminiApi(
+                            apiKey = apiKey,
+                            model = candidate,
+                            systemPrompt = systemPrompt,
+                            userPrompt = userPrompt,
+                            imageBase64 = imageBase64,
+                            responseSchema = null,
+                            timeoutMs = SeeAskPolicy.VISION_TIMEOUT_MS,
+                            joinAllParts = true,
+                            proseResponse = true
+                        )
+                        else -> callOpenAiCompatibleApi(
+                            provider = prefs.provider,
+                            baseUrl = prefs.provider.baseUrl,
+                            apiKey = apiKey,
+                            model = candidate,
+                            systemPrompt = systemPrompt,
+                            userPrompt = userPrompt,
+                            imageBase64 = imageBase64,
+                            timeoutMs = SeeAskPolicy.VISION_TIMEOUT_MS,
+                            prose = true
+                        )
+                    }
+                    // 1.34.1 (F1/F5): a model that returns JSON
+                    // despite the prose-only instruction yields
+                    // its reply/prose, never the raw object.
+                    val text = resolveStreamedTurn(raw).chatReply.trim()
+                    if (text.isNotBlank()) return@withTimeoutOrNull text
+                    lastError = IllegalStateException("HTTP 200 but empty answer")
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (e: Exception) {
+                    lastError = e
+                    // Dead key / dead endpoint fails fast (same
+                    // rule as the decision chain); a 429 backs
+                    // off once — the other candidates share the
+                    // same project quota, so a second 429 ends it.
+                    if (isNonRetryableLlmError(e)) break
+                    if (isRateLimitError(e)) delay(2000L)
+                }
+            }
+            null
+        }
+        if (answered != null) {
+            runCatching {
+                JarvisStateRepository.addDiagnostic(
+                    "llm", "LLM_VISION_END", "outcome=ok"
+                )
+            }
+            return@withContext VisionAnswer.Answered(answered)
+        }
+        val reason = lastError?.let {
+            sanitizeApiErrorDetail(it.message ?: "Vision call fail hua")
+        } ?: "Vision call time par poora nahi hua."
+        runCatching {
+            JarvisStateRepository.addDiagnostic(
+                "llm", "LLM_VISION_END",
+                "outcome=${lastError?.let { llmAttemptOutcome(it) } ?: "timeout"}"
+            )
+        }
+        VisionAnswer.Failed(reason.take(200))
+    }
+
     private fun callOpenAiCompatibleApi(
         provider: AiProvider,
         baseUrl: String,
@@ -2549,7 +2703,12 @@ class LlmClient(private val prefs: JarvisPreferences) {
         // 1.36.19 (S-D/D1): per-model timeout for this attempt
         // (see [clientForTimeout]). Null = the shared 25/45 s
         // client (the last candidate's behaviour, unchanged).
-        timeoutMs: Long? = null
+        timeoutMs: Long? = null,
+        // See & Ask (demand-audit top slice, D7): a prose vision
+        // answer must NOT force response_format json_object (the
+        // decision path needs it; prose must come back as prose).
+        // Default false: every existing caller is unchanged.
+        prose: Boolean = false
     ): String {
         // The user message is plain text, or a multipart content
         // array when a screenshot rides along (OpenAI / Groq /
@@ -2570,7 +2729,10 @@ class LlmClient(private val prefs: JarvisPreferences) {
             } else {
                 put("temperature", 0.25)
             }
-            put("response_format", JSONObject().put("type", "json_object"))
+            // See & Ask prose: no json_object format (see param).
+            if (!prose) {
+                put("response_format", JSONObject().put("type", "json_object"))
+            }
         }
 
         val reqBuilder = Request.Builder()
