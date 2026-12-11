@@ -121,4 +121,22 @@ class SkillLifecycleTest {
         )
         assertEquals(SkillLifecycle.State.ARCHIVED, state)
     }
+
+    @Test
+    fun learnOnDemandBypassesDraftGate() {
+        // Samajhdar P5: a short/handover/replay trajectory still
+        // learns on demand; the draft path keeps every check.
+        val onDemand = SkillLifecycle.checkEligibility(
+            actionVerbs = 1, skippedHandover = true,
+            isReplay = true, userFinishedIt = false,
+            mode = SkillLifecycle.LearnMode.LEARN_ON_DEMAND
+        )
+        assertTrue(onDemand.eligible)
+        val draft = SkillLifecycle.checkEligibility(
+            actionVerbs = 1, skippedHandover = true,
+            isReplay = true, userFinishedIt = false,
+            mode = SkillLifecycle.LearnMode.DRAFT_FROM_RUN
+        )
+        assertFalse(draft.eligible)
+    }
 }

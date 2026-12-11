@@ -89,19 +89,34 @@ class FieldFillPolicyTest {
     }
 
     @Test
-    fun extractedFieldLosesToFreshModelValue() {
-        // The model may carry fresher context from this turn (the user
-        // just gave a new number in chat) — a merely-extracted value
-        // must not override it. Only a confirmed field overrides.
+    fun extractedFieldLosesOnlyToVerbatimCurrentTurnValue() {
+        // Samajhdar P2: the remembered value wins unless the
+        // model's value appears verbatim in the user's current
+        // turn (the user just gave a fresher number in chat).
         val store = mapOf(
             "phone" to FieldRecord("phone", "98765 43210", "pdf", "doc-1", 10, 1L, false)
         )
-        val out = FieldFillPolicy.resolveFillFields(
-            listOf(FieldFillPolicy.FieldInput("phone", "98111 22222"))
-        ) { store[FieldFillPolicy.resolveCanonicalName(it)] }
-        assertEquals("98111 22222", out.fields[0].value)
-        assertFalse(out.fields[0].fromMemory)
-        assertEquals(0, out.fromMemoryCount)
+        val lookup = { label: String ->
+            store[FieldFillPolicy.resolveCanonicalName(label)]
+        }
+        // Not in the current turn: remembered wins over a
+        // hallucinated-but-plausible model value.
+        val remembered = FieldFillPolicy.resolveFillFields(
+            listOf(FieldFillPolicy.FieldInput("phone", "98111 22222")),
+            currentUserTurn = "form bhar do",
+            lookup = lookup
+        )
+        assertEquals("98765 43210", remembered.fields[0].value)
+        assertTrue(remembered.fields[0].fromMemory)
+        // Verbatim in the current turn: the fresh value stands.
+        val fresh = FieldFillPolicy.resolveFillFields(
+            listOf(FieldFillPolicy.FieldInput("phone", "98111 22222")),
+            currentUserTurn = "mera naya number 98111 22222 hai, form bharo",
+            lookup = lookup
+        )
+        assertEquals("98111 22222", fresh.fields[0].value)
+        assertFalse(fresh.fields[0].fromMemory)
+        assertEquals(0, fresh.fromMemoryCount)
     }
 
     @Test

@@ -37,6 +37,10 @@ data class BrowserTabState(
     val historyStack: List<String> = emptyList(),
     val historyIndex: Int = -1,
     val taskId: String? = null,
+    // Samajhdar P3: what this tab is FOR (short distilled label,
+    // e.g. "flow99 login setup"). Default "" keeps old persisted
+    // records readable (backward-compatible JSON).
+    val purpose: String = "",
     val createdAtMs: Long = 0L,
     val lastUsedMs: Long = 0L
 ) {
@@ -50,6 +54,7 @@ data class BrowserTabState(
         put("historyStack", JSONArray(historyStack))
         put("historyIndex", historyIndex)
         if (taskId != null) put("taskId", taskId)
+        if (purpose.isNotBlank()) put("purpose", purpose)
         put("createdAtMs", createdAtMs)
         put("lastUsedMs", lastUsedMs)
     }
@@ -77,6 +82,7 @@ data class BrowserTabState(
                     historyStack = stack,
                     historyIndex = obj.optInt("historyIndex", -1),
                     taskId = obj.optString("taskId", null),
+                    purpose = obj.optString("purpose", ""),
                     createdAtMs = obj.optLong("createdAtMs", 0L),
                     lastUsedMs = obj.optLong("lastUsedMs", 0L)
                 ).takeIf { it.tabId.isNotBlank() }
@@ -123,9 +129,15 @@ object BrowserTabStore {
         queuedTaskTabIds: Set<String>,
         midStepTabIds: Set<String>
     ): BrowserTabState? {
+        // Samajhdar P3: purpose-less idle tabs evict first — a
+        // tab with a named purpose is somebody's work; LRU breaks
+        // ties inside each band.
         val idleBg = tabs.filter {
             it.kind == BrowserTabKind.BACKGROUND && it.tabId !in midStepTabIds
-        }.sortedBy { it.lastUsedMs }
+        }.sortedWith(
+            compareBy<BrowserTabState> { if (it.purpose.isBlank()) 0 else 1 }
+                .thenBy { it.lastUsedMs }
+        )
         return idleBg.firstOrNull { it.tabId in finishedTaskTabIds }
             ?: idleBg.firstOrNull { it.tabId in queuedTaskTabIds }
     }

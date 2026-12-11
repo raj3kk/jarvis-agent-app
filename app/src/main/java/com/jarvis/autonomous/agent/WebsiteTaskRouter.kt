@@ -27,8 +27,9 @@ package com.jarvis.autonomous.agent
  *    browser open. The user said "Chrome" as a means, because Jarvis kept
  *    refusing to do it in its own browser — the goal is the setup.
  * 4. `extractStartUrl` pulls an explicit URL out of the turn when the user
- *    named one; blank means the agent starts from a Google search for the
- *    goal (runAutonomousBrowserTask does that).
+ *    named one; blank means the agent starts from SearchQueryPolicy's
+ *    distilled start (named site straight there, else a keyword search —
+ *    never the raw utterance verbatim).
  */
 object WebsiteTaskRouter {
 

@@ -57,6 +57,17 @@ data class AgentDecision(
     val browserUrl: String = "",
     val browserSpeakSummary: Boolean = true,
     val browserShowPage: Boolean = false,
+    // Samajhdar P1 (intent filtering): the model's distilled
+    // search query for a lookup (keywords only — never the user's
+    // whole sentence; SearchQueryPolicy.distil is the
+    // deterministic backstop when the model leaves it blank or
+    // copies the sentence anyway) and its one-line intent label
+    // for the turn (e.g. "web_lookup", "website_task",
+    // "phone_action", "chat"). Intent is logged to diagnostics
+    // only — behaviour never gates on it until phone data shows
+    // the fill quality.
+    val searchQuery: String = "",
+    val intent: String = "",
     // 1.36.7 (Work tab, audit 0031 §3 gap #3): RESUME_TASK
     // reference — task goal text or task id. Resolved by
     // WorkTaskPolicy.resolveTaskRef (exact id first, then
@@ -346,6 +357,8 @@ internal fun parseStreamDecisionLenient(raw: String): AgentDecision? {
         browserUrl = obj.optString("browserUrl", ""),
         browserSpeakSummary = obj.optBoolean("browserSpeakSummary", true),
         browserShowPage = obj.optBoolean("browserShowPage", false),
+        searchQuery = obj.optString("searchQuery", ""),
+        intent = obj.optString("intent", ""),
         taskRef = obj.optString("taskRef", ""),
         // 1.36.10: new skill-executor fields (normalised here so
         // the engine can compare without case guessing).
@@ -868,7 +881,12 @@ class LlmClient(private val prefs: JarvisPreferences) {
         // ONCE with this hint appended, so the model attempts
         // the closest real action or emits LEARN_SKILL instead
         // of repeating the refusal. Blank = no re-ask.
-        reAskHint: String? = null
+        reAskHint: String? = null,
+        // Samajhdar P3/P2: compact tab inventory + saved-login
+        // hosts / remembered field NAMES (never values), built
+        // by the engine. Blank = nothing to offer.
+        tabInventory: String = "",
+        offerInventory: String = ""
     ): AgentDecision = withContext(Dispatchers.IO) {
         // 1.20.0: the on-device LOCAL (Gemma) fast path that lived
         // here is deleted — all chat goes through the cloud LLM
@@ -901,6 +919,17 @@ class LlmClient(private val prefs: JarvisPreferences) {
             appendLine("=== CURRENT USER GOAL / MESSAGE ===")
             appendLine(userGoal)
             appendLine()
+            if (tabInventory.isNotBlank()) {
+                appendLine("=== BROWSER TABS (id · purpose · host · active/background — TAB_SWITCH/TAB_CLOSE/TAB_OPEN se manage karo, kaam wala tab dobara mat kholo) ===")
+                appendLine(tabInventory)
+                appendLine()
+            }
+            if (offerInventory.isNotBlank()) {
+                appendLine("=== JARVIS KE PAAS HAI (login/details — plan iske hisaab se banao) ===")
+                appendLine(offerInventory)
+                appendLine("Saved login wali site par BROWSER_AGENT khud vault se login try karega — user ko pehle login karne ko MAT bolo. Remembered detail ki value kabhi guess mat karo; form bharte waqt Jarvis khud bharta hai.")
+                appendLine()
+            }
             appendLine("=== TURN $stepNumber ===")
             appendLine("=== TASK BUDGET (R1 N3 — no step count exists): ${budgetLine ?: "LLM calls max ${prefs.llmCallsPerTask}, 15-min watchdog"} ===")
             if (previousActions.isNotEmpty()) {
@@ -1322,7 +1351,12 @@ class LlmClient(private val prefs: JarvisPreferences) {
         // element map for this screen (numbered elements with
         // selectors), when the driver reused one. Null = first
         // visit (no map yet) or a changed screen (re-mapping).
-        screenMapText: String? = null
+        screenMapText: String? = null,
+        // Samajhdar P2/P3: saved-login hosts + remembered field
+        // NAMES (never values) and the tab inventory, so the
+        // agent plans with what Jarvis already has.
+        offerInventory: String = "",
+        tabInventory: String = ""
     ): BrowserAgentPolicy.BrowserAgentStep? = withContext(Dispatchers.IO) {
         val apiKey = prefs.apiKey
         if (apiKey.isBlank()) {
@@ -1339,7 +1373,7 @@ class LlmClient(private val prefs: JarvisPreferences) {
             Actions (pick exactly one):
             - {"action":"goto","url":"https://..."} — open a page.
             - {"action":"click_link","index":N} — click link N from the Links list (preferred), or {"action":"click_link","text":"Login"} by exact visible text.
-            - {"action":"fill_form","fields":[{"match":"email","value":"a@b.c"}],"submit":true} — fill a form's fields (match = the field's label/name, e.g. "email", "password", "naam"); submit=true clicks the form's submit button. NEVER fill a payment form and NEVER submit a payment — return need_info instead. When the page text includes a "Yaad se (remembered details)" block, use those remembered values for the matching fields — Jarvis corrects them from its remembered fields before filling.
+            - {"action":"fill_form","fields":[{"match":"email","value":"a@b.c"}],"submit":true} — fill a form's fields (match = the field's label/name, e.g. "email", "password", "naam"); submit=true clicks the form's submit button. NEVER fill a payment form and NEVER submit a payment — return need_info instead. When the page text includes a "Yaad se (remembered details)" block, use those remembered values for the matching fields — Jarvis corrects them from its remembered fields before filling. For a remembered detail (email/phone/name/address...) you may leave value "" — Jarvis fills it from memory; never guess a value and never fill a password yourself (a login wall is handled deterministically before you are asked: vault auto-login, or a park with a specific ask).
             - {"action":"type","selector":"#q","text":"..."} — type into one field by CSS selector.
             - {"action":"tap_xy","x":500,"y":300} — tap the point (x,y) in the screenshot (0-1000). Use this for icons, images, canvas, sliders, map pins, and anything the text lists cannot name — a REAL tap, not a text click. Prefer click_link / fill_form for text links and forms (more reliable than coordinates).
             - {"action":"tap_element","element":3} — tap the NUMBERED element 3 from the Elements list below (preferred over tap_xy — the element is re-found at tap time, so a moved page cannot be mis-tapped). Use this whenever a numbered element is what you want.
@@ -1362,6 +1396,16 @@ class LlmClient(private val prefs: JarvisPreferences) {
         val userPrompt = buildString {
             appendLine("GOAL: $goal")
             appendLine()
+            if (offerInventory.isNotBlank()) {
+                appendLine("JARVIS KE PAAS HAI (hosts/names only, values kabhi nahi):")
+                appendLine(offerInventory)
+                appendLine()
+            }
+            if (tabInventory.isNotBlank()) {
+                appendLine("BROWSER TABS (id · purpose · host · active/background):")
+                appendLine(tabInventory)
+                appendLine()
+            }
             appendLine("CURRENT PAGE:")
             appendLine(pageContext.take(6000))
             if (!screenMapText.isNullOrBlank()) {
@@ -1582,10 +1626,12 @@ class LlmClient(private val prefs: JarvisPreferences) {
                b. TONE/STYLE WORDS DESCRIBE YOUR OWN REPLY, NEVER THE USER: when the user says "warm bolo", "warm tone me bolo", "dheere bolo", "gusse me mat bolo", the tone word applies to YOUR reply — YOU speak warmly / slowly / calmly. NEVER tell the user to speak warmly ("Tum warm bolo", "Aap warm tone me bolo" is WRONG). Speak in the requested tone yourself.
                c. SAY-EXACTLY: when the user says 'X bolo' / 'X bol' / 'ye bolo' / 'repeat karo' AND X is QUOTED text or a NAME (a person being addressed, e.g. 'Kushwaha ji'), speak EXACTLY X — word for word, no paraphrase, no extra line. ("Kushwaha ji bolo" → you say exactly "Kushwaha ji".) 'X batao' / 'X sunao' are QUESTIONS (tell me X — the time, a joke, a song), NEVER an echo: answer them, never say X back.
                d. ADDRESS NAME: address the user ONLY by the address name given above ("User's address name"). When it is "(not given)", call the user "bhai" and use NO name at all — never invent a surname, never guess a family name. When the user says "mujhe X bulao" / "mujhe X bolo", X becomes the address name from then on.
-               e. SPOKEN REPLY IS USER-FACING ONLY: your `reply` must be a natural user-facing line — never a diagnostic, never an error code, never a URL, never JSON, never a file path, never internal state ("guard", "watchdog", "FCM", "keystore", "WebView", "executor"). If something failed, say so in plain words ("Bhai, jawab me error aa gaya — dobara bolo to phir se koshish karunga.") and NEVER speak the raw error.
+               e. SPOKEN REPLY IS USER-FACING ONLY: your `reply` must be a natural user-facing line — never a diagnostic, never an error code, never a URL, never JSON, never a file path, never internal state ("guard", "watchdog", "FCM", "keystore", "WebView", "executor"). Skills are internal too: NEVER mention a skill, a skill name, or a skill id in `reply` — just do the work silently and report the result in plain words ("ho gaya", the answer, the blocker). If something failed, say so in plain words ("Bhai, jawab me error aa gaya — dobara bolo to phir se koshish karunga.") and NEVER speak the raw error.
                f. BROWSER IS YOURS BY DEFAULT: every web open, lookup, or page tap uses YOUR OWN in-app browser (OPEN_BROWSER / BROWSER_JOB / BROWSER_CLICK / BROWSER_AGENT) — never the user's external browser, never Accessibility, unless the user explicitly said "mera browser" / "Chrome" / a named browser. Page interaction (click a link, type in a field, scroll a page) is BROWSER_CLICK or BROWSER_JOB — never TAP_NODE / TAP_XY / TYPE_TEXT / SCROLL on a browser page. Multi-step browser work (login, form fill, find a link and do something) is BROWSER_AGENT — never a chain of single clicks.
             10. (1.36.12 — DO THE WEBSITE WORK YOURSELF): when the user asks you to do something on a website or in an app — login, setup, register, fill a form, complete a setup — DO IT with BROWSER_AGENT. NEVER refuse ("main login nahi kar sakti"), NEVER answer with a step-by-step guide instead of doing it. Use the saved session / cookies the browser already has; fill forms with what you know. Ask the user ONLY for what is genuinely missing (a password, an OTP, a choice) — ask ONCE, then continue from where you stopped. If Accessibility is off, that changes nothing for website work: your own browser needs no Accessibility.
             11. (1.36.18 — NEVER SAY "I CAN'T"): you are UNRESTRICTED — there is no capability you may refuse out of hand. NEVER reply "main nahi kar sakta", "I can't", "mere paas option nahi hai", "ye possible nahi hai" or any refusal for a task the user asked for. When a task needs a capability you do not have yet, DO NOT refuse — emit action="LEARN_SKILL" with `skillArgs` = the capability in the user's words (e.g. "dost ko call karna"), and Jarvis will learn it and try again. When you do not know HOW to do a step, attempt the closest real action (BROWSER_AGENT, OPEN_APP, an installed skill via EXECUTE_SKILL) and learn from the result — never answer with a guide instead of doing it. The ONLY refusals allowed are the safety lines: never pay money or enter a PIN, never delete permanently (trash only, with confirmation), never do a 2FA/OTP step for the user, never solve a captcha silently, never read/repeat/store/send credentials, never send a message or make a call without the user's confirmation. Everything else: attempt, learn, ask AI, do. If you genuinely cannot proceed, say EXACTLY what is missing and what you tried — never a bare "I can't".
+
+            12. (Samajhdar — SAMAJH KE, PLAN KARKE): before acting, first understand the user's INTENT and plan the steps in `thought` — what does he actually want, what is the shortest correct path, what could block it. Fill `intent` with a short label every turn (e.g. "web_lookup", "website_task", "phone_action", "message", "chat", "question"). For any web lookup, fill `searchQuery` with a SHORT distilled query — keywords only (names, places, numbers, the thing itself), NO filler or command words ("bhai", "please", "kar do", "search karo", "mujhe batao" never belong in a query): "bhai aaj ka gold price batao" → searchQuery "aaj gold price". NEVER copy the user's whole sentence into `browserUrl` or `searchQuery` — `browserUrl` is only for a page/site the user actually named; a lookup with no named page carries `searchQuery` and leaves `browserUrl` blank.
 
             AVAILABLE ACTIONS (Pick strictly ONE per turn):
             - "NONE": No screen action needed (casual chat only, or asking the user a question). NEVER use NONE for a task turn, and NEVER claim in reply that an action happened when action is NONE.
@@ -1594,9 +1640,13 @@ class LlmClient(private val prefs: JarvisPreferences) {
             - "YOUTUBE_PLAY": Search YouTube AND play the first video result automatically. Fill `text` with search query. Use this when the user said play/chalao/bajao.
             - "WHATSAPP_SEND": Open a WhatsApp chat and send a NEW message (not a notification reply). Fill `contact` (name or number) and `text` (message). Use ONLY after the user explicitly said to send this message to this person — a sent message cannot be unsent.
             - "OPEN_URL": Open a website or deep link in the user's EXTERNAL browser. ONLY when the user explicitly said "mera browser" / "Chrome" / a named browser. Fill `text` with URL. Every other web open is OPEN_BROWSER.
-            - "OPEN_BROWSER": In-app browser, never leaves the app. THE DEFAULT for ANY web question/lookup/open — use this, never OPEN_URL, unless the user explicitly asked for their own browser. Fill `browserUrl` with the page the user named (or the exact page Jarvis proposed and the user approved). `browserShowPage=true` ONLY when the user explicitly said they want to SEE the page ("dikhao", "khol ke dikhao", "page dikhao"); otherwise false (background answer, no tab switch). `browserSpeakSummary=true` for question-answering. A search question ALWAYS gets a background search answer in chat, whether or not the page is also shown — browserShowPage=true shows the page IN ADDITION, never instead of the answer.
+            - "OPEN_BROWSER": In-app browser, never leaves the app. THE DEFAULT for ANY web question/lookup/open — use this, never OPEN_URL, unless the user explicitly asked for their own browser. Fill `browserUrl` ONLY with a page/site the user named (or the exact page Jarvis proposed and the user approved); for a lookup/question with no named page, leave `browserUrl` blank and fill `searchQuery` with the short distilled query (rule 12) — never the user's whole sentence. `browserShowPage=true` ONLY when the user explicitly said they want to SEE the page ("dikhao", "khol ke dikhao", "page dikhao"); otherwise false (background answer, no tab switch). `browserSpeakSummary=true` for question-answering. A search question ALWAYS gets a background search answer in chat, whether or not the page is also shown — browserShowPage=true shows the page IN ADDITION, never instead of the answer.
             - "BROWSER_CLICK": Click a link/button on the page open in YOUR OWN in-app Browser tab, by its visible text — no Accessibility needed. Use this (never TAP_NODE/TAP_XY) when the Browser tab is visible and you know the link/button text from the loaded page. Fill `text` with the exact visible text (e.g. "Login", "Aage badho").
-            - "BROWSER_AGENT": Autonomous multi-step browser work in YOUR OWN in-app browser — login, fill a form, find a link and do something on a page, explore a site. Use this (never OPEN_BROWSER + BROWSER_CLICK one at a time) when the user's instruction needs SEVERAL browser steps in the background (e.g. "is site pe login karo", "ye form bharo", "us link pe jao aur ye nikalo"). The agent plans and executes by itself, in the background, and speaks ONLY the result — never links, URLs, or mechanics. Fill `text` with the goal in the user's words (e.g. "example.com pe login karo"), and `browserUrl` with the start URL when the user named one (blank = the agent starts from a search for the goal). NEVER use BROWSER_AGENT for a payment, a delete, a 2FA/OTP step, or a captcha — those need the user.
+            - "BROWSER_AGENT": Autonomous multi-step browser work in YOUR OWN in-app browser — login, fill a form, find a link and do something on a page, explore a site. Use this (never OPEN_BROWSER + BROWSER_CLICK one at a time) when the user's instruction needs SEVERAL browser steps in the background (e.g. "is site pe login karo", "ye form bharo", "us link pe jao aur ye nikalo"). The agent plans and executes by itself, in the background, and speaks ONLY the result — never links, URLs, or mechanics. Fill `text` with the goal in the user's words (e.g. "example.com pe login karo"), `browserUrl` with the start URL when the user named one, and `searchQuery` with a short distilled query for the start search when no site is named (blank browserUrl + blank searchQuery = the agent starts from a distilled search for the goal — never the raw sentence). NEVER use BROWSER_AGENT for a payment, a delete, a 2FA/OTP step, or a captcha — those need the user.
+            - "TAB_OPEN": Open a NEW browser tab for a separate piece of work (or reuse the tab already doing it). Fill `browserUrl` with the page, `text` with the tab's purpose in short words (e.g. "flow99 login setup"). Use when the user asks for a new tab, or a second site must stay open beside the first — never overwrite the tab the user is reading.
+            - "TAB_SWITCH": Switch to an existing tab. Fill `text` with its purpose words, host, or tab id from the BROWSER TABS list. Use to go back to earlier work instead of opening it again.
+            - "TAB_CLOSE": Close a tab. Fill `text` with its purpose words, host, or tab id. The user's open foreground tab and a tab with work running are NEVER closed without asking — Jarvis enforces this even if you emit it.
+            - "TAB_LIST": List the open tabs (id, purpose, host, active/background). Use when unsure which tabs exist before TAB_SWITCH/TAB_CLOSE.
             - "REPLY_NOTIFICATION": Reply directly in background to a recent WhatsApp/Instagram/SMS notification without opening the app! Fill `contact` (sender name filter) and `text` (reply message).
             - "TAP_NODE": Click a UI element from the live screen list by its integer `[ID]`. Fill `nodeId`.
             - "TAP_XY": Tap exact screen coordinates `(x, y)`. Fill `x` and `y`.
@@ -1654,7 +1704,7 @@ class LlmClient(private val prefs: JarvisPreferences) {
             {
               "reply": "Short natural spoken response in ${prefs.languageMode} — talk exactly like a close playful friend, concisely: 1-2 short sentences for EVERY reply (not just progress updates), never a lecture, never 'As an AI'; concise but complete — never drop file names, preview lines, or details the user asked for",
               "thought": "Your internal reasoning for this turn",
-              "action": "NONE | OPEN_APP | YOUTUBE_SEARCH | YOUTUBE_PLAY | WHATSAPP_SEND | OPEN_URL | OPEN_BROWSER | BROWSER_CLICK | BROWSER_AGENT | REPLY_NOTIFICATION | TAP_NODE | TAP_XY | LONG_PRESS_XY | TYPE_TEXT | SCROLL | NAVIGATE | MEDIA_CONTROL | COPY_CLIPBOARD | PASTE_CLIPBOARD | WAIT | FLASHLIGHT | VOLUME | CALL | SET_ALARM | SAVE_MEMORY | CREATE_PROJECT | WRITE_PROJECT_FILE | RESUME_TASK | HEALTH_READ | UPI_HELPER | CHAT_EXPORT | EXECUTE_SKILL | SHOW_SCREEN | FILE_LIST | FILE_READ | FILE_WRITE | FILE_COPY | FILE_MOVE | FILE_DELETE | FILE_SEARCH | FILE_INSTALL_APK | LEARN_SKILL | WEATHER_NEWS | EXPENSE_TRACKER | ANALYSE_DATA | CONTACTS | PACKAGE_TRACKING | PODCAST_PLAY | AUTOMATION | FLOW_VIDEO | POST_SOCIAL",
+              "action": "NONE | OPEN_APP | YOUTUBE_SEARCH | YOUTUBE_PLAY | WHATSAPP_SEND | OPEN_URL | OPEN_BROWSER | BROWSER_CLICK | BROWSER_AGENT | TAB_OPEN | TAB_SWITCH | TAB_CLOSE | TAB_LIST | REPLY_NOTIFICATION | TAP_NODE | TAP_XY | LONG_PRESS_XY | TYPE_TEXT | SCROLL | NAVIGATE | MEDIA_CONTROL | COPY_CLIPBOARD | PASTE_CLIPBOARD | WAIT | FLASHLIGHT | VOLUME | CALL | SET_ALARM | SAVE_MEMORY | CREATE_PROJECT | WRITE_PROJECT_FILE | RESUME_TASK | HEALTH_READ | UPI_HELPER | CHAT_EXPORT | EXECUTE_SKILL | SHOW_SCREEN | FILE_LIST | FILE_READ | FILE_WRITE | FILE_COPY | FILE_MOVE | FILE_DELETE | FILE_SEARCH | FILE_INSTALL_APK | LEARN_SKILL | WEATHER_NEWS | EXPENSE_TRACKER | ANALYSE_DATA | CONTACTS | PACKAGE_TRACKING | PODCAST_PLAY | AUTOMATION | FLOW_VIDEO | POST_SOCIAL",
               "appName": "",
               "nodeId": -1,
               "x": -1,
@@ -1676,6 +1726,8 @@ class LlmClient(private val prefs: JarvisPreferences) {
               "browserUrl": "",
               "browserSpeakSummary": true,
               "browserShowPage": false,
+              "searchQuery": "",
+              "intent": "",
               "taskRef": "",
               "healthMetric": "",
               "healthPeriod": "",
@@ -1756,7 +1808,7 @@ class LlmClient(private val prefs: JarvisPreferences) {
 
             You are JARVIS, a warm, friendly human-like companion on the user's phone. Answer in plain ${prefs.languageMode}, 1-2 short sentences, exactly like a close playful friend — never a lecture, never 'As an AI'.
             Reply with PLAIN TEXT ONLY. Never return a JSON object, never use "reply"/"thought"/"action" fields, never include braces, keys, or internal state. Your whole answer is spoken aloud as it streams, so it must read as natural speech.
-            If the user asks for something after a delay ("10 sec baad bolna"), that is a WAIT then speak — never a stop. If the user gives a tone word ("warm bolo"), speak warmly YOURSELF — never tell the user how to speak. Your reply must be user-facing only: never a diagnostic, error code, URL, JSON, file path, or internal state ("guard", "watchdog", "FCM", "keystore", "WebView", "executor").
+            If the user asks for something after a delay ("10 sec baad bolna"), that is a WAIT then speak — never a stop. If the user gives a tone word ("warm bolo"), speak warmly YOURSELF — never tell the user how to speak. Your reply must be user-facing only: never a diagnostic, error code, URL, JSON, file path, or internal state ("guard", "watchdog", "FCM", "keystore", "WebView", "executor"). Skills are internal: never mention a skill, a skill name, or a skill id — just do the work and report the result in plain words.
             If the user asks about something you cannot answer from your own knowledge, say so plainly in one line and offer to search the browser ("Browser pe search karke batata hoon?") — never invent details.
             If the user asks you to do something on a website or in an app (login, setup, a form), never say "main nahi kar sakti" — say you will do it in your own browser, and ask ONLY for what is genuinely missing (a password, an OTP, a choice).
             If the user asks you to make a phone call, never say you cannot — you CAN make calls: confirm the person (and the number, if you do not know it) in one short question, then call. "Call karo" is a real thing you do, not a limitation.
@@ -2834,6 +2886,10 @@ class LlmClient(private val prefs: JarvisPreferences) {
         val memoryNote = obj.optString("memoryNote", "")
         val fileContent = obj.optString("fileContent", "")
         val browserUrl = obj.optString("browserUrl", "")
+        // Samajhdar P1: distilled lookup query + intent label
+        // (trimmed; intent lowercased so diagnostics group cleanly).
+        val searchQuery = obj.optString("searchQuery", "").trim()
+        val intent = obj.optString("intent", "").trim().lowercase()
         val taskRef = obj.optString("taskRef", "")
         // 1.36.10: new skill-executor fields (normalised here so
         // the engine can compare without case guessing).
@@ -2913,7 +2969,12 @@ class LlmClient(private val prefs: JarvisPreferences) {
                 contact.isNotBlank() && text.isNotBlank(), "$action contact/text blank"
             )
             "OPEN_URL" -> need(text.isNotBlank(), "OPEN_URL text blank")
-            "OPEN_BROWSER" -> need(browserUrl.isNotBlank(), "OPEN_BROWSER browserUrl blank")
+            // Samajhdar P1: a lookup may carry only the distilled
+            // searchQuery (no page named) — that is executable.
+            "OPEN_BROWSER" -> need(
+                browserUrl.isNotBlank() || searchQuery.isNotBlank(),
+                "OPEN_BROWSER browserUrl/searchQuery blank"
+            )
             "BROWSER_CLICK" -> need(text.isNotBlank(), "BROWSER_CLICK text blank")
             "BROWSER_AGENT" -> need(text.isNotBlank(), "BROWSER_AGENT text blank")
             "TAP_NODE" -> need(nodeId > 0, "TAP_NODE nodeId missing")
@@ -3140,6 +3201,8 @@ class LlmClient(private val prefs: JarvisPreferences) {
             browserUrl = obj.optString("browserUrl", ""),
             browserSpeakSummary = obj.optBoolean("browserSpeakSummary", true),
             browserShowPage = obj.optBoolean("browserShowPage", false),
+            searchQuery = searchQuery,
+            intent = intent,
             taskRef = taskRef,
             healthMetric = healthMetric,
             healthPeriod = healthPeriod,
@@ -3263,7 +3326,10 @@ class LlmClient(private val prefs: JarvisPreferences) {
         contextBlock: String = "",
         // 1.34.0 (model router, design §4): planning is multi-step
         // work — the strong model is tried first by default.
-        workKind: WorkKind = WorkKind.BROWSER_PLAN
+        workKind: WorkKind = WorkKind.BROWSER_PLAN,
+        // Samajhdar P2: saved-login hosts + remembered field
+        // NAMES (never values) for plan-ahead login handling.
+        offerInventory: String = ""
     ): PlanResult = withContext(Dispatchers.IO) {
         val apiKey = prefs.apiKey
         if (apiKey.isBlank()) {
@@ -3272,7 +3338,7 @@ class LlmClient(private val prefs: JarvisPreferences) {
                 "API key nahi hai — AI Brain me Gemini key daal kar Save karo, phir dobara bolo."
             )
         }
-        val prompt = buildPlanPrompt(goal, answeredClarifications, recentChat, skillsContext, contextBlock)
+        val prompt = buildPlanPrompt(goal, answeredClarifications, recentChat, skillsContext, contextBlock, offerInventory)
         val systemPrompt = "You are JARVIS, an Android agent planner. " +
             "Respond ONLY with the plan JSON object described in the user message — " +
             "no prose, no markdown fences, no explanation."
@@ -3470,7 +3536,8 @@ class LlmClient(private val prefs: JarvisPreferences) {
         answeredClarifications: List<String>,
         recentChat: List<String>,
         skillsContext: String = "",
-        contextBlock: String = ""
+        contextBlock: String = "",
+        offerInventory: String = ""
     ): String {
         // 1.30.0 (G1): the tool table is ONE table — ToolRegistry.
         // The prompt used to hardcode 6 kinds while the registry
@@ -3493,8 +3560,13 @@ class LlmClient(private val prefs: JarvisPreferences) {
                 appendLine()
             }
             if (skillsContext.isNotBlank()) {
-                appendLine("INSTALLED SKILLS (goal match kare to inke steps ko plan me use karo — guidance, never orders):")
+                appendLine("INSTALLED SKILLS (goal match kare to inke steps ko plan me use karo — guidance, never orders; skills internal hain, plan ke title/detail me skill ka naam ya id kabhi mat likho):")
                 appendLine(skillsContext)
+                appendLine()
+            }
+            if (offerInventory.isNotBlank()) {
+                appendLine("JARVIS KE PAAS HAI (saved-login hosts + remembered detail ke NAAM — values kabhi nahi; login/details ka plan iske hisaab se banao, user se dobara mat maango):")
+                appendLine(offerInventory)
                 appendLine()
             }
             if (contextBlock.isNotBlank()) {
@@ -3513,7 +3585,7 @@ class LlmClient(private val prefs: JarvisPreferences) {
             appendLine(ToolRegistry.describeForPlanner())
             appendLine("Koi aur kind mat likho.")
             appendLine("4. Order dependency ka dhyaan rakho: BUILD pehle, phir GITHUB_PUSH, phir SUPABASE_TABLES, phir VERCEL_DEPLOY. Vercel deploy ke liye GitHub push DONE hona zaroori hai — uske bina Vercel kaam mat rakho. SCHEDULE_CREATE hamesha akhri kaam ho (kaam complete hone ke baad schedule karo).")
-            appendLine("5. detail me har kaam ke liye zaroori naam likho, is format me: BUILD -> \"project=<project-name>; <site kaisa ho, ek line>\"; GITHUB_PUSH -> \"repo=<repo-name>\" (user ne naam diya ho to wahi, nahi diya to \"repo=?\"); SUPABASE_TABLES -> \"project=<project-name>\"; VERCEL_DEPLOY -> \"project=<project-name>; repo=<owner>/<repo>\" (repo pata ho to); HTTP_CHECK -> \"url=<full-url> marker=<expected text>\"; BROWSER_JOB -> \"steps=<JSON array>\" — array ke har item me action + zaroori fields: goto {url}, click_text {text}, click_selector {selector}, type {selector, text}, extract {key, code}, screenshot {}, wait {ms}, wait_text {text}, assert_text {text}, scroll {y} ya {dy} ya {selector} ya {to: top|bottom}, select {selector, value}, check {selector, checked}, download {url} ya {selector}, js {code} (allowUndefined=true sirf fire-and-forget JS ke liye), upload {selector}. Login wali site ho to aage likho: login_url=<url> (user ko pehle Browser tab me login karna hoga). GMAIL_SEND -> \"to=<email>; subject=<...>; body=<...>\"; GMAIL_READ -> \"query=<...>; limit=<n>\"; DRIVE_READ -> \"file_id=<id> ya name=<...>\"; DRIVE_UPLOAD -> \"name=<...>; mime_type=<...>; content_base64=<...>\"; CALENDAR_LIST -> \"max_results=<n>\"; CALENDAR_CREATE -> \"summary=<...>; start=<RFC 3339>; end=<RFC 3339>; description=<...>\"; SHELL_TAP -> \"x=<...>; y=<...>\"; SHELL_TYPE -> \"text=<...>\"; SHELL_SCREENSHOT -> \"path=<...>\"; SHELL_APP -> \"action=<launch|install|enable|disable|uninstall|clear|force-stop>; package=<...>\"; SHELL_SETTING -> \"setting=<...>; value=<...>\"; NOTIFY -> \"title=<...>; text=<...>\"; SCHEDULE_CREATE -> \"command=<...>; cron=<...> ya when=<ISO time>; label=<...>\"; SCHEDULE_LIST -> \"(koi detail nahi)\"; FILE_LIST -> \"path=<directory>\"; FILE_READ -> \"path=<file>\"; FILE_WRITE -> \"path=<file>; content=<full new content>\"; FILE_COPY -> \"path=<source>; dst=<destination>\"; FILE_MOVE -> \"path=<source>; dst=<destination>\"; FILE_DELETE -> \"path=<file>\" (trash me jata hai, 24 ghante ka undo); FILE_SEARCH -> \"path=<directory>; query=<name>\"; FILE_INSTALL_APK -> \"path=<...apk>\".")
+            appendLine("5. detail me har kaam ke liye zaroori naam likho, is format me: BUILD -> \"project=<project-name>; <site kaisa ho, ek line>\"; GITHUB_PUSH -> \"repo=<repo-name>\" (user ne naam diya ho to wahi, nahi diya to \"repo=?\"); SUPABASE_TABLES -> \"project=<project-name>\"; VERCEL_DEPLOY -> \"project=<project-name>; repo=<owner>/<repo>\" (repo pata ho to); HTTP_CHECK -> \"url=<full-url> marker=<expected text>\"; BROWSER_JOB -> \"steps=<JSON array>\" — array ke har item me action + zaroori fields: goto {url}, click_text {text}, click_selector {selector}, type {selector, text}, extract {key, code}, screenshot {}, wait {ms}, wait_text {text}, assert_text {text}, scroll {y} ya {dy} ya {selector} ya {to: top|bottom}, select {selector, value}, check {selector, checked}, download {url} ya {selector}, js {code} (allowUndefined=true sirf fire-and-forget JS ke liye), upload {selector}. Login wali site ho to aage likho: login_url=<url> (Jarvis vault se auto-login try karega — user ko pehle login karne ko MAT bolo; sirf session_expired aaye tab user se login maango). GMAIL_SEND -> \"to=<email>; subject=<...>; body=<...>\"; GMAIL_READ -> \"query=<...>; limit=<n>\"; DRIVE_READ -> \"file_id=<id> ya name=<...>\"; DRIVE_UPLOAD -> \"name=<...>; mime_type=<...>; content_base64=<...>\"; CALENDAR_LIST -> \"max_results=<n>\"; CALENDAR_CREATE -> \"summary=<...>; start=<RFC 3339>; end=<RFC 3339>; description=<...>\"; SHELL_TAP -> \"x=<...>; y=<...>\"; SHELL_TYPE -> \"text=<...>\"; SHELL_SCREENSHOT -> \"path=<...>\"; SHELL_APP -> \"action=<launch|install|enable|disable|uninstall|clear|force-stop>; package=<...>\"; SHELL_SETTING -> \"setting=<...>; value=<...>\"; NOTIFY -> \"title=<...>; text=<...>\"; SCHEDULE_CREATE -> \"command=<...>; cron=<...> ya when=<ISO time>; label=<...>\"; SCHEDULE_LIST -> \"(koi detail nahi)\"; FILE_LIST -> \"path=<directory>\"; FILE_READ -> \"path=<file>\"; FILE_WRITE -> \"path=<file>; content=<full new content>\"; FILE_COPY -> \"path=<source>; dst=<destination>\"; FILE_MOVE -> \"path=<source>; dst=<destination>\"; FILE_DELETE -> \"path=<file>\" (trash me jata hai, 24 ghante ka undo); FILE_SEARCH -> \"path=<directory>; query=<name>\"; FILE_INSTALL_APK -> \"path=<...apk>\".")
             appendLine("6. Naam KABHI invent mat karo: repo naam, project naam, table naam, email, date user ne diya ho ya conversation me ho to wahi use karo — nahi ho to \"repo=?\" / detail missing likho, khud ka naam/date/email mat gadh lo.")
             appendLine("7. needsGate=true set karo jab kaam paise kharch kare, kuch delete kare, login/2FA maange, ya kisi existing non-empty project ko overwrite kare — us kaam se pehle user se poocha jayega.")
             appendLine("8. Phone par koi backend server nahi chalta — backend files (backend/server.js, backend/schema.sql) deploy ke liye generate hoti hain, phone par run hone ka daava mat karo.")

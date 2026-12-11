@@ -307,7 +307,8 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
             // 1.30.0 (S2/T-1): installed-skills text + phone
             // context ride the planner prompt (engine-supplied).
             skillsContext = engine.planSkillsContext(goal),
-            contextBlock = engine.planContextBlock(goal) + if (recallBlock.isNotBlank()) "\n$recallBlock" else ""
+            contextBlock = engine.planContextBlock(goal) + if (recallBlock.isNotBlank()) "\n$recallBlock" else "",
+            offerInventory = engine.offerInventoryText()
         )) {
             is LlmClient.PlanResult.NeedInfo -> {
                 // G2 (1.30.0): the planner needs ONE missing detail
@@ -1315,10 +1316,9 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
                     etaSeconds = etaSeconds,
                     isMilestone = true,
                     phase = phase,
-                    nextLabel = nextLabel,
-                    // 1.36.14 (F1): name the skill behind this
-                    // step's tool, so the progress line SHOWS it.
-                    skillName = SkillAttribution.skillForTool(step.kind)?.name ?: ""
+                    nextLabel = nextLabel
+                    // Samajhdar P4: skillName no longer populated
+                    // (skills are silent) — wire default "".
                 )
             )
         }
@@ -3206,6 +3206,7 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
         val job = JSONObject().apply {
             put("id", step.id)
             put("steps", steps)
+            put("user_turn", engine.currentUserTurnText())
             parseDetailValue(step.detail, "login_url")?.let { put("login_url", it) }
             parseDetailRest(step.detail, "login_cookies")?.let { raw ->
                 val names = raw.split(",").map { it.trim() }.filter { it.isNotBlank() }
@@ -3234,7 +3235,7 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
             val external = if (engine.isBrowserTabVisibleNow()) {
                 JarvisBackgroundBrowser.activeTabDWebView(ctx)
             } else {
-                val bgTab = JarvisBackgroundBrowser.acquireBackgroundTab(ctx, taskId)
+                val bgTab = JarvisBackgroundBrowser.acquireBackgroundTab(ctx, taskId, goal = step.detail)
                 bgTabId = bgTab?.id
                 bgTab?.webView
             }

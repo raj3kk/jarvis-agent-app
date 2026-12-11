@@ -133,6 +133,15 @@ class LearnedPatternStore(private val storage: PatternStorage) {
         if (pattern.failure.isNotBlank() && !LearnedPatternPolicy.isLearnableNote(pattern.failure)) return false
         if (pattern.fix.isNotBlank() && !LearnedPatternPolicy.isLearnableNote(pattern.fix)) return false
         if (pattern.triggerKeywords.size > LearnedPatternPolicy.MAX_KEYWORDS) return false
+        // Samajhdar P5 correction: pattern only — title, trigger
+        // and keywords must carry no personal detail either
+        // (email/phone/long number), not just the step labels.
+        if (PatternRedactionPolicy.containsPersonalDetail(pattern.title)) return false
+        if (PatternRedactionPolicy.containsPersonalDetail(pattern.triggerSignature)) return false
+        if (pattern.triggerKeywords.any {
+                PatternRedactionPolicy.containsPersonalDetail(it)
+            }
+        ) return false
         return true
     }
 

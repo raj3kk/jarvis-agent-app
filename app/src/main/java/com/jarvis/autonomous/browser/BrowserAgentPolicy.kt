@@ -228,7 +228,7 @@ object BrowserAgentPolicy {
      * malformed JSON, an unknown action, or a missing required
      * field — the driver parks honestly instead of guessing.
      * Required per action: goto → url; click_link → index or
-     * text; fill_form → fields (≥1 with match+value); type →
+     * text; fill_form → fields (≥1 with match; value may be blank for remembered details); type →
      * selector + text; extract → key + code; cookies_count /
      * cookies_clear → url; done → result; need_info → question.
      */
@@ -256,7 +256,11 @@ object BrowserAgentPolicy {
                         val f = arr.optJSONObject(i) ?: return null
                         val match = f.optString("match", "").trim()
                         val value = f.optString("value", "")
-                        if (match.isEmpty() || value.isEmpty()) return null
+                        // Samajhdar P2: blank value is allowed —
+                        // Jarvis fills remembered details from the
+                        // FieldStore deterministically (JobEngine
+                        // resolveFillFields). Match is still required.
+                        if (match.isEmpty()) return null
                         fields.add(FieldValue(match, value))
                     }
                     if (fields.isEmpty()) return null

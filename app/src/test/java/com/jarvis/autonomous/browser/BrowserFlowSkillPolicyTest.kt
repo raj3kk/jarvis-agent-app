@@ -206,4 +206,74 @@ class BrowserFlowSkillPolicyTest {
         assertTrue(BrowserFlowSkillPolicy.storedFlowSkillsFromJson("{bad").isEmpty())
         assertEquals("", BrowserFlowSkillPolicy.storedFlowSkillsToJson(emptyList()))
     }
+
+    @Test
+    fun `select value is parameterised, never stored`() {
+        val select = rec("select", JSONObject().apply {
+            put("action", "select"); put("selector", "#city")
+            put("value", "Patna")
+        }.toString())
+        val skill = BrowserFlowSkillPolicy.toSkill(
+            "city chuno", "example.com", "https://example.com",
+            "ho gaya", listOf(goto(), select)
+        )
+        assertNotNull(skill)
+        assertFalse(skill!!.stepsJson.contains("Patna"))
+        assertFalse(skill.instructions.contains("Patna"))
+    }
+
+    @Test
+    fun `secret label refuses local install`() {
+        val skill = BrowserFlowSkillPolicy.toSkill(
+            "login karo", "example.com", "https://example.com/login",
+            "ho gaya", listOf(goto(), fillForm(match = "password", value = "x"))
+        )
+        assertNotNull(skill)
+        assertNotNull(
+            BrowserFlowSkillPolicy.localInstallRefusal(
+                skill!!, "https://example.com/login"
+            )
+        )
+        val clean = BrowserFlowSkillPolicy.toSkill(
+            "orders dekho", "example.com", "https://example.com",
+            "ho gaya", listOf(goto(), clickLink("Orders"))
+        )
+        assertNotNull(clean)
+        assertNull(
+            BrowserFlowSkillPolicy.localInstallRefusal(
+                clean!!, "https://example.com"
+            )
+        )
+    }
+
+    @Test
+    fun `flow with user email name number saves pattern only`() {
+        // Samajhdar P5 correction: personal details never enter
+        // the saved playbook/proposal — pattern only.
+        val skill = BrowserFlowSkillPolicy.toSkill(
+            goal = "Priyadarshi Raj ke orders priya@example.com par export karo",
+            site = "example.com",
+            startUrl = "https://example.com/orders?email=priya@example.com",
+            doneResult = "9876543210 par bhej diya",
+            steps = listOf(
+                goto("https://example.com/orders?u=9876543210"),
+                clickLink("Priyadarshi Raj account"),
+                fillForm(match = "email", value = "priya@example.com")
+            ),
+            knownPersonalValues = listOf(
+                "Priyadarshi Raj", "priya@example.com", "9876543210"
+            )
+        )
+        assertNotNull(skill)
+        val saved = skill!!.instructions + skill.stepsJson +
+            skill.name + skill.description + skill.skillId
+        assertFalse(saved.contains("Priyadarshi"))
+        assertFalse(saved.contains("priya@example.com"))
+        assertFalse(saved.contains("9876543210"))
+        assertNull(
+            BrowserFlowSkillPolicy.localInstallRefusal(
+                skill, "https://example.com/orders"
+            )
+        )
+    }
 }

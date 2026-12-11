@@ -196,11 +196,10 @@ object TalkerReplyPolicy {
      */
     fun progressLine(progress: ExecutorProgress, nextLabel: String?): String {
         val label = progress.stepLabel.trim().take(80)
-        // 1.36.14 (F1): name the skill behind the step when it has
-        // one — the user SEES which skill is running, not just that
-        // "kaam chal raha hai".
-        val skill = progress.skillName.trim().take(80)
-        val skillPrefix = if (skill.isNotBlank()) "Skill: $skill — " else ""
+        // Samajhdar P4: skills are silent — the 1.36.14 F1
+        // "Skill: <name> — " prefix is gone. progress.skillName
+        // stays on the wire for compatibility but is no longer
+        // populated by the engine/executor and never rendered.
         val verb = when (progress.phase) {
             "DONE" -> "ho gaya"
             "START" -> "shuru hua"
@@ -214,7 +213,7 @@ object TalkerReplyPolicy {
         } else {
             ""
         }
-        return "$skillPrefix$label $verb$next"
+        return "$label $verb$next"
     }
 
     /** Chat rendering of a progress line: same text, `⏳` marker only. */
@@ -722,7 +721,82 @@ object TalkerReplyPolicy {
             lower.contains("localhost") || lower.contains("www.")
         ) return true
         if (INTERNAL_SNAKE_TOKEN.containsMatchIn(t)) return true
+        // Samajhdar P4: a line that is ONLY a skill announcement
+        // ("Skill: X —", "main X skill use kar raha hoon") is
+        // internal — nothing user-facing remains after stripping.
+        if (SKILL_MENTION.containsMatchIn(t) &&
+            stripSkillAnnouncements(t).isBlank()
+        ) return true
         return INTERNAL_PATTERNS.any { it.containsMatchIn(lower) }
+    }
+
+    // ---- Samajhdar P4: silent skills (speak backstop) ----
+
+    /** Any skill mention: the word, a "Skill:" prefix, or a catalog id. */
+    private val SKILL_MENTION = Regex(
+        """\bskill\b|\bcat-[a-z0-9]+(?:-[a-z0-9]+)*\b""",
+        RegexOption.IGNORE_CASE
+    )
+
+    /** A leading "Skill: <name> — " / "⏳ Skill: <name> - " prefix. */
+    private val SKILL_PREFIX = Regex(
+        """^\s*(?:⏳\s*)?skill\s*:\s*[^—–\-:.!?]{1,80}?\s*(?:—|–|-)\s*""",
+        RegexOption.IGNORE_CASE
+    )
+
+    /** A raw catalog id token ("cat-task-control"), quoted or not. */
+    private val CATALOG_SKILL_ID = Regex(
+        """['"]?\bcat-[a-z0-9]+(?:-[a-z0-9]+)*\b['"]?""",
+        RegexOption.IGNORE_CASE
+    )
+
+    /**
+     * One sentence narrating the skill mechanism in first person:
+     * "main X skill use kar raha hoon", "'X' skill ke instructions
+     * follow kar raha hoon", "mere paas ek skill hai". A plain
+     * answer ABOUT the Skills tab ("Skills tab me sab dikhega")
+     * has no first-person mechanism verb and survives.
+     */
+    private fun isSkillNarrationSentence(sentence: String): Boolean {
+        val lower = sentence.lowercase()
+        if (!lower.contains("skill")) return false
+        val firstPerson = Regex("""\b(main|mein|mere|mera|meri)\b""")
+            .containsMatchIn(lower)
+        val mechanismVerb = listOf(
+            "use kar", "chala raha", "chalau", "follow kar",
+            "instructions", "install kar", "install ho gaya",
+            "skill hai", "skill chal"
+        ).any { lower.contains(it) }
+        return mechanismVerb && (firstPerson || lower.contains("instructions") ||
+            lower.contains("skill chal") || lower.contains("install ho gaya"))
+    }
+
+    /**
+     * Strip skill announcements from a line bound for speech:
+     * "Skill: <name> — " prefixes, raw catalog ids, and whole
+     * first-person skill-narration sentences. The result (the
+     * answer, the blocker, "ho gaya") survives untouched; a line
+     * that was ONLY an announcement strips to blank, and the
+     * speak choke point then says nothing. Pure — the prompt
+     * silence rule is the first line of defence, this is the
+     * deterministic backstop when the model disobeys.
+     */
+    fun stripSkillAnnouncements(text: String): String {
+        var out = text.trim()
+        if (out.isEmpty()) return ""
+        out = SKILL_PREFIX.replace(out, "")
+        // Drop narration sentences, keep the rest verbatim.
+        val sentences = out.split(Regex("""(?<=[.!?])\s+"""))
+        out = sentences
+            .filterNot { isSkillNarrationSentence(it) }
+            .joinToString(" ")
+        out = CATALOG_SKILL_ID.replace(out, " ")
+        // Cleanup the holes the removals left.
+        out = out.replace(Regex("''|\"\""), " ")
+        out = out.replace(Regex("""\s+"""), " ").trim()
+        out = out.replace(Regex("""\s+([,.!?])"""), "$1")
+        out = out.replace(Regex("""^[,.\s—–-]+"""), "").trim()
+        return out
     }
 
     /** True when [text] is a user-facing line that may be spoken. */
@@ -901,12 +975,19 @@ object TalkerReplyPolicy {
     }
 
     /**
-     * The full reply sanitizer: tone-echo repair, then
-     * address-name grounding. Applied to every LLM reply before
-     * it is spoken (the chat line keeps the original text).
+     * The full reply sanitizer: skill-announcement strip
+     * (Samajhdar P4), tone-echo repair, then address-name
+     * grounding. Applied to every LLM reply before it is spoken.
      */
-    fun sanitizeReply(reply: String, addressName: String): String =
-        groundNameInReply(fixToneEcho(reply), addressName)
+    fun sanitizeReply(reply: String, addressName: String): String {
+        // Samajhdar P4: skill announcements strip FIRST — a reply
+        // that was only an announcement sanitizes to blank (the
+        // speak choke point says nothing; the action still runs),
+        // never to the tone-echo fallback line.
+        val silent = stripSkillAnnouncements(reply)
+        if (silent.isBlank()) return ""
+        return groundNameInReply(fixToneEcho(silent), addressName)
+    }
 
     // ---- 1.33.2 (J1/J3/J4): streaming-path helpers ---------
 

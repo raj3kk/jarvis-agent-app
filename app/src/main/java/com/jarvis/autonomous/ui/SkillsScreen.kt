@@ -63,11 +63,14 @@ import kotlinx.coroutines.launch
  * the skill itself runs through the hub — this screen is the
  * browse + install surface, not an executor.
  *
- * 1.31.0 (S6): an installed skill whose catalog version is newer
- * than the persisted manifest shows "Update available" + an Update
- * button on its card; Update re-runs install + sync, and only a
- * newer version from the hub actually replaces the manifest —
- * never auto-updated, never a faked update.
+ * Samajhdar P7 (skills auto): opening this tab syncs first —
+ * missing tier-allowed skills auto-install (paced seed) and a
+ * newer catalog manifest auto-applies in the same sync. There
+ * is no Update button any more; the card shows the installed
+ * version with an automatic-update note. (Free plan: the seed
+ * is interim-guarded so it cannot burn the single free slot —
+ * manual Install below stays the user's pick; auto-update
+ * still applies to what he installed.)
  *
  * 1.30.0 (S1/S5/S10): after a successful install the full manifest
  * is persisted locally (InstalledSkills.persistOne) and a sync
@@ -113,10 +116,10 @@ fun SkillsScreen() {
     // as Trained tab 9) + the locally-disabled catalog skill ids.
     var localSkills by remember { mutableStateOf<List<LocalSkillManifest>>(emptyList()) }
     var disabledCatalogIds by remember { mutableStateOf<Set<String>>(emptySet()) }
-    // 1.31.0 (S6): installed skills with a newer catalog version —
-    // id -> snapshot entry (persisted flag, else live catalog-vs-
-    // snapshot comparison). Never auto-updates; only the Update
-    // button below applies one.
+    // Samajhdar P7: installed skills whose catalog row is newer
+    // than the persisted manifest (seen before a sync lands) —
+    // shown as "automatic update hoga" text only; the sync
+    // applies it, there is no Update button.
     var updateInfo by remember { mutableStateOf<Map<String, InstalledSkill>>(emptyMap()) }
     // 1.31.0 (S6): persisted manifest version per installed skill id (refreshLocal fills it).
     var installedVersions by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
@@ -158,26 +161,51 @@ fun SkillsScreen() {
     fun refresh() {
         scope.launch {
             busy = true
-            status = "Skills ki list la raha hoon…"
-            when (val result = skillsClient.listCatalog(context.applicationContext)) {
-                is SkillsClient.CatalogOutcome.Ok -> {
-                    skills = result.result.skills
-                    planTier = result.result.planTier
-                    status = if (result.result.skills.isEmpty()) {
-                        "Abhi koi skill nahi mili — dobara try karo."
-                    } else {
-                        "${result.result.skills.size} skills — ${result.result.skills.count { it.installed }} installed hain."
+            status = "Skills sync kar raha hoon — automatic install + update…"
+            try {
+                // Samajhdar P7: sync-on-open. The sync auto-installs
+                // missing tier-allowed skills (paced) and
+                // auto-applies newer manifests; the list below then
+                // shows the post-sync truth, never a stale
+                // "Not installed".
+                val sync = skillsClient.syncInstalled(context.applicationContext)
+                when (val result = skillsClient.listCatalog(context.applicationContext)) {
+                    is SkillsClient.CatalogOutcome.Ok -> {
+                        skills = result.result.skills
+                        planTier = result.result.planTier
+                        val autoNote = when (sync) {
+                            is SkillsClient.SyncOutcome.Ok -> buildString {
+                                if (sync.seeded.isNotEmpty()) {
+                                    append(" ${sync.seeded.size} nayi automatic install hui.")
+                                }
+                                if (sync.updated.isNotEmpty()) {
+                                    append(" ${sync.updated.size} automatic update hui.")
+                                }
+                                if (sync.remaining > 0 && sync.stoppedEarly == null) {
+                                    append(" Baaki ${sync.remaining} background me aa jayengi.")
+                                }
+                            }
+                            is SkillsClient.SyncOutcome.Err -> ""
+                        }
+                        status = if (result.result.skills.isEmpty()) {
+                            "Abhi koi skill nahi mili — dobara try karo."
+                        } else {
+                            "${result.result.skills.size} skills — " +
+                                "${result.result.skills.count { it.installed }} installed hain." +
+                                autoNote
+                        }
+                        loaded = true
+                        refreshLocal()
                     }
-                    loaded = true
-                    refreshLocal()
+                    is SkillsClient.CatalogOutcome.Err -> {
+                        status = result.message
+                        loaded = true
+                        refreshLocal()
+                    }
                 }
-                is SkillsClient.CatalogOutcome.Err -> {
-                    status = result.message
-                    loaded = true
-                    refreshLocal()
-                }
+            } finally {
+                busy = false
             }
-            busy = false
         }
     }
 
@@ -245,79 +273,6 @@ fun SkillsScreen() {
                 // 1.36.9: the spinner ALWAYS clears — an unexpected
                 // throw must never leave "Install ho raha hai…"
                 // stuck on the card.
-                installingId = null
-            }
-        }
-    }
-
-    /**
-     * 1.31.0 (S6) — apply a pending update. Re-runs installSkill
-     * for the skill id, then syncInstalled — exactly the install
-     * path, only ever on the user's tap. The new manifest is
-     * persisted ONLY when the hub actually returns a newer
-     * version: a deduped reply carrying the old version leaves
-     * the flag (and the old manifest) in place and says so
-     * honestly instead of faking an update.
-     */
-    fun updateSkill(skill: SkillsClient.CatalogSkill) {
-        scope.launch {
-            installingId = skill.id
-            val beforeVersion = InstalledSkills.snapshot()
-                .firstOrNull { it.id == skill.id }?.version ?: ""
-            status = "'${skill.name}' update kar raha hoon…"
-            cardErrors = cardErrors - skill.id
-            try {
-                when (val result = skillsClient.installSkill(context.applicationContext, skill.id)) {
-                    is SkillsClient.InstallOutcome.Ok -> {
-                        if (result.skill.id.isNotBlank() &&
-                            SkillsClient.isNewerVersion(result.skill.version, beforeVersion)
-                        ) {
-                            InstalledSkills.persistOne(context.applicationContext, result.skill)
-                            // 1.36.18 (P0, seed): an update is an
-                            // install — it lifts the blocklist entry.
-                            runCatching {
-                                val prefs = JarvisPreferences(context.applicationContext)
-                                prefs.skillsSeedBlockedIds = prefs.skillsSeedBlockedIds - skill.id
-                            }
-                            scope.launch {
-                                skillsClient.syncInstalled(context.applicationContext)
-                                refreshLocal()
-                            }
-                            cardErrors = cardErrors - skill.id
-                            status = "✓ '${skill.name}' update ho gaya (v${result.skill.version})."
-                        } else {
-                            val msg = "'${skill.name}' ka update hub se nahi mila — purana version hi wapas aaya. " +
-                                "Update abhi bhi pending hai, dobara try karo."
-                            status = msg
-                            cardErrors = cardErrors + (skill.id to msg)
-                            scope.launch {
-                                skillsClient.syncInstalled(context.applicationContext)
-                                refreshLocal()
-                            }
-                        }
-                    }
-                    is SkillsClient.InstallOutcome.TierRequired -> {
-                        val msg = "'${skill.name}' ${result.requiredTier} plan me hai — " +
-                            "aapka plan: ${result.planTier.ifBlank { "Free" }}. Upgrade ke bina update nahi hoga."
-                        status = msg
-                        cardErrors = cardErrors + (skill.id to msg)
-                    }
-                    is SkillsClient.InstallOutcome.CapReached -> {
-                        val msg = "Install limit khatam (${result.installed}/${result.cap}) — " +
-                            "purana hatao ya upgrade karo."
-                        status = msg
-                        cardErrors = cardErrors + (skill.id to msg)
-                    }
-                    is SkillsClient.InstallOutcome.Forbidden -> {
-                        status = SkillsClient.FORBIDDEN_MESSAGE
-                        cardErrors = cardErrors + (skill.id to SkillsClient.FORBIDDEN_MESSAGE)
-                    }
-                    is SkillsClient.InstallOutcome.Err -> {
-                        status = result.message
-                        cardErrors = cardErrors + (skill.id to result.message)
-                    }
-                }
-            } finally {
                 installingId = null
             }
         }
@@ -508,34 +463,25 @@ fun SkillsScreen() {
                             fontWeight = FontWeight.Bold,
                             color = if (disabled) JarvisTheme.Muted else JarvisTheme.Success
                         )
-                        // 1.31.0 (S6): the installed version is
-                        // the persisted manifest's, not the
-                        // catalog row's — they differ exactly
-                        // when an update is pending.
+                        // Samajhdar P7: installed version + the
+                        // automatic-update note (no Update button).
                         Text(
-                            text = "v${installedVersions[skill.id] ?: skill.version}",
+                            text = "v${installedVersions[skill.id] ?: skill.version} · automatic update",
                             fontSize = 13.sp,
                             color = JarvisTheme.Muted
                         )
                     }
-                    // 1.31.0 (S6): update available — the new
-                    // version applies ONLY on tap, never alone.
+                    // Samajhdar P7: a newer catalog version seen
+                    // before the sync lands is information only —
+                    // the sync applies it automatically.
                     val pendingUpdate = updateInfo[skill.id]
                     if (pendingUpdate != null) {
                         Text(
-                            text = "Update available — v${pendingUpdate.latestVersion.ifBlank { skill.version }}",
+                            text = "Naya version v${pendingUpdate.latestVersion.ifBlank { skill.version }} — automatic update ho jayega",
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold,
                             color = JarvisTheme.Primary
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                onClick = { updateSkill(skill) },
-                                enabled = !busy && installingId == null && uninstallingId == null
-                            ) {
-                                Text(if (installing) "Update ho raha hai…" else "Update")
-                            }
-                        }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(
@@ -605,7 +551,7 @@ fun SkillsScreen() {
     ) {
         SectionTitle("Skills")
         Text(
-            text = "Hub ki skills library — jo chahiye, install karo. Installed skill hub par record hoti hai.",
+            text = "Sab skills automatic install + update hote hain. Band karna ya hatana ho to card se kar sakte ho.",
             fontSize = 13.sp,
             color = JarvisTheme.Muted
         )
@@ -710,7 +656,7 @@ fun SkillsScreen() {
                 text = if (SkillsTabPolicy.isActive(filter)) {
                     "Is section me kuch nahi mila — filter badlo."
                 } else {
-                    "Abhi koi skill installed nahi — neeche se install karo."
+                    "Abhi koi skill installed nahi — sync hote hi automatic aa jayengi."
                 },
                 fontSize = 13.sp,
                 color = JarvisTheme.Muted
@@ -912,7 +858,7 @@ fun SkillsScreen() {
                     val pendingUpdate = updateInfo[detail.id]
                     if (pendingUpdate != null) {
                         Text(
-                            text = "Update available — v${pendingUpdate.latestVersion.ifBlank { detail.version }}",
+                            text = "Naya version v${pendingUpdate.latestVersion.ifBlank { detail.version }} — automatic update ho jayega",
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold,
                             color = JarvisTheme.Primary
@@ -928,14 +874,6 @@ fun SkillsScreen() {
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (detail.installed) {
-                            if (pendingUpdate != null) {
-                                Button(
-                                    onClick = { detailSkill = null; updateSkill(detail) },
-                                    enabled = !busy && installingId == null && uninstallingId == null
-                                ) {
-                                    Text(if (detailInstalling) "Update ho raha hai…" else "Update")
-                                }
-                            }
                             OutlinedButton(
                                 onClick = { detailSkill = null; toggleCatalogEnabled(detail, detailDisabled) },
                                 enabled = !busy && installingId == null && uninstallingId == null

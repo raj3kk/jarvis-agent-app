@@ -13,15 +13,18 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
 /**
- * 1.31.0 (S6) — unit tests for the skill-update record: a sync
- * that sees a newer catalog version flags the update and KEEPS
- * the old manifest (never auto-updates); an install (persistOne)
- * replaces the manifest and clears the flag.
+ * Samajhdar P7 — unit tests for skills auto-update: a sync that
+ * sees a newer catalog version AUTO-APPLIES the already-
+ * downloaded manifest (enabled preserved, updated ids
+ * reported); an older catalog version never downgrades the
+ * stored manifest. (Pre-P7 this pinned the opposite S6
+ * contract — flag it and wait for the Update tap.)
  *
  * Robolectric (SharedPreferences path, Store not loaded) — runs
  * in CI (./gradlew testDebugUnitTest), not in the plain-JVM
- * harness. The pure version compare itself is covered by
- * SkillVersionCompareTest, which does run in the harness.
+ * harness. The pure merge selection is also covered here via
+ * InstalledSkills.mergeForSync; the version compare itself is
+ * SkillVersionCompareTest.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -62,65 +65,99 @@ class InstalledSkillsUpdateTest {
     }
 
     @Test
-    fun persistWithUpdateKeepsOldManifestAndFlagsUpdate() {
+    fun persistAutoAppliesNewerManifestAndReportsUpdated() {
         InstalledSkills.init(context)
         InstalledSkills.persistOne(context, emailSkill("1.0.0", "Old playbook v1."))
-        // Sync sees v1.1.0 in the catalog: flag it, keep v1.0.0.
-        InstalledSkills.persist(
+        // Sync sees v1.1.0 in the catalog: it lands immediately.
+        val updated = InstalledSkills.persist(
             context,
             listOf(emailSkill("1.1.0", "New playbook v2.")),
-            12345L,
-            updates = mapOf("cat-email-management" to "1.1.0")
+            12345L
         )
+        assertEquals(listOf("cat-email-management"), updated)
         val snap = InstalledSkills.snapshot()
         assertEquals(1, snap.size)
-        assertEquals("1.0.0", snap[0].version)
-        assertEquals("Old playbook v1.", snap[0].instructions)
-        assertTrue(snap[0].updateAvailable)
-        assertEquals("1.1.0", snap[0].latestVersion)
-        assertTrue(InstalledSkills.isUpdateAvailable("cat-email-management"))
-        assertEquals("1.1.0", InstalledSkills.latestVersionFor("cat-email-management"))
-        assertEquals(12345L, InstalledSkills.syncedAtMs())
-    }
-
-    @Test
-    fun persistWithoutUpdateStoresNewManifestAndClearsFlag() {
-        InstalledSkills.init(context)
-        InstalledSkills.persistOne(context, emailSkill("1.0.0", "Old playbook v1."))
-        InstalledSkills.persist(
-            context,
-            listOf(emailSkill("1.1.0", "New playbook v2.")),
-            12346L,
-            updates = mapOf("cat-email-management" to "1.1.0")
-        )
-        assertTrue(InstalledSkills.isUpdateAvailable("cat-email-management"))
-        // Next sync: same version, no update pending — the catalog
-        // manifest is stored and the flag clears.
-        InstalledSkills.persist(
-            context,
-            listOf(emailSkill("1.1.0", "New playbook v2.")),
-            12347L
-        )
-        val snap = InstalledSkills.snapshot()
         assertEquals("1.1.0", snap[0].version)
         assertEquals("New playbook v2.", snap[0].instructions)
         assertFalse(snap[0].updateAvailable)
         assertEquals("", snap[0].latestVersion)
         assertFalse(InstalledSkills.isUpdateAvailable("cat-email-management"))
+        assertEquals(12345L, InstalledSkills.syncedAtMs())
     }
 
     @Test
-    fun persistOneClearsPendingUpdateFlag() {
+    fun persistAutoUpdatePreservesDisabledFlag() {
         InstalledSkills.init(context)
         InstalledSkills.persistOne(context, emailSkill("1.0.0", "Old playbook v1."))
-        InstalledSkills.persist(
+        InstalledSkills.setEnabled("cat-email-management", false)
+        val updated = InstalledSkills.persist(
             context,
             listOf(emailSkill("1.1.0", "New playbook v2.")),
-            12345L,
-            updates = mapOf("cat-email-management" to "1.1.0")
+            12346L
         )
-        assertTrue(InstalledSkills.isUpdateAvailable("cat-email-management"))
-        // The user tapped Update and the hub returned v1.1.0.
+        assertEquals(listOf("cat-email-management"), updated)
+        // The manifest updated; the user's disable survived it.
+        assertEquals("1.1.0", InstalledSkills.snapshot()[0].version)
+        assertFalse(InstalledSkills.isEnabled("cat-email-management"))
+    }
+
+    @Test
+    fun persistNeverDowngradesStoredManifest() {
+        InstalledSkills.init(context)
+        InstalledSkills.persistOne(context, emailSkill("2.0.0", "Newer local playbook."))
+        // A stale/rolled-back catalog list must not un-fix the phone.
+        val updated = InstalledSkills.persist(
+            context,
+            listOf(emailSkill("1.0.0", "Old playbook v1.")),
+            12347L
+        )
+        assertTrue(updated.isEmpty())
+        val snap = InstalledSkills.snapshot()
+        assertEquals("2.0.0", snap[0].version)
+        assertEquals("Newer local playbook.", snap[0].instructions)
+    }
+
+    @Test
+    fun mergeForSyncSelectsAutoApplyNoDowngradeAndNew() {
+        fun stored(version: String, enabled: Boolean) =
+            InstalledSkills.StoredInstalledSkill(
+                emailSkill(version, "playbook $version"), enabled
+            )
+        // Newer catalog -> auto-apply, enabled preserved.
+        val (applied, updatedIds) = InstalledSkills.mergeForSync(
+            listOf(stored("1.0.0", enabled = false)),
+            listOf(emailSkill("1.1.0", "playbook 1.1.0"))
+        )
+        assertEquals(listOf("cat-email-management"), updatedIds)
+        assertEquals("1.1.0", applied[0].skill.version)
+        assertFalse(applied[0].enabled)
+        // Older catalog -> keep local, nothing reported updated.
+        val (kept, keptIds) = InstalledSkills.mergeForSync(
+            listOf(stored("2.0.0", enabled = true)),
+            listOf(emailSkill("1.0.0", "playbook 1.0.0"))
+        )
+        assertTrue(keptIds.isEmpty())
+        assertEquals("2.0.0", kept[0].skill.version)
+        // Brand-new skill -> stored enabled, not an "update".
+        val (fresh, freshIds) = InstalledSkills.mergeForSync(
+            emptyList(),
+            listOf(emailSkill("1.0.0", "playbook 1.0.0"))
+        )
+        assertTrue(freshIds.isEmpty())
+        assertTrue(fresh[0].enabled)
+        // Absent from the catalog list -> drops out (tier downgrade).
+        val (dropped, _) = InstalledSkills.mergeForSync(
+            listOf(stored("1.0.0", enabled = true)),
+            emptyList()
+        )
+        assertTrue(dropped.isEmpty())
+    }
+
+    @Test
+    fun persistOneClearsLegacyPendingUpdateFlag() {
+        InstalledSkills.init(context)
+        InstalledSkills.persistOne(context, emailSkill("1.0.0", "Old playbook v1."))
+        // A manual install's manifest replaces + clears any flag.
         InstalledSkills.persistOne(context, emailSkill("1.1.0", "New playbook v2."))
         val snap = InstalledSkills.snapshot()
         assertEquals("1.1.0", snap[0].version)
@@ -153,5 +190,33 @@ class InstalledSkillsUpdateTest {
         InstalledSkills.init(context)
         assertFalse(InstalledSkills.isUpdateAvailable("cat-nope"))
         assertEquals("", InstalledSkills.latestVersionFor("cat-nope"))
+    }
+
+    @Test
+    fun mergeForSyncPreservesLocalLearnedSkills() {
+        // Samajhdar P5: a hub sync must not erase a playbook
+        // learned on this phone (hub never listed it).
+        val local = SkillsClient.CatalogSkill(
+            id = "browser-flow-flow99-in-orders",
+            name = "Browser: orders",
+            description = "local",
+            category = "local-learned",
+            tier = "free",
+            installed = true,
+            steps = listOf("BROWSER_AGENT"),
+            version = "1.0.0"
+        )
+        val (merged, _) = InstalledSkills.mergeForSync(
+            listOf(
+                InstalledSkills.StoredInstalledSkill(local, enabled = false),
+                InstalledSkills.StoredInstalledSkill(
+                    emailSkill("1.0.0", "playbook"), enabled = true
+                )
+            ),
+            listOf(emailSkill("1.0.0", "playbook"))
+        )
+        val kept = merged.firstOrNull { it.skill.id == local.id }
+        assertTrue(kept != null)
+        assertFalse(kept!!.enabled)
     }
 }

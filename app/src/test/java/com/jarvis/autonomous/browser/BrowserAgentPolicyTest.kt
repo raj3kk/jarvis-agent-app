@@ -159,7 +159,10 @@ class BrowserAgentPolicyTest {
         assertNull(BrowserAgentPolicy.parseStep("""{"action":"goto"}"""))
         assertNull(BrowserAgentPolicy.parseStep("""{"action":"click_link"}"""))
         assertNull(BrowserAgentPolicy.parseStep("""{"action":"fill_form","fields":[]}"""))
-        assertNull(BrowserAgentPolicy.parseStep("""{"action":"fill_form","fields":[{"match":"email"}]}"""))
+        // Samajhdar P2: blank value parses (FieldStore resolves
+        // it); a blank match is still rejected.
+        assertNotNull(BrowserAgentPolicy.parseStep("""{"action":"fill_form","fields":[{"match":"email","value":""}]}"""))
+        assertNull(BrowserAgentPolicy.parseStep("""{"action":"fill_form","fields":[{"match":"","value":"x"}]}"""))
         assertNull(BrowserAgentPolicy.parseStep("""{"action":"done"}"""))
         assertNull(BrowserAgentPolicy.parseStep("""{"action":"need_info"}"""))
         assertNull(BrowserAgentPolicy.parseStep("""{not json"""))

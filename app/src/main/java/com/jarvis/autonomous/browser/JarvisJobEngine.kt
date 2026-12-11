@@ -1913,7 +1913,10 @@ class JarvisJobEngine(private val ctx: Context) {
                                 )
                             }
                             val resolved = runCatching {
-                                FieldFillPolicy.resolveFillFields(inputs) { match ->
+                                FieldFillPolicy.resolveFillFields(
+                                    inputs,
+                                    currentUserTurn = job.optString("user_turn", "")
+                                ) { match ->
                                     fieldStore.lookup(match)
                                 }
                             }.getOrNull()
@@ -1928,6 +1931,20 @@ class JarvisJobEngine(private val ctx: Context) {
                                 }.toString()
                             } else {
                                 rawFields.toString()
+                            }
+                            // Samajhdar P2: a blank value that the
+                            // FieldStore could not resolve must fail
+                            // honestly, naming the field — never a
+                            // silent empty "filled".
+                            val unresolved = (resolved?.fields?.map { it.match to it.value }
+                                ?: inputs.map { it.match to it.value })
+                                .filter { it.second.isBlank() }
+                                .map { it.first }
+                            if (unresolved.isNotEmpty()) {
+                                throw JobFailed(
+                                    "fill_form failed: in fields ki value yaad me nahi hai " +
+                                        "(${unresolved.joinToString(", ")}) — user se poochho"
+                                )
                             }
                             val submit = s.optBoolean("submit", false)
                             // 1.43.0 (F-7): baseline for the post-submit change probe.

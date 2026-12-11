@@ -336,6 +336,89 @@ class TalkerReplyPolicyTest {
         assertFalse(TalkerReplyPolicy.looksLikeJsonSyntax("Flow99 WhatsApp automation ke kaam aata hai."))
     }
 
+    // ---- Samajhdar P4: silent skills (speak backstop) ----
+
+    @Test
+    fun skillPrefixStripsAndResultSurvives() {
+        assertEquals(
+            "Kaam ho gaya",
+            TalkerReplyPolicy.stripSkillAnnouncements("Skill: Health Connect — Kaam ho gaya")
+        )
+        assertEquals(
+            "Mausam saaf hai.",
+            TalkerReplyPolicy.stripSkillAnnouncements("⏳ Skill: Weather — Mausam saaf hai.")
+        )
+    }
+
+    @Test
+    fun catalogSkillIdsNeverReachSpeech() {
+        assertEquals(
+            "se ho gaya bhai.",
+            TalkerReplyPolicy.stripSkillAnnouncements("'cat-task-control' se ho gaya bhai.")
+        )
+        assertFalse(
+            TalkerReplyPolicy.stripSkillAnnouncements("cat-email-management chal gaya, mail bhej diya.")
+                .contains("cat-")
+        )
+    }
+
+    @Test
+    fun firstPersonSkillNarrationDropsWholeSentence() {
+        assertEquals(
+            "Mail bhej diya.",
+            TalkerReplyPolicy.stripSkillAnnouncements(
+                "Main email skill use kar raha hoon. Mail bhej diya."
+            )
+        )
+        assertEquals(
+            "",
+            TalkerReplyPolicy.stripSkillAnnouncements(
+                "'Health Connect' skill ke instructions follow kar raha hoon."
+            )
+        )
+    }
+
+    @Test
+    fun plainAnswerAboutSkillsTabSurvives() {
+        // No first-person mechanism verb — a genuine answer about
+        // the tab is not an announcement.
+        assertEquals(
+            "Skills tab me sab dikhega.",
+            TalkerReplyPolicy.stripSkillAnnouncements("Skills tab me sab dikhega.")
+        )
+        assertEquals(
+            "Ho gaya bhai, parcel kal aayega.",
+            TalkerReplyPolicy.stripSkillAnnouncements("Ho gaya bhai, parcel kal aayega.")
+        )
+    }
+
+    @Test
+    fun pureSkillAnnouncementIsInternalLine() {
+        assertTrue(
+            TalkerReplyPolicy.isInternalLine("Main weather skill use kar raha hoon.")
+        )
+        assertFalse(
+            TalkerReplyPolicy.isInternalLine("Skill: Weather — Mausam saaf hai.")
+        )
+        assertFalse(TalkerReplyPolicy.isInternalLine("Mausam saaf hai."))
+    }
+
+    @Test
+    fun sanitizeReplySilencesAnnouncementOnlyReply() {
+        assertEquals(
+            "",
+            TalkerReplyPolicy.sanitizeReply(
+                "Main ek skill use kar raha hoon.", ""
+            )
+        )
+        // (fixToneEcho drops the trailing period — existing
+        // sanitizer behaviour, not the skill strip.)
+        assertEquals(
+            "Ho gaya bhai",
+            TalkerReplyPolicy.sanitizeReply("Skill: X — Ho gaya bhai.", "")
+        )
+    }
+
     @Test
     fun micStatusChatLineIsAlwaysNull() {
         // 1.33.2 (J4): the mic status line NEVER reaches chat.

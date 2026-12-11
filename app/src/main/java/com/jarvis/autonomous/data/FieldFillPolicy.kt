@@ -24,14 +24,13 @@ package com.jarvis.autonomous.data
  * - Secrets are never fields: [isSecretLabel] refuses OTP / password /
  *   PIN / CVV labels. "PIN code" is the postal pincode, not a secret
  *   (same guard as DocRedactor's PIN pattern).
- * - Resolution (fill time): a CONFIRMED field always wins (the user
- *   said it once — it IS the correction); an EXTRACTED field wins
- *   when the model/job left the value blank, or when the model value
- *   already equals the remembered one. Otherwise the model's value
- *   stands — the model may carry fresher context from this turn
- *   (the user just gave a new number in chat). The deviation from
- *   a literal "store always wins" is deliberate and recorded in
- *   the 1.45.0 BUILD_NOTES.
+ * - Resolution (fill time, Samajhdar P2): the remembered value
+ *   wins — confirmed or extracted — UNLESS the model's value
+ *   appears verbatim in the user's current turn (the user just
+ *   gave a fresher value in chat; that one stands). A blank model
+ *   value always resolves from memory. Before P2 an extracted
+ *   field lost to any non-blank model value, so a hallucinated
+ *   email beat the remembered one.
  *
  * Pure: no Android, no I/O — unit-tested on the JVM harness.
  */
@@ -227,6 +226,7 @@ object FieldFillPolicy {
      */
     fun resolveFillFields(
         fields: List<FieldInput>,
+        currentUserTurn: String = "",
         lookup: (String) -> FieldRecord?
     ): FillResolution {
         val resolved = ArrayList<ResolvedField>()
@@ -238,8 +238,9 @@ object FieldFillPolicy {
                 resolved.add(ResolvedField(field.match, field.value, false))
                 continue
             }
-            val useStored = record.confirmed ||
-                field.value.isBlank() || field.value == record.value
+            val freshFromUser = field.value.isNotBlank() &&
+                currentUserTurn.contains(field.value)
+            val useStored = !freshFromUser
             if (useStored) {
                 resolved.add(ResolvedField(field.match, record.value, true))
                 fromMemoryNames.add(record.name)

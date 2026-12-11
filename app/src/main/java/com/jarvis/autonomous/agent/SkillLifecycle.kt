@@ -33,6 +33,17 @@ object SkillLifecycle {
     data class Eligibility(val eligible: Boolean, val reason: String)
 
     /**
+     * Samajhdar P5: which learn path is asking. The ≥5-step /
+     * handover / replay / user-finished gate is for DRAFTING a
+     * skill from a finished run. Learn-on-demand (the user or
+     * planner asked Jarvis to learn a capability now) must not
+     * be refused for a short trajectory — its safety gate is the
+     * capability classification inside the learn loop (SL-12),
+     * not the run shape.
+     */
+    enum class LearnMode { DRAFT_FROM_RUN, LEARN_ON_DEMAND }
+
+    /**
      * Mika's Eligibility gate for drafting a personal skill from a
      * run: enough non-failed actions (≥5), no skipped handover
      * (the run never handed a step to the user), not a replay (the
@@ -43,8 +54,12 @@ object SkillLifecycle {
         actionVerbs: Int,
         skippedHandover: Boolean,
         isReplay: Boolean,
-        userFinishedIt: Boolean
+        userFinishedIt: Boolean,
+        mode: LearnMode = LearnMode.DRAFT_FROM_RUN
     ): Eligibility {
+        if (mode == LearnMode.LEARN_ON_DEMAND) {
+            return Eligibility(true, "")
+        }
         if (actionVerbs < MIN_ACTION_VERBS) {
             return Eligibility(
                 false,
