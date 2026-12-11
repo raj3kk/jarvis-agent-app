@@ -27,9 +27,41 @@ class SystemPromptSplitTest {
     }
 
     @Test
-    fun `dynamic part is blank when there are no memories and no skills`() {
-        assertTrue(SystemPromptSplit.dynamicPart("", "").isBlank())
-        assertTrue(SystemPromptSplit.dynamicPart("   ", "  ").isBlank())
+    fun `dynamic part is the methodology block alone when there are no memories and no skills`() {
+        // 1.66.0 (deliberate change): the methodology rules are
+        // unconditional — the verify law applies on turns with no
+        // skills too — so the tail is never blank any more. The
+        // old "blank when empty" assertion is replaced, not
+        // deleted silently: this test IS the new contract.
+        val dynamic = SystemPromptSplit.dynamicPart("", "")
+        assertTrue(dynamic.contains("SKILL-FIRST"))
+        assertTrue(dynamic.contains("VERIFY-BEFORE-DONE"))
+        // No skills SECTION (the methodology block itself names
+        // "the INSTALLED SKILLS list above", so the assertion is
+        // on the section header, not the bare phrase).
+        assertFalse(dynamic.contains("=== INSTALLED SKILLS"))
+        assertTrue(SystemPromptSplit.dynamicPart("   ", "  ").contains("SKILL-FIRST"))
+    }
+
+    @Test
+    fun `methodology block comes after the skills section`() {
+        // 1.66.0 (POINTS_1660 D1): methodology prompts AFTER the
+        // pre-filter in prompt assembly — the SKILL-FIRST rule
+        // reads "the INSTALLED SKILLS list above" and must mean
+        // the list on THIS turn.
+        val dynamic = SystemPromptSplit.dynamicPart("likes chai", "cat-weather: steps…")
+        val skillsAt = dynamic.indexOf("INSTALLED SKILLS")
+        val methodAt = dynamic.indexOf("SKILL-FIRST")
+        assertTrue(skillsAt >= 0 && methodAt > skillsAt)
+        assertTrue(dynamic.indexOf("VERIFY-BEFORE-DONE") > skillsAt)
+    }
+
+    @Test
+    fun `methodology block names the skill action and the completion rule`() {
+        val dynamic = SystemPromptSplit.dynamicPart("", "")
+        assertTrue(dynamic.contains("EXECUTE_SKILL"))
+        assertTrue(dynamic.contains("isCompleted=true"))
+        assertTrue(dynamic.contains("isCompleted=false"))
     }
 
     @Test

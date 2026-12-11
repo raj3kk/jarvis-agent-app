@@ -38,7 +38,10 @@ import com.jarvis.autonomous.data.JarvisPreferences
 import com.jarvis.autonomous.data.ChatSummary
 import com.jarvis.autonomous.data.EventSyncClient
 import com.jarvis.autonomous.data.ExportTurn
+import com.jarvis.autonomous.data.InstalledSkills
 import com.jarvis.autonomous.data.MemoryIndex
+import com.jarvis.autonomous.data.SemanticMemoryCoordinator
+import com.jarvis.autonomous.data.SkillEmbeddingCache
 import com.jarvis.autonomous.data.SkillsClient
 import com.jarvis.autonomous.data.JarvisStateRepository
 import com.jarvis.autonomous.data.JarvisStore
@@ -1320,12 +1323,25 @@ class JarvisForegroundService : Service() {
         serviceScope.launch {
             runCatching {
                 when (val result = SkillsClient.syncInstalledOnServiceStart(applicationContext)) {
-                    is SkillsClient.SyncOutcome.Ok ->
+                    is SkillsClient.SyncOutcome.Ok -> {
                         JarvisStateRepository.addDiagnostic(
                             "skills", "SKILLS_SYNC",
                             "installed=${result.installed.size}" +
                                 if (result.seeded.isNotEmpty()) " seeded=${result.seeded.size}" else ""
                         )
+                        // 1.66.0 (superpowers Phase 3): warm the
+                        // skill-embedding cache in the background —
+                        // the pre-filter's embedding leg needs one
+                        // vector per installed skill. Until warm,
+                        // the pre-filter is keyword-only; a
+                        // not-ready model makes the refresh a
+                        // no-op and the next sync retries it.
+                        runCatching {
+                            SkillEmbeddingCache.refreshAsync(InstalledSkills.snapshot()) { text ->
+                                SemanticMemoryCoordinator.getInstance(applicationContext).encodeQuery(text)
+                            }
+                        }
+                    }
                     is SkillsClient.SyncOutcome.Err ->
                         JarvisStateRepository.addDiagnostic(
                             "skills", "SKILLS_SYNC_FAIL", result.message.take(80)
