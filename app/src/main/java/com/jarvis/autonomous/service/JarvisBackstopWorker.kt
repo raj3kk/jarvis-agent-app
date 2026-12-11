@@ -348,16 +348,22 @@ class JarvisBackstopWorker(
             lastReapplyMs = prefs.guardLastReapplyMs,
             pausedUntilMs = prefs.guardPausedUntilMs,
             serviceRestartAtMs = prefs.guardServiceRestartAtMs,
-            // 1.65.0 (watchdog bootstrap): the grant state names
-            // the re-apply transport — held = app-side
-            // WatchdogReapply (works with Shizuku DOWN); not held
-            // = the Shizuku shell path as before.
-            grantHeld = WatchdogReapply.hasGrant(ctx)
+            // 1.65.0 (watchdog bootstrap) + 1.67.0 (S1.5/S1.6):
+            // grant held (live read-back) names the app-side
+            // executor; the attempt count bounds one episode to
+            // 5 re-applies. A 1.65.0 grant holder who never had
+            // watchdogEnabled set is migrated once in
+            // reapplyFromGuard, so the toggle stays honest.
+            grantHeld = WatchdogReapply.hasGrant(ctx),
+            attemptCountThisEpisode = prefs.guardReapplyAttemptsThisEpisode
         )
         when (val decision = ShizukuGuard.decide(inputs)) {
             ShizukuGuard.GuardDecision.NoAction -> Unit
             ShizukuGuard.GuardDecision.ClearFirstSeen -> {
                 prefs.guardFirstSeenOffMs = 0L
+                // 1.67.0 (S1.6): the episode ended in recovery —
+                // the next OFF sight starts a fresh episode.
+                prefs.guardReapplyAttemptsThisEpisode = 0
             }
             is ShizukuGuard.GuardDecision.RecordFirstSeen -> {
                 prefs.guardFirstSeenOffMs = decision.nowMs
@@ -381,12 +387,38 @@ class JarvisBackstopWorker(
             is ShizukuGuard.GuardDecision.Pause -> {
                 prefs.guardPausedUntilMs = decision.untilMs
                 prefs.guardFirstSeenOffMs = 0L
+                // 1.67.0 (S1.6): a pause ends the episode too.
+                prefs.guardReapplyAttemptsThisEpisode = 0
                 JarvisStateRepository.addDiagnostic(
                     "shizuku", "GUARD_PAUSED",
                     ShizukuGuard.GUARD_PAUSED_NOTE
                 )
             }
+            ShizukuGuard.GuardDecision.EpisodeExhausted -> {
+                // 1.67.0 (S1.6): 5 attempts spent in this episode
+                // and the setting is still OFF/absent. End the
+                // episode (fresh episode on the next OFF sight) and
+                // tell the user once per day, naming the fix with
+                // the Settings deep-link fallback (the tap opens the
+                // app; the setup screen's Accessibility button is
+                // the deep link itself).
+                JarvisStateRepository.addDiagnostic(
+                    "shizuku", "GUARD_EPISODE_EXHAUSTED",
+                    "Guard ne is episode me 5 baar re-apply try kiya — Accessibility ab bhi OFF hai. " +
+                        "Settings → Accessibility me Jarvis ko khud ON karo."
+                )
+                ChainFailureSurfacer.surface(
+                    applicationContext,
+                    ChainFailureSurfacer.KIND_WATCHDOG_EXHAUSTED,
+                    "Accessibility guard haar gaya",
+                    "Accessibility 5 baar try karke bhi ON nahi ho paya — Settings → Accessibility me Jarvis ko khud ON karo, phir guard dobara kaam karega."
+                )
+                prefs.guardFirstSeenOffMs = 0L
+                prefs.guardReapplyAttemptsThisEpisode = 0
+            }
             ShizukuGuard.GuardDecision.ServiceAbsentUnrecoverable -> {
+                // 1.67.0 (S1.6): this end-state ends the episode too.
+                prefs.guardReapplyAttemptsThisEpisode = 0
                 JarvisStateRepository.addDiagnostic(
                     "shizuku", "GUARD_TICK",
                     "Accessibility ON hai, lekin service chal nahi rahi — phone restart " +
@@ -399,23 +431,45 @@ class JarvisBackstopWorker(
     /**
      * Guard re-apply (called only on drift). When Shizuku is not
      * Ready the tick records the drift and retries next tick —
-     * nothing is written blind. On a full success the guard
-     * remembers the re-apply time, clears the first-seen time, and
-     * posts the visible re-enable note (notification + card line).
-     * On partial failure the first-seen time is KEPT so the next
+     * nothing is written blind. 1.67.0 (S1.5): when the watchdog
+     * grant is held, the app-side [WatchdogReapply] runs instead
+     * — same decisions, same notes, same caps, different
+     * executor. On a full success the guard remembers the
+     * re-apply time, clears the first-seen time, and posts the
+     * visible re-enable note (notification + card line). On
+     * partial failure the first-seen time is KEPT so the next
      * tick retries (the 1/hour rate cap still bounds successes).
      * 1.65.0 (watchdog bootstrap): when the WRITE_SECURE_SETTINGS
-     * grant is held, the re-apply runs APP-SIDE via
-     * WatchdogReapply (no shell, works with Shizuku DOWN) — the
-     * watchdog's whole point. The Shizuku path below is the
-     * fallback when the grant is not held.
+     * grant is held and the watchdog is ON, the re-apply runs
+     * APP-SIDE via WatchdogReapply (no shell, works with Shizuku
+     * DOWN). The Shizuku path below is the fallback. Every
+     * attempt counts toward the 5-per-episode cap (1.67.0 S1.6),
+     * whichever executor ran it.
      */
     private suspend fun reapplyFromGuard(
         prefs: JarvisPreferences,
         now: Long,
         isServiceRestart: Boolean
     ) {
-        if (WatchdogReapply.hasGrant(applicationContext)) {
+        // 1.67.0 (S1.6): count the attempt before executing, so
+        // even an attempt that throws mid-way spends one of the 5.
+        prefs.guardReapplyAttemptsThisEpisode = prefs.guardReapplyAttemptsThisEpisode + 1
+        // 1.67.0 migration: a grant verified under 1.65.0 (Phone
+        // Control wizard) never set watchdogEnabled — adopt it
+        // once so boot + toggle semantics match the live grant.
+        // After this, turning the watchdog OFF in the UI really
+        // does remove app-side self-healing.
+        if (WatchdogReapply.hasGrant(applicationContext) &&
+            !prefs.watchdogGrantVerified && !prefs.watchdogEnabled
+        ) {
+            prefs.watchdogGrantVerified = true
+            prefs.watchdogEnabled = true
+            JarvisStateRepository.addDiagnostic(
+                "shizuku", "WATCHDOG_MIGRATED",
+                "1.65.0 watchdog grant mila — watchdog ON kar diya (setup tab se band kar sakte ho)."
+            )
+        }
+        if (prefs.watchdogEnabled && WatchdogReapply.hasGrant(applicationContext)) {
             val ok = WatchdogReapply.reapplyOwnService(applicationContext)
             val code = if (isServiceRestart) "GUARD_SERVICE_RESTART" else "GUARD_REAPPLY"
             JarvisStateRepository.addDiagnostic(
@@ -691,6 +745,13 @@ class JarvisBackstopWorker(
      * (BACKSTOP_RESUME_MISS) — the next tick retries the start.
      * No verification when the last tick saw no pending work.
      * This tick's pending state is recorded for the next tick.
+     *
+     * 1.67.0 (S3.2/S3.3): the verdict is the pure
+     * [BackstopResumePolicy] — a legitimately deferred resume
+     * (S6d marker) records BACKSTOP_RESUME_DEFERRED, never a
+     * MISS. On the 3rd consecutive MISS the worker escalates
+     * once per day (KIND_RESUME_MISS) — the same notification
+     * is the worker-alive "reopen Jarvis" prompt (S5.1).
      */
     private fun verifyResumeRan(pendingNow: Boolean) {
         val prefs = applicationContext.getSharedPreferences(
@@ -699,24 +760,57 @@ class JarvisBackstopWorker(
         val lastTickMs = prefs.getLong(BackstopResumeMarkers.BACKSTOP_LAST_TICK_MS, 0L)
         val lastTickHadPending = prefs.getBoolean(BackstopResumeMarkers.BACKSTOP_LAST_TICK_HAD_PENDING, false)
         val resumeRanMs = prefs.getLong(BackstopResumeMarkers.FGS_RESUME_RAN_MS, 0L)
+        val deferredMs = prefs.getLong(BackstopResumeMarkers.RESUME_DEFERRED_MS, 0L)
+        val streak = prefs.getInt(BackstopResumeMarkers.BACKSTOP_MISS_STREAK, 0)
         val now = System.currentTimeMillis()
-        if (lastTickHadPending && lastTickMs > 0L) {
-            if (resumeRanMs > lastTickMs) {
+        val evaluation = BackstopResumePolicy.evaluate(
+            lastTickHadPending = lastTickHadPending,
+            lastTickMs = lastTickMs,
+            resumeRanMs = resumeRanMs,
+            deferredMs = deferredMs,
+            streak = streak,
+            nowMs = now
+        )
+        when (val outcome = evaluation.outcome) {
+            BackstopResumePolicy.Outcome.NoPending -> Unit
+            BackstopResumePolicy.Outcome.Ok -> {
                 JarvisStateRepository.addDiagnostic(
                     "backstop", "BACKSTOP_RESUME_OK",
                     "Pichle tick ke pending kaam ke liye resume chala (resumeRanMs=$resumeRanMs, lastTickMs=$lastTickMs)."
                 )
-            } else {
+            }
+            is BackstopResumePolicy.Outcome.Miss -> {
                 JarvisStateRepository.addDiagnostic(
                     "backstop", "BACKSTOP_RESUME_MISS",
-                    "Pichle tick par pending kaam tha, lekin uske baad koi resume nahi chala — FGS start ya resume nahi hua. Agle tick par dobara try hoga."
+                    "Pichle tick par pending kaam tha, lekin uske baad koi resume nahi chala — FGS start ya resume nahi hua. Agle tick par dobara try hoga. (lagatar MISS: ${outcome.streak})"
+                )
+                if (outcome.streak >= BackstopResumePolicy.MISS_ESCALATION_STREAK) {
+                    ChainFailureSurfacer.surface(
+                        applicationContext,
+                        ChainFailureSurfacer.KIND_RESUME_MISS,
+                        "Jarvis dobara start nahi ho raha",
+                        "Jarvis background me dobara start nahi ho pa raha — app kholo, Jarvis dobara start hoga. " +
+                            "Battery exemption bhi check karo (Settings → Battery → Jarvis → Unrestricted), warna band hone ke baad Jarvis wapas nahi aayega."
+                    )
+                }
+            }
+            BackstopResumePolicy.Outcome.Deferred -> {
+                JarvisStateRepository.addDiagnostic(
+                    "backstop", "BACKSTOP_RESUME_DEFERRED",
+                    "Pichle tick ka resume deferred tha (task chal raha tha) — MISS nahi mana. Pending kaam aage badh raha hai."
                 )
             }
         }
-        prefs.edit()
+        // The S6d marker is consumed once its interval is judged
+        // (Deferred) or once it is stale (older than the last tick).
+        val consumeDeferred = deferredMs > 0L &&
+            (evaluation.outcome == BackstopResumePolicy.Outcome.Deferred || deferredMs <= lastTickMs)
+        val edit = prefs.edit()
             .putLong(BackstopResumeMarkers.BACKSTOP_LAST_TICK_MS, now)
             .putBoolean(BackstopResumeMarkers.BACKSTOP_LAST_TICK_HAD_PENDING, pendingNow)
-            .apply()
+            .putInt(BackstopResumeMarkers.BACKSTOP_MISS_STREAK, evaluation.newStreak)
+        if (consumeDeferred) edit.remove(BackstopResumeMarkers.RESUME_DEFERRED_MS)
+        edit.apply()
     }
 
     /**

@@ -8,21 +8,27 @@ package com.jarvis.autonomous.data
  *  1. Keyword hits — [DocumentMemoryStore.search] (always available,
  *     exact-match leg, unchanged from I1).
  *  2. Semantic hits — M1's [SemanticMemoryCoordinator] (local
- *     sqlite-vec + bge-small, 1.40.0, PR #48). M1 is NOT merged yet,
- *     so this branch cannot reference its classes: the screen takes a
- *     [SemanticSearchProvider] (default [NoopSemanticSearchProvider]).
- *     At M1-merge time the adapter is one line —
- *     `SemanticMemoryCoordinator.getInstance(ctx).semanticDocHits(q, topK)`
- *     mapped to [SemanticDocHit] (refId -> docId, chunkIndex,
- *     similarity, source; see 1.47.0 BUILD_NOTES for the exact
- *     wiring). Until then the section is honestly empty, never faked.
- *  3. Field hits — M2's FieldStore (1.45.0, not built yet). Same
- *     seam: [FieldSearchProvider] (default [NoopFieldSearchProvider]).
- *     At M2-merge time the adapter queries the field store by
- *     name/label; see BUILD_NOTES.
+ *     sqlite-vec + bge-small, 1.40.0, PR #48). M1 is merged: the
+ *     screen's default [SemanticSearchProvider] IS the real M1
+ *     adapter — `SemanticMemoryCoordinator.getInstance(ctx)
+ *     .semanticDocHits(q, topK)` mapped to [SemanticDocHit]
+ *     (refId -> docId, chunkIndex, similarity, source). The
+ *     [NoopSemanticSearchProvider] remains for tests (and for a
+ *     call site that passes it explicitly) — the section is
+ *     honestly empty only then, never faked.
+ *  3. Field hits — M2's FieldStore (landed in 1.45.0). Same
+ *     seam: the screen's default [FieldSearchProvider] queries
+ *     the field store by name/label; [NoopFieldSearchProvider]
+ *     remains for tests.
  *  4. Archived docs — [MemoryArchiveIndex] entries whose title
  *     matches the query (local only, no text — the hub holds the
  *     redacted summary).
+ *
+ * 1.67.0 (S9): the two stale comments above ("M1 is NOT merged
+ * yet", "FieldStore (1.45.0, not built yet)") are fixed — both
+ * merged long ago. The screen defaults are the real adapters
+ * now (see MemorySearchScreen); the call-site overrides in
+ * TrainedJarvisScreen stay untouched.
  *
  * Pure Kotlin, no Android — harness-tested. The screen resolves
  * semantic hits to titles/snippets through the lambdas it passes in
@@ -81,6 +87,28 @@ object MemorySearchPolicy {
     /** Semantic leg size on the screen (M1's default is 3; the screen
      *  shows a few more because the user is browsing, not recalling). */
     const val SEARCH_SEMANTIC_TOP_K = 5
+
+    /**
+     * 1.67.0 (S9): default-provider resolution for
+     * [MemorySearchScreen]. The screen's provider parameters
+     * default to null ("no explicit provider") and resolve to
+     * the real M1/M2 adapters the screen builds from
+     * `LocalContext`. An explicit provider — including an
+     * explicit Noop in a test — always wins over the real one.
+     * Pure, so the harness tests it on a plain JVM; the
+     * Android-bound adapter construction itself is covered by
+     * the CI compile + phone check C19-1.
+     */
+    fun resolveSemanticProvider(
+        provided: SemanticSearchProvider?,
+        real: SemanticSearchProvider
+    ): SemanticSearchProvider = provided ?: real
+
+    /** Same as [resolveSemanticProvider], for the fields leg. */
+    fun resolveFieldProvider(
+        provided: FieldSearchProvider?,
+        real: FieldSearchProvider
+    ): FieldSearchProvider = provided ?: real
 
     /**
      * Merges the four legs. A semantic hit whose doc already matched

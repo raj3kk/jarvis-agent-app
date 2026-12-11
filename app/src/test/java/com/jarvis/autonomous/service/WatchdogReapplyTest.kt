@@ -59,6 +59,24 @@ class WatchdogReapplyTest {
         assertTrue(!merged!!.contains("::"))
     }
 
+    // 1.67.0 (S1.4): the nullable-read merge from the keep-alive slice.
+    @Test fun `null read means write nothing`() {
+        assertNull(WatchdogReapply.mergeEnabledServices(null, component))
+    }
+
+    @Test fun `blank or null-string read becomes just our entry`() {
+        assertEquals(component, WatchdogReapply.mergeEnabledServices("", component))
+        assertEquals(component, WatchdogReapply.mergeEnabledServices("   ", component))
+        assertEquals(component, WatchdogReapply.mergeEnabledServices("null", component))
+    }
+
+    @Test fun `append-only merge preserves other entries and already-listed is unchanged`() {
+        val other = "com.example.other/com.example.other.Service"
+        assertEquals("$other:$component", WatchdogReapply.mergeEnabledServices(other, component))
+        assertEquals("$other:$component", WatchdogReapply.mergeEnabledServices("$other:$component", component))
+        assertEquals(component.uppercase(), WatchdogReapply.mergeEnabledServices(component.uppercase(), component))
+    }
+
     @Test fun `a partial name match is not a match`() {
         // "JarvisAccessibilityService2" must not count as listed.
         val lookalike = "com.jarvis.autonomous/com.jarvis.autonomous.service.JarvisAccessibilityService2"

@@ -2,6 +2,7 @@ package com.jarvis.autonomous.shizuku
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -41,5 +42,34 @@ class WatchdogGrantVerifyPolicyTest {
 
     @Test fun `fallback line names the retry`() {
         assertTrue(WatchdogGrantVerifyPolicy.fallbackLine().contains("dobara"))
+    }
+
+    // 1.67.0 (S1.3): three-read-back form from the keep-alive slice.
+    @Test fun `all three reads agree means granted`() {
+        val v = WatchdogGrantVerifyPolicy.verify("granted=true", "ACCESS_RESTRICTED_SETTINGS: allow", true)
+        assertTrue(v.granted)
+    }
+
+    @Test fun `denied permission does not verify and detail names it`() {
+        val v = WatchdogGrantVerifyPolicy.verify("granted=false", "ACCESS_RESTRICTED_SETTINGS: allow", true)
+        assertFalse(v.granted)
+        assertTrue(v.detail.contains("granted=false"))
+    }
+
+    @Test fun `denied appop or failed settings read does not verify`() {
+        assertFalse(WatchdogGrantVerifyPolicy.verify("granted=true", "ACCESS_RESTRICTED_SETTINGS: default", true).granted)
+        assertFalse(WatchdogGrantVerifyPolicy.verify("granted=true", "Uid mode: allow", false).granted)
+        assertFalse(WatchdogGrantVerifyPolicy.verify("", "", false).granted)
+    }
+
+    @Test fun `fallback is re-run wizard when not granted and null when granted`() {
+        assertEquals(WatchdogGrantVerifyPolicy.Fallback.RE_RUN_WIZARD, WatchdogGrantVerifyPolicy.fallbackFor(false))
+        assertNull(WatchdogGrantVerifyPolicy.fallbackFor(true))
+    }
+
+    @Test fun `appopAllowed matches the extra-grant pattern`() {
+        assertTrue(WatchdogGrantVerifyPolicy.appopAllowed("Uid mode: allow"))
+        assertFalse(WatchdogGrantVerifyPolicy.appopAllowed("Uid mode: deny"))
+        assertFalse(WatchdogGrantVerifyPolicy.appopAllowed("Uid mode: default"))
     }
 }

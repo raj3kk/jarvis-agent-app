@@ -26,10 +26,12 @@ class ShizukuGuardTest {
         lastReapplyMs: Long = 0L,
         pausedUntilMs: Long = 0L,
         serviceRestartAtMs: Long = 0L,
-        grantHeld: Boolean = false
+        grantHeld: Boolean = false,
+        attemptCountThisEpisode: Int = 0
     ) = GuardInputs(
         settingOn, serviceRunning, guardEnabled, nowMs,
-        firstSeenOffMs, lastReapplyMs, pausedUntilMs, serviceRestartAtMs, grantHeld
+        firstSeenOffMs, lastReapplyMs, pausedUntilMs, serviceRestartAtMs,
+        grantHeld, attemptCountThisEpisode
     )
 
     @Test
@@ -219,12 +221,78 @@ class ShizukuGuardTest {
         )
     }
 
+    // 1.67.0-PRO (vc 132) — S1.5/S1.6: grantHeld selects the
+    // executor in the worker, never the decision; the 5-attempt
+    // cap ends the episode with EpisodeExhausted.
     @Test
-    fun serviceBackClearsFirstSeen() {
+    fun grantHeldDoesNotChangeTheDecision() {
+        val base = inputs(settingOn = false, firstSeenOffMs = now - 15 * 60_000L)
+        val held = base.copy(grantHeld = true)
+        assertEquals(ShizukuGuard.decide(base), ShizukuGuard.decide(held))
+        assertEquals(
+            GuardDecision.ReapplyAccessibility,
+            ShizukuGuard.decide(inputs(settingOn = false, firstSeenOffMs = now - 15 * 60_000L, grantHeld = true))
+        )
+    }
+
+    @Test
+    fun fiveAttemptsExhaustTheEpisodeOnTheOffBranch() {
+        // firstSeenOffMs predates the last re-apply: the OFF sight
+        // is older than the last write, so the anti-fight rule
+        // (OFF first seen AFTER a re-apply) does not fire — the
+        // episode cap is what stops the 6th attempt.
+        assertEquals(
+            GuardDecision.EpisodeExhausted,
+            ShizukuGuard.decide(
+                inputs(
+                    settingOn = false,
+                    firstSeenOffMs = now - 3 * hour,
+                    lastReapplyMs = now - 2 * hour,
+                    attemptCountThisEpisode = 5
+                )
+            )
+        )
+        assertEquals(
+            GuardDecision.ReapplyAccessibility,
+            ShizukuGuard.decide(
+                inputs(
+                    settingOn = false,
+                    firstSeenOffMs = now - 3 * hour,
+                    lastReapplyMs = now - 2 * hour,
+                    attemptCountThisEpisode = 4
+                )
+            )
+        )
+    }
+
+    @Test
+    fun fiveAttemptsExhaustTheEpisodeOnTheServiceAbsentBranch() {
+        assertEquals(
+            GuardDecision.EpisodeExhausted,
+            ShizukuGuard.decide(
+                inputs(
+                    settingOn = true,
+                    serviceRunning = false,
+                    firstSeenOffMs = now - 15 * 60_000L,
+                    lastReapplyMs = now - 2 * hour,
+                    attemptCountThisEpisode = 5
+                )
+            )
+        )
+    }
+
+    @Test
+    fun clearFirstSeenStillWinsWhenAttemptsAreExhausted() {
+        // The worker resets the attempt count on ClearFirstSeen,
+        // so a fresh OFF sight starts a fresh episode.
         assertEquals(
             GuardDecision.ClearFirstSeen,
             ShizukuGuard.decide(
-                inputs(serviceRunning = true, firstSeenOffMs = now - 15 * 60_000L)
+                inputs(
+                    settingOn = true,
+                    firstSeenOffMs = now - 15 * 60_000L,
+                    attemptCountThisEpisode = 5
+                )
             )
         )
     }

@@ -15,6 +15,7 @@ import com.jarvis.autonomous.BuildConfig
 import com.jarvis.autonomous.data.JarvisStateRepository
 import com.jarvis.autonomous.service.JarvisAccessibilityService
 import com.jarvis.autonomous.service.JarvisNotificationService
+import com.jarvis.autonomous.shell.WatchdogBootstrap
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -620,6 +621,24 @@ object ShizukuManager {
         return steps
     }
 
+    /** Read-back verification for the watchdog grant (S1.3). Safe to call when not Ready — every read then fails and the grant does not verify. */
+    suspend fun verifyWatchdogGrant(): WatchdogGrantVerifyPolicy.Verification {
+        return try {
+            val pmOut = exec(
+                "pm check-permission ${WatchdogBootstrap.WATCHDOG_PERMISSION} $JARVIS_PACKAGE"
+            ).getOrNull().orEmpty()
+            val opOut = exec(
+                "cmd appops get $JARVIS_PACKAGE ${WatchdogBootstrap.WATCHDOG_APPOP}"
+            ).getOrNull().orEmpty()
+            val readOk = exec(
+                "settings get secure enabled_accessibility_services"
+            ).isSuccess
+            WatchdogGrantVerifyPolicy.verify(pmOut, opOut, readOk)
+        } finally {
+            unbindService()
+        }
+    }
+
     /**
      * 1.28.0 (Batch 8, §4.2): shell FGS restart — PROOF-GATED
      * (phone proof P-K3). `am start-foreground-service` + a
@@ -962,8 +981,11 @@ object ShizukuManager {
             return ProtectionStep(title, true, "sab pehle se granted hain")
         }
         // Only permissions the app actually declares in its manifest
-        // can be granted with `pm grant`. (CAMERA is not declared, so
-        // it is deliberately not in this list.)
+        // can be granted with `pm grant`. CAMERA is declared
+        // (AndroidManifest.xml:15, 1.31.0) but granted in-app via
+        // the TakePicture flow, never via shell — so it stays out
+        // of this list. (1.67.0: the old comment here said CAMERA
+        // "is not declared" — stale since 1.31.0.)
         val perms = listOf(
             Manifest.permission.RECORD_AUDIO,
             Manifest.permission.POST_NOTIFICATIONS,

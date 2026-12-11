@@ -92,10 +92,25 @@ object UiContracts {
                 UiAction("openOverlaySettings", "Open the draw-over-apps settings for the HUD.", "Android Settings", needsUser = true),
                 UiAction("openBatterySettings", "Open the unrestricted-battery settings.", "Android Settings", needsUser = true),
                 UiAction("openNotificationSettings", "Open the notification-reader settings.", "Android Settings", needsUser = true),
-                UiAction("requestMic", "Request the microphone permission.", "Android runtime permission", needsUser = true)
+                UiAction("requestMic", "Request the microphone permission.", "Android runtime permission", needsUser = true),
+                // 1.67.0 (S4): Vivo keep-alive checklist — the four
+                // manual ticks are the user's word ("maine khud
+                // check karke tick kiya"), never a system read;
+                // the battery + Restricted Settings items are the
+                // existing live cards, referenced not rebuilt.
+                UiAction("confirmAutostartDone", "Confirm Vivo autostart is ON (manual tick — the user's word, not a system read).", "JarvisPreferences"),
+                UiAction("confirmRecentsLockDone", "Confirm Jarvis is locked in Recents (manual tick — the user's word, not a system read).", "JarvisPreferences"),
+                UiAction("confirmNoCleanerDone", "Confirm iManager background cleanup is OFF for Jarvis (manual tick — the user's word, not a system read).", "JarvisPreferences"),
+                UiAction("confirmNoPowerSavingDone", "Confirm power saving does not kill Jarvis (manual tick — the user's word, not a system read).", "JarvisPreferences"),
+                UiAction("openAppDetailsForChecklist", "Open the app-details page for the autostart step (no public Vivo autostart intent exists).", "Android Settings", needsUser = true),
+                UiAction("showForceStopRule", "Show the never-Force-Stop rule (Force Stop is terminal — nothing revives the app until the user reopens it).", "PermissionsChecklistScreen"),
+                // 1.67.0 (S1.2): watchdog grant wizard + status.
+                UiAction("runWatchdogGrant", "Run the one-time watchdog grant step (WRITE_SECURE_SETTINGS + ACCESS_RESTRICTED_SETTINGS allow, via Shizuku; verifies by read-back).", "WatchdogBootstrap", needsUser = true),
+                UiAction("showWatchdogStatus", "Show the watchdog state (grant held / last re-apply / paused until / attempts this episode).", "JarvisPreferences"),
+                UiAction("toggleWatchdog", "Turn the watchdog on/off (turning it OFF removes Accessibility self-healing).", "JarvisPreferences", gated = true)
             ),
-            stateSources = listOf("Permission checks", "ShizukuGuard"),
-            notes = "The agent reads this tab to say honestly what is missing. Grants are always the user's tap — the agent never grants for the user."
+            stateSources = listOf("Permission checks", "ShizukuGuard", "JarvisPreferences"),
+            notes = "The agent reads this tab to say honestly what is missing. Grants are always the user's tap — the agent never grants for the user. Vivo checklist ticks are the user's word, never a system read."
         ),
         UiContract(
             tabId = 2, tabName = "AI Brain", screenFile = "ui/MainActivity.kt (AiBrainSettingsScreen)",

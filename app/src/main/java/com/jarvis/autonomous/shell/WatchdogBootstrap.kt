@@ -1,6 +1,7 @@
 package com.jarvis.autonomous.shell
 
 import android.content.Context
+import android.content.pm.PackageManager
 import com.jarvis.autonomous.data.JarvisStateRepository
 import com.jarvis.autonomous.shizuku.ShizukuManager
 import com.jarvis.autonomous.shizuku.WatchdogGrantVerifyPolicy
@@ -38,6 +39,68 @@ import org.json.JSONObject
  * re-run the step.
  */
 object WatchdogBootstrap {
+
+    // 1.67.0 (S1.2, from the keep-alive slice): the pure
+    // allowlist — exactly these two commands, in this order,
+    // nothing else. The helper op and the Shizuku fallback both
+    // run this same pair; the list is unit-tested so no third
+    // grant can creep in.
+    const val WATCHDOG_PACKAGE = "com.jarvis.autonomous"
+    const val WATCHDOG_PERMISSION = "android.permission.WRITE_SECURE_SETTINGS"
+    const val WATCHDOG_APPOP = "ACCESS_RESTRICTED_SETTINGS"
+    const val GRANT_PERMISSION_COMMAND =
+        "pm grant $WATCHDOG_PACKAGE $WATCHDOG_PERMISSION"
+    const val ALLOW_RESTRICTED_SETTINGS_COMMAND =
+        "cmd appops set $WATCHDOG_PACKAGE $WATCHDOG_APPOP allow"
+    val GRANT_COMMANDS: List<String> =
+        listOf(GRANT_PERMISSION_COMMAND, ALLOW_RESTRICTED_SETTINGS_COMMAND)
+
+    /** Outcome of the pure two-command grant run. */
+    sealed interface GrantOutcome {
+        data object Granted : GrantOutcome
+        data class Failed(val command: String, val reason: String) : GrantOutcome
+    }
+
+    /**
+     * Runs exactly [GRANT_COMMANDS], in order, over [exec].
+     * Stops at the first failure and names it. Never grants
+     * anything else. (Transport wrappers above verify by
+     * read-back afterwards — Granted here is not yet verified.)
+     */
+    suspend fun runGrant(exec: suspend (String) -> Result<String>): GrantOutcome {
+        for (cmd in GRANT_COMMANDS) {
+            val result = runCatching { exec(cmd) }.getOrElse {
+                return GrantOutcome.Failed(cmd, it.message ?: it.javaClass.simpleName)
+            }
+            if (result.isFailure) {
+                return GrantOutcome.Failed(
+                    cmd,
+                    result.exceptionOrNull()?.message ?: "shell error"
+                )
+            }
+        }
+        return GrantOutcome.Granted
+    }
+
+    /** Manifest-declaration check over a declared-permission list (pure). */
+    fun isDeclared(requestedPermissions: Array<String>?): Boolean =
+        requestedPermissions?.any { it == WATCHDOG_PERMISSION } == true
+
+    /** Android wrapper for [isDeclared]. */
+    @Suppress("DEPRECATION")
+    fun isDeclared(context: Context): Boolean {
+        return runCatching {
+            val info = context.packageManager.getPackageInfo(
+                context.packageName, PackageManager.GET_PERMISSIONS
+            )
+            isDeclared(info.requestedPermissions)
+        }.getOrDefault(false)
+    }
+
+    /** The exact reason shown when the declaration is missing. */
+    fun declarationMissingDetail(): String =
+        "WRITE_SECURE_SETTINGS manifest me declare nahi hai — pm grant fail hoga. " +
+            "(1.67.0 bug: declaration missing.)"
 
     enum class Transport { HELPER, SHIZUKU }
 

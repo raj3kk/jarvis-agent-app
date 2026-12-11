@@ -54,6 +54,23 @@ object WatchdogReapply {
     }
 
     /**
+     * 1.67.0 (S1.4, from the keep-alive slice): pure append-only
+     * merge over a nullable read. Null input (the read failed)
+     * returns null — the caller must write nothing, because
+     * writing only Jarvis's entry would silently wipe every
+     * other service from the list. A blank/`"null"` value
+     * becomes just this component; an already-listed component
+     * is returned unchanged.
+     */
+    fun mergeEnabledServices(current: String?, component: String): String? {
+        if (current == null) return null
+        val trimmed = current.trim()
+        if (trimmed.isBlank() || trimmed == "null") return component
+        if (trimmed.split(":").any { it.equals(component, ignoreCase = true) }) return trimmed
+        return "$trimmed:$component"
+    }
+
+    /**
      * Re-apply Jarvis's own Accessibility entry, app-side (no
      * shell). Returns true only when the setting now lists
      * Jarvis. The caller owns the guard decision (two-tick /

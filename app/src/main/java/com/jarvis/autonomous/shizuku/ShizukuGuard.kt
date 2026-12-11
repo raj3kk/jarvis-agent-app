@@ -45,6 +45,9 @@ object ShizukuGuard {
     /** How long the guard pauses itself after an anti-fight trigger. */
     const val PAUSE_MS = 24L * 3_600_000L
 
+    /** Max re-apply attempts per guard episode (1.67.0 S1.6). */
+    const val MAX_REAPPLY_ATTEMPTS_PER_EPISODE = 5
+
     /** Notification id for the visible re-enable note (§3.3). */
     const val GUARD_NOTE_NOTIFICATION_ID = 9001
 
@@ -86,15 +89,20 @@ object ShizukuGuard {
         val pausedUntilMs: Long,
         /** 0 = no §3.4 service-restart re-apply yet. */
         val serviceRestartAtMs: Long,
-        // 1.65.0 (watchdog bootstrap): true when the app holds
-        // the WRITE_SECURE_SETTINGS grant (verified by
-        // read-back). The DECISION is transport-agnostic — the
-        // caller picks the transport: grant held = re-apply
-        // app-side via WatchdogReapply (works with Shizuku
-        // DOWN); grant not held = the Shizuku shell path
-        // (reapplyGuarded). The field exists so the guard's
-        // callers and tests name the transport explicitly.
-        val grantHeld: Boolean = false
+        // 1.65.0 (watchdog bootstrap) + 1.67.0 (S1.5): true when
+        // the app holds the WRITE_SECURE_SETTINGS grant (verified
+        // by read-back). The DECISION is transport-agnostic — the
+        // grant selects the EXECUTOR in the worker (app-side
+        // WatchdogReapply, works with Shizuku DOWN, vs the Shizuku
+        // shell path), not whether to re-apply.
+        val grantHeld: Boolean = false,
+        /**
+         * 1.67.0 (S1.6): re-apply attempts already made in this
+         * episode. At [MAX_REAPPLY_ATTEMPTS_PER_EPISODE] the guard
+         * stops and returns [GuardDecision.EpisodeExhausted]
+         * instead of another re-apply.
+         */
+        val attemptCountThisEpisode: Int = 0
     )
 
     sealed interface GuardDecision {
@@ -115,6 +123,17 @@ object ShizukuGuard {
 
         /** The user turned it off again within 24 h of a re-apply — pause. */
         data class Pause(val untilMs: Long) : GuardDecision
+
+        /**
+         * 1.67.0 (S1.6): this episode already spent its
+         * [MAX_REAPPLY_ATTEMPTS_PER_EPISODE] re-apply attempts
+         * and the setting is still OFF/absent. The worker ends
+         * the episode (posts the once-per-day
+         * `KIND_WATCHDOG_EXHAUSTED` notice with the Settings
+         * deep-link fallback) and starts a fresh episode on the
+         * next OFF sight — it never tight-loops.
+         */
+        data object EpisodeExhausted : GuardDecision
 
         /** Service still absent after a §3.4 restart re-apply — stop retrying (§3.4). */
         data object ServiceAbsentUnrecoverable : GuardDecision
@@ -152,6 +171,11 @@ object ShizukuGuard {
             if (i.lastReapplyMs > 0L && i.nowMs - i.lastReapplyMs < REAPPLY_MIN_INTERVAL_MS) {
                 return GuardDecision.NoAction
             }
+            // 1.67.0 (S1.6): episode cap — 5 attempts spent, still
+            // OFF. No tight retry loop; the worker ends the episode.
+            if (i.attemptCountThisEpisode >= MAX_REAPPLY_ATTEMPTS_PER_EPISODE) {
+                return GuardDecision.EpisodeExhausted
+            }
             return GuardDecision.ReapplyAccessibility
         }
         // Setting ON but the service is absent (§3.4): Android
@@ -170,6 +194,10 @@ object ShizukuGuard {
         if (i.firstSeenOffMs == 0L) return GuardDecision.RecordFirstSeen(i.nowMs)
         if (i.lastReapplyMs > 0L && i.nowMs - i.lastReapplyMs < REAPPLY_MIN_INTERVAL_MS) {
             return GuardDecision.NoAction
+        }
+        // 1.67.0 (S1.6): episode cap — same rule as the OFF path.
+        if (i.attemptCountThisEpisode >= MAX_REAPPLY_ATTEMPTS_PER_EPISODE) {
+            return GuardDecision.EpisodeExhausted
         }
         return GuardDecision.ReapplyServiceRestart
     }

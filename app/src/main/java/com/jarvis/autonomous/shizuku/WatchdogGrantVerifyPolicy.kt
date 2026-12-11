@@ -22,6 +22,49 @@ object WatchdogGrantVerifyPolicy {
         val failureReason: String
     ) {
         val granted: Boolean get() = writeSecureSettingsGranted && restrictedSettingsAllowed
+        /** Human detail line (1.67.0 S1.3): success line, or the exact failing check. */
+        val detail: String
+            get() = if (granted) {
+                "WRITE_SECURE_SETTINGS granted + ACCESS_RESTRICTED_SETTINGS allow — watchdog grant verified"
+            } else failureReason
+    }
+
+    const val WATCHDOG_PERMISSION = "android.permission.WRITE_SECURE_SETTINGS"
+    const val WATCHDOG_APPOP = "ACCESS_RESTRICTED_SETTINGS"
+
+    /** What to do when the grant does not verify (1.67.0 S1.3). */
+    enum class Fallback { RE_RUN_WIZARD, RETRY_OTHER_TRANSPORT }
+
+    fun fallbackFor(granted: Boolean): Fallback? =
+        if (granted) null else Fallback.RE_RUN_WIZARD
+
+    /** True when an `appops get` output shows the op allowed. */
+    fun appopAllowed(appopOut: String): Boolean =
+        ExtraGrantVerifyPolicy.appopAllows(appopOut)
+
+    /**
+     * 1.67.0 (S1.3) three-read-back form: permission + app-op +
+     * the harmless settings read must ALL pass.
+     */
+    fun verify(
+        pmCheckOut: String,
+        appopOut: String,
+        settingsReadOk: Boolean
+    ): Verification {
+        val base = verify(pmCheckOut, appopOut)
+        if (base.granted && !settingsReadOk) {
+            return Verification(
+                writeSecureSettingsGranted = base.writeSecureSettingsGranted,
+                restrictedSettingsAllowed = false,
+                failureReason = "verify failed: pm check=[$pmCheckOut] appop=[$appopOut] settingsRead=false"
+            )
+        }
+        if (!base.granted) {
+            return base.copy(
+                failureReason = "verify failed: pm check=[$pmCheckOut] appop=[$appopOut] settingsRead=$settingsReadOk"
+            )
+        }
+        return base
     }
 
     /**
@@ -36,7 +79,8 @@ object WatchdogGrantVerifyPolicy {
      */
     fun verify(pmCheckOutput: String, appOpsOutput: String): Verification {
         val pm = pmCheckOutput.trim()
-        val pmGranted = pm.contains("has android.permission.WRITE_SECURE_SETTINGS") ||
+        val pmGranted = pm.contains("granted=true", ignoreCase = true) ||
+            pm.contains("has android.permission.WRITE_SECURE_SETTINGS") ||
             (pm.contains("Package") && pm.contains("WRITE_SECURE_SETTINGS") &&
                 !pm.contains("does not have", ignoreCase = true) &&
                 !pm.contains("not granted", ignoreCase = true))

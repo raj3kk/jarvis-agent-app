@@ -181,6 +181,8 @@ import com.jarvis.autonomous.service.JarvisAccessibilityService
 import com.jarvis.autonomous.service.JarvisForegroundService
 import com.jarvis.autonomous.service.JarvisWhiteboardService
 import com.jarvis.autonomous.shizuku.ShizukuGuard
+import com.jarvis.autonomous.shizuku.ShizukuManager
+import com.jarvis.autonomous.shell.WatchdogBootstrap
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -2771,6 +2773,23 @@ fun PermissionsChecklistScreen() {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var refreshTick by remember { mutableIntStateOf(0) }
+    val prefs = remember { JarvisPreferences(context) }
+    val watchdogScope = rememberCoroutineScope()
+    var watchdogStatus by remember { mutableStateOf("") }
+    // 1.67.0 (S1.2): watchdog status line — grant held / last
+    // re-apply / paused / attempts this episode. Re-read on
+    // every refreshTick (the grant button bumps it).
+    val watchdogLine = remember(refreshTick) {
+        val parts = mutableListOf<String>()
+        parts += if (prefs.watchdogEnabled) "Watchdog ON" else "Watchdog OFF"
+        parts += if (prefs.watchdogGrantVerified) "grant verified" else "grant nahi hai — pehle Grant karo"
+        if (prefs.guardLastReapplyMs > 0L) parts += "aakhri re-apply hua tha"
+        if (prefs.guardPausedUntilMs > System.currentTimeMillis()) parts += "guard paused hai (24 ghante)"
+        if (prefs.guardReapplyAttemptsThisEpisode > 0) {
+            parts += "is episode me ${prefs.guardReapplyAttemptsThisEpisode}/5 attempts"
+        }
+        parts.joinToString(" • ")
+    }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -2953,6 +2972,208 @@ fun PermissionsChecklistScreen() {
                 )
             }
         )
+
+        // 1.67.0 (S4): Vivo keep-alive checklist. Battery
+        // exemption (upar card 3) Jarvis khud verify karta hai —
+        // baaki items ke liye Vivo koi public read nahi deta,
+        // isliye har tick user ki apni baat hai ("maine khud
+        // check karke tick kiya") — UI ye saaf kehta hai, aur
+        // koi item kabhi GRANTED ke roop me nahi dikhaya jata.
+        // 1.67.0 (S5.2): the never-Force-Stop rule lives here too.
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = JarvisTheme.Ink),
+            shape = RoundedCornerShape(14.dp)
+        ) {
+            Column(modifier = Modifier.padding(14.dp)) {
+                Text(
+                    text = "Vivo Keep-Alive Checklist — Jarvis ko bina ruke chalane ke liye",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Battery exemption (upar card 3) Jarvis khud verify karta hai. Neeche wale items Vivo verify nahi karne deta — jo tumne khud kiya ho use tick karo. Tick tumhari baat hai, system read nahi.",
+                    fontSize = 12.sp,
+                    color = JarvisTheme.Border
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = "1. Unrestricted Battery — upar card 3 dekho (GRANTED hone par ye poora hai).",
+                    fontSize = 12.sp,
+                    color = Color.White
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                ChecklistTickRow(
+                    number = "2",
+                    title = "Autostart ON",
+                    instruction = "Settings → Apps → Jarvis → Autostart ON karo — warna reboot ke baad Jarvis khud start nahi hoga.",
+                    done = prefs.checklistAutostartDone,
+                    onToggle = {
+                        prefs.checklistAutostartDone = !prefs.checklistAutostartDone
+                        refreshTick++
+                    },
+                    actionButtonText = "App Settings kholo",
+                    onActionClick = {
+                        context.startActivity(
+                            Intent(
+                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.parse("package:${context.packageName}")
+                            ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                        )
+                    }
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                ChecklistTickRow(
+                    number = "3",
+                    title = "Recents me lock karo",
+                    instruction = "Recents (square button) me Jarvis card ko lock karo — swipe karke hatane par bhi band na ho.",
+                    done = prefs.checklistRecentsLockDone,
+                    onToggle = {
+                        prefs.checklistRecentsLockDone = !prefs.checklistRecentsLockDone
+                        refreshTick++
+                    }
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                ChecklistTickRow(
+                    number = "4",
+                    title = "iManager cleaner se bachao",
+                    instruction = "iManager → App manager → Jarvis → background cleanup OFF rakho — warna iManager Jarvis ko band kar dega.",
+                    done = prefs.checklistNoCleanerDone,
+                    onToggle = {
+                        prefs.checklistNoCleanerDone = !prefs.checklistNoCleanerDone
+                        refreshTick++
+                    }
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                ChecklistTickRow(
+                    number = "5",
+                    title = "Power saving se bachao",
+                    instruction = "Battery → Power saving ON ho to Jarvis band ho sakta hai — power saving me Jarvis ko allow rakho.",
+                    done = prefs.checklistNoPowerSavingDone,
+                    onToggle = {
+                        prefs.checklistNoPowerSavingDone = !prefs.checklistNoPowerSavingDone
+                        refreshTick++
+                    }
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = "6. Restricted Settings — upar wala Restricted Settings card dekho (Accessibility toggle grey ho to).",
+                    fontSize = 12.sp,
+                    color = Color.White
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = "Jarvis ko kabhi Force Stop mat karo — uske baad kuch bhi use wapas nahi la sakta, sirf tum app kholo to.",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = JarvisTheme.Executing
+                )
+            }
+        }
+
+        // 1.67.0 (S1.2): Watchdog — the one-time grant wizard +
+        // status, on the existing setup screen (no new tab). The
+        // grant runs AFTER Shizuku is up, verifies by read-back,
+        // and only then turns the watchdog ON. Turning the
+        // watchdog OFF removes self-healing — the card says so.
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = JarvisTheme.Ink),
+            shape = RoundedCornerShape(14.dp)
+        ) {
+            Column(modifier = Modifier.padding(14.dp)) {
+                Text(
+                    text = "Watchdog — Accessibility self-heal",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Grant ke baad Jarvis apni Accessibility entry khud dobara ON kar leta hai — Shizuku server band ho tab bhi. Grant ek baar hota hai (Wi-Fi pairing session me), phir reboot ke baad bhi rehta hai.",
+                    fontSize = 12.sp,
+                    color = JarvisTheme.Border
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = watchdogLine,
+                    fontSize = 12.sp,
+                    color = Color.White
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Button(
+                        onClick = {
+                            watchdogScope.launch {
+                                if (!WatchdogBootstrap.isDeclared(context)) {
+                                    watchdogStatus = WatchdogBootstrap.declarationMissingDetail()
+                                    return@launch
+                                }
+                                watchdogStatus = "Grant kar raha hoon…"
+                                // 1.67.0 rebase: the 1.65.0 bootstrap
+                                // (helper grant_watchdog first, Shizuku
+                                // fallback, read-back verified) is the
+                                // one grant path — no duplicate wizard.
+                                val result = WatchdogBootstrap.runGrant(context) { cmd ->
+                                    ShizukuManager.exec(cmd).getOrNull()
+                                }
+                                prefs.watchdogGrantVerified = result.verified
+                                if (result.verified) {
+                                    prefs.watchdogEnabled = true
+                                    watchdogStatus = "Watchdog grant verified (${result.transport}) — Accessibility self-heal ON hai."
+                                } else {
+                                    watchdogStatus = "Grant verify nahi hua: ${result.reason}"
+                                }
+                                refreshTick++
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
+                    ) {
+                        Text(
+                            text = "Grant karo",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "Watchdog",
+                            fontSize = 12.sp,
+                            color = Color.White
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Switch(
+                            checked = prefs.watchdogEnabled,
+                            onCheckedChange = {
+                                prefs.watchdogEnabled = it
+                                refreshTick++
+                            }
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Watchdog OFF karne se self-heal band ho jata hai — Accessibility band hone par Jarvis khud wapas ON nahi karega.",
+                    fontSize = 12.sp,
+                    color = JarvisTheme.Border
+                )
+                if (watchdogStatus.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = watchdogStatus,
+                        fontSize = 12.sp,
+                        color = Color.White
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -3002,6 +3223,61 @@ fun PermissionItemCard(
             ) {
                 Text(
                     text = if (isGranted) "Re-check / Configure" else buttonText,
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun ChecklistTickRow(
+    number: String,
+    title: String,
+    instruction: String,
+    done: Boolean,
+    onToggle: () -> Unit,
+    actionButtonText: String? = null,
+    onActionClick: (() -> Unit)? = null
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "$number. $title",
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                color = Color.White,
+                modifier = Modifier.weight(1f)
+            )
+            Button(
+                onClick = onToggle,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (done) JarvisTheme.Success else JarvisTheme.Primary
+                )
+            ) {
+                Text(
+                    text = if (done) "✓ Kar liya" else "Maine kar liya",
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+        Text(text = instruction, fontSize = 12.sp, color = JarvisTheme.Border)
+        if (actionButtonText != null && onActionClick != null) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Button(
+                onClick = onActionClick,
+                colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
+            ) {
+                Text(
+                    text = actionButtonText,
                     color = Color.White,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold

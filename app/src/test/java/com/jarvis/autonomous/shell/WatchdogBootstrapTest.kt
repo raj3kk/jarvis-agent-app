@@ -90,4 +90,92 @@ class WatchdogBootstrapTest {
         assertFalse(result.verified)
         assertTrue(result.reason.contains("read-back verify nahi hua"))
     }
+
+    // 1.67.0 (S1.2): pure allowlist tests from the keep-alive slice.
+    @Test
+    fun grantRunsExactlyTheTwoAllowlistedCommandsInOrder() {
+        val seen = mutableListOf<String>()
+        val outcome = runBlocking {
+            WatchdogBootstrap.runGrant { cmd ->
+                seen.add(cmd)
+                Result.success("")
+            }
+        }
+        assertEquals(WatchdogBootstrap.GrantOutcome.Granted, outcome)
+        assertEquals(WatchdogBootstrap.GRANT_COMMANDS, seen)
+        assertEquals(2, seen.size)
+    }
+
+    @Test
+    fun grantCommandsAreOnlyTheTwoBootstrapCommands() {
+        assertEquals(
+            listOf(
+                "pm grant com.jarvis.autonomous android.permission.WRITE_SECURE_SETTINGS",
+                "cmd appops set com.jarvis.autonomous ACCESS_RESTRICTED_SETTINGS allow"
+            ),
+            WatchdogBootstrap.GRANT_COMMANDS
+        )
+        // Never grant anything else: no device-owner, no other
+        // permission, no other app-op in the allowlist.
+        assertTrue(WatchdogBootstrap.GRANT_COMMANDS.none { it.contains("device-owner") })
+        assertTrue(WatchdogBootstrap.GRANT_COMMANDS.none { it.contains("com.jarvis.autonomous ") && it.contains("pm grant") && !it.contains("WRITE_SECURE_SETTINGS") })
+    }
+
+    @Test
+    fun firstCommandFailureStopsBeforeTheSecond() {
+        val seen = mutableListOf<String>()
+        val outcome = runBlocking {
+            WatchdogBootstrap.runGrant { cmd ->
+                seen.add(cmd)
+                Result.failure<String>(RuntimeException("exit 255"))
+            }
+        }
+        assertEquals(1, seen.size)
+        val failed = outcome as WatchdogBootstrap.GrantOutcome.Failed
+        assertEquals(WatchdogBootstrap.GRANT_PERMISSION_COMMAND, failed.command)
+        assertTrue(failed.reason.contains("255"))
+    }
+
+    @Test
+    fun secondCommandFailureNamesTheSecondCommand() {
+        val calls = mutableListOf<String>()
+        val outcome = runBlocking {
+            WatchdogBootstrap.runGrant { cmd ->
+                calls.add(cmd)
+                if (cmd.startsWith("cmd appops")) Result.failure<String>(RuntimeException("op failed"))
+                else Result.success("")
+            }
+        }
+        assertEquals(2, calls.size)
+        val failed = outcome as WatchdogBootstrap.GrantOutcome.Failed
+        assertEquals(WatchdogBootstrap.ALLOW_RESTRICTED_SETTINGS_COMMAND, failed.command)
+    }
+
+    @Test
+    fun executorThrowIsAFailureNotACrash() {
+        val outcome = runBlocking {
+            WatchdogBootstrap.runGrant { throw IllegalStateException("bind failed") }
+        }
+        val failed = outcome as WatchdogBootstrap.GrantOutcome.Failed
+        assertEquals(WatchdogBootstrap.GRANT_PERMISSION_COMMAND, failed.command)
+        assertTrue(failed.reason.contains("bind failed"))
+    }
+
+    @Test
+    fun declarationCheckMatchesTheManifestPermission() {
+        assertTrue(
+            WatchdogBootstrap.isDeclared(
+                arrayOf("android.permission.INTERNET", "android.permission.WRITE_SECURE_SETTINGS")
+            )
+        )
+        assertFalse(WatchdogBootstrap.isDeclared(arrayOf("android.permission.INTERNET")))
+        assertFalse(WatchdogBootstrap.isDeclared(null))
+        assertFalse(WatchdogBootstrap.isDeclared(emptyArray()))
+    }
+
+    @Test
+    fun declarationMissingDetailNamesTheExactReason() {
+        assertTrue(WatchdogBootstrap.declarationMissingDetail().contains("WRITE_SECURE_SETTINGS"))
+        assertTrue(WatchdogBootstrap.declarationMissingDetail().contains("pm grant fail"))
+    }
 }

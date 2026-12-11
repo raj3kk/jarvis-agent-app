@@ -36,6 +36,12 @@ internal object ChainFailureSurfacer {
     /** The Accessibility guard could not run because the Shizuku server is down. */
     const val KIND_SHIZUKU_DOWN = "shizuku_down"
 
+    /** 1.67.0 (S3.2/S5.1): the FGS kept failing to resume pending work (3rd consecutive BACKSTOP_RESUME_MISS). Also the worker-alive "reopen Jarvis" prompt — one surface, two purposes. */
+    const val KIND_RESUME_MISS = "resume_miss"
+
+    /** 1.67.0 (S1.6): the watchdog spent its 5 re-apply attempts in one episode and the setting is still OFF/absent. */
+    const val KIND_WATCHDOG_EXHAUSTED = "watchdog_exhausted"
+
     private const val PREFS_NAME = "jarvis_chain_failure"
     private const val KEY_PREFIX = "last_notice_day_"
     private const val NOTIFICATION_ID = 9002
