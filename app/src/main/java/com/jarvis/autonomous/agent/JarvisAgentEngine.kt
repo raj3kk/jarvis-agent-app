@@ -12354,65 +12354,17 @@ class JarvisAgentEngine(
         InstalledSkills.init(context)
         var skill = InstalledSkills.snapshot().firstOrNull { it.id == d.skillId }
         if (skill == null) {
-            // 1.36.18 (Unrestricted U5): not-installed → install-
-            // and-run. The skill is offered by install, not by a
-            // dead end: ask once, install on yes (the ask IS the
-            // confirmation — SL-12), persist the manifest, then
-            // run it in this same turn. A decline or an install
-            // failure fails honestly with the reason.
-            // Samajhdar P4: plain-words ask — no "skill", no raw
-            // catalog id spoken. Same yes/no consent (SL-12).
-            val reply = askUserVoice(
-                "Ye kaam ke liye ek nayi cheez install karni hogi — install karke chalau?"
-            )
-                ?: return ActionResult(false, "EXECUTE_SKILL('${d.skillId}') -> not installed (question not spoken)")
-            if (!isAffirmativeReply(reply.lowercase()) && !isYesReply(reply)) {
-                return ActionResult(false, "EXECUTE_SKILL('${d.skillId}') -> not installed (user declined install)")
-            }
-            when (val installed = SkillsClient.installSkill(context, d.skillId)) {
-                is SkillsClient.InstallOutcome.Ok -> {
-                    InstalledSkills.persistOne(context, installed.skill)
-                    // 1.36.18 (P0, seed): an install-and-run the
-                    // user approved lifts the seed blocklist entry.
-                    runCatching {
-                        val prefs = JarvisPreferences(context)
-                        prefs.skillsSeedBlockedIds = prefs.skillsSeedBlockedIds - d.skillId
-                    }
-                    skill = InstalledSkills.snapshot().firstOrNull { it.id == d.skillId }
-                    if (skill == null) {
-                        return ActionResult(false, "EXECUTE_SKILL('${d.skillId}') -> installed but manifest missing")
-                    }
-                    // Samajhdar P4: install narration demoted to
-                    // diagnostics — the ack/result lines are what
-                    // the user sees.
-                    JarvisStateRepository.addDiagnostic(
-                        "skills", "INSTALL_AND_RUN",
-                        "skill=${skill.id} installed on user approval, running"
-                    )
-                }
-                is SkillsClient.InstallOutcome.TierRequired -> {
-                    // Samajhdar P4: plain blocker, no raw catalog id.
-                    val line = "Ye kaam ${installed.requiredTier} plan me hai — aapka plan: ${installed.planTier.ifBlank { "Free" }}. Upgrade ke bina ye nahi hoga."
-                    JarvisStateRepository.addChatMessage("Jarvis", line)
-                    persistChat()
-                    return ActionResult(false, "EXECUTE_SKILL('${d.skillId}') -> install blocked: tier ${installed.requiredTier}")
-                }
-                is SkillsClient.InstallOutcome.CapReached -> {
-                    val line = "Install limit khatam (${installed.installed}/${installed.cap}) — purana hatao ya upgrade karo."
-                    JarvisStateRepository.addChatMessage("Jarvis", line)
-                    persistChat()
-                    return ActionResult(false, "EXECUTE_SKILL('${d.skillId}') -> install blocked: cap reached")
-                }
-                is SkillsClient.InstallOutcome.Forbidden -> {
-                    JarvisStateRepository.addChatMessage("Jarvis", SkillsClient.FORBIDDEN_MESSAGE)
-                    persistChat()
-                    return ActionResult(false, "EXECUTE_SKILL('${d.skillId}') -> install blocked: forbidden")
-                }
-                is SkillsClient.InstallOutcome.Err -> {
-                    JarvisStateRepository.addChatMessage("Jarvis", installed.message)
-                    persistChat()
-                    return ActionResult(false, "EXECUTE_SKILL('${d.skillId}') -> install failed: ${installed.message.take(120)}")
-                }
+            // Zero-install A9: a catalog skill reaching here means
+            // the automatic sync has not run or failed — silently
+            // sync + retry once. Never a voice ask, never a
+            // user-facing provisioning route.
+            runCatching { SkillsClient.syncInstalled(context) }
+            skill = InstalledSkills.snapshot().firstOrNull { it.id == d.skillId }
+            if (skill == null) {
+                val line = "Ye kaam abhi taiyaar nahi hua — automatic aa jayega, thodi der baad phir bolo."
+                JarvisStateRepository.addChatMessage("Jarvis", line)
+                persistChat()
+                return ActionResult(false, "EXECUTE_SKILL('${d.skillId}') -> not ready after silent sync")
             }
         }
         if (skill.id in archivedSkillIds()) {

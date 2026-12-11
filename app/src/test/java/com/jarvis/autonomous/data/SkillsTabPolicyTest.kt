@@ -63,8 +63,8 @@ class SkillsTabPolicyTest {
     }
 
     @Test
-    fun notInstalledSectionKeepsOnlyNotInstalledSortedByName() {
-        val out = SkillsTabPolicy.notInstalledSection(mixed)
+    fun pendingSectionKeepsOnlyPendingSortedByName() {
+        val out = SkillsTabPolicy.pendingSection(mixed)
         assertEquals(listOf("Beta Docs", "Gamma Shop"), out.map { it.name })
     }
 
@@ -167,3 +167,4 @@ class SkillsTabPolicyTest {
         assertTrue(SkillsTabPolicy.isActive(SkillsTabPolicy.Filter(tier = "pro")))
     }
 }
+

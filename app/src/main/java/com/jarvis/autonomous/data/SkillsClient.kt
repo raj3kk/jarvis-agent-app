@@ -5,7 +5,11 @@ import android.util.Base64
 import com.jarvis.autonomous.agent.SkillStepExecutor
 import java.security.SecureRandom
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -117,6 +121,8 @@ object SkillsClient {
          * after a tenant refresh; never a fake success.
          */
         data object Forbidden : InstallOutcome
+        /** Zero-install: hub 429 — typed, retryable, never "Fail: rate_limited". */
+        data object RateLimited : InstallOutcome
         data class Err(val message: String) : InstallOutcome
     }
 
@@ -127,7 +133,7 @@ object SkillsClient {
      * through. Never "Fail: forbidden".
      */
     const val FORBIDDEN_MESSAGE =
-        "Tenant badal gaya hai — Pairing card se dobara pair karo, phir install hoga."
+        "Tenant badal gaya hai — Pairing card se dobara pair karo, phir skills automatic aa jayengi."
 
     // ---- Pure helpers (JVM unit test seam — no Android, no network) ----
 
@@ -137,6 +143,10 @@ object SkillsClient {
     /** Frozen payload for POST /api/skills/catalog/install (hub.ts). */
     fun installPayloadRaw(tenantId: String, skillId: String): String =
         "catalog-install:$tenantId:$skillId"
+
+    /** Frozen payload for POST /api/skills/catalog/install-all (zero-install bulk). */
+    fun installAllPayloadRaw(tenantId: String): String =
+        "catalog-install-all:$tenantId"
 
     /** Gate values the hub may send (skills-catalog.ts SkillGate). */
     fun normalizeGate(raw: String): String = when (raw.trim().lowercase()) {
@@ -365,6 +375,7 @@ object SkillsClient {
         }
         return when (json.optString("error", "")) {
             "forbidden" -> InstallOutcome.Forbidden
+            "rate_limited" -> InstallOutcome.RateLimited
             "skill_tier_required" -> InstallOutcome.TierRequired(
                 requiredTier = json.optString("required_tier", ""),
                 planTier = json.optString("plan_tier", "")
@@ -414,7 +425,7 @@ object SkillsClient {
      * misattributed to the hub ("Hub se jawab nahi mila").
      */
     private sealed interface SignedResult {
-        data class Ok(val json: JSONObject) : SignedResult
+        data class Ok(val json: JSONObject, val httpCode: Int = 200) : SignedResult
         data object SignFailed : SignedResult
         data object TransportFailed : SignedResult
     }
@@ -447,8 +458,8 @@ object SkillsClient {
             .apply { headers.forEach { (k, v) -> addHeader(k, v) } }
             .get()
             .build()
-        val json = execute(request) ?: return SignedResult.TransportFailed
-        return SignedResult.Ok(json)
+        val (json, code) = execute(request) ?: return SignedResult.TransportFailed
+        return SignedResult.Ok(json, code)
     }
 
     private suspend fun postSignedRaw(
@@ -463,18 +474,22 @@ object SkillsClient {
             .apply { headers.forEach { (k, v) -> addHeader(k, v) } }
             .post(body.toString().toRequestBody("application/json".toMediaType()))
             .build()
-        val json = execute(request) ?: return SignedResult.TransportFailed
-        return SignedResult.Ok(json)
+        val (json, code) = execute(request) ?: return SignedResult.TransportFailed
+        return SignedResult.Ok(json, code)
     }
 
-    private suspend fun execute(request: Request): JSONObject? = withContext(Dispatchers.IO) {
-        runCatching {
-            httpClient.newCall(request).execute().use { resp ->
-                val text = runCatching { resp.body?.string() ?: "" }.getOrDefault("")
-                runCatching { JSONObject(text) }.getOrNull()
-            }
-        }.getOrNull()
-    }
+    /** Body JSON + HTTP status (zero-install: 404 on install-all = fall back). */
+    private suspend fun execute(request: Request): Pair<JSONObject, Int>? =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                httpClient.newCall(request).execute().use { resp ->
+                    val text = runCatching { resp.body?.string() ?: "" }.getOrDefault("")
+                    val json = runCatching { JSONObject(text) }.getOrNull()
+                        ?: JSONObject()
+                    json to resp.code
+                }
+            }.getOrNull()
+        }
 
     // ---- Tenant id (install needs it in the body; the hub 400s on empty) ----
 
@@ -614,99 +629,161 @@ object SkillsClient {
 
     sealed interface SyncOutcome {
         data class Ok(
+            /** Post-seed installed rows (full catalog rows). */
             val installed: List<CatalogSkill>,
             val syncedAtMs: Long,
-            /**
-             * Samajhdar P7: ids whose manifest this sync
-             * AUTO-UPDATED to the newer catalog version (the
-             * list response already carried it). Replaces the
-             * old updatesAvailable flag — there is no pending
-             * state any more, the update has landed.
-             */
+            /** Full catalog with post-seed installed flags (tab display). */
+            val catalog: List<CatalogSkill> = emptyList(),
+            val planTier: String = "",
+            /** Eligible in-tier total (24 free / 61 pro today) — honest denominator. */
+            val catalogTotal: Int = 0,
+            /** Ids auto-updated this sync (zero-install A1). */
             val updated: List<String> = emptyList(),
-            /** 1.36.18 (P0, seed): ids the seed installed on this sync (empty when nothing was missing). */
+            /** Ids the seed installed this sync. */
             val seeded: List<String> = emptyList(),
-            /** Samajhdar P7: seed-eligible skills still missing after this run (pacing / early stop / free-slot guard). */
+            /** Eligible skills still missing after this sync. */
             val remaining: Int = 0,
-            /** Samajhdar P7: why the seed stopped early, or null when it ran to its paced end. */
+            /** Tier-refused ids (skipped, rest still tried). */
+            val refused: List<String> = emptyList(),
+            /** Non-null when seeding stopped early (cap/429/transport/…). */
             val stoppedEarly: String? = null,
-            /** Samajhdar P7: ids the hub refused for tier reasons this run. */
-            val refused: List<String> = emptyList()
+            /** Ids dropped locally this sync (downgrade/removed/hub-disabled). */
+            val dropped: List<String> = emptyList(),
+            /** Dropped ids that were above the new plan tier (ZM-9 notice). */
+            val downgradeDropped: List<String> = emptyList()
         ) : SyncOutcome
         data class Err(val message: String) : SyncOutcome
     }
 
     /**
-     * 1.30.0 (S1) — pull the FULL manifests of the installed
-     * catalog skills and persist them locally (JarvisStore
-     * SEC_INSTALLED_SKILLS via InstalledSkills). The catalog list
-     * endpoint already returns every row with its full manifest
-     * nested under `manifest`, so no separate detail endpoint is
-     * needed: one listCatalog call carries everything.
-     *
-     * Samajhdar P7 (skills auto): a newer catalog manifest
-     * AUTO-APPLIES in the same sync ([InstalledSkills.persist]
-     * merge — `enabled` preserved, no-downgrade guard, updated
-     * ids reported in [SyncOutcome.Ok.updated]). The old S6
-     * "flag it and wait for the Update tap" contract is gone:
-     * the manifest was already downloaded, throwing it away was
-     * the whole bug. The seed then installs missing tier-allowed
-     * skills, paced ([SEED_MAX_INSTALLS_PER_RUN]); a retryable
-     * remainder sets JarvisPreferences.skillsSyncPending so the
-     * backstop tick finishes the job, and every successful sync
-     * stamps lastSkillsSyncMs for the 6 h throttle.
-     *
-     * Call after an install, on foreground-service start, from
-     * the backstop tick (pending or > 6 h), and when the Skills
-     * tab opens. Never throws: a failed sync returns Err and the
-     * last good local copy stays in place, so
-     * InstalledSkills.snapshot() keeps working offline.
+     * Zero-install single-flight (A4): concurrent sync triggers
+     * (FGS + pairing + tab + backstop) coalesce onto ONE run and
+     * share its outcome — never parallel-seed, never double-burn
+     * the hub rate bucket. Pure seam, JVM-tested.
      */
-    suspend fun syncInstalled(context: Context): SyncOutcome {
-        return runCatching {
-            when (val result = listCatalog(context)) {
-                is CatalogOutcome.Ok -> {
-                    val installed = result.result.skills.filter { it.installed }
-                    val nowMs = System.currentTimeMillis()
-                    InstalledSkills.init(context)
-                    val updated = InstalledSkills.persist(context, installed, nowMs)
-                    // 1.36.18 (P0, seed) + Samajhdar P7 pacing:
-                    // install missing tier-allowed skills, at most
-                    // SEED_MAX_INSTALLS_PER_RUN this run. Best-
-                    // effort — a stopped seed leaves the rest for
-                    // the next sync; the outcome still reports the
-                    // sync itself as Ok, now WITH the remainder.
-                    val seed = runCatching {
-                        seedMissingSkills(context, result.result.skills, result.result.planTier)
-                    }.getOrNull()
-                    runCatching {
-                        val prefs = JarvisPreferences(context)
-                        prefs.lastSkillsSyncMs = nowMs
-                        prefs.skillsSyncPending = seed?.syncPending ?: false
-                    }
-                    SyncOutcome.Ok(
-                        installed = installed,
-                        syncedAtMs = nowMs,
-                        updated = updated.sorted(),
-                        seeded = seed?.installed.orEmpty(),
-                        remaining = seed?.remaining ?: 0,
-                        stoppedEarly = seed?.stoppedEarly,
-                        refused = seed?.refused.orEmpty()
-                    )
-                }
-                is CatalogOutcome.Err -> SyncOutcome.Err(result.message)
+    internal class SingleFlight<T>(
+        private val scope: CoroutineScope =
+            CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    ) {
+        private val lock = Any()
+        private var inFlight: Deferred<T>? = null
+
+        suspend fun run(block: suspend () -> T): T {
+            val deferred = synchronized(lock) {
+                inFlight?.takeIf { it.isActive } ?: scope.async { block() }
+                    .also { inFlight = it }
             }
-        }.getOrElse { e ->
-            SyncOutcome.Err("Sync nahi hua (${e.javaClass.simpleName}) — purani list hi rahegi.")
+            return deferred.await()
         }
     }
 
+    private val syncFlight = SingleFlight<SyncOutcome>()
+
+    /** Backstop rule (A5): sync when pending or last success > 6h ago. Pure. */
+    fun shouldSyncSkills(pending: Boolean, lastSyncMs: Long, nowMs: Long): Boolean =
+        pending || lastSyncMs <= 0L || nowMs - lastSyncMs > 6L * 60 * 60 * 1000
+
     /**
-     * 1.30.0 (S1) — the callable entry point for FGS start. The
-     * parent wires this into JarvisForegroundService.onCreate (this
-     * file must NOT touch the service itself). Best-effort: a failed
-     * sync is an Err, never a crash, never a block on service start.
+     * Legacy-blocklist migration (A8, pure): the first zero-install
+     * sync clears the deliberate-uninstall blocklist exactly once
+     * so those skills seed again; afterwards it is left as-is.
+     * Returns (effectiveBlocked, clearedNow).
      */
+    fun migrateBlocklist(blocked: Set<String>, alreadyCleared: Boolean):
+        Pair<Set<String>, Boolean> =
+        if (alreadyCleared) blocked to false else emptySet<String>() to true
+
+    /**
+     * Zero-install sync (A1-A5): pull the tier-filtered catalog
+     * (full manifests), auto-apply newer manifests, drop
+     * above-tier/removed skills (downgrade notice persisted),
+     * seed every missing in-tier skill (bulk install-all when the
+     * hub offers it, paced one-by-one fallback), warm the
+     * embedding cache, and report seeded/updated/remaining/
+     * stoppedEarly honestly. Single-flight. Never throws: a
+     * failed sync returns Err, sets skillsSyncPending for the
+     * backstop, and the last good local copy stays usable offline.
+     */
+    suspend fun syncInstalled(context: Context): SyncOutcome =
+        syncFlight.run { syncInstalledLocked(context.applicationContext) }
+
+    private suspend fun syncInstalledLocked(context: Context): SyncOutcome {
+        return runCatching {
+            when (val result = listCatalog(context)) {
+                is CatalogOutcome.Ok -> {
+                    val catalog = result.result.skills
+                    val planTier = result.result.planTier
+                    val eligible = eligibleForTier(planTier, catalog)
+                    val nowMs = System.currentTimeMillis()
+                    InstalledSkills.init(context)
+                    val previous = InstalledSkills.snapshot()
+                    val previousTierById = previous.associate { it.id to it.tier }
+                    val installedRows = catalog.filter { it.installed }
+                    val merge = InstalledSkills.persist(context, installedRows, nowMs)
+                    // ZM-9: dropped above-tier skills = downgrade.
+                    val fullTier = planTier.trim().lowercase() in setOf("pro", "business")
+                    val downgradeDropped = if (fullTier) emptyList() else
+                        merge.droppedIds.filter {
+                            (previousTierById[it] ?: "free").trim().lowercase() != "free"
+                        }
+                    val prefs = JarvisPreferences(context)
+                    if (downgradeDropped.isNotEmpty()) {
+                        runCatching {
+                            prefs.skillsDowngradeNoticeIds =
+                                prefs.skillsDowngradeNoticeIds + downgradeDropped.toSet()
+                        }
+                    }
+                    val seed = runCatching {
+                        seedMissingSkills(context, catalog, planTier)
+                    }.getOrElse {
+                        SeedResult(emptyList(), emptyList(), "seed fail (${it.javaClass.simpleName})",
+                            remaining = eligible.count { e ->
+                                InstalledSkills.snapshot().none { it.id == e.id }
+                            })
+                    }
+                    val snapshotIds = InstalledSkills.snapshot().map { it.id }.toSet()
+                    val postCatalog = catalog.map {
+                        it.copy(installed = it.id in snapshotIds)
+                    }
+                    val postInstalled = postCatalog.filter { it.installed }
+                    runCatching {
+                        prefs.lastSkillsSyncMs = nowMs
+                        prefs.skillsSyncPending = seed.syncPending
+                    }
+                    // A5: embedding warm-up inside sync so no
+                    // trigger can forget it.
+                    runCatching {
+                        SkillEmbeddingCache.refreshAsync(InstalledSkills.snapshot()) { text ->
+                            SemanticMemoryCoordinator.getInstance(context).encodeQuery(text)
+                        }
+                    }
+                    SyncOutcome.Ok(
+                        installed = postInstalled,
+                        syncedAtMs = nowMs,
+                        catalog = postCatalog,
+                        planTier = planTier,
+                        catalogTotal = eligible.size,
+                        updated = merge.updatedIds,
+                        seeded = seed.installed,
+                        remaining = seed.remaining,
+                        refused = seed.refused,
+                        stoppedEarly = seed.stoppedEarly,
+                        dropped = merge.droppedIds,
+                        downgradeDropped = downgradeDropped
+                    )
+                }
+                is CatalogOutcome.Err -> {
+                    runCatching { JarvisPreferences(context).skillsSyncPending = true }
+                    SyncOutcome.Err(result.message)
+                }
+            }
+        }.getOrElse { e ->
+            runCatching { JarvisPreferences(context).skillsSyncPending = true }
+            SyncOutcome.Err("Sync nahi hua (${e.javaClass.simpleName}) — purani list hi rahegi, automatic dobara try hoga.")
+        }
+    }
+
+    /** FGS-start entry point (same single-flight sync). */
     suspend fun syncInstalledOnServiceStart(context: Context): SyncOutcome =
         syncInstalled(context)
 
@@ -720,6 +797,7 @@ object SkillsClient {
             "unauthorized" -> "Hub ne mana kar diya — pairing check karo."
             // 1.36.9: the hub 403 on a tenant mismatch — never "Fail: forbidden".
             "forbidden" -> FORBIDDEN_MESSAGE
+            "rate_limited" -> "Hub busy hai (rate limit) — skills thodi der me automatic taiyaar ho jayengi."
             "" -> "Hub se jawab nahi mila — pairing ya network check karo."
             else -> "Fail: $error"
         }
@@ -853,7 +931,7 @@ object SkillsClient {
         return buildPromptContext(installed)
     }
 
-    private fun buildPromptContext(skills: List<InstalledSkill>): String {
+    internal fun buildPromptContext(skills: List<InstalledSkill>): String {
         if (skills.isEmpty()) return ""
         val lines = ArrayList<String>()
         var used = 0
@@ -902,7 +980,7 @@ object SkillsClient {
      * One paced seed run's plan (pure, JVM test seam).
      * [toInstall] is this run's batch (≤ [SEED_MAX_INSTALLS_PER_RUN]);
      * [remaining] counts eligible-missing skills NOT in the batch;
-     * [skippedFreeTierGuard] is the interim free-slot guard below.
+     * [skippedFreeTierGuard] is kept false (guard removed in 1.72.0 zero-install).
      */
     data class SeedPlan(
         val toInstall: List<CatalogSkill>,
@@ -911,21 +989,13 @@ object SkillsClient {
     )
 
     /**
-     * Samajhdar P7 seed planning (pure): eligible − installed −
-     * blocklisted, paced to one batch.
-     *
-     * FREE-SLOT INTERIM GUARD: the free plan's install cap is 1
-     * (hub PLAN_LIMITS.free.skills) while 24 free skills exist.
-     * Seeding a free tenant would burn the user's ONLY slot on
-     * whichever skill sorts first in the catalog and take away
-     * his manual choice. Until the pricing decision (cap 1 → 24,
-     * owed by the user/CEO) lands, the seed SKIPS free-tier-only
-     * tenants entirely — manual install stays the user's pick,
-     * and auto-update still applies to whatever he installed.
-     * The tier IS known client-side here: [planTier] is the hub's
-     * own `plan_tier` from the catalog response; blank/unknown
-     * fails closed to free-only eligibility, so it is guarded
-     * the same way. Pro/Business (uncapped) seed everything.
+     * Seed planning (pure): eligible - installed - blocklisted,
+     * paced to one batch. Zero-install (1.72.0): the samajhdar
+     * free-slot interim guard is REMOVED — the hub free cap is
+     * raised to cover all free skills (server slice deploys
+     * before this app merges), so free tenants seed their 24
+     * automatically like Pro seeds 61. Blank/unknown tier still
+     * fails closed to free-only eligibility.
      */
     fun seedPlan(
         planTier: String,
@@ -937,9 +1007,6 @@ object SkillsClient {
         val missing = eligibleForTier(planTier, catalog)
             .filter { it.id !in installedIds && it.id !in blockedIds }
         if (missing.isEmpty()) return SeedPlan(emptyList(), 0, false)
-        if (!isFullTier(planTier)) {
-            return SeedPlan(emptyList(), missing.size, skippedFreeTierGuard = true)
-        }
         val batch = missing.take(limit.coerceAtLeast(0))
         return SeedPlan(batch, missing.size - batch.size, skippedFreeTierGuard = false)
     }
@@ -949,20 +1016,20 @@ object SkillsClient {
         val installed: List<String>,
         /** Skill ids the hub refused for tier reasons (skipped, the rest still tried). */
         val refused: List<String>,
-        /** Non-null when the loop stopped early (transport error / forbidden / cap) — the rest retries on the next sync. */
+        /** Non-null when the loop stopped early — the rest retries on the next sync. */
         val stoppedEarly: String?,
-        /** Samajhdar P7: eligible-missing skills still not installed after this run. */
+        /** Eligible skills still missing after this run (honest progress). */
         val remaining: Int = 0,
-        /** Samajhdar P7: the free-slot interim guard skipped seeding (see [seedPlan]). */
+        /** True when stoppedEarly is a retryable hub limit (429). */
+        val retryable: Boolean = false,
+        /** Kept for samajhdar P7 callers/tests; always false since 1.72.0. */
         val skippedFreeTierGuard: Boolean = false
     ) {
         /**
-         * True when another sync should retry soon (the backstop
-         * pending flag): a paced remainder, or a transport stop.
-         * Cap/forbidden/free-guard remainders do NOT pend — they
-         * need a user/server change, and the 6 h sync catches
-         * them; pending on them would pull the catalog every
-         * 15-min tick for nothing.
+         * True when another sync should retry soon (backstop
+         * pending flag): a paced/429/transport remainder.
+         * Cap/forbidden remainders do NOT pend — they need a
+         * user/server change; the 6h sync catches them.
          */
         val syncPending: Boolean
             get() = remaining > 0 && !skippedFreeTierGuard &&
@@ -971,26 +1038,105 @@ object SkillsClient {
                         !stoppedEarly.startsWith("forbidden")))
     }
 
+    /** One-by-one fallback pacing: under the hub 30/min bucket. */
+    const val SEED_MAX_PER_RUN = 20
+
+    /** Pacing plan (pure): ids to try this run vs left for later. */
+    fun planSeed(missingIds: List<String>, maxPerRun: Int = SEED_MAX_PER_RUN):
+        Pair<List<String>, List<String>> =
+        missingIds.take(maxPerRun) to missingIds.drop(maxPerRun)
+
+    /** Remaining after a seed run (pure): missing minus done minus refused. */
+    fun seedRemaining(missing: List<String>, done: List<String>, refused: List<String>): Int =
+        missing.count { it !in done.toSet() && it !in refused.toSet() }
+
+    sealed interface BulkOutcome {
+        data class Ok(val installedIds: List<String>) : BulkOutcome
+        /** Endpoint not on this hub yet (404/unknown route) — use one-by-one. */
+        data object Unavailable : BulkOutcome
+        data object Forbidden : BulkOutcome
+        data object RateLimited : BulkOutcome
+        data class Err(val message: String) : BulkOutcome
+    }
+
     /**
-     * 1.36.18 (P0, seed mechanism — plan §4.1): install every
-     * tier-allowed catalog skill that is missing locally, via
-     * the existing install route + [InstalledSkills.persistOne]
-     * (same path as a manual install, so gates and versions are
-     * identical). Runs on every successful catalogue sync
-     * ([syncInstalled]): a fresh install seeds on first sync, a
-     * tier upgrade backfills the new tier's skills on the next
-     * sync, and a skill the hub lists later seeds without an app
-     * update. A skill the user deliberately uninstalled
-     * ([JarvisPreferences.skillsSeedBlockedIds]) is NEVER
-     * re-seeded.
-     *
-     * Samajhdar P7: one run installs at most
-     * [SEED_MAX_INSTALLS_PER_RUN] (hub rate-limit pacing — see
-     * [seedPlan], which also holds the free-slot interim guard);
-     * the remainder is reported, never silently dropped. A
-     * transport error, Forbidden, or a reached cap stops the
-     * loop early — the rest retries on the next sync, never a
-     * tight loop here. Never throws.
+     * Parse POST /api/skills/catalog/install-all (pure). Tolerant
+     * of the id list shape: `installed_ids` / `installed` (ids or
+     * row objects) / `skills`. A 404 or an unknown-route error is
+     * [BulkOutcome.Unavailable] so older hubs fall back cleanly.
+     */
+    fun parseInstallAllJson(json: JSONObject, httpCode: Int): BulkOutcome {
+        if (httpCode == 404) return BulkOutcome.Unavailable
+        if (json.optBoolean("ok", false)) {
+            val ids = ArrayList<String>()
+            for (key in listOf("installed_ids", "installed", "skills", "ids")) {
+                val arr = json.optJSONArray(key) ?: continue
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i)
+                    val id = obj?.optString("id", "") ?: arr.optString(i, "")
+                    if (id.isNotBlank()) ids.add(id)
+                }
+                if (ids.isNotEmpty()) break
+            }
+            return BulkOutcome.Ok(ids.distinct())
+        }
+        return when (json.optString("error", "")) {
+            "forbidden" -> BulkOutcome.Forbidden
+            "rate_limited" -> BulkOutcome.RateLimited
+            "not_found", "route_not_found", "unknown_route", "" ->
+                if (httpCode >= 400) BulkOutcome.Unavailable
+                else BulkOutcome.Err(mapError(json))
+            else -> BulkOutcome.Err(mapError(json))
+        }
+    }
+
+    /**
+     * Bulk install-all (zero-install): one request installs every
+     * missing in-tier skill hub-side. Same stale-tenant self-heal
+     * as [installSkill]: one re-resolve + one retry on Forbidden.
+     */
+    suspend fun installAllSkills(
+        context: Context,
+        excludeIds: Set<String>
+    ): BulkOutcome {
+        val first = installAllSkillsOnce(context, excludeIds)
+        if (first !is BulkOutcome.Forbidden) return first
+        JarvisPreferences(context).pairingTenantId = ""
+        return installAllSkillsOnce(context, excludeIds)
+    }
+
+    private suspend fun installAllSkillsOnce(
+        context: Context,
+        excludeIds: Set<String>
+    ): BulkOutcome {
+        val tenantId = ensureTenantId(context)
+            ?: return BulkOutcome.Err("Tenant nahi mila — pairing check karo.")
+        val body = JSONObject()
+            .put("tenant_id", tenantId)
+            .put("exclude_ids", org.json.JSONArray(excludeIds.sorted()))
+        val result = postSignedRaw(
+            context,
+            "/api/skills/catalog/install-all",
+            body,
+            installAllPayloadRaw(tenantId)
+        )
+        return when (result) {
+            is SignedResult.Ok -> parseInstallAllJson(result.json, result.httpCode)
+            SignedResult.SignFailed ->
+                BulkOutcome.Err("Device key se sign nahi ho paya — Pairing card check karo.")
+            SignedResult.TransportFailed ->
+                BulkOutcome.Err("Hub se jawab nahi mila — pairing ya network check karo.")
+        }
+    }
+
+    /**
+     * Zero-install seed (A3): install every tier-allowed catalog
+     * skill missing locally. Bulk install-all first (2 requests
+     * for a fresh Pro user); when the hub has no bulk route yet,
+     * paced one-by-one ([SEED_MAX_PER_RUN]/run under the 30/min
+     * bucket). Legacy blocklist cleared once (A8) before seeding.
+     * Tier refusals skip; cap/forbidden/429/transport stop early
+     * with an honest remaining count. Never throws.
      */
     suspend fun seedMissingSkills(
         context: Context,
@@ -998,57 +1144,83 @@ object SkillsClient {
         planTier: String
     ): SeedResult {
         InstalledSkills.init(context)
-        val installedIds = InstalledSkills.snapshot().map { it.id }.toSet()
-        val blocked = runCatching {
-            JarvisPreferences(context).skillsSeedBlockedIds
-        }.getOrDefault(emptySet())
-        val plan = seedPlan(planTier, catalog, installedIds, blocked)
-        if (plan.toInstall.isEmpty()) {
-            return SeedResult(
-                emptyList(), emptyList(), null,
-                remaining = plan.remaining,
-                skippedFreeTierGuard = plan.skippedFreeTierGuard
-            )
-        }
-        val done = ArrayList<String>()
-        val refused = ArrayList<String>()
-        // Unattempted batch tail + the paced remainder, minus
-        // tier-refused ids (a refusal is the hub's settled answer
-        // for this tier; the 6 h sync re-checks after an upgrade).
-        fun remainingAfter(attempted: Int): Int =
-            plan.remaining + (plan.toInstall.size - attempted)
-        for ((index, skill) in plan.toInstall.withIndex()) {
-            when (val result = installSkill(context, skill.id)) {
-                is InstallOutcome.Ok -> {
-                    InstalledSkills.persistOne(context, result.skill)
-                    done += skill.id
-                    runCatching {
-                        val prefs = JarvisPreferences(context)
-                        prefs.skillsSeedBlockedIds = prefs.skillsSeedBlockedIds - skill.id
-                    }
-                }
-                // The hub disagrees about the tier — skip this
-                // one and try the rest (the seed must not die
-                // on a single row).
-                is InstallOutcome.TierRequired -> refused += skill.id
-                is InstallOutcome.CapReached ->
-                    return SeedResult(
-                        done, refused,
-                        "cap reached (${result.installed}/${result.cap})",
-                        remaining = remainingAfter(index)
-                    )
-                is InstallOutcome.Forbidden ->
-                    return SeedResult(
-                        done, refused, "forbidden (tenant mismatch)",
-                        remaining = remainingAfter(index)
-                    )
-                is InstallOutcome.Err ->
-                    return SeedResult(
-                        done, refused, result.message.take(80),
-                        remaining = remainingAfter(index)
-                    )
+        val prefs = JarvisPreferences(context)
+        val (blocked, clearedNow) = migrateBlocklist(
+            runCatching { prefs.skillsSeedBlockedIds }.getOrDefault(emptySet()),
+            runCatching { prefs.skillsBlocklistCleared }.getOrDefault(false)
+        )
+        if (clearedNow) {
+            runCatching {
+                prefs.skillsSeedBlockedIds = emptySet()
+                prefs.skillsBlocklistCleared = true
             }
         }
-        return SeedResult(done, refused, null, remaining = plan.remaining)
+        val installedIds = InstalledSkills.snapshot().map { it.id }.toSet()
+        val missing = eligibleForTier(planTier, catalog)
+            .filter { it.id !in installedIds && it.id !in blocked }
+        if (missing.isEmpty()) return SeedResult(emptyList(), emptyList(), null, remaining = 0)
+        val missingIds = missing.map { it.id }
+        val byId = missing.associateBy { it.id }
+
+        // Bulk first.
+        when (val bulk = runCatching { installAllSkills(context, blocked) }.getOrNull()) {
+            is BulkOutcome.Ok -> {
+                val done = bulk.installedIds.filter { it in byId }
+                for (id in done) {
+                    InstalledSkills.persistOne(context, byId.getValue(id).copy(installed = true))
+                }
+                val remaining = seedRemaining(missingIds, done, emptyList())
+                return SeedResult(
+                    done, emptyList(),
+                    if (remaining > 0) "bulk partial ($remaining baaki)" else null,
+                    remaining = remaining
+                )
+            }
+            BulkOutcome.RateLimited -> return SeedResult(
+                emptyList(), emptyList(), "rate_limited",
+                remaining = missingIds.size, retryable = true
+            )
+            BulkOutcome.Forbidden -> return SeedResult(
+                emptyList(), emptyList(), "forbidden (tenant mismatch)",
+                remaining = missingIds.size
+            )
+            else -> Unit // Unavailable / Err / null: one-by-one fallback below.
+        }
+
+        val (toTry, _) = planSeed(missingIds)
+        val done = ArrayList<String>()
+        val refused = ArrayList<String>()
+        for (id in toTry) {
+            when (val result = installSkill(context, id)) {
+                is InstallOutcome.Ok -> {
+                    InstalledSkills.persistOne(context, result.skill)
+                    done += id
+                }
+                is InstallOutcome.TierRequired -> refused += id
+                is InstallOutcome.CapReached -> return SeedResult(
+                    done, refused, "cap reached (${result.installed}/${result.cap})",
+                    remaining = seedRemaining(missingIds, done, refused)
+                )
+                is InstallOutcome.Forbidden -> return SeedResult(
+                    done, refused, "forbidden (tenant mismatch)",
+                    remaining = seedRemaining(missingIds, done, refused)
+                )
+                InstallOutcome.RateLimited -> return SeedResult(
+                    done, refused, "rate_limited",
+                    remaining = seedRemaining(missingIds, done, refused),
+                    retryable = true
+                )
+                is InstallOutcome.Err -> return SeedResult(
+                    done, refused, result.message.take(80),
+                    remaining = seedRemaining(missingIds, done, refused)
+                )
+            }
+        }
+        val remaining = seedRemaining(missingIds, done, refused)
+        return SeedResult(
+            done, refused,
+            if (remaining > 0) "pacing ($remaining baaki, agli sync me)" else null,
+            remaining = remaining
+        )
     }
 }

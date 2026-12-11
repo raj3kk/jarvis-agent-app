@@ -224,11 +224,10 @@ class JarvisPreferences(context: Context) {
         get() = prefs.getBoolean("offline_stt_enabled", false)
         set(value) = prefs.edit().putBoolean("offline_stt_enabled", value).apply()
 
-    // 1.36.18 (P0, seed): skill ids the user deliberately
-    // uninstalled, which the first-sync seed must NEVER
-    // re-install. Stored as a comma-separated string (ids never
-    // contain commas). Set on uninstall, cleared on install —
-    // see SkillsClient.seedMissingSkills. Empty = nothing blocked.
+    // 1.36.18 (P0, seed): legacy deliberately-uninstalled ids.
+    // Zero-install removes the Uninstall UI and clears this once
+    // (skillsBlocklistCleared); the seed check stays until the
+    // migration is proven on phones.
     var skillsSeedBlockedIds: Set<String>
         get() = prefs.getString("skills_seed_blocked_ids", "").orEmpty()
             .split(",").map { it.trim() }.filter { it.isNotBlank() }.toSet()
@@ -236,11 +235,14 @@ class JarvisPreferences(context: Context) {
             .putString("skills_seed_blocked_ids", value.sorted().joinToString(","))
             .apply()
 
-    // Samajhdar P7 (skills auto): true when a paced seed run left
-    // skills still to install (remaining > 0 for a retryable
-    // reason) — the 15-min backstop tick then re-runs the sync
-    // instead of waiting for the next service start. Cleared by
-    // the first sync that seeds everything it may.
+    // Zero-install: legacy blocklist cleared exactly once (the
+    // Uninstall UI is gone; Enable/Disable is the only control).
+    var skillsBlocklistCleared: Boolean
+        get() = prefs.getBoolean("skills_blocklist_cleared", false)
+        set(value) = prefs.edit().putBoolean("skills_blocklist_cleared", value).apply()
+
+    // Zero-install: a seed/sync is incomplete (remaining > 0,
+    // stopped early, or last sync failed) — the backstop retries.
     var skillsSyncPending: Boolean
         get() = prefs.getBoolean("skills_sync_pending", false)
         set(value) = prefs.edit().putBoolean("skills_sync_pending", value).apply()
@@ -252,6 +254,24 @@ class JarvisPreferences(context: Context) {
     var lastSkillsSyncMs: Long
         get() = prefs.getLong("last_skills_sync_ms", 0L)
         set(value) = prefs.edit().putLong("last_skills_sync_ms", value).apply()
+
+    // Zero-install ZM-9: pro skill ids dropped by a downgrade,
+    // shown once on the Skills tab then cleared.
+    var skillsDowngradeNoticeIds: Set<String>
+        get() = prefs.getString("skills_downgrade_notice_ids", "").orEmpty()
+            .split(",").map { it.trim() }.filter { it.isNotBlank() }.toSet()
+        set(value) = prefs.edit()
+            .putString("skills_downgrade_notice_ids", value.sorted().joinToString(","))
+            .apply()
+
+    // Zero-install: disabled ids dropped by a downgrade, so
+    // re-upgrade restores them still disabled.
+    var skillsDisabledDroppedIds: Set<String>
+        get() = prefs.getString("skills_disabled_dropped_ids", "").orEmpty()
+            .split(",").map { it.trim() }.filter { it.isNotBlank() }.toSet()
+        set(value) = prefs.edit()
+            .putString("skills_disabled_dropped_ids", value.sorted().joinToString(","))
+            .apply()
 
     // 1.12.0 FCM: last FCM token registered with the hub (plain prefs —
     // the token is useless without the hub's server key, and Firebase

@@ -36,7 +36,7 @@ class SkillsInstall1369Test {
         // Never "Fail: forbidden" again — it must name the fix.
         val msg = SkillsClient.FORBIDDEN_MESSAGE
         assertTrue(msg.contains("dobara pair"))
-        assertTrue(msg.contains("install"))
+        assertTrue(msg.contains("automatic")) // zero-install wording
         assertTrue(!msg.contains("forbidden"))
         assertTrue(!msg.contains("Fail:"))
     }

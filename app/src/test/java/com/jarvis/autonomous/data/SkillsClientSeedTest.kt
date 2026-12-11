@@ -51,7 +51,7 @@ class SkillsClientSeedTest {
         assertEquals(listOf("cat-a"), SkillsClient.eligibleForTier("unknown-tier", skills).map { it.id })
     }
 
-    // ---- Samajhdar P7: pacing + free-slot interim guard ----
+    // ---- Samajhdar P7 pacing; zero-install 1.72.0 free seed ----
 
     @Test
     fun seedPlanPacesProSeedToTwentyPerRun() {
@@ -76,25 +76,26 @@ class SkillsClientSeedTest {
     }
 
     @Test
-    fun seedPlanFreeTierGuardNeverBurnsTheSingleSlot() {
-        // Free cap is 1 with 24 free skills: seeding would burn
-        // the user's only slot on the first catalog row. The
-        // interim guard skips free (and blank/unknown, which
-        // fails closed to free-only) until the pricing decision.
+    fun seedPlanFreeTierSeedsAllFreeSkillsPaced() {
+        // Zero-install 1.72.0: free cap raised server-side, the
+        // samajhdar free-slot interim guard is gone — free (and
+        // blank/unknown, fail-closed to free-only) seeds its 24
+        // free skills paced 20/run, never the pro row.
         val skills = (1..24).map { catalog("cat-free-$it", "free") } +
             catalog("cat-pro-1", "pro")
         for (tier in listOf("free", "", "unknown-tier")) {
             val plan = SkillsClient.seedPlan(tier, skills, emptySet(), emptySet())
-            assertTrue("tier=$tier must be guarded", plan.skippedFreeTierGuard)
-            assertTrue(plan.toInstall.isEmpty())
-            assertEquals(24, plan.remaining)
+            assertFalse("tier=$tier must seed", plan.skippedFreeTierGuard)
+            assertEquals(20, plan.toInstall.size)
+            assertTrue(plan.toInstall.all { it.tier == "free" })
+            assertEquals(4, plan.remaining)
         }
-        // Even with the slot already used manually, no seed runs.
         val used = SkillsClient.seedPlan(
             "free", skills, installedIds = setOf("cat-free-1"), blockedIds = emptySet()
         )
-        assertTrue(used.skippedFreeTierGuard)
-        assertTrue(used.toInstall.isEmpty())
+        assertFalse(used.skippedFreeTierGuard)
+        assertEquals(20, used.toInstall.size)
+        assertEquals(3, used.remaining)
     }
 
     @Test

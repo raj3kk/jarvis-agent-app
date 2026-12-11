@@ -1,5 +1,7 @@
 package com.jarvis.autonomous.ui
 
+import android.content.Intent
+import android.provider.Settings
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -13,7 +15,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -35,12 +36,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.jarvis.autonomous.data.InstalledSkill
 import com.jarvis.autonomous.data.InstalledSkills
 import com.jarvis.autonomous.data.JarvisPreferences
 import com.jarvis.autonomous.data.LearnedRoutineStore
@@ -50,58 +49,18 @@ import com.jarvis.autonomous.data.SkillsTabPolicy
 import kotlinx.coroutines.launch
 
 /**
- * 1.21.0-PRO — Skills tab (tab 10). Browse + install the hub's
- * skills library (hub v22, migration 0018 — 12 starter skills).
- *
- * Browse: GET /api/skills/catalog (device-signed, tenant resolved
- * server-side). Install: POST /api/skills/catalog/install (same
- * auth; the tenant id is resolved by SkillsClient.ensureTenantId).
- * The tenant is Pro, so all 12 are installable. Tier/cap 403s are
- * shown honestly — never a fake success. An idempotent repeat
- * shows "pehle se installed tha" (deduped:true), not an error.
- * Installing a skill records it in D1 (skill_catalog_installs);
- * the skill itself runs through the hub — this screen is the
- * browse + install surface, not an executor.
- *
- * Samajhdar P7 (skills auto): opening this tab syncs first —
- * missing tier-allowed skills auto-install (paced seed) and a
- * newer catalog manifest auto-applies in the same sync. There
- * is no Update button any more; the card shows the installed
- * version with an automatic-update note. (Free plan: the seed
- * is interim-guarded so it cannot burn the single free slot —
- * manual Install below stays the user's pick; auto-update
- * still applies to what he installed.)
- *
- * 1.30.0 (S1/S5/S10): after a successful install the full manifest
- * is persisted locally (InstalledSkills.persistOne) and a sync
- * runs, so the planner can read installed skills offline. Each
- * installed card shows its trigger + args (S10) and its gate, with
- * a local disable toggle and a local-only uninstall (S5 — the hub
- * has NO uninstall route yet, so the hub install row survives and
- * the screen says so). The bottom section lists the phone's own
- * learned skills (same store as the Trained tab 9) with the same
- * enable/delete controls, so the two skills lists in the app are
- * one list seen from two tabs, cross-linked in text.
- *
- * 1.36.9 — install bug + tab rebuild (user order 2026-12-08
- * ~10:32 IST: Install tap shows "installing" and never installs):
- * root cause is a STALE stored pairingTenantId (pairing-time derived
- * label lic-ca5e… vs the rebound real tenant lic-2926…) → hub 403
- * `forbidden` on install, surfaced as cryptic "Fail: forbidden"
- * (see SkillsClient.FORBIDDEN_MESSAGE + the stale-tenant self-heal
- * retry). The tab now has Installed / Not-installed SECTIONS, a
- * search + category + tier FILTER, most-useful-on-top ordering
- * (Installed first — see SkillsTabPolicy), a full SKILL DETAIL
- * dialog (tap any card), per-card error lines (a failure is visible
- * where the user tapped, not only in the top status line), and
- * try/finally on every busy flag so the spinner ALWAYS clears.
- * Uninstall now goes through the hub route (HUB-5, hub v36+);
- * HUB_UNINSTALL_AVAILABLE is true.
+ * Zero-install Skills tab: every in-tier catalog skill installs
+ * and updates AUTOMATICALLY (free 24, Pro/Business 61) — there is
+ * no Install, Update or Uninstall tap anywhere. Opening the tab
+ * syncs first (self-heal), then shows honest status: taiyaar
+ * X/total, pending skills as "taiyaar ho rahi hain", prerequisite
+ * "setup chahiye" badges (ZM-11), and a one-time downgrade notice
+ * (ZM-9). The only user control is Chalu/Band (enable/disable).
+ * Learned (phone) skills keep their own section + controls.
  */
 @Composable
 fun SkillsScreen() {
     val context = LocalContext.current
-    val skillsClient = remember { SkillsClient }
     val routineStore = remember { LearnedRoutineStore(context) }
     val scope = rememberCoroutineScope()
 
@@ -109,100 +68,79 @@ fun SkillsScreen() {
     var planTier by remember { mutableStateOf("") }
     var status by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
-    var installingId by remember { mutableStateOf<String?>(null) }
-    var uninstallingId by remember { mutableStateOf<String?>(null) }
     var loaded by remember { mutableStateOf(false) }
-    // 1.30.0 (S5/S10): the phone's own learned skills (same store
-    // as Trained tab 9) + the locally-disabled catalog skill ids.
     var localSkills by remember { mutableStateOf<List<LocalSkillManifest>>(emptyList()) }
     var disabledCatalogIds by remember { mutableStateOf<Set<String>>(emptySet()) }
-    // Samajhdar P7: installed skills whose catalog row is newer
-    // than the persisted manifest (seen before a sync lands) —
-    // shown as "automatic update hoga" text only; the sync
-    // applies it, there is no Update button.
-    var updateInfo by remember { mutableStateOf<Map<String, InstalledSkill>>(emptyMap()) }
-    // 1.31.0 (S6): persisted manifest version per installed skill id (refreshLocal fills it).
-    var installedVersions by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
-    // 1.36.9 — tab rebuild state: filter + detail dialog + per-card errors.
+    var downgradeNotice by remember { mutableStateOf("") }
     var query by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf("") }
     var selectedTier by remember { mutableStateOf("") }
     var detailSkill by remember { mutableStateOf<SkillsClient.CatalogSkill?>(null) }
-    var cardErrors by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
 
     fun refreshLocal() {
         InstalledSkills.init(context.applicationContext)
         localSkills = routineStore.loadSkillManifests()
-        disabledCatalogIds = skills
-            .filter { it.installed && !InstalledSkills.isEnabled(it.id) }
+        disabledCatalogIds = InstalledSkills.snapshot()
+            .filter { !InstalledSkills.isEnabled(it.id) }
             .map { it.id }.toSet()
-        val snap = InstalledSkills.snapshot().associateBy { it.id }
-        installedVersions = snap.mapValues { it.value.version }
-        val updates = HashMap<String, InstalledSkill>()
-        for (entry in snap.values) {
-            if (entry.updateAvailable) updates[entry.id] = entry
-        }
-        // Live check: a catalog row newer than the persisted
-        // manifest counts even before the next sync flags it.
-        for (catalogSkill in skills) {
-            val persisted = snap[catalogSkill.id] ?: continue
-            if (!updates.containsKey(catalogSkill.id) &&
-                SkillsClient.isNewerVersion(catalogSkill.version, persisted.version)
-            ) {
-                updates[catalogSkill.id] = persisted.copy(
-                    updateAvailable = true,
-                    latestVersion = catalogSkill.version
-                )
-            }
-        }
-        updateInfo = updates
     }
+
+    fun snapshotAsCatalog(): List<SkillsClient.CatalogSkill> =
+        InstalledSkills.snapshot().map {
+            SkillsClient.CatalogSkill(
+                id = it.id, name = it.name, description = it.description,
+                category = it.category, tier = it.tier, installed = true,
+                trigger = it.trigger, instructions = it.instructions,
+                allowedTools = it.allowedTools, steps = it.steps,
+                gate = it.gate, version = it.version
+            )
+        }
 
     fun refresh() {
         scope.launch {
             busy = true
-            status = "Skills sync kar raha hoon — automatic install + update…"
             try {
-                // Samajhdar P7: sync-on-open. The sync auto-installs
-                // missing tier-allowed skills (paced) and
-                // auto-applies newer manifests; the list below then
-                // shows the post-sync truth, never a stale
-                // "Not installed".
-                val sync = skillsClient.syncInstalled(context.applicationContext)
-                when (val result = skillsClient.listCatalog(context.applicationContext)) {
-                    is SkillsClient.CatalogOutcome.Ok -> {
-                        skills = result.result.skills
-                        planTier = result.result.planTier
-                        val autoNote = when (sync) {
-                            is SkillsClient.SyncOutcome.Ok -> buildString {
-                                if (sync.seeded.isNotEmpty()) {
-                                    append(" ${sync.seeded.size} nayi automatic install hui.")
-                                }
-                                if (sync.updated.isNotEmpty()) {
-                                    append(" ${sync.updated.size} automatic update hui.")
-                                }
-                                if (sync.remaining > 0 && sync.stoppedEarly == null) {
-                                    append(" Baaki ${sync.remaining} background me aa jayengi.")
-                                }
-                            }
-                            is SkillsClient.SyncOutcome.Err -> ""
-                        }
-                        status = if (result.result.skills.isEmpty()) {
-                            "Abhi koi skill nahi mili — dobara try karo."
-                        } else {
-                            "${result.result.skills.size} skills — " +
-                                "${result.result.skills.count { it.installed }} installed hain." +
-                                autoNote
-                        }
-                        loaded = true
-                        refreshLocal()
+            status = "Skills check kar raha hoon — sab automatic hai…"
+            // ZM-9: one-time downgrade notice (read, show, clear).
+            runCatching {
+                val prefs = JarvisPreferences(context.applicationContext)
+                val noticeIds = prefs.skillsDowngradeNoticeIds
+                if (noticeIds.isNotEmpty()) {
+                    downgradeNotice =
+                        "Pro skills band ho gayi hain (plan change) — ${noticeIds.size} skills ab is plan me nahi hain. " +
+                            "Plan wapas Pro hote hi wo automatic aa jayengi."
+                    prefs.skillsDowngradeNoticeIds = emptySet()
+                }
+            }
+            when (val result = SkillsClient.syncInstalled(context.applicationContext)) {
+                is SkillsClient.SyncOutcome.Ok -> {
+                    skills = result.catalog
+                    planTier = result.planTier
+                    val installedCount = result.installed.size
+                    status = SkillsTabPolicy.statusLine(
+                        installedCount, result.catalogTotal, result.remaining
+                    ) + when {
+                        result.updated.isNotEmpty() ->
+                            " ${result.updated.size} skills auto-update ho gayi."
+                        result.stoppedEarly != null ->
+                            " (${result.stoppedEarly} — baaki automatic dobara try hoga.)"
+                        else -> ""
                     }
-                    is SkillsClient.CatalogOutcome.Err -> {
-                        status = result.message
-                        loaded = true
-                        refreshLocal()
+                    if (result.downgradeDropped.isNotEmpty() && downgradeNotice.isBlank()) {
+                        downgradeNotice =
+                            "Pro skills band ho gayi hain (plan change) — ${result.downgradeDropped.size} skills ab is plan me nahi hain."
                     }
                 }
+                is SkillsClient.SyncOutcome.Err -> {
+                    // Honest offline/unpaired state: show the local
+                    // snapshot, never fake a fresh list.
+                    skills = snapshotAsCatalog()
+                    status = result.message +
+                        " Jo skills phone par hain wo chalti rahengi; baaki pairing/network theek hote hi automatic aa jayengi."
+                }
+            }
+            loaded = true
+            refreshLocal()
             } finally {
                 busy = false
             }
@@ -211,147 +149,6 @@ fun SkillsScreen() {
 
     LaunchedEffect(Unit) { refresh() }
 
-    fun install(skill: SkillsClient.CatalogSkill) {
-        scope.launch {
-            installingId = skill.id
-            status = "'${skill.name}' install kar raha hoon…"
-            cardErrors = cardErrors - skill.id
-            try {
-                when (val result = skillsClient.installSkill(context.applicationContext, skill.id)) {
-                    is SkillsClient.InstallOutcome.Ok -> {
-                        skills = skills.map {
-                            if (it.id == skill.id) it.copy(installed = true) else it
-                        }
-                        // 1.30.0 (S1): persist the full manifest locally
-                        // right away, then sync — the planner must see
-                        // the skill without waiting for the next sync.
-                        InstalledSkills.persistOne(context.applicationContext, result.skill)
-                        // 1.36.18 (P0, seed): a manual install lifts
-                        // the seed blocklist entry for this skill —
-                        // the user wants it back, so the seed must
-                        // not treat it as deliberately removed.
-                        runCatching {
-                            val prefs = JarvisPreferences(context.applicationContext)
-                            prefs.skillsSeedBlockedIds = prefs.skillsSeedBlockedIds - skill.id
-                        }
-                        scope.launch {
-                            skillsClient.syncInstalled(context.applicationContext)
-                            refreshLocal()
-                        }
-                        cardErrors = cardErrors - skill.id
-                        status = if (result.deduped) {
-                            "✓ '${skill.name}' pehle se installed tha."
-                        } else {
-                            "✓ '${skill.name}' install ho gaya."
-                        }
-                    }
-                    is SkillsClient.InstallOutcome.TierRequired -> {
-                        val msg = "'${skill.name}' ${result.requiredTier} plan me hai — " +
-                            "aapka plan: ${result.planTier.ifBlank { "Free" }}. Upgrade ke bina install nahi hoga."
-                        status = msg
-                        cardErrors = cardErrors + (skill.id to msg)
-                    }
-                    is SkillsClient.InstallOutcome.CapReached -> {
-                        val msg = "Install limit khatam (${result.installed}/${result.cap}) — " +
-                            "purana hatao ya upgrade karo."
-                        status = msg
-                        cardErrors = cardErrors + (skill.id to msg)
-                    }
-                    is SkillsClient.InstallOutcome.Forbidden -> {
-                        // 1.36.9: stale stored tenant — the message
-                        // names the fix (re-pair), and the card shows
-                        // it where the user tapped.
-                        status = SkillsClient.FORBIDDEN_MESSAGE
-                        cardErrors = cardErrors + (skill.id to SkillsClient.FORBIDDEN_MESSAGE)
-                    }
-                    is SkillsClient.InstallOutcome.Err -> {
-                        status = result.message
-                        cardErrors = cardErrors + (skill.id to result.message)
-                    }
-                }
-            } finally {
-                // 1.36.9: the spinner ALWAYS clears — an unexpected
-                // throw must never leave "Install ho raha hai…"
-                // stuck on the card.
-                installingId = null
-            }
-        }
-    }
-
-    /**
-     * 1.36.9 — HUB uninstall (HUB-5, hub v36+). The hub route is live
-     * AND the client call exists, so uninstall goes through the hub
-     * first: the hub's install row is removed (a Free plan's slot is
-     * freed at once), then the phone drops the local manifest and the
-     * card flips back to Install. Only when the hub call itself is
-     * unavailable does the old local-only path run, and the status
-     * says so honestly.
-     */
-    fun uninstall(skill: SkillsClient.CatalogSkill) {
-        if (!SkillsClient.HUB_UNINSTALL_AVAILABLE) {
-            val removed = InstalledSkills.remove(skill.id)
-            if (removed) {
-                // 1.36.18 (P0, seed): same block as the hub path.
-                runCatching {
-                    val prefs = JarvisPreferences(context.applicationContext)
-                    prefs.skillsSeedBlockedIds = prefs.skillsSeedBlockedIds + skill.id
-                }
-                skills = skills.map {
-                    if (it.id == skill.id) it.copy(installed = false) else it
-                }
-                disabledCatalogIds = disabledCatalogIds - skill.id
-                status = "✓ '${skill.name}' phone se hata diya. Hub par uninstall ka route abhi nahi hai, " +
-                    "isliye hub par install record reh sakta hai — Free plan ka slot hub par bhara dikhega."
-            } else {
-                status = "'${skill.name}' phone par saved nahi tha — hub par install record ho sakta hai, " +
-                    "use hatane ke liye hub uninstall route chahiye (abhi nahi hai)."
-            }
-            return
-        }
-        scope.launch {
-            uninstallingId = skill.id
-            status = "'${skill.name}' uninstall kar raha hoon…"
-            cardErrors = cardErrors - skill.id
-            try {
-                when (val result = skillsClient.uninstallSkill(context.applicationContext, skill.id)) {
-                    is SkillsClient.UninstallOutcome.Ok -> {
-                        InstalledSkills.remove(skill.id)
-                        // 1.36.18 (P0, seed): a deliberate uninstall
-                        // blocks the seed from re-installing this
-                        // skill on the next sync. The block lifts
-                        // only when the user installs it again.
-                        runCatching {
-                            val prefs = JarvisPreferences(context.applicationContext)
-                            prefs.skillsSeedBlockedIds = prefs.skillsSeedBlockedIds + skill.id
-                        }
-                        skills = skills.map {
-                            if (it.id == skill.id) it.copy(installed = false) else it
-                        }
-                        disabledCatalogIds = disabledCatalogIds - skill.id
-                        cardErrors = cardErrors - skill.id
-                        status = if (result.deduped) {
-                            "✓ '${skill.name}' pehle se uninstalled tha."
-                        } else {
-                            "✓ '${skill.name}' uninstall ho gaya (hub + phone)."
-                        }
-                        refreshLocal()
-                    }
-                    is SkillsClient.UninstallOutcome.Forbidden -> {
-                        status = SkillsClient.FORBIDDEN_MESSAGE
-                        cardErrors = cardErrors + (skill.id to SkillsClient.FORBIDDEN_MESSAGE)
-                    }
-                    is SkillsClient.UninstallOutcome.Err -> {
-                        status = result.message
-                        cardErrors = cardErrors + (skill.id to result.message)
-                    }
-                }
-            } finally {
-                uninstallingId = null
-            }
-        }
-    }
-
-    /** 1.30.0 (S5) — local disable/enable toggle for an installed catalog skill. */
     fun toggleCatalogEnabled(skill: SkillsClient.CatalogSkill, enabled: Boolean) {
         InstalledSkills.setEnabled(skill.id, enabled)
         disabledCatalogIds = if (enabled) {
@@ -366,14 +163,27 @@ fun SkillsScreen() {
         }
     }
 
-    // 1.36.9 — one skill card, used by both sections. The whole card
-    // is tappable: it opens the full skill detail dialog.
+    @Composable
+    fun PrerequisiteBadge(skill: SkillsClient.CatalogSkill) {
+        val prereq = SkillsTabPolicy.prerequisiteFor(skill) ?: return
+        Text(
+            text = "setup chahiye: ${prereq.label} — ${prereq.where}.",
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Bold,
+            color = JarvisTheme.Primary
+        )
+        if (prereq == SkillsTabPolicy.Prerequisite.ACCESSIBILITY) {
+            OutlinedButton(onClick = {
+                runCatching {
+                    context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                }
+            }) { Text("Accessibility settings kholo") }
+        }
+    }
+
     @Composable
     fun SkillCard(skill: SkillsClient.CatalogSkill) {
-        val installing = installingId == skill.id
-        val uninstalling = uninstallingId == skill.id
         val disabled = skill.id in disabledCatalogIds
-        val cardError = cardErrors[skill.id]
         Card(
             colors = CardDefaults.cardColors(containerColor = JarvisTheme.Cream),
             modifier = Modifier
@@ -406,24 +216,12 @@ fun SkillsScreen() {
                     )
                 }
                 if (skill.description.isNotBlank()) {
-                    Text(
-                        text = skill.description,
-                        fontSize = 13.sp,
-                        color = JarvisTheme.Ink
-                    )
+                    Text(text = skill.description, fontSize = 13.sp, color = JarvisTheme.Ink)
                 }
                 if (skill.category.isNotBlank()) {
-                    Text(
-                        text = skill.category,
-                        fontSize = 12.sp,
-                        color = JarvisTheme.Muted
-                    )
+                    Text(text = skill.category, fontSize = 12.sp, color = JarvisTheme.Muted)
                 }
                 if (skill.installed) {
-                    // 1.30.0 (S10): what to say to invoke it +
-                    // what it takes — mirrors the Trained tab's
-                    // "Say: ..." line. Shown once the full
-                    // manifest is parsed (S3); blank before that.
                     if (skill.trigger.isNotBlank()) {
                         Text(
                             text = "Say: \"${skill.trigger}\"",
@@ -458,66 +256,32 @@ fun SkillsScreen() {
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            text = if (disabled) "Band hai" else "Installed ✓",
+                            text = if (disabled) "Band hai" else "Taiyaar ✓",
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold,
                             color = if (disabled) JarvisTheme.Muted else JarvisTheme.Success
                         )
-                        // Samajhdar P7: installed version + the
-                        // automatic-update note (no Update button).
                         Text(
-                            text = "v${installedVersions[skill.id] ?: skill.version} · automatic update",
+                            text = "v${skill.version} · auto-updated",
                             fontSize = 13.sp,
                             color = JarvisTheme.Muted
                         )
                     }
-                    // Samajhdar P7: a newer catalog version seen
-                    // before the sync lands is information only —
-                    // the sync applies it automatically.
-                    val pendingUpdate = updateInfo[skill.id]
-                    if (pendingUpdate != null) {
-                        Text(
-                            text = "Naya version v${pendingUpdate.latestVersion.ifBlank { skill.version }} — automatic update ho jayega",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = JarvisTheme.Primary
-                        )
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(
-                            onClick = { toggleCatalogEnabled(skill, disabled) },
-                            enabled = !busy && installingId == null && uninstallingId == null
-                        ) {
-                            Text(if (disabled) "Chalu karo" else "Band karo")
-                        }
-                        OutlinedButton(
-                            onClick = { uninstall(skill) },
-                            enabled = !busy && installingId == null && uninstallingId == null
-                        ) {
-                            Text(if (uninstalling) "Uninstall ho raha hai…" else "Uninstall")
-                        }
+                    PrerequisiteBadge(skill)
+                    OutlinedButton(
+                        onClick = { toggleCatalogEnabled(skill, disabled) },
+                        enabled = !busy
+                    ) {
+                        Text(if (disabled) "Chalu karo" else "Band karo")
                     }
                 } else {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(
-                            onClick = { install(skill) },
-                            enabled = !busy && installingId == null && uninstallingId == null
-                        ) {
-                            Text(if (installing) "Install ho raha hai…" else "Install")
-                        }
-                    }
-                }
-                // 1.36.9 — a failed install/uninstall/update is
-                // shown HERE, under the button that was tapped, so
-                // the user never has to hunt for it in the status
-                // line at the top of the list.
-                if (!cardError.isNullOrBlank()) {
                     Text(
-                        text = cardError,
-                        fontSize = 12.sp,
+                        text = "Taiyaar ho rahi hai — automatic aa jayegi, kuch karna nahi hai.",
+                        fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
-                        color = JarvisTheme.Error
+                        color = JarvisTheme.Primary
                     )
+                    PrerequisiteBadge(skill)
                 }
                 Text(
                     text = "Detail ke liye card dabao",
@@ -528,7 +292,6 @@ fun SkillsScreen() {
         }
     }
 
-    // 1.36.9 — display lists: sections + filter (SkillsTabPolicy).
     val filter = SkillsTabPolicy.Filter(
         query = query,
         category = selectedCategory,
@@ -537,10 +300,11 @@ fun SkillsScreen() {
     val installedShown = SkillsTabPolicy.applyFilter(
         SkillsTabPolicy.installedSection(skills, disabledCatalogIds), filter
     )
-    val notInstalledShown = SkillsTabPolicy.applyFilter(
-        SkillsTabPolicy.notInstalledSection(skills), filter
+    val pendingShown = SkillsTabPolicy.applyFilter(
+        SkillsTabPolicy.pendingSection(skills), filter
     )
     val categories = SkillsTabPolicy.categories(skills)
+    val installedTotal = skills.count { it.installed }
 
     Column(
         modifier = Modifier
@@ -551,29 +315,37 @@ fun SkillsScreen() {
     ) {
         SectionTitle("Skills")
         Text(
-            text = "Sab skills automatic install + update hote hain. Band karna ya hatana ho to card se kar sakte ho.",
+            text = "Sab skills automatic hain — install/update kuch nahi karna. " +
+                "Jo skill nahi chahiye, use Band kar do; baaki Jarvis khud sambhalta hai.",
             fontSize = 13.sp,
             color = JarvisTheme.Muted
         )
         if (planTier.isNotBlank()) {
             Text(
-                text = "Aapka plan: ${planTier.replaceFirstChar { it.uppercaseChar() }} · ${skills.size} skills",
+                text = "Aapka plan: ${planTier.replaceFirstChar { it.uppercaseChar() }} · " +
+                    "$installedTotal/${skills.size} taiyaar",
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Bold
             )
         }
-
+        if (downgradeNotice.isNotBlank()) {
+            Text(
+                text = downgradeNotice,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                color = JarvisTheme.Primary
+            )
+        }
         if (busy && !loaded) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 CircularProgressIndicator()
-                Text(text = "Skills ki list la raha hoon…", fontSize = 13.sp)
+                Text(text = "Skills taiyaar kar raha hoon…", fontSize = 13.sp)
             }
         }
         if (status.isNotBlank()) {
             Text(text = status, fontSize = 13.sp, color = JarvisTheme.Ink)
         }
 
-        // 1.36.9 — filter: search + category chips + tier chips.
         OutlinedTextField(
             value = query,
             onValueChange = { query = it },
@@ -623,10 +395,9 @@ fun SkillsScreen() {
             )
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(
-                onClick = { refresh() },
-                enabled = !busy && installingId == null && uninstallingId == null
-            ) { Text("Dobara lao") }
+            OutlinedButton(onClick = { refresh() }, enabled = !busy) {
+                Text("Dobara check karo")
+            }
             if (SkillsTabPolicy.isActive(filter)) {
                 OutlinedButton(
                     onClick = { query = ""; selectedCategory = ""; selectedTier = "" }
@@ -636,16 +407,14 @@ fun SkillsScreen() {
 
         if (loaded && skills.isEmpty() && !busy) {
             Text(
-                text = "Abhi koi skill nahi dikhi — pairing ya network check karke 'Dobara lao' dabao.",
+                text = "Abhi koi skill nahi dikhi — pairing pehle chahiye; pair hote hi skills automatic aa jayengi.",
                 fontSize = 13.sp,
                 color = JarvisTheme.Muted
             )
         }
 
-        // 1.36.9 — SECTION: Installed (most useful on top — these
-        // are the skills the user already chose).
         Text(
-            text = "Installed ✓ (${installedShown.size})",
+            text = "Taiyaar ✓ (${installedShown.size})",
             fontSize = 16.sp,
             fontWeight = FontWeight.Bold,
             fontFamily = JarvisTheme.DisplayFont,
@@ -656,7 +425,7 @@ fun SkillsScreen() {
                 text = if (SkillsTabPolicy.isActive(filter)) {
                     "Is section me kuch nahi mila — filter badlo."
                 } else {
-                    "Abhi koi skill installed nahi — sync hote hi automatic aa jayengi."
+                    "Skills taiyaar ho rahi hain — automatic aa jayengi."
                 },
                 fontSize = 13.sp,
                 color = JarvisTheme.Muted
@@ -666,34 +435,24 @@ fun SkillsScreen() {
             SkillCard(skill)
         }
 
-        // 1.36.9 — SECTION: Not installed.
-        Text(
-            text = "Not installed (${notInstalledShown.size})",
-            fontSize = 16.sp,
-            fontWeight = FontWeight.Bold,
-            fontFamily = JarvisTheme.DisplayFont,
-            color = JarvisTheme.Primary
-        )
-        if (loaded && notInstalledShown.isEmpty()) {
+        if (pendingShown.isNotEmpty()) {
             Text(
-                text = if (SkillsTabPolicy.isActive(filter)) {
-                    "Is section me kuch nahi mila — filter badlo."
-                } else {
-                    "Sabhi skills installed hain."
-                },
-                fontSize = 13.sp,
+                text = "Taiyaar ho rahi hain (${pendingShown.size})",
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+                fontFamily = JarvisTheme.DisplayFont,
+                color = JarvisTheme.Primary
+            )
+            Text(
+                text = "Ye skills automatic aa rahi hain — koi button nahi dabana hai.",
+                fontSize = 12.sp,
                 color = JarvisTheme.Muted
             )
-        }
-        for (skill in notInstalledShown) {
-            SkillCard(skill)
+            for (skill in pendingShown) {
+                SkillCard(skill)
+            }
         }
 
-        // 1.30.0 (S5) — the phone's OWN learned skills, same store as
-        // the "Learned Skills" card on the Memory & Logs tab (3): one
-        // list seen from two tabs. Same enable/delete controls here,
-        // so the two lists can never drift apart again. (The other
-        // side's header points back here via onOpenSkillsTab.)
         Text(
             text = "Phone par seekhi hui skills",
             fontSize = 16.sp,
@@ -766,15 +525,9 @@ fun SkillsScreen() {
         Spacer(modifier = Modifier.height(8.dp))
     }
 
-    // 1.36.9 — full skill detail dialog: EVERYTHING inside the skill.
-    // Tap any card to open it. The catalog rows already carry the full
-    // manifest, so this is UI work only — no new network call.
     val detail = detailSkill
     if (detail != null) {
         val detailDisabled = detail.id in disabledCatalogIds
-        val detailInstalling = installingId == detail.id
-        val detailUninstalling = uninstallingId == detail.id
-        val detailError = cardErrors[detail.id]
         AlertDialog(
             onDismissRequest = { detailSkill = null },
             title = { Text(detail.name, fontWeight = FontWeight.Bold) },
@@ -784,7 +537,7 @@ fun SkillsScreen() {
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text(
-                        text = "${detail.tier.replaceFirstChar { it.uppercaseChar() }} · ${detail.category} · v${installedVersions[detail.id] ?: detail.version}",
+                        text = "${detail.tier.replaceFirstChar { it.uppercaseChar() }} · ${detail.category} · v${detail.version} · auto-updated",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
                         color = JarvisTheme.Primary
@@ -793,14 +546,18 @@ fun SkillsScreen() {
                         Text(text = detail.description, fontSize = 13.sp, color = JarvisTheme.Ink)
                     }
                     Text(
-                        text = if (detail.installed) {
-                            if (detailDisabled) "Status: Installed, band hai" else "Status: Installed ✓"
-                        } else {
-                            "Status: Not installed"
+                        text = when {
+                            detail.installed && detailDisabled -> "Status: Taiyaar hai, band hai"
+                            detail.installed -> "Status: Taiyaar ✓ (automatic)"
+                            else -> "Status: Taiyaar ho rahi hai — automatic aa jayegi"
                         },
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
-                        color = if (detail.installed && !detailDisabled) JarvisTheme.Success else JarvisTheme.Ink
+                        color = if (detail.installed && !detailDisabled) {
+                            JarvisTheme.Success
+                        } else {
+                            JarvisTheme.Ink
+                        }
                     )
                     if (detail.trigger.isNotBlank()) {
                         Text(
@@ -855,44 +612,16 @@ fun SkillsScreen() {
                             )
                         }
                     }
-                    val pendingUpdate = updateInfo[detail.id]
-                    if (pendingUpdate != null) {
-                        Text(
-                            text = "Naya version v${pendingUpdate.latestVersion.ifBlank { detail.version }} — automatic update ho jayega",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = JarvisTheme.Primary
-                        )
-                    }
-                    if (!detailError.isNullOrBlank()) {
-                        Text(
-                            text = detailError,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = JarvisTheme.Error
-                        )
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (detail.installed) {
-                            OutlinedButton(
-                                onClick = { detailSkill = null; toggleCatalogEnabled(detail, detailDisabled) },
-                                enabled = !busy && installingId == null && uninstallingId == null
-                            ) {
-                                Text(if (detailDisabled) "Chalu karo" else "Band karo")
-                            }
-                            OutlinedButton(
-                                onClick = { detailSkill = null; uninstall(detail) },
-                                enabled = !busy && installingId == null && uninstallingId == null
-                            ) {
-                                Text(if (detailUninstalling) "Uninstall ho raha hai…" else "Uninstall")
-                            }
-                        } else {
-                            Button(
-                                onClick = { detailSkill = null; install(detail) },
-                                enabled = !busy && installingId == null && uninstallingId == null
-                            ) {
-                                Text(if (detailInstalling) "Install ho raha hai…" else "Install")
-                            }
+                    PrerequisiteBadge(detail)
+                    if (detail.installed) {
+                        OutlinedButton(
+                            onClick = {
+                                detailSkill = null
+                                toggleCatalogEnabled(detail, detailDisabled)
+                            },
+                            enabled = !busy
+                        ) {
+                            Text(if (detailDisabled) "Chalu karo" else "Band karo")
                         }
                     }
                 }

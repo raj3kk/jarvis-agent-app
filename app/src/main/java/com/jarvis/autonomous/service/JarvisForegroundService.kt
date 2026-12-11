@@ -47,8 +47,6 @@ import com.jarvis.autonomous.data.EventSyncClient
 import com.jarvis.autonomous.data.ExportTurn
 import com.jarvis.autonomous.data.InstalledSkills
 import com.jarvis.autonomous.data.MemoryIndex
-import com.jarvis.autonomous.data.SemanticMemoryCoordinator
-import com.jarvis.autonomous.data.SkillEmbeddingCache
 import com.jarvis.autonomous.data.SkillsClient
 import com.jarvis.autonomous.data.JarvisStateRepository
 import com.jarvis.autonomous.data.JarvisStore
@@ -1447,31 +1445,23 @@ class JarvisForegroundService : Service() {
             runCatching {
                 when (val result = SkillsClient.syncInstalledOnServiceStart(applicationContext)) {
                     is SkillsClient.SyncOutcome.Ok -> {
-                        // Samajhdar P7: the full auto picture —
-                        // seeded / auto-updated / remaining /
-                        // refused / early-stop reason. A partial
-                        // seed is never invisible again.
+                        // Zero-install A6: post-seed count + full
+                        // honest outcome (embedding warm-up now
+                        // lives inside syncInstalled itself).
                         JarvisStateRepository.addDiagnostic(
                             "skills", "SKILLS_SYNC",
-                            "installed=${result.installed.size} " +
-                                "seeded=${result.seeded.size} " +
-                                "updated=${result.updated.size} " +
-                                "remaining=${result.remaining} " +
-                                "refused=${result.refused.size}" +
-                                (result.stoppedEarly?.let { " stoppedEarly=$it" } ?: "")
+                            "installed=${result.installed.size}/${result.catalogTotal}" +
+                                " seeded=${result.seeded.size}" +
+                                " updated=${result.updated.size}" +
+                                " remaining=${result.remaining}" +
+                                " refused=${result.refused.size}" +
+                                (result.stoppedEarly?.let { " stoppedEarly=$it" } ?: "") +
+                                if (result.dropped.isNotEmpty()) {
+                                    " dropped=${result.dropped.size}"
+                                } else {
+                                    ""
+                                }
                         )
-                        // 1.66.0 (superpowers Phase 3): warm the
-                        // skill-embedding cache in the background —
-                        // the pre-filter's embedding leg needs one
-                        // vector per installed skill. Until warm,
-                        // the pre-filter is keyword-only; a
-                        // not-ready model makes the refresh a
-                        // no-op and the next sync retries it.
-                        runCatching {
-                            SkillEmbeddingCache.refreshAsync(InstalledSkills.snapshot()) { text ->
-                                SemanticMemoryCoordinator.getInstance(applicationContext).encodeQuery(text)
-                            }
-                        }
                     }
                     is SkillsClient.SyncOutcome.Err ->
                         JarvisStateRepository.addDiagnostic(

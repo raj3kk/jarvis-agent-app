@@ -240,14 +240,12 @@ object UiContracts {
         UiContract(
             tabId = 10, tabName = "Skills", screenFile = "ui/SkillsScreen.kt",
             actions = listOf(
-                UiAction("listSkills", "List the installed skills and the hub catalogue.", "SkillsClient"),
-                UiAction("installSkill", "Install a skill from the hub catalogue.", "SkillsClient"),
-                UiAction("updateSkill", "Update an installed skill (Update button, no reinstall).", "SkillsClient"),
-                UiAction("removeSkill", "Remove an installed skill.", "InstalledSkills", gated = true),
+                UiAction("listSkills", "List taiyaar/pending skills and honest X/total status (sync-on-open).", "SkillsClient"),
+                UiAction("toggleSkill", "Chalu/Band (enable/disable) a catalog skill — the only user control.", "InstalledSkills"),
                 UiAction("readSkill", "Read a skill's instructions.", "InstalledSkills")
             ),
             stateSources = listOf("SkillsClient", "InstalledSkills"),
-            notes = "Skills are pre-installed (seed on first sync) from 1.36.18. An update only fires when the hub bumps the skill version (hub v44 auto-bump)."
+            notes = "Zero-install: all in-tier skills install+update automatically (free 24, Pro/Business 61); no Install/Update/Uninstall UI. Prerequisite setup-chahiye badges + one-time downgrade notice."
         ),
         UiContract(
             tabId = 11, tabName = "Files", screenFile = "ui/FilesScreen.kt",

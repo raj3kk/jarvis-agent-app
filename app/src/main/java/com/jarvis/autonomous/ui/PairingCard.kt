@@ -28,6 +28,7 @@ import com.jarvis.autonomous.data.HubWsClient
 import com.jarvis.autonomous.data.JarvisPreferences
 import com.jarvis.autonomous.data.LicenceKeyStore
 import com.jarvis.autonomous.data.PairingManager
+import com.jarvis.autonomous.data.SkillsClient
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -303,7 +304,12 @@ fun PairingCard(prefs: JarvisPreferences) {
                                         prefs.pairingPairedAtMs = System.currentTimeMillis()
                                         paired = true
                                         code = ""
-                                        message = "Paired ho gaya ✅ — control plane se jud gaya."
+                                        message = "Paired ho gaya ✅ — control plane se jud gaya. Skills automatic taiyaar ho rahi hain."
+                                        // Zero-install A5: manual pairing
+                                        // success provisions skills at once.
+                                        scope.launch {
+                                            SkillsClient.syncInstalled(cardContext.applicationContext)
+                                        }
                                         // 1.31.0 (NS-3 residual): re-pair
                                         // resets a latched terminal WS
                                         // stop so the control plane
