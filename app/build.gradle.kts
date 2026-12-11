@@ -44,6 +44,10 @@ android {
     // decision, not churned into this release). The AGP 9.1 +
     // compileSdk 37 migration stays a deferred follow-up.
     compileSdk = 36
+    // Instrumentation APK is built for the virtualTest variant only;
+    // without this AGP creates androidTest only for debug and
+    // assembleVirtualTestAndroidTest does not exist.
+    testBuildType = "virtualTest"
 
     defaultConfig {
         applicationId = "com.jarvis.autonomous"
@@ -51,6 +55,8 @@ android {
         targetSdk = 34
         versionCode = 142
         versionName = "1.77.0-PRO"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        buildConfigField("boolean", "VIRTUAL_TEST", "false")
 
         // 1.19.0 (R4.4 AppAuth plumbing): AppAuth's
         // RedirectUriReceiverActivity needs a redirect scheme at
@@ -70,18 +76,11 @@ android {
             useSupportLibrary = true
         }
 
-        // 1.4.12: ship native libs for arm64-v8a only.
-        // ML Kit OCR still ships native code (the VAD engine AAR was
-        // removed in 1.4.23-PRO step 2c; LiteRT-LM was removed in
-        // 1.20.0), and the user's phone is arm64, so this does not
-        // break it on the target device. It drops the x86_64
-        // slice (emulator-only) and saves a few MB. CI GATE: if
-        // the build fails with a missing-native-lib error, revert
-        // this block first (keep both ABIs) before touching
-        // anything else.
-        ndk {
-            abiFilters += "arm64-v8a"
-        }
+        // ABI filters live per build type below: AGP unions
+        // defaultConfig + build-type abiFilters, so a default
+        // arm64 filter would leak into the x86_64 virtualTest APK.
+        // Release/debug stay arm64-v8a only (user phone); only
+        // virtualTest carries x86_64 for the CI emulator.
 
     }
 
@@ -115,10 +114,34 @@ android {
             } else {
                 signingConfigs.getByName("debug")
             }
+            ndk {
+                abiFilters += "arm64-v8a"
+            }
         }
         debug {
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-DEBUG"
+            ndk {
+                abiFilters += "arm64-v8a"
+            }
+        }
+        // Virtual-mobile CI only: same app code and debug package
+        // (so the existing google-services client still matches),
+        // but x86_64 natives for the GitHub Actions emulator and
+        // the deterministic VirtualTestLlm source set. Production
+        // debug/release remain arm64-v8a; this build type is never
+        // a release artifact.
+        create("virtualTest") {
+            initWith(getByName("debug"))
+            applicationIdSuffix = ".debug"
+            versionNameSuffix = "-VIRTUALTEST"
+            isDebuggable = true
+            buildConfigField("boolean", "VIRTUAL_TEST", "true")
+            matchingFallbacks += listOf("debug", "release")
+            ndk {
+                abiFilters.clear()
+                abiFilters += "x86_64"
+            }
         }
     }
 
@@ -462,4 +485,11 @@ dependencies {
     // shadows the stub on the unit-test classpath; production code
     // still uses the device's org.json — nothing ships differently.
     testImplementation("org.json:json:20240303")
+    // Virtual-mobile instrumentation (CI emulator only). UIAutomator
+    // drives the real Compose accessibility tree; AndroidJUnit4 is
+    // the runner. No Espresso/Compose-test dependency is needed for
+    // the first batch, keeping the test APK and CI job lean.
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test.uiautomator:uiautomator:2.3.0")
 }
