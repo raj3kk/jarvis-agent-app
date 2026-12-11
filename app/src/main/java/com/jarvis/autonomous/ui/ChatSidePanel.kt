@@ -76,6 +76,9 @@ fun ChatSidePanel(
     onCreateSection: () -> Unit,
     onRenameSection: (String, String) -> Unit,
     onDeleteSection: (String) -> Unit,
+    // 1.75.0 (VOICE_FIX C5): merge into previous chat —
+    // moved here when Command lost its grouping headers.
+    onMergeSection: (String) -> Unit = {},
     onClose: () -> Unit
 ) {
     var search by remember { mutableStateOf("") }
@@ -318,6 +321,10 @@ fun ChatSidePanel(
             dismissButton = {
                 Row {
                     if (!confirmDelete && !isMigration) {
+                        TextButton(onClick = {
+                            onMergeSection(section.id)
+                            actionSection = null
+                        }) { Text("Pichle se jodo") }
                         TextButton(onClick = { confirmDelete = true }) {
                             Text("Delete karo", color = JarvisTheme.Error)
                         }

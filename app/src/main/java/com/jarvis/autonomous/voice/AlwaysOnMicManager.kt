@@ -207,6 +207,12 @@ class AlwaysOnMicManager(
     // when more non-echo speech follows, dropped on silence (the
     // hold only lives until the next transcript or the next speak).
     private val tailFinalHold = TailFinalHold()
+    // 1.75.0 (VOICE_FIX V6): consecutive empty sessions before
+    // ONE en-IN try (localeAfterEmpty); tail-final feed timer;
+    // media-gate visible-note throttle.
+    private var consecutiveEmptySessions: Int = 0
+    private var tailFinalFeedRunnable: Runnable? = null
+    private var lastMediaGateNoteMs: Long = 0L
     /**
      * 1.4.18 (SCREEN/MEDIA GATING): fresh user direction — set
      * on loop-enable tap and on wake-trigger match, consumed
@@ -791,13 +797,23 @@ class AlwaysOnMicManager(
                     // Empty session: no transcript at all — the
                     // language retry fires once, then immediate
                     // restart (routine silence, no banner).
-                    if (!sessionHadTranscript && !emptySessionFallbackUsed) {
-                        emptySessionFallbackUsed = true
-                        currentLanguage = LANGUAGE_FALLBACK_EN_IN
-                        JarvisStateRepository.addDiagnostic(
-                            "stt", "SR_EMPTY_SESSION",
-                            "Empty recognizer session — retrying next session in en-IN."
-                        )
+                    if (!sessionHadTranscript) {
+                        // 1.75.0 (VOICE_FIX V6): routine silence
+                        // must not flip hi-IN -> en-IN (Hinglish
+                        // recognition degraded silently). Only
+                        // 3 consecutive empties earn one en-IN
+                        // try; en-IN empty returns to hi-IN.
+                        consecutiveEmptySessions++
+                        val next = com.jarvis.autonomous.agent.TranscriptGatePolicy
+                            .localeAfterEmpty(currentLanguage, consecutiveEmptySessions)
+                        if (next != currentLanguage) {
+                            currentLanguage = next
+                            if (next == LANGUAGE_PRIMARY_HI_IN) consecutiveEmptySessions = 0
+                            JarvisStateRepository.addDiagnostic(
+                                "stt", "SR_EMPTY_SESSION",
+                                "Empty sessions x$consecutiveEmptySessions — next session in $next."
+                            )
+                        }
                     }
                     restartSessionNow()
                     return
@@ -845,13 +861,18 @@ class AlwaysOnMicManager(
         when (error) {
             SpeechRecognizer.ERROR_NO_MATCH,
             SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
-                if (!sessionHadTranscript && !emptySessionFallbackUsed) {
-                    emptySessionFallbackUsed = true
-                    currentLanguage = LANGUAGE_FALLBACK_EN_IN
-                    JarvisStateRepository.addDiagnostic(
-                        "stt", "SR_EMPTY_SESSION",
-                        "Empty recognizer session — retrying next session in en-IN."
-                    )
+                if (!sessionHadTranscript) {
+                    consecutiveEmptySessions++
+                    val next = com.jarvis.autonomous.agent.TranscriptGatePolicy
+                        .localeAfterEmpty(currentLanguage, consecutiveEmptySessions)
+                    if (next != currentLanguage) {
+                        currentLanguage = next
+                        if (next == LANGUAGE_PRIMARY_HI_IN) consecutiveEmptySessions = 0
+                        JarvisStateRepository.addDiagnostic(
+                            "stt", "SR_EMPTY_SESSION",
+                            "Empty sessions x$consecutiveEmptySessions — next session in $next."
+                        )
+                    }
                 }
                 restartSessionNow()
             }
@@ -2184,10 +2205,29 @@ class AlwaysOnMicManager(
         // safety net for transcripts that arrived before the
         // speak began).
         if (ttsSuspended) {
-            JarvisStateRepository.addDiagnostic(
-                "stt", "TTS_SUSPENDED_DROP",
-                "Transcript dropped: arrived while listening suspended for TTS (content-free)."
-            )
+            // 1.75.0 (VOICE_FIX V6): a NON-ECHO final arriving
+            // in the TTS-suspend race window is the user's own
+            // words — quarantine it for the post-TTS flush
+            // (echo-filtered there) instead of dropping it
+            // silently. Echo/partials still drop: the mic must
+            // never hear Jarvis's own voice.
+            if (isFinal && text.isNotBlank() && !isEchoOfAnySpoken(text)) {
+                if (quarantinedWhileSpeaking.size >= MAX_QUARANTINED) {
+                    quarantinedWhileSpeaking.removeAt(0)
+                }
+                quarantinedWhileSpeaking.add(
+                    QuarantinedTranscript(text, true, System.currentTimeMillis())
+                )
+                JarvisStateRepository.addDiagnostic(
+                    "stt", "TTS_SUSPENDED_QUARANTINED",
+                    "Non-echo final quarantined during TTS suspension — flush will feed it."
+                )
+            } else {
+                JarvisStateRepository.addDiagnostic(
+                    "stt", "TTS_SUSPENDED_DROP",
+                    "Transcript dropped: echo/partial while listening suspended for TTS (content-free)."
+                )
+            }
             return
         }
         if (text.isBlank()) {
@@ -2199,6 +2239,7 @@ class AlwaysOnMicManager(
         // A-M6: ANY successful (non-empty) transcript resets the
         // locale to primary — not just completed turns.
         resetLanguageToPrimary()
+        consecutiveEmptySessions = 0
         // B-C3: barge-in is FINAL transcripts only, checked
         // first while speaking; a leading stop keyword interrupts
         // TTS and never becomes a turn by itself.
@@ -2371,6 +2412,17 @@ class AlwaysOnMicManager(
                     "stt", "MEDIA_GATED",
                     "Transcript dropped at turn start while media is playing (turn not fed)."
                 )
+                // 1.75.0 (VOICE_FIX V6): never a silent drop —
+                // one visible chat note per 5 min while media
+                // gates speech, so the user knows why.
+                val nowMs = System.currentTimeMillis()
+                if (isFinal && nowMs - lastMediaGateNoteMs > 300_000L) {
+                    lastMediaGateNoteMs = nowMs
+                    JarvisStateRepository.addChatMessage(
+                        "Jarvis",
+                        "Media chal raha hai, isliye tumhari baat sun nahi paya — media pause karke bolo, ya mic button dabaa ke bolo."
+                    )
+                }
                 return
             }
             if (directed) userDirectedTurnPending = false
@@ -2473,8 +2525,31 @@ class AlwaysOnMicManager(
                 tailFinalHold.hold(effectiveText, nowMs)
                 JarvisStateRepository.addDiagnostic(
                     "stt", "TAIL_FINAL_HELD",
-                    "First non-echo final within 2s of speak end held, not fed (content-free)."
+                    "First non-echo final within 2s of speak end held (content-free)."
                 )
+                // 1.75.0 (VOICE_FIX V6): a LONE held final used
+                // to vanish (short command right after a reply
+                // never reached chat). It is non-echo by
+                // construction — feed it after 1.5 s of silence
+                // if nothing else arrives and Jarvis is not
+                // speaking. More speech releases it earlier
+                // (above); a new speak clears the hold.
+                tailFinalFeedRunnable?.let { mainHandler.removeCallbacks(it) }
+                val feed = Runnable {
+                    tailFinalFeedRunnable = null
+                    if (!com.jarvis.autonomous.agent.TranscriptGatePolicy
+                            .shouldFeedHeldTailFinal(isSpeaking, ttsSuspended)
+                    ) return@Runnable
+                    tailFinalHold.release()?.let { (held, heldMs) ->
+                        JarvisStateRepository.addDiagnostic(
+                            "stt", "TAIL_FINAL_FED",
+                            "Held tail final fed after short silence (content-free)."
+                        )
+                        feedAssembled(held, true, System.currentTimeMillis(), dedupeNowMs = heldMs)
+                    }
+                }
+                tailFinalFeedRunnable = feed
+                mainHandler.postDelayed(feed, 1_500L)
                 return
             } else {
                 // Segment-boundary retire (pending armed by a
@@ -2912,8 +2987,26 @@ class AlwaysOnMicManager(
      * ACTION_HOLD_STOP (finger-up).
      */
     fun finishHoldNow(): String? {
+        // 1.75.0 (VOICE_FIX V1): finger-up must not cancel
+        // the utterance into nothing. With a partial/final in
+        // hand, return it. With nothing yet, stopListening()
+        // lets the recognizer deliver its final through the
+        // callback (holdFinal -> UI sends it) instead of
+        // cancel() discarding the words. No blocking wait:
+        // recognizer callbacks ride the main looper, so
+        // sleeping here would starve the very final we want.
+        val existing = lastOneShotPartialText()
+        if (existing.isNotBlank()) {
+            cancelListenOnce()
+            return existing
+        }
+        val recognizer = oneShotRecognizer
+        if (recognizer != null && oneShotActive) {
+            runCatching { recognizer.stopListening() }
+            return null
+        }
         cancelListenOnce()
-        return lastOneShotPartialText().takeIf { it.isNotBlank() }
+        return null
     }
 
     private fun listenOnceAsyncNow(
@@ -2941,7 +3034,10 @@ class AlwaysOnMicManager(
             oneShotDelivered = true
             oneShotActive = false
             stopOneShotRecognizer()
-            mainHandler.post { callback(null) }
+            // 1.75.0 (VOICE_FIX V1): timeout returns the best
+            // partial, never null when words were heard.
+            val best = lastOneShotPartialText().takeIf { it.isNotBlank() }
+            mainHandler.post { callback(best) }
         }
         oneShotTimeoutRunnable = timeout
         mainHandler.postDelayed(timeout, timeoutMs)
@@ -2959,7 +3055,10 @@ class AlwaysOnMicManager(
                 oneShotTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
                 oneShotTimeoutRunnable = null
                 stopOneShotRecognizer()
-                mainHandler.post { callback(null) }
+                // 1.75.0 (VOICE_FIX V1): recognizer error
+                // returns the accumulated partial, not null.
+                val best = lastOneShotPartialText().takeIf { it.isNotBlank() }
+                mainHandler.post { callback(best) }
             }
             override fun onResults(results: Bundle?) {
                 if (recognizer !== oneShotRecognizer) return
@@ -3004,7 +3103,7 @@ class AlwaysOnMicManager(
             override fun onEvent(eventType: Int, params: Bundle?) {}
         })
         val started = runCatching {
-            recognizer.startListening(buildRecognizerIntent(LANGUAGE_PRIMARY_HI_IN, false))
+            recognizer.startListening(buildRecognizerIntent(LANGUAGE_PRIMARY_HI_IN, onPartial != null))
         }
         if (started.isFailure) {
             oneShotDelivered = true
@@ -3024,6 +3123,10 @@ class AlwaysOnMicManager(
     }
 
     fun cancelListenOnce() {
+        // 1.75.0 (VOICE_FIX V4): purge deferred one-shot
+        // starts — a cancelled listen must not resurrect as a
+        // zombie session when the TTS gate opens.
+        pendingAfterTtsGate.clear()
         oneShotTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
         oneShotTimeoutRunnable = null
         oneShotDelivered = true

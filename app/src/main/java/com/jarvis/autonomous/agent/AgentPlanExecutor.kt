@@ -286,8 +286,9 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
             JarvisStateRepository.setCurrentGoal("")
             return
         }
-        val recentChat = JarvisStateRepository.chatHistory.value.takeLast(6)
-            .map { "${it.sender}: ${it.message}" }
+        val recentChat = ContextWindowPolicy.window(
+            JarvisStateRepository.chatHistory.value.map { "${it.sender}: ${it.message}" }
+        )
         // 1.9.0 (v2, DESIGN §5.4): learned guidance reaches the
         // planner as ONE hint line in the prompt (hint — zaroori
         // nahi). The stored plan goal stays the user's own words.
@@ -1172,10 +1173,35 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
                         // mid-task stops are gone. CFD: one more fix
                         // attempt (max 2 per unit), else PARK +
                         // escalate to Main (§4.3).
+                        if (ObstacleLadder.isSafetyGate(failure.reason)) {
+                            // 1.75.0 (VOICE_FIX L7/T10): safety
+                            // gate — park and ask, ladder never
+                            // routes around it.
+                            parkBlocked(
+                                current, step,
+                                "'${step.title}' par safety gate hai (${failure.reason.take(150)}) — tumhari permission chahiye, bolo to aage badhaun."
+                            )
+                            return
+                        }
                         if (budget.noteFixAttempt(step.id)) {
-                            current = updateStep(current, step.id) { it.copy(state = PlanState.PENDING) }
+                            // 1.75.0 (VOICE_FIX L1): re-run is
+                            // NEVER identical — failure evidence
+                            // + alternative-route instruction
+                            // ride in the step detail.
+                            val attempt = budget.fixAttemptsUsed(step.id)
+                            val route = ObstacleLadder.ROUTES
+                                .getOrElse(attempt) { "replan-with-evidence" }
+                            current = updateStep(current, step.id) {
+                                it.copy(
+                                    state = PlanState.PENDING,
+                                    detail = it.detail + "\n" +
+                                        ObstacleLadder.alternativeInstruction(
+                                            attempt, route, failure.reason
+                                        )
+                                )
+                            }
                             saveAndPublish(current)
-                            // Same idx — one re-run.
+                            // Same idx — re-run via a different route.
                         } else {
                             // 1.28.5 (E7): the park message must be
                             // honest — escalateToMain returns whether
@@ -1227,20 +1253,47 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
                         }
                     }
                     is StepOutcome.Empty -> {
-                        // 1.30.0 (E10): the step ran but fetched
-                        // nothing — mark EMPTY (not DONE), advance,
-                        // and never count it as a completed unit.
-                        // No work-unit charge: nothing was delivered.
-                        current = updateStep(current, step.id) {
-                            it.copy(state = PlanState.EMPTY, evidence = outcome.evidence)
+                        // 1.75.0 (VOICE_FIX L1): Empty is
+                        // FAILURE, not progress — retry once via
+                        // a different route (changed detail),
+                        // then park with tried-routes evidence.
+                        // Never silently advance past it.
+                        if (budget.noteFixAttempt(step.id)) {
+                            val attempt = budget.fixAttemptsUsed(step.id)
+                            val route = ObstacleLadder.ROUTES
+                                .getOrElse(attempt) { "search-or-ask-ai" }
+                            current = updateStep(current, step.id) {
+                                it.copy(
+                                    state = PlanState.PENDING,
+                                    detail = it.detail + "\n" +
+                                        ObstacleLadder.alternativeInstruction(
+                                            attempt, route,
+                                            "empty result: ${outcome.evidence}"
+                                        )
+                                )
+                            }
+                            saveAndPublish(current)
+                            JarvisStateRepository.addChatMessage(
+                                "Jarvis",
+                                "○ ${step.title} — kuch nahi mila, dusre route se koshish kar raha hoon."
+                            )
+                            engine.planPersistChat()
+                            // Same idx — re-run via a different route.
+                        } else {
+                            current = updateStep(current, step.id) {
+                                it.copy(state = PlanState.EMPTY, evidence = outcome.evidence)
+                            }
+                            saveAndPublish(current)
+                            parkBlocked(
+                                current, step,
+                                ObstacleLadder.evidenceLine(
+                                    step.title,
+                                    ObstacleLadder.ROUTES.take(2),
+                                    "empty result: ${outcome.evidence}"
+                                )
+                            )
+                            return
                         }
-                        saveAndPublish(current)
-                        JarvisStateRepository.addChatMessage(
-                            "Jarvis",
-                            "○ ${step.title} — ${outcome.evidence.take(200)}"
-                        )
-                        engine.planPersistChat()
-                        idx++
                     }
                     is StepOutcome.Blocked -> {
                         // The question was already asked inside the

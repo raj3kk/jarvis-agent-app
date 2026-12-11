@@ -870,6 +870,10 @@ class JarvisForegroundService : Service() {
                             cb(text)
                         }
                     } else {
+                        JarvisStateRepository.addChatMessage(
+                            "Jarvis",
+                            "Mic abhi ${micArbiter.currentOwner()} ke paas hai, isliye sun nahi paya — thodi der me dobara bolo."
+                        )
                         cb(null)
                     }
                     refreshForegroundTypes()
@@ -930,6 +934,7 @@ class JarvisForegroundService : Service() {
             }
 
             override fun onMicStoppedByUser() {
+                micArbiter.abandon(MicOwner.LOOP)
                 JarvisStateRepository.addLog("Mic stopped by user (mic band karo) — task untouched.")
                 // 1.43.0 (F-2): a mic stop cancels any pending prefetch.
                 runCatching { agentEngine.cancelPartialPrefetch() }
@@ -997,6 +1002,7 @@ class JarvisForegroundService : Service() {
             }
 
             override fun onMicError(reason: String, recognizerErrorCode: Int) {
+                micArbiter.abandon(MicOwner.LOOP)
                 // 1.36.12 (E2): code 9 = RECORD_AUDIO revoked — and
                 // the user may have turned the mic off HIMSELF (his
                 // word, 2026-12-08 19:13 IST). A user-disabled mic
@@ -1305,7 +1311,12 @@ class JarvisForegroundService : Service() {
                     "mic", "MIC_RESTORE",
                     "Persisted mic loop restoring (service onCreate) — system mic only, no VAD init (1.4.23-PRO)."
                 )
-                if (micManager.start()) {
+                // 1.75.0 (VOICE_FIX V2): restore goes through
+                // the arbiter — starting the loop without
+                // acquire(LOOP) desynced arbiter/manager after
+                // every install/recreation and wedged the mic.
+                micArbiter.acquire(MicOwner.LOOP)
+                if (micArbiter.currentOwner() == MicOwner.LOOP && micManager.start()) {
                     // 1.4.13 (Part A 4c): restore MUST publish
                     // the loop flag, like a tap start does. The
                     // old restore never called
@@ -1327,6 +1338,9 @@ class JarvisForegroundService : Service() {
                     // may have started specialUse-only if the
                     // grant arrived after it).
                     refreshForegroundTypes()
+                } else {
+                    micArbiter.abandon(MicOwner.LOOP)
+                    JarvisStateRepository.addLog("Mic loop restore failed — arbiter released.")
                 }
             }
         }
@@ -1890,6 +1904,8 @@ class JarvisForegroundService : Service() {
                     ) {
                         voiceManager.stopSpeaking("hold-to-talk interrupt")
                     }
+                    voiceManager.stopListeningNow()
+                    micManager.stopWakeListening()
                     if (micArbiter.acquire(MicOwner.CHAT_HOLD)) {
                         JarvisStateRepository.clearHold()
                         micManager.listenOnceWithPartialsAsync(
@@ -1912,6 +1928,12 @@ class JarvisForegroundService : Service() {
                             }
                         )
                         refreshForegroundTypes()
+                    } else {
+                        JarvisStateRepository.addChatMessage(
+                            "Jarvis",
+                            "Mic abhi ${micArbiter.currentOwner()} ke paas hai, isliye hold sun nahi paya — thodi der me dobara try karo."
+                        )
+                        JarvisStateRepository.setHoldFinal(null)
                     }
                 }
             }
@@ -3087,6 +3109,12 @@ class JarvisForegroundService : Service() {
         wakeLockHandler.removeCallbacks(stallCheckRunnable)
         if (::micManager.isInitialized) {
             micManager.shutdown()
+        }
+        if (::micArbiter.isInitialized) {
+            micArbiter.abandon(MicOwner.LOOP)
+            if (MicArbiterHolder.arbiter === micArbiter) {
+                MicArbiterHolder.arbiter = null
+            }
         }
         // F24 (1.30.0): destroy can land before finishServiceInit
         // ran (service killed during the Store load) — the

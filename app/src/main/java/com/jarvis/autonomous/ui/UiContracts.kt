@@ -101,7 +101,6 @@ object UiContracts {
                 // auto-scroll + bottom bar + hold-to-talk + screen
                 // frame. Every new capability gets its contract
                 // ("no contract, no merge").
-                UiAction("view3dCharacter", "See the 3D Jarvis character (Filament GLB, Idle/Blink/Speak/Wave/Bow) with the 2D persona as fallback.", "Jarvis3DCharacter"),
                 UiAction("openChatPanel", "Open the chat side panel (all chats, latest first, search, rename/delete on long-press).", "ChatSidePanel"),
                 UiAction("createChat", "Create a new chat (section) and switch to it.", "JarvisStateRepository"),
                 UiAction("deleteChat", "Delete a chat (section + its messages + archive). Confirms first; the migration section cannot be deleted.", "JarvisStateRepository", gated = true),
@@ -113,7 +112,7 @@ object UiContracts {
                 UiAction("showScreen", "Read the screen (\"Screen dikhao\") — OCR text line + the retained screen-frame image under it (excluded screens: text refusal only, never an image).", "JarvisStateRepository.screenFrame")
             ),
             stateSources = listOf("JarvisStateRepository", "ChatSectionStore", "MicArbiter", "TrainedIngestion"),
-            notes = "Command is chat-only (1.68.0 amendment): 3D character + transcript/header/chips/side panel/export/quick prompts + bottom bar, plus transient urgent cards ONLY while active (Talker approval, captcha, doc-confirm, bounce/breaker, mic-fatal/reconnecting, overlay grant). Permanent non-chat blocks (header/accessibility, Mic off, TrustStrip, telemetry/STOP, plan, Automation info, Whiteboard entry, Documents/Phone-par-yaad-rakho) live on Jarvis Home (tab 17). Export is on-device only — never spoken, never synced. The 3D character keeps the previewed navy/gold on a maroon box (AUREON chrome, character unchanged — 1.68.0 decision A). Hold-to-talk is the only press-and-hold; the mic has one owner at a time (MicArbiter). See & Ask (1.69.0): photos go only to the user's own BYOK Gemini endpoint — never to memory, never synced; the camera cache file is deleted after the ask; its camera/gallery buttons reuse the 1.68.0 chat launchers in ask mode (never Trained ingestion)."
+            notes = "Command is ONLY chat (1.75.0 VOICE_FIX): flat transcript + slim Chats/Export row naming the current chat + See & Ask row + bottom bar, plus urgent cards PINNED above the scroll ONLY while active (Talker approval, captcha, doc-confirm, overlay grant, mic-fatal/reconnecting with Retry). Persona/3D box and bounce/breaker root-cause cards live on Jarvis Home (tab 17). No section chip filter, no day/section grouping headers, no quick-prompt chips, no title. Side panel keeps sections/search/rename/delete/create/merge. Export is on-device only. Hold-to-talk is the only press-and-hold; the mic has one owner at a time (MicArbiter). See & Ask: photos go only to the user's own BYOK Gemini endpoint — never to memory, never synced."
         ),
         UiContract(
             tabId = 1, tabName = "Permissions", screenFile = "ui/MainActivity.kt (PermissionsChecklistScreen)",
@@ -351,6 +350,8 @@ object UiContracts {
         UiContract(
             tabId = 17, tabName = "Jarvis Home", screenFile = "ui/JarvisHomeScreen.kt",
             actions = listOf(
+                UiAction("view3dCharacter", "See the 3D Jarvis character (Filament GLB, Idle/Blink/Speak/Wave/Bow) with the 2D persona as fallback; tap starts voice (or Permissions when voice disabled), tap while busy stops the task.", "Jarvis3DCharacter"),
+                UiAction("readBounceReport", "Read/copy the bounce + greeting-breaker root-cause cards (moved from Command 1.75.0).", "JarvisStateRepository.bounceReport"),
                 UiAction("readStatus", "Read the live status / goal / step line (Live Telemetry card).", "JarvisStateRepository"),
                 UiAction("stopTask", "Stop the current task (telemetry STOP, shown while not IDLE).", "JarvisAgentEngine"),
                 UiAction("readPlan", "Read the plan card (goal + current activity; shown when IDLE).", "JarvisStateRepository.planState"),

@@ -127,11 +127,21 @@ class TaskBudget(
     val workUnitsDefault: Int = TaskBudgetDefaults.WORK_UNITS_DEFAULT,
     val workUnitsHard: Int = TaskBudgetDefaults.WORK_UNITS_HARD,
     val fixAttemptsPerUnit: Int = TaskBudgetDefaults.FIX_ATTEMPTS_PER_UNIT,
-    val watchdogMinutes: Int = TaskBudgetDefaults.WATCHDOG_MINUTES,
+    watchdogMinutes: Int = TaskBudgetDefaults.WATCHDOG_MINUTES,
     val llmCallsDefault: Int = TaskBudgetDefaults.LLM_CALLS_DEFAULT,
-    val llmCallsHard: Int = TaskBudgetDefaults.LLM_CALLS_HARD,
-    val startedAtMs: Long = System.currentTimeMillis()
+    llmCallsHard: Int = TaskBudgetDefaults.LLM_CALLS_HARD,
+    startedAtMs: Long = System.currentTimeMillis()
 ) {
+    // 1.75.0 (VOICE_FIX L3): mutable — progress extends them.
+    var watchdogMinutes: Int = watchdogMinutes
+        private set
+    var llmCallsHard: Int = llmCallsHard
+        private set
+    var startedAtMs: Long = startedAtMs
+        private set
+    var progressExtensions: Int = 0
+        private set
+    private var lastProgressMark: Int = 0
     var llmCallsUsed: Int = 0
         private set
     // 1.31.0 (P4.3): LLM ATTEMPTS per task — the number of
@@ -174,6 +184,23 @@ class TaskBudget(
     fun noteFileWritten() { filesWritten++ }
     fun noteShellCall() { shellCalls++ }
     fun noteNetworkCall() { networkCalls++ }
+
+    /**
+     * 1.75.0 (VOICE_FIX L3): extend while VERIFIED progress
+     * accrues — [progressMark] (trajectory size / units done)
+     * must have grown since the last extension. Caps become
+     * runaway guards: max 8 extensions, each +15 min watchdog
+     * (clock restarts) and +20 LLM calls.
+     */
+    fun extendForProgress(progressMark: Int): Boolean {
+        if (progressExtensions >= 8) return false
+        if (progressMark <= lastProgressMark) return false
+        lastProgressMark = progressMark
+        progressExtensions++
+        startedAtMs = System.currentTimeMillis()
+        llmCallsHard += 20
+        return true
+    }
 
     /** True when the 15-min watchdog has fired. */
     fun watchdogExpired(nowMs: Long = System.currentTimeMillis()): Boolean =

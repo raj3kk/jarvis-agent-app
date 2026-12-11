@@ -52,11 +52,14 @@ class MicArbiterTest {
     }
 
     @Test
-    fun secondAcquireOfSameOwnerIsNoop() {
+    fun secondAcquireOfSameOwnerIsRestartOk() {
+        // 1.75.0 (VOICE_FIX V2): same-owner acquire is
+        // restart-ok (desync self-heal), never a silent
+        // refusal that wedges the mic after recreation.
         val control = FakeControl()
         val arb = arbiter(control)
         assertTrue(arb.acquire(MicOwner.LOOP))
-        assertFalse(arb.acquire(MicOwner.LOOP))
+        assertTrue(arb.acquire(MicOwner.LOOP))
         assertEquals(MicOwner.LOOP, arb.currentOwner())
         assertTrue(control.stops.isEmpty())
         assertTrue(diagnostics.any { it.second == "ARBITER_ALREADY_HELD" })
@@ -76,6 +79,19 @@ class MicArbiterTest {
         assertEquals(listOf(MicOwner.LOOP), control.restores)
         assertEquals(MicOwner.LOOP, arb.currentOwner())
         assertNull(arb.previousOwner())
+    }
+
+    @Test
+    fun ownerStackRestoresLoopThroughChain() {
+        // 1.75.0 (VOICE_FIX V2): LOOP -> CHAT_HOLD -> ONE_SHOT
+        // must restore LOOP at the end (stack, not one slot).
+        val control = FakeControl()
+        val arb = arbiter(control)
+        assertTrue(arb.acquire(MicOwner.LOOP))
+        assertTrue(arb.acquire(MicOwner.CHAT_HOLD))
+        assertTrue(arb.acquire(MicOwner.ONE_SHOT))
+        assertTrue(arb.release(MicOwner.ONE_SHOT))
+        assertEquals(MicOwner.LOOP, arb.currentOwner())
     }
 
     @Test

@@ -7,6 +7,7 @@ import android.os.Build
 import android.provider.Settings
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -94,7 +95,11 @@ import kotlinx.coroutines.withContext
 fun JarvisHomeScreen(
     onStopTask: () -> Unit,
     onNavigatePermissions: () -> Unit,
-    onStopMic: () -> Unit = {}
+    onStopMic: () -> Unit = {},
+    // 1.75.0 (VOICE_FIX C3): persona tap wiring moved with
+    // the 3D box from Command.
+    onStartVoice: () -> Unit = {},
+    voiceDisabled: Boolean = false
 ) {
     val context = LocalContext.current
     val appContext = context.applicationContext
@@ -109,6 +114,7 @@ fun JarvisHomeScreen(
     val micLoopEnabled by JarvisStateRepository.micLoopEnabled.collectAsState()
     val micReconnecting by JarvisStateRepository.micReconnecting.collectAsState()
     val docConfirm by JarvisStateRepository.docConfirm.collectAsState()
+    val playbackState by JarvisStateRepository.playbackState.collectAsState()
 
     Column(
         modifier = Modifier
@@ -165,6 +171,28 @@ fun JarvisHomeScreen(
         }
 
         Spacer(modifier = Modifier.height(6.dp))
+
+        // 1.75.0 (VOICE_FIX C3): persona/3D box + bounce/
+        // breaker root-cause cards live on Jarvis Home now;
+        // Command is only chat. Tap wiring preserved.
+        Box(
+            modifier = Modifier.fillMaxWidth(),
+            contentAlignment = Alignment.Center
+        ) {
+            Jarvis3DCharacter(
+                state = agentState,
+                playbackState = playbackState,
+                onClick = {
+                    if (agentState == AgentRunState.IDLE) {
+                        if (voiceDisabled) onNavigatePermissions() else onStartVoice()
+                    } else {
+                        onStopTask()
+                    }
+                }
+            )
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        RootCauseCards()
 
         if (micLoopEnabled && micFatal == null && micReconnecting == null) {
             Row(

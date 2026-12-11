@@ -1194,7 +1194,9 @@ fun JarvisMainApp(
                 17 -> JarvisHomeScreen(
                     onStopTask = onStopTask,
                     onNavigatePermissions = { selectedTab = 1 },
-                    onStopMic = onStopMic
+                    onStopMic = onStopMic,
+                    onStartVoice = onStartVoice,
+                    voiceDisabled = micPermissionDenied
                 )
 
                 // Cafe 1: CSC-on-phone section 18.
@@ -1320,15 +1322,6 @@ fun CommandCenterScreen(
     // or loop off).
     val micReconnecting by JarvisStateRepository.micReconnecting.collectAsState()
 
-    val quickChips = listOf(
-        "Aur bhai kya haal hai?",
-        "WhatsApp khol ke unread messages check kar",
-        "YouTube khol ke Arijit Singh songs play kar",
-        "Instagram khol ke Reels scroll kar",
-        "Flashlight ON kar de",
-        "Volume 80 percent kar de",
-        "Screen dikhao"
-    )
 
     // 1.68.0 (§4.3): auto-scroll — the latest chat is visible
     // without manual scrolling. A manual scroll-up suppresses it
@@ -1648,186 +1641,9 @@ fun CommandCenterScreen(
         // (weight 1f) while the fixed header/avatar/cards squeezed
         // it to zero height on small screens and the tab looked
         // unscrollable. The input bar stays pinned below it.
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .onSizeChanged { swipeWidthPx = it.width }
-                .pointerInput(Unit) {
-                    detectHorizontalDragGestures(
-                        onDragStart = { offset ->
-                            swipeFromEdge = offset.x > swipeWidthPx - 48.dp.toPx()
-                            swipeTotalPx = 0f
-                        },
-                        onDragEnd = { swipeFromEdge = false; swipeTotalPx = 0f },
-                        onDragCancel = { swipeFromEdge = false; swipeTotalPx = 0f },
-                        onHorizontalDrag = { _, dragAmount ->
-                            if (swipeFromEdge) {
-                                swipeTotalPx += dragAmount
-                                if (swipeTotalPx < -120.dp.toPx()) {
-                                    showChatPanel = true
-                                    swipeFromEdge = false
-                                    swipeTotalPx = 0f
-                                }
-                            }
-                        }
-                    )
-                }
-                .verticalScroll(commandScrollState)
-        ) {
-        // 1.4.4 launch-bounce catcher — FIRST card, before greeting
-        // and tasks: if the previous session bounced (died during
-        // startup, crashed, or was killed after UI), the user gets
-        // the report HERE with a Copy button immediately — even if
-        // the app bounces again seconds later. Detection runs once
-        // per process; the same report is ALSO written to a file
-        // the user can copy from a file manager without the app
-        // staying open at all (see writeBounceReportFile).
-        // 1.4.5 (item 6): the card COLLECTS repository flows
-        // (no snapshot-at-composition + no third racer). The
-        // claimer — whichever thread wins claimBounceCheck()
-        // (Activity, service, or this card) — detects + publishes
-        // via setBounceReport, and this card recomposes when it
-        // lands. Non-claimers skip detection entirely.
-        val bounceInfo by JarvisStateRepository.bounceReport.collectAsState()
-        val bounceFilePath by JarvisStateRepository.bounceFilePath.collectAsState()
-        var bounceDismissed by remember { mutableStateOf(LaunchSession.bounceDismissed) }
-        var bounceCopiedNote by remember { mutableStateOf("") }
-        LaunchedEffect(Unit) {
-            if (LaunchSession.claimBounceCheck()) {
-                val found = withContext(Dispatchers.IO) { detectPreviousBounce() }
-                if (found != null) {
-                    val text = buildBounceReportText(found)
-                    val path = withContext(Dispatchers.IO) {
-                        writeBounceReportFile(whiteboardContext, text)
-                    }
-                    LaunchSession.bounce = found
-                    LaunchSession.bounceFilePath = path
-                    JarvisStateRepository.setBounceReport(found, path)
-                } else {
-                    LaunchSession.bounce = null
-                    JarvisStateRepository.setBounceReport(null, "")
-                    withContext(Dispatchers.IO) {
-                        clearStaleBounceReport(whiteboardContext)
-                    }
-                }
-            }
-        }
-        // 1.4.5 CIRCUIT BREAKER card (WhopClip-style catcher:
-        // app stays OPEN, full problem visible, copyable). Shown
-        // ONLY on the launch where greeting speak was skipped
-        // because the previous process died during greeting
-        // speak (GREET_START without SPK_END). It sits directly
-        // ABOVE the 1.4.4 bounce card, so the skip explanation
-        // reads first and the FULL bounce report + its Copy
-        // button follow right below it. Two proofs in one view:
-        // (a) if the app stays open with greeting skipped, that
-        // PROVES greeting speak was the trigger; (b) the user
-        // can copy the full report without the app closing.
-        // Next launch greets normally (the skip writes no
-        // GREET_START, so the breaker self-clears).
-        val greetSkipped by JarvisStateRepository.greetSkippedAfterSpeakDeath.collectAsState()
-        var breakerDismissed by remember { mutableStateOf(false) }
-        var breakerCopiedNote by remember { mutableStateOf("") }
-        if (greetSkipped && !breakerDismissed) {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = JarvisTheme.AmberTint)
-            ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        "Pichhli baar greeting bolte waqt app band hua, isliye is baar greeting skip ki gayi taaki app khula rahe",
-                        fontWeight = FontWeight.Bold, fontSize = 14.sp, fontFamily = JarvisTheme.DisplayFont, color = JarvisTheme.Ink
-                    )
-                    Text(
-                        "Agar is baar app khula rehta hai to ye proof hai ki greeting speak hi trigger tha. " +
-                            "Agli launch par greeting wapas normal hogi. Poori report neeche wale bounce card me hai — wahan se bhi copy kar sakte ho.",
-                        fontSize = 12.sp, color = JarvisTheme.Ink
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(
-                            onClick = {
-                                val cm = whiteboardContext.getSystemService(Context.CLIPBOARD_SERVICE)
-                                    as ClipboardManager
-                                val text = bounceInfo?.let { buildBounceReportText(it) }
-                                    ?: "=== Jarvis greeting-speak breaker ===\n" +
-                                        "Previous session died during greeting speak " +
-                                        "(GREET_START without SPK_END) — greeting speak " +
-                                        "skipped once so the app stays open.\n" +
-                                        "=== end ==="
-                                cm.setPrimaryClip(
-                                    ClipData.newPlainText("Jarvis bounce report", text)
-                                )
-                                breakerCopiedNote = "Copied — ab mujhe paste kar do."
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
-                        ) {
-                            Text("Copy poori report", color = JarvisTheme.OnDark, fontSize = 12.sp)
-                        }
-                        Button(
-                            onClick = {
-                                JarvisStateRepository.setGreetSkippedAfterSpeakDeath(false)
-                                breakerDismissed = true
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Muted)
-                        ) {
-                            Text("Band karo", color = JarvisTheme.OnDark, fontSize = 12.sp)
-                        }
-                    }
-                    if (breakerCopiedNote.isNotBlank()) {
-                        Text(breakerCopiedNote, fontSize = 12.sp, color = JarvisTheme.Success)
-                    }
-                }
-            }
-        }
-        if (bounceInfo != null && !bounceDismissed) {
-            val bounce = bounceInfo!!
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = JarvisTheme.ErrorTint)
-            ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        "Pichhli baar app khulte hi band ho gaya tha — ye report mujhe bhej do",
-                        fontWeight = FontWeight.Bold, fontSize = 14.sp, fontFamily = JarvisTheme.DisplayFont, color = JarvisTheme.Error
-                    )
-                    Text("Wajah: ${bounce.classification}", fontSize = 12.sp, color = JarvisTheme.Ink)
-                    Text(bounce.detail, fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = JarvisTheme.Muted)
-                    Text(
-                        "File me bhi saved: $bounceFilePath",
-                        fontSize = 11.sp, color = JarvisTheme.Muted
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(
-                            onClick = {
-                                val cm = whiteboardContext.getSystemService(Context.CLIPBOARD_SERVICE)
-                                    as ClipboardManager
-                                cm.setPrimaryClip(
-                                    ClipData.newPlainText(
-                                        "Jarvis bounce report", buildBounceReportText(bounce)
-                                    )
-                                )
-                                bounceCopiedNote = "Copied — ab mujhe paste kar do."
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Error)
-                        ) {
-                            Text("Copy bounce report", color = JarvisTheme.OnDark, fontSize = 12.sp)
-                        }
-                        Button(
-                            onClick = {
-                                LaunchSession.bounceDismissed = true
-                                bounceDismissed = true
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Muted)
-                        ) {
-                            Text("Band karo", color = JarvisTheme.OnDark, fontSize = 12.sp)
-                        }
-                    }
-                    if (bounceCopiedNote.isNotBlank()) {
-                        Text(bounceCopiedNote, fontSize = 12.sp, color = JarvisTheme.Success)
-                    }
-                }
-            }
-        }
+        // 1.75.0 (VOICE_FIX C1): urgent cards PINNED above
+        // the scroll — approval/captcha/doc/overlay/mic
+        // never scroll away.
         // 3c (D3 human-assist-first + 3b doc confirm): the captcha
         // canvas + doc confirm card sit here, directly under the
         // bounce/breaker cards — the user sees them the moment they
@@ -2065,56 +1881,32 @@ fun CommandCenterScreen(
             Spacer(modifier = Modifier.height(6.dp))
         }
 
-        // 1.68.0 — the 3D Jarvis character (Filament + bundled GLB)
-        // replaces the 2D persona box at the same 150×175 dp
-        // footprint, with the same ring + pulse + label + tap. If
-        // the GLB fails to load, the component falls back to the
-        // 2D persona in the same box — never a blank box. The
-        // character keeps its approved navy/gold colours (§1.4
-        // decision A: the UI chrome is AUREON, the persona is not
-        // chrome); the box behind it is maroon (AureonMaroon).
-        Box(
-            modifier = Modifier.fillMaxWidth(),
-            contentAlignment = Alignment.Center
-        ) {
-            Jarvis3DCharacter(
-                state = agentState,
-                playbackState = playbackState,
-                onClick = {
-                    if (agentState == AgentRunState.IDLE) {
-                        // C-B13: voice disabled -> go to Permissions
-                        // instead of firing a voice start that can
-                        // only fail.
-                        if (voiceDisabled) onNavigatePermissions() else onStartVoice()
-                    } else {
-                        onStopTask()
-                    }
-                }
-            )
-        }
-
-
-        Spacer(modifier = Modifier.height(6.dp))
-
-
-        // Quick Action Chips
-        Row(
+        Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                .weight(1f)
+                .onSizeChanged { swipeWidthPx = it.width }
+                .pointerInput(Unit) {
+                    detectHorizontalDragGestures(
+                        onDragStart = { offset ->
+                            swipeFromEdge = offset.x > swipeWidthPx - 48.dp.toPx()
+                            swipeTotalPx = 0f
+                        },
+                        onDragEnd = { swipeFromEdge = false; swipeTotalPx = 0f },
+                        onDragCancel = { swipeFromEdge = false; swipeTotalPx = 0f },
+                        onHorizontalDrag = { _, dragAmount ->
+                            if (swipeFromEdge) {
+                                swipeTotalPx += dragAmount
+                                if (swipeTotalPx < -120.dp.toPx()) {
+                                    showChatPanel = true
+                                    swipeFromEdge = false
+                                    swipeTotalPx = 0f
+                                }
+                            }
+                        }
+                    )
+                }
+                .verticalScroll(commandScrollState)
         ) {
-            quickChips.forEach { cmd ->
-                FilterChip(
-                    selected = false,
-                    onClick = { onSendTextCommand(cmd) },
-                    label = { Text(cmd, fontSize = 11.sp) }
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.height(8.dp))
-
         val filteredHistory = if (selectedSectionId == null) chatHistory
             else chatHistory.filter { effectiveSectionId(it) == selectedSectionId }
         val selectedSection = selectedSectionId?.let { sectionById[it] }
@@ -2128,7 +1920,10 @@ fun CommandCenterScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "Conversation & Action Transcript",
+                // 1.75.0 (VOICE_FIX C1): slim header names the
+                // current chat — a filtered view is never an
+                // invisible trap.
+                text = selectedSection?.title ?: "Sabhi chats",
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Bold,
                 color = JarvisTheme.Primary
@@ -2150,53 +1945,6 @@ fun CommandCenterScreen(
                     Text("Export karo", color = JarvisTheme.OnDark, fontSize = 12.sp)
                 }
             }
-        }
-
-        Spacer(modifier = Modifier.height(6.dp))
-
-        // Chip row (§3.1): Sabhi + one chip per section (title +
-        // count) + "+" chip. The current section is always visible.
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            FilterChip(
-                selected = selectedSectionId == null,
-                onClick = { selectedSectionId = null },
-                label = { Text("Sabhi • ${chatHistory.size}", fontSize = 11.sp) }
-            )
-            chatSections.forEach { section ->
-                val count = chatHistory.count { effectiveSectionId(it) == section.id }
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    FilterChip(
-                        selected = selectedSectionId == section.id,
-                        onClick = { selectedSectionId = section.id },
-                        label = { Text("${section.title} • $count", fontSize = 11.sp) }
-                    )
-                    if (selectedSectionId == section.id) {
-                        Box(
-                            modifier = Modifier
-                                .width(24.dp)
-                                .height(2.dp)
-                                .background(JarvisTheme.Primary)
-                        )
-                    }
-                }
-            }
-            FilterChip(
-                selected = false,
-                onClick = {
-                    // 1.68.0 (§5.2): creating a chat switches to it
-                    // immediately (createEmptySection returns the id).
-                    val newId = JarvisStateRepository.createEmptySection()
-                    persistChatNow()
-                    selectedSectionId = newId
-                },
-                label = { Text("+", fontSize = 11.sp) }
-            )
         }
 
         Spacer(modifier = Modifier.height(6.dp))
@@ -2469,27 +2217,9 @@ fun CommandCenterScreen(
             )
         }
 
-        // Conversation & Action Transcript — section-grouped (§3.2/§3.3).
-        // Sabhi view: header row before each section's messages.
-        // Filtered view: one header pinned at the top.
-        val grouped: List<Pair<String, List<ChatEntry>>> = run {
-            val groups = filteredHistory.groupBy { effectiveSectionId(it) }
-            val orderedIds = chatSections.map { it.id } +
-                groups.keys.filter { it !in chatSections.map { s -> s.id } }
-            val out = ArrayList<Pair<String, List<ChatEntry>>>()
-            for (sectionId in orderedIds) {
-                val items = groups[sectionId].orEmpty()
-                if (items.isEmpty()) continue
-                val section = sectionById[sectionId]
-                val firstTs = items.firstOrNull()?.tsMs ?: -1L
-                val whenPart = if (firstTs >= 0) {
-                    " • ${ChatExportText.formatDay(firstTs)}, ${ChatExportText.formatTime(firstTs)}"
-                } else ""
-                val title = section?.title ?: ChatSectionStore.MIGRATION_TITLE
-                out.add("— $title • ${items.size} msgs$whenPart —" to items)
-            }
-            out
-        }
+        // 1.75.0 (VOICE_FIX C2): FLAT transcript — no day/
+        // section grouping headers. Sections live in the side
+        // panel; the slim header names the current chat.
         // 1.68.0 (§8.2): the ScreenFrameCard renders under the
         // LATEST "Screen par ye dikh raha hai:" line only — the
         // retained frame belongs to that SHOW_SCREEN result, and
@@ -2504,28 +2234,7 @@ fun CommandCenterScreen(
                 .padding(10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            grouped.forEach { (header, items) ->
-                val headerSectionId = items.firstOrNull()?.let { effectiveSectionId(it) } ?: ""
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .pointerInput(headerSectionId) {
-                            detectTapGestures(onLongPress = {
-                                sectionById[headerSectionId]?.let {
-                                    renameSection = it
-                                    renameText = it.title
-                                }
-                            })
-                        }
-                ) {
-                    Text(
-                        text = header,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = JarvisTheme.Primary
-                    )
-                }
-                items.forEach { item ->
+            filteredHistory.forEach { item ->
                     val isUser = item.sender == "You"
                     Box(
                         modifier = Modifier
@@ -2592,7 +2301,6 @@ fun CommandCenterScreen(
                     if (item.id == lastScreenLineId && screenFrame != null) {
                         ScreenFrameCard(screenFrame!!)
                     }
-                }
             }
         }
 
@@ -2613,7 +2321,9 @@ fun CommandCenterScreen(
                     onClick = {
                         autoScrollArmed = true
                         uiScope.launch {
-                            commandScrollState.animateScrollTo(commandScrollState.maxValue)
+                            if (commandScrollState.maxValue > 0) {
+                                commandScrollState.animateScrollTo(commandScrollState.maxValue)
+                            }
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
@@ -2841,8 +2551,178 @@ fun CommandCenterScreen(
                     if (selectedSectionId == id) selectedSectionId = null
                 }
             },
+            onMergeSection = { id ->
+                JarvisStateRepository.mergeSectionIntoPrevious(id)
+                persistChatNow()
+                if (selectedSectionId == id) selectedSectionId = null
+            },
             onClose = { showChatPanel = false }
         )
+    }
+}
+
+
+/**
+ * 1.75.0 (VOICE_FIX C3): bounce/breaker root-cause cards —
+ * moved from Command to Jarvis Home (section 17). Command is
+ * only chat now; diagnostics live on Home.
+ */
+@Composable
+fun RootCauseCards() {
+    val whiteboardContext = LocalContext.current
+    // 1.4.4 launch-bounce catcher — FIRST card, before greeting
+    // and tasks: if the previous session bounced (died during
+    // startup, crashed, or was killed after UI), the user gets
+    // the report HERE with a Copy button immediately — even if
+    // the app bounces again seconds later. Detection runs once
+    // per process; the same report is ALSO written to a file
+    // the user can copy from a file manager without the app
+    // staying open at all (see writeBounceReportFile).
+    // 1.4.5 (item 6): the card COLLECTS repository flows
+    // (no snapshot-at-composition + no third racer). The
+    // claimer — whichever thread wins claimBounceCheck()
+    // (Activity, service, or this card) — detects + publishes
+    // via setBounceReport, and this card recomposes when it
+    // lands. Non-claimers skip detection entirely.
+    val bounceInfo by JarvisStateRepository.bounceReport.collectAsState()
+    val bounceFilePath by JarvisStateRepository.bounceFilePath.collectAsState()
+    var bounceDismissed by remember { mutableStateOf(LaunchSession.bounceDismissed) }
+    var bounceCopiedNote by remember { mutableStateOf("") }
+    LaunchedEffect(Unit) {
+        if (LaunchSession.claimBounceCheck()) {
+            val found = withContext(Dispatchers.IO) { detectPreviousBounce() }
+            if (found != null) {
+                val text = buildBounceReportText(found)
+                val path = withContext(Dispatchers.IO) {
+                    writeBounceReportFile(whiteboardContext, text)
+                }
+                LaunchSession.bounce = found
+                LaunchSession.bounceFilePath = path
+                JarvisStateRepository.setBounceReport(found, path)
+            } else {
+                LaunchSession.bounce = null
+                JarvisStateRepository.setBounceReport(null, "")
+                withContext(Dispatchers.IO) {
+                    clearStaleBounceReport(whiteboardContext)
+                }
+            }
+        }
+    }
+    // 1.4.5 CIRCUIT BREAKER card (WhopClip-style catcher:
+    // app stays OPEN, full problem visible, copyable). Shown
+    // ONLY on the launch where greeting speak was skipped
+    // because the previous process died during greeting
+    // speak (GREET_START without SPK_END). It sits directly
+    // ABOVE the 1.4.4 bounce card, so the skip explanation
+    // reads first and the FULL bounce report + its Copy
+    // button follow right below it. Two proofs in one view:
+    // (a) if the app stays open with greeting skipped, that
+    // PROVES greeting speak was the trigger; (b) the user
+    // can copy the full report without the app closing.
+    // Next launch greets normally (the skip writes no
+    // GREET_START, so the breaker self-clears).
+    val greetSkipped by JarvisStateRepository.greetSkippedAfterSpeakDeath.collectAsState()
+    var breakerDismissed by remember { mutableStateOf(false) }
+    var breakerCopiedNote by remember { mutableStateOf("") }
+    if (greetSkipped && !breakerDismissed) {
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = JarvisTheme.AmberTint)
+        ) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "Pichhli baar greeting bolte waqt app band hua, isliye is baar greeting skip ki gayi taaki app khula rahe",
+                    fontWeight = FontWeight.Bold, fontSize = 14.sp, fontFamily = JarvisTheme.DisplayFont, color = JarvisTheme.Ink
+                )
+                Text(
+                    "Agar is baar app khula rehta hai to ye proof hai ki greeting speak hi trigger tha. " +
+                        "Agli launch par greeting wapas normal hogi. Poori report neeche wale bounce card me hai — wahan se bhi copy kar sakte ho.",
+                    fontSize = 12.sp, color = JarvisTheme.Ink
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = {
+                            val cm = whiteboardContext.getSystemService(Context.CLIPBOARD_SERVICE)
+                                as ClipboardManager
+                            val text = bounceInfo?.let { buildBounceReportText(it) }
+                                ?: "=== Jarvis greeting-speak breaker ===\n" +
+                                    "Previous session died during greeting speak " +
+                                    "(GREET_START without SPK_END) — greeting speak " +
+                                    "skipped once so the app stays open.\n" +
+                                    "=== end ==="
+                            cm.setPrimaryClip(
+                                ClipData.newPlainText("Jarvis bounce report", text)
+                            )
+                            breakerCopiedNote = "Copied — ab mujhe paste kar do."
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
+                    ) {
+                        Text("Copy poori report", color = JarvisTheme.OnDark, fontSize = 12.sp)
+                    }
+                    Button(
+                        onClick = {
+                            JarvisStateRepository.setGreetSkippedAfterSpeakDeath(false)
+                            breakerDismissed = true
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Muted)
+                    ) {
+                        Text("Band karo", color = JarvisTheme.OnDark, fontSize = 12.sp)
+                    }
+                }
+                if (breakerCopiedNote.isNotBlank()) {
+                    Text(breakerCopiedNote, fontSize = 12.sp, color = JarvisTheme.Success)
+                }
+            }
+        }
+    }
+    if (bounceInfo != null && !bounceDismissed) {
+        val bounce = bounceInfo!!
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = JarvisTheme.ErrorTint)
+        ) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "Pichhli baar app khulte hi band ho gaya tha — ye report mujhe bhej do",
+                    fontWeight = FontWeight.Bold, fontSize = 14.sp, fontFamily = JarvisTheme.DisplayFont, color = JarvisTheme.Error
+                )
+                Text("Wajah: ${bounce.classification}", fontSize = 12.sp, color = JarvisTheme.Ink)
+                Text(bounce.detail, fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = JarvisTheme.Muted)
+                Text(
+                    "File me bhi saved: $bounceFilePath",
+                    fontSize = 11.sp, color = JarvisTheme.Muted
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = {
+                            val cm = whiteboardContext.getSystemService(Context.CLIPBOARD_SERVICE)
+                                as ClipboardManager
+                            cm.setPrimaryClip(
+                                ClipData.newPlainText(
+                                    "Jarvis bounce report", buildBounceReportText(bounce)
+                                )
+                            )
+                            bounceCopiedNote = "Copied — ab mujhe paste kar do."
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Error)
+                    ) {
+                        Text("Copy bounce report", color = JarvisTheme.OnDark, fontSize = 12.sp)
+                    }
+                    Button(
+                        onClick = {
+                            LaunchSession.bounceDismissed = true
+                            bounceDismissed = true
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Muted)
+                    ) {
+                        Text("Band karo", color = JarvisTheme.OnDark, fontSize = 12.sp)
+                    }
+                }
+                if (bounceCopiedNote.isNotBlank()) {
+                    Text(bounceCopiedNote, fontSize = 12.sp, color = JarvisTheme.Success)
+                }
+            }
+        }
     }
 }
 

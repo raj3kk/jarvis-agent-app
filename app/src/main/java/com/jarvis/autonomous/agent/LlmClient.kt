@@ -919,7 +919,7 @@ class LlmClient(private val prefs: JarvisPreferences) {
             )
         }
 
-        val systemInstruction = buildSystemPrompt(skillsContext)
+        val systemInstruction = buildSystemPrompt(skillsContext, userGoal)
         // 1.31.0 (E13): prioritised truncation (trimScreenTree) —
         // the old take(8000) cut the tree mid-list, so tail nodes
         // (often the button the task needs) were invisible while
@@ -958,7 +958,7 @@ class LlmClient(private val prefs: JarvisPreferences) {
             }
             if (recentChat.isNotEmpty()) {
                 appendLine("=== RECENT CONVERSATION CONTEXT ===")
-                recentChat.takeLast(6).forEach { appendLine(it) }
+                ContextWindowPolicy.window(recentChat).forEach { appendLine(it) }
                 appendLine()
             }
             if (recentNotifications.isNotEmpty()) {
@@ -1793,8 +1793,11 @@ class LlmClient(private val prefs: JarvisPreferences) {
         return staticPart
     }
 
-    private fun buildSystemPrompt(skillsContext: String = ""): String {
-        val memories = prefs.getMemories().joinToString("; ")
+    private fun buildSystemPrompt(skillsContext: String = "", goal: String = ""): String {
+        // 1.75.0 (VOICE_FIX I2): memories subset by relevance
+        // to the goal, capped — never the whole dump per step.
+        val memories = MemorySubsetPolicy.select(prefs.getMemories(), goal)
+            .joinToString("; ")
         val dynamic = SystemPromptSplit.dynamicPart(memories, skillsContext)
         // NATURAL_SPEECH anti-repetition: last spoken openers ride
         // the dynamic tail only — the static prefix stays
@@ -3600,7 +3603,7 @@ class LlmClient(private val prefs: JarvisPreferences) {
             }
             if (recentChat.isNotEmpty()) {
                 appendLine("RECENT CONVERSATION (project/repo naam yahin se mil sakta hai):")
-                recentChat.takeLast(6).forEach { appendLine("- $it") }
+                ContextWindowPolicy.window(recentChat).forEach { appendLine("- $it") }
                 appendLine()
             }
             if (skillsContext.isNotBlank()) {

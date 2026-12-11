@@ -76,12 +76,14 @@ class MicArbiter(
     @Volatile
     private var current: MicOwner? = null
 
-    @Volatile
-    private var previous: MicOwner? = null
+    // 1.75.0 (VOICE_FIX V2): previous owners are a STACK — a
+    // LOOP -> CHAT_HOLD -> ONE_SHOT chain must restore LOOP at
+    // the end, not lose it in a single slot.
+    private val previousStack = ArrayDeque<MicOwner>()
 
     fun currentOwner(): MicOwner? = current
 
-    fun previousOwner(): MicOwner? = previous
+    fun previousOwner(): MicOwner? = previousStack.lastOrNull()
 
     /**
      * Owners that are never preempted by another owner's acquire.
@@ -110,11 +112,17 @@ class MicArbiter(
     fun acquire(newOwner: MicOwner): Boolean {
         val cur = current
         if (cur == newOwner) {
+            // 1.75.0 (VOICE_FIX V2/V5): same-owner acquire is
+            // restart-ok, never a silent refusal — after an
+            // install/recreation the arbiter can believe LOOP
+            // owns the mic while the manager is dead; returning
+            // false wedged the mic forever. The caller restarts
+            // its session; no second session is created here.
             onDiagnostic(
                 "mic", "ARBITER_ALREADY_HELD",
-                "$newOwner already owns the mic — second acquire is a no-op."
+                "$newOwner already owns the mic — restart-ok (desync self-heal)."
             )
-            return false
+            return true
         }
         if (cur != null && !canPreempt(cur)) {
             onDiagnostic(
@@ -134,9 +142,7 @@ class MicArbiter(
                     return false
                 }
             }
-            previous = cur
-        } else {
-            previous = null
+            if (cur !in previousStack) previousStack.addLast(cur)
         }
         current = newOwner
         return true
@@ -154,22 +160,24 @@ class MicArbiter(
         if (current != owner) return false
         control.stopOwner(owner)
         current = null
-        val prev = previous
-        previous = null
-        if (prev != null) {
+        // 1.75.0 (VOICE_FIX V2): walk the stack down — a
+        // transient owner (CHAT_HOLD/ONE_SHOT) that cannot be
+        // restored must not bury the LOOP beneath it.
+        while (true) {
+            val prev = previousStack.removeLastOrNull() ?: break
             val restored = if (owner == MicOwner.GEMINI_LIVE) {
-                // The Live session already resumed the loop from
-                // its snapshot — the arbiter just records it.
                 prev == MicOwner.LOOP
             } else {
                 control.restoreOwner(prev)
             }
             if (restored) {
                 current = prev
-            } else if (owner != MicOwner.GEMINI_LIVE) {
+                break
+            }
+            if (owner != MicOwner.GEMINI_LIVE) {
                 onDiagnostic(
                     "mic", "ARBITER_RESTORE_FAILED",
-                    "$prev was on before but could not be restored — the mic stays free."
+                    "$prev was on before but could not be restored — trying the owner beneath it."
                 )
             }
         }
@@ -188,7 +196,7 @@ class MicArbiter(
         val cur = current ?: return false
         control.stopOwner(cur)
         current = null
-        previous = null
+        previousStack.clear()
         return true
     }
 
@@ -203,9 +211,9 @@ class MicArbiter(
     fun abandon(owner: MicOwner) {
         if (current == owner) {
             current = null
-            previous = null
+            previousStack.clear()
         }
-        if (previous == owner) previous = null
+        previousStack.remove(owner)
     }
 }
 
