@@ -71,13 +71,19 @@ class SpeakPolicy13614Test {
     }
 
     @Test
-    fun `promises stay spoken (the result follows proactively)`() {
-        // "check karke batata hun" / "ruko batata hun" are
-        // acknowledgments, not thinking filler — they stay spoken,
-        // and F2'' makes the result follow when the check lands.
-        assertFalse(TalkerReplyPolicy.isThinkingOrProcessLine("check karke batata hun"))
-        assertFalse(TalkerReplyPolicy.isThinkingOrProcessLine("ruko batata hun"))
-        assertFalse(TalkerReplyPolicy.isThinkingOrProcessLine("dobara check karke bataunga"))
+    fun `generic promises are filler, concrete promises stay spoken`() {
+        // NATURAL_SPEECH (decision 6): the promise exemption is
+        // qualified. A generic "check karke batata hun" is the
+        // banned start-ack in other words; a promise naming a
+        // concrete what is the one allowed long-task line, and
+        // F2'' still makes the result follow proactively.
+        assertTrue(TalkerReplyPolicy.isThinkingOrProcessLine("check karke batata hun"))
+        assertTrue(TalkerReplyPolicy.isThinkingOrProcessLine("ruko batata hun"))
+        assertTrue(TalkerReplyPolicy.isThinkingOrProcessLine("dobara check karke bataunga"))
+        assertFalse(TalkerReplyPolicy.isThinkingOrProcessLine(
+            "Purane mails me bill dhoondh rahi hun — milte hi batati hun."))
+        assertFalse(TalkerReplyPolicy.isThinkingOrProcessLine(
+            "Gmail me wo mail dhoondh ke batati hun."))
     }
 
     @Test
@@ -103,7 +109,7 @@ class SpeakPolicy13614Test {
         val line = TalkerVerificationPolicy.verifiedResultSpokenLine(
             "Tumhare email me 3 naye message hain. Pehla Flipkart se hai.", false
         )
-        assertEquals("Ho gaya bhai! Tumhare email me 3 naye message hain", line)
+        assertEquals("Tumhare email me 3 naye message hain", line)
     }
 
     @Test
@@ -111,7 +117,7 @@ class SpeakPolicy13614Test {
         val line = TalkerVerificationPolicy.verifiedResultSpokenLine(
             "Tumhari site https://example.com par live hai. Preview kholo.", false
         )
-        assertEquals("Ho gaya bhai! Tumhari site par live hai", line)
+        assertEquals("Tumhari site par live hai", line)
         assertFalse(line.contains("example.com"))
         assertFalse(line.contains("http"))
     }
@@ -137,7 +143,7 @@ class SpeakPolicy13614Test {
         val line = TalkerVerificationPolicy.verifiedResultSpokenLine(
             "Order deliver ho gaya hai.", true
         )
-        assertTrue(line.startsWith("Der se hi sahi — Ho gaya bhai! Order deliver ho gaya hai"))
+        assertEquals("Der se hi sahi — Order deliver ho gaya hai", line)
     }
 
     @Test

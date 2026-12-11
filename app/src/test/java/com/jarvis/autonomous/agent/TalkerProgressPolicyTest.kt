@@ -48,7 +48,7 @@ class TalkerProgressPolicyTest {
     @Test
     fun stalledLineIsHonestAndHasNoHoGaya() {
         val line = TalkerProgressPolicy.stalledLine()
-        assertTrue(line.contains("5 minute"))
+        assertTrue(line.contains("Paanch minute"))
         assertFalse(line.lowercase().contains("ho gaya"))
     }
 
@@ -84,6 +84,12 @@ class TalkerProgressPolicyTest {
             TalkerProgressPolicy.stalledLine(),
             TalkerProgressPolicy.stallWarningLine()
         )
-        assertTrue(TalkerProgressPolicy.stallWarningLine().contains("5 minute"))
+        assertTrue(TalkerProgressPolicy.stallWarningLine().contains("Paanch minute"))
+        // NATURAL_SPEECH: specific where feasible — the activity
+        // is named when known.
+        assertTrue(
+            TalkerProgressPolicy.stallWarningLine("GitHub push")
+                .startsWith("GitHub push par kaam paanch minute se atka")
+        )
     }
 }

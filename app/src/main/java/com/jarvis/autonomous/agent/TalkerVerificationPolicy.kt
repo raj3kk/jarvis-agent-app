@@ -112,23 +112,23 @@ object TalkerVerificationPolicy {
     fun verifiedSpokenLine(isLate: Boolean): String = verifiedLine("", isLate)
 
     /**
-     * 1.36.14 (F2''): the SPOKEN line for a verified result — the
-     * RESULT itself, not just the template. The user's rule
-     * (2026-12-08, 19:30 IST): when Jarvis promises a check /
-     * answer, it MUST proactively speak the result when the check
-     * finishes — no silent completion. Before 1.36.14 the spoken
-     * line was only "Ho gaya bhai!" and the finding lived in chat,
-     * so a user who asked by voice never heard WHAT was found.
-     *
+     * 1.36.14 (F2'') + NATURAL_SPEECH: the SPOKEN line for a
+     * verified result — the RESULT itself, in its own words
+     * (implicit confirmation), not a template in front of it.
      * SPK-2's safety concern is kept: the raw summary never
      * reaches TTS — only its [firstSpeakableSentence] (URLs, JSON
      * spans, and file paths stripped, first sentence, 160 chars).
-     * When nothing speakable remains, this is the bare template
-     * ([verifiedSpokenLine]). The "Ho gaya bhai!" literal stays
-     * inside [verifiedLine] (one function), as the guard requires.
+     * When nothing speakable remains, the bare template
+     * ([verifiedSpokenLine]) is the fallback. The "Ho gaya bhai!"
+     * literal stays inside [verifiedLine] (one function), as the
+     * CI guard requires.
      */
-    fun verifiedResultSpokenLine(summary: String, isLate: Boolean): String =
-        verifiedLine(firstSpeakableSentence(summary), isLate)
+    fun verifiedResultSpokenLine(summary: String, isLate: Boolean): String {
+        val sentence = firstSpeakableSentence(summary)
+        if (sentence.isBlank()) return verifiedSpokenLine(isLate)
+        val prefix = if (isLate) "Der se hi sahi — " else ""
+        return prefix + sentence
+    }
 
     /** A file-path token (two or more /-segments, or a drive path)
      *  — never spoken; the extractor drops the sentence that
@@ -210,17 +210,19 @@ object TalkerVerificationPolicy {
         return "Verify nahi hua: ${parts.joinToString("; ")}."
     }
 
-    /** MISMATCH, fix attempt starting (short speak). */
+    /** MISMATCH, fix attempt starting. NATURAL_SPEECH: CHAT-ONLY
+     *  (process) — the engine posts it, never speaks it; the fix
+     *  result / exhaustion line is what gets spoken. */
     fun fixStartLine(missingKinds: List<EvidenceKind>): String =
         "Ek cheez abhi poori nahi hui — ${missingPhraseFor(missingKinds)} dobara theek kar raha hoon."
 
-    /** MISMATCH, attempt 1 failed, attempt 2 starting (short speak). */
+    /** MISMATCH, attempt 1 failed, attempt 2 starting. CHAT-ONLY. */
     fun fixRetryLine(missingKinds: List<EvidenceKind>): String =
         "Abhi bhi ${missingPhraseFor(missingKinds)} nahi hua — ek aur baar try kar raha hoon."
 
     /** MISMATCH, attempts exhausted (DESIGN §4.7). Never "ho gaya". */
     fun fixExhaustedLine(missingKinds: List<EvidenceKind>): String =
-        "Bhai, kaam poora nahi ho paya — ${missingPhraseFor(missingKinds)} abhi bhi nahi hua. Dobara bolo to phir se karunga."
+        "Kaam poora nahi ho paya — ${missingPhraseFor(missingKinds)} abhi bhi nahi hua. Dobara bolo to phir se karunga."
 
     /** Fix window exceeded (timeout) — attempts count against the 15-min budget. */
     fun fixTimeoutLine(missingKinds: List<EvidenceKind>): String =

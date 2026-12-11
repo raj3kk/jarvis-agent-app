@@ -9,9 +9,17 @@ package com.jarvis.autonomous.agent
  *
  * Every function here is a pure function of its inputs: no LLM, no
  * network, no disk, no clock reads except through the parameters the
- * caller passes. That is the whole latency guarantee — an ack or a
- * status answer cannot be slow, because there is nothing in it that
+ * caller passes. That is the whole latency guarantee — a status
+ * answer cannot be slow, because there is nothing in it that
  * CAN be slow.
+ *
+ * NATURAL_SPEECH (version UNASSIGNED): there is NO start-ack any
+ * more — no spoken ack, no chat ack line, for TALK or EXECUTE. The
+ * visual THINKING/working state plus the streaming first sentence /
+ * result speech is the response. The old ack lines ("Haan bhai, ho
+ * raha hai." / "Ho raha hai bhai." / "Plan ban raha hai.") are
+ * deleted, and [isThinkingOrProcessLine] now blocks that whole
+ * ack shape if the model produces it.
  *
  * Wording rules (from the existing engine voice): Hinglish, short,
  * one claim per spoken line. Completion ("ho gaya") is spoken ONLY for
@@ -20,39 +28,13 @@ package com.jarvis.autonomous.agent
  */
 object TalkerReplyPolicy {
 
-    /** Ack must reach speak-start within this budget (templated, no I/O). */
-    const val TALKER_ACK_TARGET_MS = 300L
-
-    /** Status answers use the same budget as acks (bus state only). */
+    /** Status answers are templated, bus state only (no I/O). */
     const val TALKER_STATUS_TARGET_MS = 300L
 
     // 1.20.0: TALKER_REPLY_TARGET_MS + TALKER_LOCAL_REPLY_TIMEOUT_MS
     // (the on-device Gemma first-reply budget + hard bound) are
     // deleted with the model — a TALK turn goes straight to the
     // cloud loop now, with no local attempt to bound.
-
-    /**
-     * Instant ack for a dispatched EXECUTE command. Templated —
-     * and, since 1.27.0 (R1), NEVER repeats the goal: hearing
-     * your own words back from Jarvis is the repeat bug (the
-     * user hears the command twice — once from their own mouth,
-     * once from Jarvis). Short lines only; the goal stays
-     * visible in the chat "You" line, never in the spoken ack.
-     * 1.36.18 (Unrestricted S-A): the lines MUST pass
-     * [isThinkingOrProcessLine] — the old lines ("Ho raha hai,
-     * main yahin hoon.", "Plan bana raha hoon.", "Kar raha
-     * hoon.") were all swallowed by the speak() choke point, so
-     * the user heard silence for ~22 s. These lines say the
-     * work is underway ("ho raha hai" — a state of the world,
-     * not Jarvis acting) and promise nothing about completion.
-     */
-    fun ackFor(command: ExecutorCommand): String {
-        return when (command.workKind) {
-            ExecutorWorkKind.PLAN -> "Plan ban raha hai."
-            ExecutorWorkKind.LOOP -> "Ho raha hai bhai."
-            ExecutorWorkKind.ROUTINE -> "Kaam ho raha hai."
-        }
-    }
 
     /**
      * Instant status answer while a command runs. Reads only bus state
@@ -73,18 +55,18 @@ object TalkerReplyPolicy {
         currentActivity: String?,
         elapsedMs: Long
     ): String {
-        if (command == null) return "Abhi koi kaam chal nahi raha — kuch karwana ho to bolo."
+        if (command == null) return "Abhi koi kaam nahi chal raha — kuch karwana ho to bolo."
         val minutes = elapsedMs / 60_000L
         val elapsed = when {
             minutes <= 0 -> "abhi-abhi shuru hua hai"
-            minutes == 1L -> "1 minute se chal raha hai"
-            else -> "$minutes minute se chal raha hai"
+            minutes == 1L -> "ek minute ho gaya hai"
+            else -> "$minutes minute ho gaye hain"
         }
         val activity = currentActivity?.trim()?.take(100).orEmpty()
         return if (activity.isBlank()) {
-            "Abhi ban raha hai, $elapsed."
+            elapsed.replaceFirstChar { it.uppercaseChar() } + "."
         } else {
-            "Abhi chal raha hai, $elapsed. $activity"
+            elapsed.replaceFirstChar { it.uppercaseChar() } + ". Abhi $activity"
         }
     }
 
@@ -99,19 +81,19 @@ object TalkerReplyPolicy {
         currentActivity: String?,
         elapsedMs: Long
     ): String {
-        if (command == null) return "Abhi koi kaam chal nahi raha — kuch karwana ho to bolo."
+        if (command == null) return "Abhi koi kaam nahi chal raha — kuch karwana ho to bolo."
         val minutes = elapsedMs / 60_000L
         val elapsed = when {
             minutes <= 0 -> "abhi-abhi shuru hua hai"
-            minutes == 1L -> "1 minute se chal raha hai"
-            else -> "$minutes minute se chal raha hai"
+            minutes == 1L -> "ek minute ho gaya hai"
+            else -> "$minutes minute ho gaye hain"
         }
         val activity = currentActivity?.trim()?.take(100).orEmpty()
         val goal = command.goal.trim().take(80).ifBlank { "kaam" }
         return if (activity.isBlank()) {
-            "Abhi ban raha hai — $goal, $elapsed."
+            "$goal — $elapsed."
         } else {
-            "Abhi chal raha hai — $goal, $elapsed. $activity"
+            "$goal — $elapsed. Abhi $activity"
         }
     }
 
@@ -134,22 +116,27 @@ object TalkerReplyPolicy {
         stalled: Boolean,
         nowMs: Long = System.currentTimeMillis()
     ): String {
-        if (command == null) return "Abhi koi kaam chal nahi raha — kuch karwana ho to bolo."
+        if (command == null) return "Abhi koi kaam nahi chal raha — kuch karwana ho to bolo."
         val minutes = elapsedMs / 60_000L
         val elapsed = when {
             minutes <= 0 -> "abhi-abhi shuru hua hai"
-            minutes == 1L -> "1 minute se chal raha hai"
-            else -> "$minutes minute se chal raha hai"
+            minutes == 1L -> "ek minute ho gaya hai"
+            else -> "$minutes minute ho gaye hain"
         }
         val stalledSuffix = if (stalled) " ${TalkerProgressPolicy.stalledLine()}" else ""
         if (progress == null || TalkerProgressPolicy.isStale(progress, nowMs)) {
-            return "Abhi ban raha hai, $elapsed.$stalledSuffix"
+            return elapsed.replaceFirstChar { it.uppercaseChar() } + ".$stalledSuffix"
         }
         // R1 (no-step): plain-words status only — the label is the
         // current activity, never a "Step N/M" count.
         val label = progress.stepLabel.trim().take(80)
         val eta = TalkerProgressPolicy.etaClause(progress.etaSeconds)
-        return "Abhi chal raha hai, $elapsed. Abhi $label chal raha hai.$eta$stalledSuffix"
+        val head = elapsed.replaceFirstChar { it.uppercaseChar() }
+        return if (eta.isBlank()) {
+            "$head. Abhi $label par hai.$stalledSuffix"
+        } else {
+            "$head. Abhi $label par hai$eta$stalledSuffix"
+        }
     }
 
     /**
@@ -164,23 +151,27 @@ object TalkerReplyPolicy {
         stalled: Boolean,
         nowMs: Long = System.currentTimeMillis()
     ): String {
-        if (command == null) return "Abhi koi kaam chal nahi raha — kuch karwana ho to bolo."
+        if (command == null) return "Abhi koi kaam nahi chal raha — kuch karwana ho to bolo."
         val minutes = elapsedMs / 60_000L
         val elapsed = when {
             minutes <= 0 -> "abhi-abhi shuru hua hai"
-            minutes == 1L -> "1 minute se chal raha hai"
-            else -> "$minutes minute se chal raha hai"
+            minutes == 1L -> "ek minute ho gaya hai"
+            else -> "$minutes minute ho gaye hain"
         }
         val goal = command.goal.trim().take(80).ifBlank { "kaam" }
         val stalledSuffix = if (stalled) " ${TalkerProgressPolicy.stalledLine()}" else ""
         if (progress == null || TalkerProgressPolicy.isStale(progress, nowMs)) {
-            return "Abhi ban raha hai — $goal, $elapsed.$stalledSuffix"
+            return "$goal — $elapsed.$stalledSuffix"
         }
         // R1 (no-step): plain-words status only — the label is the
         // current activity, never a "Step N/M" count.
         val label = progress.stepLabel.trim().take(80)
         val eta = TalkerProgressPolicy.etaClause(progress.etaSeconds)
-        return "Abhi chal raha hai — $goal, $elapsed. Abhi $label chal raha hai.$eta$stalledSuffix"
+        return if (eta.isBlank()) {
+            "$goal — $elapsed. Abhi $label par hai.$stalledSuffix"
+        } else {
+            "$goal — $elapsed. Abhi $label par hai$eta$stalledSuffix"
+        }
     }
 
     /**
@@ -220,49 +211,84 @@ object TalkerReplyPolicy {
     fun progressChatLine(progress: ExecutorProgress, nextLabel: String?): String =
         "⏳ ${progressLine(progress, nextLabel)}"
 
+    // NATURAL_SPEECH: deterministic lines vary (shuffle-bag) and
+    // "bhai" is not in every line — the same template every time is
+    // what made Jarvis sound like a status machine.
+    private val doneFallbackBag = NaturalSpeechPolicy.TemplateBag(
+        listOf("Ho gaya bhai!", "Ho gaya.", "Kar diya hai.", "Ho gaya, dekh lo.")
+    )
+    private val failedFallbackBag = NaturalSpeechPolicy.TemplateBag(
+        listOf(
+            "Kaam poora nahi ho paya — dobara bolo to phir se koshish karungi.",
+            "Ye wala nahi ho paya. Dobara bolo, ek aur baar try karti hun.",
+            "Nahi ho paya bhai — dobara bolo to phir se karungi."
+        )
+    )
+    private val stoppedBag = NaturalSpeechPolicy.TemplateBag(
+        listOf("Ruk gaya.", "Theek hai, rok diya.", "Band kar diya hai.")
+    )
+    private val busyBag = NaturalSpeechPolicy.TemplateBag(
+        listOf(
+            "Ek kaam beech me hai — khatm hote hi tumhara jawab deti hun.",
+            "Pehla kaam khatm hote hi jawab deti hun, bas thodi der.",
+            "Abhi ek kaam chal raha hai, uske baad seedha tumhari baat par aata hun."
+        )
+    )
+
     /**
-     * The Talker's spoken + chat line for a delivered [ExecutorResult].
-     * One claim per line; DONE is the only status that may say "ho gaya".
-     *
-     * 1.28.0 (F5/F22): the SPOKEN line never carries a
-     * CANCELLED/non-DONE summary verbatim — a model/system summary
-     * spoken aloud is the echo class (long, technical, or wrong
-     * words in Jarvis's voice). The summary lives in chat via
+     * The first speakable sentence of a result summary, or "" when
+     * nothing in it may reach TTS (URL / JSON / path stripped by
+     * [TalkerVerificationPolicy.firstSpeakableSentence]; internal
+     * lines rejected here). NATURAL_SPEECH: the spoken result is
+     * this sentence — the actual result, implicit-confirmation
+     * style — and a template is only the fallback.
+     */
+    fun speakableResultSentence(summary: String): String {
+        val sentence = TalkerVerificationPolicy.firstSpeakableSentence(summary)
+        if (sentence.isBlank()) return ""
+        if (isInternalLine(sentence) || looksLikeJsonSyntax(sentence)) return ""
+        return sentence
+    }
+
+    /**
+     * The Talker's spoken line for a delivered [ExecutorResult].
+     * NATURAL_SPEECH: DONE / FAILED / BLOCKED speak the summary's
+     * first speakable sentence (the actual result); the varied
+     * template is only the fallback when nothing speakable exists.
+     * 1.28.0 (F5/F22) echo concern is kept by the extractor: URLs,
+     * JSON spans and file paths never reach TTS, and the sentence
+     * is capped at 160 chars. Details live in chat via
      * [resultChatLine].
-     *
-     * 1.32.0 (SPK-2): DONE keeps the same rule — the SPOKEN DONE
-     * line is the fixed "Ho gaya bhai!" template. A DONE summary
-     * may carry a preview URL, a file list, or model wording;
-     * none of that is ever spoken. The summary lives in chat via
-     * [resultChatLine] only.
      */
     fun resultLine(result: ExecutorResult): String {
         val prefix = if (result.isLate) "Der se hi sahi — " else ""
+        val sentence = speakableResultSentence(result.summary)
         return when (result.status) {
             ExecutorResultStatus.DONE ->
-                prefix + "Ho gaya bhai!"
+                prefix + sentence.ifBlank { doneFallbackBag.next() }
             ExecutorResultStatus.FAILED ->
-                prefix + "Bhai, kaam poora nahi ho paya — dobara bolo to phir se koshish karunga."
+                prefix + sentence.ifBlank { failedFallbackBag.next() }
             ExecutorResultStatus.BLOCKED ->
-                prefix + "Kaam ruk gaya — tumhare jawab ka intezaar hai. Batao to aage badhaun."
+                prefix + sentence.ifBlank {
+                    "Kaam ruk gaya — tumhare jawab ka intezaar hai. Batao to aage badhaun."
+                }
             ExecutorResultStatus.DECLINED ->
-                "Theek hai, rok diya."
+                stoppedBag.next()
             ExecutorResultStatus.TIMEOUT ->
-                "Time zyada lag raha hai — kaam chalu hai, main peeche se karwa raha hoon. Ho jayega to bata dunga."
+                "Kaam me time zyada lag raha hai, par chalu hai — ho jayega to khud bata dungi."
             ExecutorResultStatus.CANCELLED ->
                 // A non-blank summary means the Talker cancelled
-                // this command to supersede it with new work — but
-                // speech is always the fixed line now; the summary
-                // (which names the new work) lives in chat.
-                "Theek hai bhai, ruk gaya."
+                // this command to supersede it with new work; the
+                // summary (which names the new work) lives in chat,
+                // speech is the short stopped line.
+                stoppedBag.next()
         }
     }
 
     /**
-     * 1.28.0 (F5/F22): the CHAT variant of [resultLine] — same
-     * answer, but the summary IS carried (chat is where details
-     * live; speech never repeats it). The engine posts this to
-     * chat and speaks [resultLine].
+     * The CHAT variant of [resultLine] — chat carries the summary
+     * (chat is where details live). NATURAL_SPEECH: no template
+     * prefix in front of a real summary; the summary IS the line.
      */
     fun resultChatLine(result: ExecutorResult): String {
         val summary = result.summary.trim()
@@ -270,21 +296,25 @@ object TalkerReplyPolicy {
         val prefix = if (result.isLate) "Der se hi sahi — " else ""
         return when (result.status) {
             ExecutorResultStatus.DONE ->
-                prefix + if (summary.isBlank()) "Ho gaya bhai!" else "Ho gaya bhai! $summary"
+                prefix + summary.ifBlank { "Ho gaya." }
             ExecutorResultStatus.FAILED ->
-                prefix + "Bhai, kaam poora nahi ho paya — " +
-                    if (summary.isBlank()) "dobara bolo to phir se koshish karunga."
-                    else "$summary Dobara bolo to phir se koshish karunga."
+                prefix + if (summary.isBlank()) {
+                    "Kaam poora nahi ho paya — dobara bolo to phir se koshish karungi."
+                } else {
+                    "$summary Dobara bolo to phir se koshish karungi."
+                }
             ExecutorResultStatus.BLOCKED ->
-                prefix + "Kaam ruk gaya — " +
-                    if (summary.isBlank()) "tumhare jawab ka intezaar hai. Batao to aage badhaun."
-                    else "$summary Batao to aage badhaun."
+                prefix + if (summary.isBlank()) {
+                    "Kaam ruk gaya — tumhare jawab ka intezaar hai. Batao to aage badhaun."
+                } else {
+                    "$summary Batao to aage badhaun."
+                }
             ExecutorResultStatus.DECLINED ->
                 "Theek hai, rok diya."
             ExecutorResultStatus.TIMEOUT ->
-                "Time zyada lag raha hai — kaam chalu hai, main peeche se karwa raha hoon. Ho jayega to bata dunga."
+                "Kaam me time zyada lag raha hai, par chalu hai — ho jayega to khud bata dungi."
             ExecutorResultStatus.CANCELLED ->
-                if (summary.isBlank()) "Theek hai bhai, ruk gaya." else summary
+                summary.ifBlank { "Ruk gaya." }
         }
     }
 
@@ -297,22 +327,8 @@ object TalkerReplyPolicy {
      * chat "You" line, never in the spoken line.
      */
     fun supersededLine(): String {
-        return "Pehla kaam rok diya, naya kaam shuru kar raha hoon."
+        return "Pehla kaam rok diya hai, naya wala shuru kar diya hai."
     }
-
-    /**
-     * 1.28.0 (F15/F3): instant spoken ack for a TALK turn,
-     * fired before the cloud loop / streaming chat starts so
-     * the user never waits in silence. Fixed line, never
-     * names the goal (same echo class as the EXECUTE ack).
-     * 1.36.18 (Unrestricted S-A): the old line ("Haan bhai,
-     * soch raha hoon.") was swallowed by the speak() choke
-     * point ([isThinkingOrProcessLine]) — the user heard
-     * silence. "ho raha hai" passes the filter ("ho" is not a
-     * process verb, "hai" is a state of the world), so the ack
-     * is actually spoken now.
-     */
-    fun talkAckLine(): String = "Haan bhai, ho raha hai."
 
     /**
      * 1.28.0 (F15/F10): instant templated reply for trivial
@@ -322,25 +338,45 @@ object TalkerReplyPolicy {
      * question ever matches. Returns null when the turn is
      * not trivial. The caller must NOT call this while a
      * question is parked (askUser) — a "haan" there is the
-     * answer, not a greeting.
+     * answer, not a greeting. NATURAL_SPEECH: variants rotate
+     * (shuffle-bag) and every line passes the process filter by
+     * design (the old "sun raha hoon" reply was F2-swallowed).
      */
+    private val thanksBag = NaturalSpeechPolicy.TemplateBag(
+        listOf("Koi baat nahi.", "Arre, koi baat nahi bhai.", "Khushi hui madad karke.")
+    )
+    private val greetingBags = mapOf(
+        "hii" to NaturalSpeechPolicy.TemplateBag(
+            listOf("Hii! Batao, kya karna hai?", "Hii bhai! Batao, aaj kya karna hai?")
+        ),
+        "hi" to NaturalSpeechPolicy.TemplateBag(
+            listOf("Hii! Batao, kya karna hai?", "Hii bhai! Batao, aaj kya karna hai?")
+        ),
+        "hello" to NaturalSpeechPolicy.TemplateBag(
+            listOf("Hello! Batao, kya karna hai?", "Hello bhai! Batao, aaj kya karna hai?")
+        ),
+        "hey" to NaturalSpeechPolicy.TemplateBag(
+            listOf("Hey! Batao, kya karna hai?", "Hey bhai! Batao, aaj kya karna hai?")
+        ),
+        "namaste" to NaturalSpeechPolicy.TemplateBag(
+            listOf("Namaste! Batao, kya karna hai?", "Namaste bhai! Batao, aaj kya karna hai?")
+        ),
+        "good morning" to NaturalSpeechPolicy.TemplateBag(
+            listOf(
+                "Good morning! Aaj kya karna hai?",
+                "Good morning bhai! Batao, aaj ka kya plan hai?"
+            )
+        )
+    )
+
     fun trivialReplyFor(turn: String): String? {
-        return when (turn.trim()) {
-            "haan" -> "Haan bhai, sun raha hoon. Batao, kya karna hai?"
-            "theek hai" -> "Theek hai bhai."
-            "shukriya" -> "Koi baat nahi bhai, khushi hui."
-            "good morning" -> "Good morning bhai! Aaj kya karna hai?"
-            "kya haal hai" -> "Sab badhiya bhai! Tum batao, kya haal hai?"
-            // 1.33.2 (J2): greetings are trivial too — a "hii"
-            // must answer in <1 s locally, never pay a cloud
-            // round-trip (the recording's "hii" turn held the
-            // single task slot for 60 s, so the next turn got
-            // the busy line).
-            "hii" -> "Hii bhai! Batao, kya karna hai?"
-            "hi" -> "Hii bhai! Batao, kya karna hai?"
-            "hello" -> "Hello bhai! Batao, kya karna hai?"
-            "hey" -> "Hey bhai! Batao, kya karna hai?"
-            "namaste" -> "Namaste bhai! Batao, kya karna hai?"
+        val t = turn.trim()
+        greetingBags[t]?.let { return it.next() }
+        return when (t) {
+            "haan" -> "Haan, bolo — kya karna hai?"
+            "theek hai" -> "Theek hai."
+            "shukriya" -> thanksBag.next()
+            "kya haal hai" -> "Sab badhiya! Tum batao, kya haal hai?"
             else -> null
         }
     }
@@ -354,14 +390,12 @@ object TalkerReplyPolicy {
      * [busyChatLine], which the engine posts to chat. No
      * parameter: the spoken line is a fixed short sentence.
      */
-    fun busyLine(): String {
-        return "Abhi ek kaam chal raha hai — uske baad tumhari baat ka jawab dunga."
-    }
+    fun busyLine(): String = busyBag.next()
 
     /** Chat variant of [busyLine]: names the running goal. */
     fun busyChatLine(runningGoal: String): String {
         val goal = runningGoal.trim().take(80).ifBlank { "ek kaam" }
-        return "Abhi $goal chal raha hai — uske baad tumhari baat ka jawab dunga."
+        return "Abhi $goal chal raha hai — khatm hote hi tumhara jawab dungi."
     }
 
     /** Line spoken when a command is invalid and cannot be dispatched. */
@@ -399,10 +433,10 @@ object TalkerReplyPolicy {
     }
 
     /** Default line when a delayed speak names no line. */
-    const val DEFAULT_DELAYED_SPEAK_LINE = "Haan bhai, bolo — main yahin hoon."
+    const val DEFAULT_DELAYED_SPEAK_LINE = "Haan, bolo."
 
     /** Fixed warm ack used when a tone-echo repair empties a reply. */
-    const val TONE_ECHO_FALLBACK = "Haan bhai, sun raha hoon — bolo, kya karna hai?"
+    const val TONE_ECHO_FALLBACK = "Bolo, kya karna hai?"
 
     /** Max delay a deterministic delayed speak honours (2 min). */
     const val MAX_DELAYED_SPEAK_MS = 120_000L
@@ -806,10 +840,12 @@ object TalkerReplyPolicy {
 
     /**
      * Agent-action verbs in present-continuous — Jarvis DOING
-     * something ("soch raha hoon", "check kar raha hoon"). "ho" is
-     * deliberately NOT a process verb: "delivery ho rahi hai" is a
-     * state of the world (a result), not Jarvis acting. "badh" is
-     * not one either: "aage badh raha hoon" is a confirmation.
+     * something ("soch raha hoon", "check kar raha hoon").
+     * NATURAL_SPEECH: "ho/chal/ban raha hai" is no longer exempt
+     * as a whole line — an ONLY-ack line in that shape is exactly
+     * the start-ack the user banned. It survives only as genuine
+     * content inside a real answer ("delivery ho rahi hai" — see
+     * [isFillerSentence] / [stripAckPrefix]).
      */
     private const val PROCESS_VERB_ALT =
         "(?:soch|dekh|check|dhoondh?|khol|bana|bhej|lagaa?|kar|le|padh|sun|likh|chala|nikaal|khoj)"
@@ -820,7 +856,7 @@ object TalkerReplyPolicy {
         RegexOption.IGNORE_CASE
     )
 
-    /** A bare "<verb> raha hoon/hun" at the line's start. */
+    /** A bare "<verb> raha hoon/hun" at the sentence's start. */
     private val PROCESS_BARE = Regex(
         "^(?:haan bhai,?\\s+)?$PROCESS_VERB_ALT\\s+rah[aei]\\s+(?:hoo?n|hun)\\b",
         RegexOption.IGNORE_CASE
@@ -834,20 +870,63 @@ object TalkerReplyPolicy {
         RegexOption.IGNORE_CASE
     )
 
+    /** "check karta hun" / "dekh karta hun" opener shape. */
+    private val PROCESS_KARTA = Regex(
+        "^(?:main\\s+|mein\\s+)?(?:check|dekh|soch)\\s+karta\\s+(?:hoo?n|hun)\\b",
+        RegexOption.IGNORE_CASE
+    )
+
     /** "main yahin hoon" — the "Ho raha hai, main yahin hoon" filler. */
     private val MAIN_YAHIN = Regex(
         "\\bmain\\s+yahin\\s+(?:hoo?n|hun)\\b", RegexOption.IGNORE_CASE
     )
 
-    /** A promise ("check karke batata hun") is an acknowledgment,
-     *  not thinking filler — it stays spoken, and F2'' makes the
-     *  result follow. Never block a promise. */
-    private val PROMISE_MARKER = Regex(
-        "\\b(batata|bataunga|bata dunga|bata doon|batata hun|batata hoon)\\b",
+    /**
+     * NATURAL_SPEECH ack shape, whole sentence only: optional
+     * opener ("haan / theek hai / achha / ok"), optional "bhai",
+     * optional generic subject ("kaam / plan / ye / sab"), then
+     * "ho/chal/ban raha/rahi hai". A sentence carrying real
+     * content ("delivery ho rahi hai", "2 minute ho gaye hain,
+     * GitHub push chal raha hai") does NOT match — the subject
+     * and the shape must be the whole sentence.
+     */
+    private val ACK_SHAPE = Regex(
+        "^(?:haan|theek hai|achha|ok|okay|bilkul)?\\s*(?:bhai)?\\s*" +
+            "(?:kaam|plan|ye|yeh|woh|wo|sab|process)?\\s*(?:shuru\\s+)?" +
+            "(?:ho|chal|ban)\\s+(?:raha|rahi|rahe)\\s+(?:hai|hain)\\s*(?:bhai)?$",
         RegexOption.IGNORE_CASE
     )
 
-    /** Bare wait fillers (whole line, or a short line starting with one). */
+    /** Vocative-only opener: "theek hai bhai" / "haan bhai" alone. */
+    private val VOCATIVE_ONLY = Regex(
+        "^(?:haan|theek hai|achha)\\s+bhai$",
+        RegexOption.IGNORE_CASE
+    )
+
+    /** A promise marker ("batata hun" / "bata dunga" / ...). */
+    private val PROMISE_MARKER = Regex(
+        "\\b(batata|batati|bataunga|bataungi|bata dunga|bata dungi|bata doon|batata hun|batati hun|batata hoon|batati hoon|dunga|dungi)\\b",
+        RegexOption.IGNORE_CASE
+    )
+
+    /**
+     * Words that add no concrete "what" to a promise. A promise
+     * sentence is filler unless at least two content words remain
+     * after these are removed: "check karke batata hun" (0) is
+     * filler; "purane mails me bill dhoondh rahi hun, milte hi
+     * batata hun" (purane, mails, bill, dhoondh, milte) is a
+     * genuine long-task line and stays spoken.
+     */
+    private val PROMISE_GENERIC_WORDS = setOf(
+        "main", "mein", "bhai", "theek", "hai", "haan", "achha", "ruko", "ruk",
+        "jao", "ek", "second", "minute", "abhi", "phir", "jald", "jaldi",
+        "check", "dekh", "search", "karke", "kar", "ke", "batata", "batati", "bataunga", "bataungi",
+        "bata", "dunga", "dungi", "doon", "hun", "hoon", "ho", "jayega", "to", "aur",
+        "bas", "thoda", "thodi", "der", "me", "par", "pe", "ko", "ka", "ki",
+        "dobara", "raha", "rahi", "rahe", "karta", "soch", "yahin"
+    )
+
+    /** Bare wait fillers (whole sentence, or a short sentence starting with one). */
     private val WAIT_FILLERS = listOf(
         "ek second", "ruko", "ruk jao", "thoda ruk", "bas ek second",
         "ek minute", "ek minute ruko",
@@ -857,44 +936,91 @@ object TalkerReplyPolicy {
         "i'm thinking", "i am thinking", "checking", "working on it"
     )
 
+    /** Sentences of [text], terminators kept. */
+    fun splitSentences(text: String): List<String> =
+        text.trim().split(Regex("(?<=[.!?])\\s+")).map { it.trim() }.filter { it.isNotEmpty() }
+
+    private fun normalizeSentence(sentence: String): String =
+        sentence.trim().lowercase()
+            .replace(Regex("[,;:—–-]"), " ")
+            .replace(Regex("[.!?]+$"), "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+
+    /** True when [sentence] promises a result AND names a concrete what. */
+    fun isConcretePromise(sentence: String): Boolean {
+        val normalized = normalizeSentence(sentence)
+        if (!PROMISE_MARKER.containsMatchIn(normalized)) return false
+        val contentWords = normalized.split(" ")
+            .filter { it.isNotBlank() && it !in PROMISE_GENERIC_WORDS }
+        return contentWords.size >= 2
+    }
+
     /**
-     * True when [text] is a thinking / process line that must be
-     * SHOWN (chat + card) but never spoken: Jarvis thinking out
-     * loud ("main soch raha hoon"), doing something ("YouTube par
-     * X dhoondh raha hoon"), or a wait filler ("ek second",
-     * "ruko"). The user's rule (2026-12-08, corrections 19:26 +
-     * 19:28 IST): Jarvis speaks ONLY the result, a genuine
-     * question, a blocker, or a confirmation — never the process,
-     * the thinking filler, raw JSON/data, or repeated filler.
-     *
-     * Conservative by design, so a genuine answer is never
-     * silenced: only short lines (< 200 chars); the verb must be
-     * an agent action in present-continuous with Jarvis as the
-     * subject (first-person "hoon/hun" — a third-person "hai" is
-     * a result about the world and passes through). A promise
-     * ("check karke batata hun", "ruko batata hun") is NOT a
-     * process line — it stays spoken, and the proactive
-     * completion report (F2'') speaks the result when it lands.
-     * Raw JSON/data is already blocked by [isInternalLine]; this
-     * is the thinking/process half of the same choke point.
+     * True when ONE sentence is ack / thinking / process filler:
+     * an only-ack shape ("ho raha hai bhai", "theek hai bhai"),
+     * first-person process ("main check kar raha hoon"), a wait
+     * filler ("ruko"), or a generic promise ("check karke batata
+     * hun"). A concrete promise is never filler, even when it
+     * carries a process verb — that is the one allowed long-task
+     * line. Genuine content sentences are never filler, however
+     * long the whole line is (the old 200-char blanket exemption
+     * is replaced by this per-sentence evaluation).
+     */
+    fun isFillerSentence(sentence: String): Boolean {
+        val normalized = normalizeSentence(sentence)
+        if (normalized.isBlank()) return true
+        if (isConcretePromise(sentence)) return false
+        if (ACK_SHAPE.matches(normalized)) return true
+        if (VOCATIVE_ONLY.matches(normalized)) return true
+        if (WAIT_FILLERS.any { f ->
+                normalized == f ||
+                    (normalized.length < 40 &&
+                        (normalized.startsWith("$f ") || normalized == f))
+            }
+        ) return true
+        if (MAIN_YAHIN.containsMatchIn(normalized)) return true
+        if (PROCESS_KARTA.containsMatchIn(normalized)) return true
+        if (PROCESS_MAIN.containsMatchIn(normalized)) return true
+        if (PROCESS_BARE.containsMatchIn(normalized)) return true
+        if (PROCESS_ANYWHERE_HOON.containsMatchIn(normalized)) return true
+        // A generic promise with nothing concrete in it is filler.
+        if (PROMISE_MARKER.containsMatchIn(normalized)) return true
+        return false
+    }
+
+    /**
+     * [text] with leading/trailing filler sentences removed — the
+     * speakable remainder. "Theek hai bhai, ho raha hai. Tumhara
+     * order kal aayega." speaks only the order line; genuine
+     * mid-answer content ("delivery ho rahi hai") is untouched.
+     * Returns "" when the whole line is filler.
+     */
+    fun stripAckPrefix(text: String): String {
+        val sentences = splitSentences(text).toMutableList()
+        while (sentences.isNotEmpty() && isFillerSentence(sentences.first())) {
+            sentences.removeAt(0)
+        }
+        while (sentences.isNotEmpty() && isFillerSentence(sentences.last())) {
+            sentences.removeAt(sentences.lastIndex)
+        }
+        return sentences.joinToString(" ")
+    }
+
+    /**
+     * True when [text] is a thinking / process / ack line that
+     * must be SHOWN (chat + card) but never spoken: every sentence
+     * is filler (see [isFillerSentence]). The user's rules
+     * (2026-12-08 + 2026-12-11): Jarvis speaks ONLY the result, a
+     * genuine question, a blocker, or a confirmation — never the
+     * process, the thinking filler, a start-ack, or a generic
+     * promise. A line mixing filler with real content is NOT a
+     * process line; the engine speaks [stripAckPrefix] of it.
      */
     fun isThinkingOrProcessLine(text: String): Boolean {
         val t = text.trim()
-        if (t.isEmpty() || t.length >= 200) return false
-        val lower = t.lowercase()
-        // A promise is an acknowledgment, never filler — it stays
-        // spoken (the result follows proactively, F2'').
-        if (PROMISE_MARKER.containsMatchIn(lower)) return false
-        // Bare wait filler: the whole line (or a short line starting with it).
-        if (WAIT_FILLERS.any { f ->
-                lower == f || lower == "$f." || lower == "$f!" ||
-                    (t.length < 40 && (lower.startsWith("$f,") || lower.startsWith("$f ")))
-            }
-        ) return true
-        if (MAIN_YAHIN.containsMatchIn(lower)) return true
-        if (PROCESS_MAIN.containsMatchIn(lower)) return true
-        if (PROCESS_BARE.containsMatchIn(lower)) return true
-        return PROCESS_ANYWHERE_HOON.containsMatchIn(lower)
+        if (t.isEmpty()) return false
+        return splitSentences(t).all { isFillerSentence(it) }
     }
 
     // ---- SPK-3: tone-echo repair ----------------------------

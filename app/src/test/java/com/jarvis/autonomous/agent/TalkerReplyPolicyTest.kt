@@ -21,33 +21,24 @@ class TalkerReplyPolicyTest {
         ExecutorResult(commandId = "c1", status = status, summary = summary, isLate = isLate)
 
     @Test
-    fun ackNeverClaimsCompletion() {
-        for (kind in ExecutorWorkKind.entries) {
-            val ack = TalkerReplyPolicy.ackFor(command(kind))
-            // 1.27.0 (R1): the spoken ack NEVER repeats the goal —
-            // hearing your own words back is the repeat bug.
-            assertFalse("spoken ack must never repeat the goal: $ack", ack.contains("website banao"))
-            // 1.36.18 (S-A): the acks are speakable lines that
-            // pass the F2 filter — "Plan ban raha hai." /
-            // "Ho raha hai bhai." / "Kaam ho raha hai."
-            assertTrue(
-                "ack must say it is happening: $ack",
-                ack.lowercase().contains("ho raha hai") || ack.contains("ban raha hai")
-            )
-            assertFalse("ack must never say ho gaya: $ack", ack.contains("Ho gaya"))
+    fun noStartAckExistsAndAckShapeIsBlocked() {
+        // NATURAL_SPEECH (user order 2026-12-11): there is NO
+        // start-ack any more — ackFor/talkAckLine are deleted, and
+        // the old ack wording is blocked by the process filter if
+        // the model ever produces it.
+        for (ack in listOf(
+            "Haan bhai, ho raha hai.", "Ho raha hai bhai.",
+            "Plan ban raha hai.", "Kaam ho raha hai."
+        )) {
+            assertTrue("ack shape must be blocked: $ack",
+                TalkerReplyPolicy.isThinkingOrProcessLine(ack))
         }
-    }
-
-    @Test
-    fun ackDiffersByWorkKind() {
-        assertTrue(TalkerReplyPolicy.ackFor(command(ExecutorWorkKind.PLAN)).contains("Plan"))
-        assertTrue(TalkerReplyPolicy.ackFor(command(ExecutorWorkKind.LOOP)).contains("Ho raha hai"))
     }
 
     @Test
     fun statusLineWithNoCommandSaysNothingRunning() {
         val line = TalkerReplyPolicy.statusLine(null, null, 0L)
-        assertTrue(line.contains("koi kaam chal nahi raha"))
+        assertTrue(line.contains("koi kaam nahi chal raha"))
     }
 
     @Test
@@ -57,10 +48,10 @@ class TalkerReplyPolicyTest {
         val cmd = command(goal = "dukaan ki website")
         val fresh = TalkerReplyPolicy.statusLine(cmd, null, 20_000L)
         assertFalse("spoken status must never repeat the goal: $fresh", fresh.contains("dukaan ki website"))
-        assertTrue(fresh.contains("abhi-abhi shuru hua hai"))
+        assertTrue(fresh.contains("Abhi-abhi shuru hua hai"))
         val older = TalkerReplyPolicy.statusLine(cmd, "GitHub push chal raha hai", 150_000L)
         assertFalse("spoken status must never repeat the goal: $older", older.contains("dukaan ki website"))
-        assertTrue(older.contains("2 minute se chal raha hai"))
+        assertTrue(older.contains("2 minute ho gaye hain"))
         assertTrue(older.contains("GitHub push chal raha hai"))
         val chat = TalkerReplyPolicy.statusChatLine(cmd, "GitHub push chal raha hai", 150_000L)
         assertTrue("chat status names the goal", chat.contains("dukaan ki website"))
@@ -72,41 +63,45 @@ class TalkerReplyPolicyTest {
         val cmd = command()
         val line = TalkerReplyPolicy.statusLine(cmd, "   ", 65_000L)
         assertFalse(line.contains("Step"))
-        assertTrue(line.contains("1 minute se chal raha hai"))
+        assertTrue(line.contains("Ek minute ho gaya hai"))
     }
 
     @Test
-    fun doneResultSaysHoGaya() {
-        // 1.32.0 (SPK-2): the SPOKEN DONE line is the fixed template
-        // — the summary (which may carry a preview URL, a file list,
-        // or model wording) lives in chat only, never in speech.
+    fun doneResultSpeaksTheResultSentence() {
+        // NATURAL_SPEECH: the spoken DONE line is the actual
+        // result sentence (implicit confirmation); the template
+        // is only the fallback when nothing speakable exists.
+        // URLs/JSON/paths still never reach TTS (extractor).
         val line = TalkerReplyPolicy.resultLine(result(ExecutorResultStatus.DONE, "Project ban gaya."))
-        assertTrue(line.startsWith("Ho gaya bhai!"))
-        assertFalse("spoken DONE must never repeat the summary: $line", line.contains("Project ban gaya."))
+        assertEquals("Project ban gaya", line)
         val chat = TalkerReplyPolicy.resultChatLine(result(ExecutorResultStatus.DONE, "Project ban gaya."))
         assertTrue("chat DONE carries the summary", chat.contains("Project ban gaya."))
+        val fallback = TalkerReplyPolicy.resultLine(result(ExecutorResultStatus.DONE, ""))
+        assertTrue("fallback template is a completion line: $fallback",
+            fallback.contains("Ho gaya") || fallback.contains("Kar diya"))
     }
 
     @Test
-    fun failedResultNeverSaysHoGaya() {
+    fun failedResultSpeaksTheReason() {
+        // NATURAL_SPEECH: FAILED speaks the reason sentence; the
+        // varied template is only the fallback.
         val line = TalkerReplyPolicy.resultLine(result(ExecutorResultStatus.FAILED, "validation fail ho gaya."))
-        assertFalse("failure must never claim completion: $line", line.contains("Ho gaya"))
-        assertTrue(line.contains("kaam poora nahi ho paya"))
-        // 1.28.0 (F5/F22): the spoken line never carries the
-        // summary verbatim — it lives in chat only.
-        assertFalse("spoken failure must never repeat the summary: $line", line.contains("validation fail ho gaya."))
+        assertEquals("validation fail ho gaya", line)
         val chat = TalkerReplyPolicy.resultChatLine(result(ExecutorResultStatus.FAILED, "validation fail ho gaya."))
         assertTrue("chat failure carries the summary", chat.contains("validation fail ho gaya."))
-        assertTrue(chat.contains("kaam poora nahi ho paya"))
+        val fallback = TalkerReplyPolicy.resultLine(result(ExecutorResultStatus.FAILED, ""))
+        assertFalse("failure fallback must never claim completion: $fallback",
+            fallback.contains("Ho gaya"))
+        assertTrue(fallback.lowercase().contains("nahi ho paya"))
     }
 
     @Test
-    fun blockedResultAsksForWhatIsNeeded() {
+    fun blockedResultSpeaksWhatIsNeeded() {
         val line = TalkerReplyPolicy.resultLine(result(ExecutorResultStatus.BLOCKED, "jawab nahi aaya."))
-        assertTrue(line.contains("ruk gaya"))
-        assertTrue(line.contains("Batao to aage badhaun."))
-        // 1.28.0 (F5/F22): spoken BLOCKED never carries the summary.
-        assertFalse("spoken block must never repeat the summary: $line", line.contains("jawab nahi aaya."))
+        assertEquals("jawab nahi aaya", line)
+        val fallback = TalkerReplyPolicy.resultLine(result(ExecutorResultStatus.BLOCKED, ""))
+        assertTrue(fallback.contains("ruk gaya"))
+        assertTrue(fallback.contains("Batao to aage badhaun."))
         val chat = TalkerReplyPolicy.resultChatLine(result(ExecutorResultStatus.BLOCKED, "jawab nahi aaya."))
         assertTrue("chat block carries the summary", chat.contains("jawab nahi aaya."))
     }
@@ -114,21 +109,23 @@ class TalkerReplyPolicyTest {
     @Test
     fun declinedResultIsShortAndNeverReAsks() {
         val line = TalkerReplyPolicy.resultLine(result(ExecutorResultStatus.DECLINED))
-        assertEquals("Theek hai, rok diya.", line)
+        assertTrue("short stopped line: $line",
+            line in setOf("Ruk gaya.", "Theek hai, rok diya.", "Band kar diya hai."))
     }
 
     @Test
     fun timeoutResultKeepsWorkRunning() {
         val line = TalkerReplyPolicy.resultLine(result(ExecutorResultStatus.TIMEOUT))
         assertFalse(line.contains("Ho gaya"))
-        assertTrue(line.contains("kaam chalu hai"))
-        assertTrue(line.contains("Ho jayega to bata dunga."))
+        assertTrue(line.contains("chalu hai"))
+        assertTrue(line.contains("ho jayega to khud bata dungi."))
     }
 
     @Test
-    fun cancelledBlankSummaryUsesFixedLine() {
+    fun cancelledBlankSummaryUsesShortStoppedLine() {
         val line = TalkerReplyPolicy.resultLine(result(ExecutorResultStatus.CANCELLED, ""))
-        assertEquals("Theek hai bhai, ruk gaya.", line)
+        assertTrue("short stopped line: $line",
+            line in setOf("Ruk gaya.", "Theek hai, rok diya.", "Band kar diya hai."))
     }
 
     @Test
@@ -140,7 +137,8 @@ class TalkerReplyPolicyTest {
         assertFalse("supersede line must never name the goal", supersede.contains("nayi website"))
         assertTrue(supersede.contains("Pehla kaam rok diya"))
         val spoken = TalkerReplyPolicy.resultLine(result(ExecutorResultStatus.CANCELLED, supersede))
-        assertEquals("Theek hai bhai, ruk gaya.", spoken)
+        assertTrue("spoken cancelled is the short stopped line: $spoken",
+            spoken in setOf("Ruk gaya.", "Theek hai, rok diya.", "Band kar diya hai."))
         val chat = TalkerReplyPolicy.resultChatLine(result(ExecutorResultStatus.CANCELLED, supersede))
         assertEquals(supersede, chat)
     }
@@ -148,7 +146,7 @@ class TalkerReplyPolicyTest {
     @Test
     fun lateResultIsMarkedAsFollowUp() {
         val line = TalkerReplyPolicy.resultLine(result(ExecutorResultStatus.DONE, "Project ban gaya.", isLate = true))
-        assertTrue(line.startsWith("Der se hi sahi — Ho gaya bhai!"))
+        assertEquals("Der se hi sahi — Project ban gaya", line)
     }
 
     @Test
@@ -157,7 +155,8 @@ class TalkerReplyPolicyTest {
         // goal; the chat variant does.
         val line = TalkerReplyPolicy.busyLine()
         assertFalse("spoken busy line must never repeat the goal: $line", line.contains("dukaan ki website"))
-        assertTrue(line.contains("chal raha hai"))
+        assertFalse("busy line is a blocker, not filler: $line",
+            TalkerReplyPolicy.isThinkingOrProcessLine(line))
         val chat = TalkerReplyPolicy.busyChatLine("dukaan ki website")
         assertTrue("chat busy line names the running goal", chat.contains("dukaan ki website"))
     }
@@ -170,12 +169,8 @@ class TalkerReplyPolicyTest {
 
     @Test
     fun latencyBudgetsAreOrdered() {
-        // Acks/status are templated (fast) and share one budget.
-        // 1.20.0: the local-Gemma reply budget + hard bound
-        // (TALKER_REPLY_TARGET_MS / TALKER_LOCAL_REPLY_TIMEOUT_MS)
-        // were deleted with the model — a TALK turn goes straight
-        // to the cloud loop, so no reply budget remains to order.
-        assertEquals(300L, TalkerReplyPolicy.TALKER_ACK_TARGET_MS)
+        // Status answers are templated (fast). NATURAL_SPEECH:
+        // the ack budget is gone with the ack itself.
         assertEquals(300L, TalkerReplyPolicy.TALKER_STATUS_TARGET_MS)
     }
 
@@ -201,7 +196,7 @@ class TalkerReplyPolicyTest {
         assertTrue(line.contains("GitHub push"))
         assertFalse(line.contains("Step "))
         assertTrue(line.contains("lagbhag 1 minute aur"))
-        assertTrue(line.contains("2 minute se chal raha hai"))
+        assertTrue(line.contains("2 minute ho gaye hain"))
         // 1.27.0 (R1): the spoken progress status never names the goal.
         assertFalse("spoken status must never repeat the goal: $line", line.contains("website banao"))
         val chat = TalkerReplyPolicy.statusChatLine(
@@ -231,14 +226,14 @@ class TalkerReplyPolicyTest {
             command(), stale, 600_000L, stalled = true, nowMs = 600_000L
         )
         assertFalse("stale activity label must not be quoted", line.contains("GitHub push"))
-        assertTrue(line.contains("10 minute se chal raha hai"))
-        assertTrue(line.contains("Pichle 5 minute se koi nayi halchal nahi dikh rahi"))
+        assertTrue(line.contains("10 minute ho gaye hain"))
+        assertTrue(line.contains("Paanch minute se kaam wahin atka lag raha hai"))
     }
 
     @Test
     fun statusLineWithNoProgressDegradesToElapsedOnly() {
         val line = TalkerReplyPolicy.statusLine(command(), null, 60_000L, stalled = false, nowMs = 60_000L)
-        assertTrue(line.contains("1 minute se chal raha hai"))
+        assertTrue(line.contains("Ek minute ho gaya hai"))
         assertFalse(line.contains("Step "))
     }
 
@@ -260,22 +255,23 @@ class TalkerReplyPolicyTest {
     // ---- 1.28.0 (F15/F3 + F10) — TALK ack + trivial fast path ----
 
     @Test
-    fun talkAckIsFixedAndNeverNamesGoal() {
-        val ack = TalkerReplyPolicy.talkAckLine()
-        // 1.36.18 (S-A): the ack is speakable — "ho raha hai"
-        // passes the F2 process-line filter ("soch raha hoon"
-        // was blocked as thinking filler, so the ack stayed
-        // chat-only and the user heard silence).
-        assertTrue(ack.contains("ho raha hai"))
-        assertFalse("talk ack must never name a goal", ack.contains("website banao"))
-        assertFalse("talk ack must never claim completion", ack.contains("Ho gaya"))
+    fun trivialRepliesAreSpeakable() {
+        // NATURAL_SPEECH: every trivial reply passes the process
+        // filter by design (the old "sun raha hoon" reply was
+        // silently swallowed by it).
+        for (turn in listOf("haan", "theek hai", "shukriya", "kya haal hai")) {
+            val reply = TalkerReplyPolicy.trivialReplyFor(turn)!!
+            assertFalse("trivial reply must be speakable: $reply",
+                TalkerReplyPolicy.isThinkingOrProcessLine(reply))
+        }
     }
 
     @Test
     fun trivialRepliesMatchExactOnly() {
-        assertEquals("Haan bhai, sun raha hoon. Batao, kya karna hai?", TalkerReplyPolicy.trivialReplyFor("haan"))
-        assertEquals("Theek hai bhai.", TalkerReplyPolicy.trivialReplyFor("theek hai"))
-        assertEquals("Koi baat nahi bhai, khushi hui.", TalkerReplyPolicy.trivialReplyFor("shukriya"))
+        assertEquals("Haan, bolo — kya karna hai?", TalkerReplyPolicy.trivialReplyFor("haan"))
+        assertEquals("Theek hai.", TalkerReplyPolicy.trivialReplyFor("theek hai"))
+        val thanks = TalkerReplyPolicy.trivialReplyFor("shukriya")!!
+        assertTrue(thanks.lowercase().contains("koi baat nahi") || thanks.contains("Khushi hui"))
         assertTrue(TalkerReplyPolicy.trivialReplyFor("good morning")!!.contains("Good morning"))
         assertTrue(TalkerReplyPolicy.trivialReplyFor("kya haal hai")!!.contains("Sab badhiya"))
         // Exact-match only: longer turns, questions and work never match.
@@ -289,7 +285,7 @@ class TalkerReplyPolicyTest {
 
     @Test
     fun trivialReplyTrimsWhitespace() {
-        assertEquals("Theek hai bhai.", TalkerReplyPolicy.trivialReplyFor("  theek hai  "))
+        assertEquals("Theek hai.", TalkerReplyPolicy.trivialReplyFor("  theek hai  "))
     }
 
     // ---- 1.33.2 (J2/J3/J4) ----
@@ -302,7 +298,7 @@ class TalkerReplyPolicyTest {
         for (greeting in listOf("hii", "hi", "hello", "hey", "namaste")) {
             val reply = TalkerReplyPolicy.trivialReplyFor(greeting)
             assertTrue("'$greeting' must have a trivial reply", reply != null)
-            assertTrue(reply!!.contains("bhai"))
+            assertTrue(reply!!.contains("kya karna hai") || reply.contains("kya plan hai"))
         }
         // Exact-match only: a greeting with more words is not trivial.
         assertEquals(null, TalkerReplyPolicy.trivialReplyFor("hii bhai"))

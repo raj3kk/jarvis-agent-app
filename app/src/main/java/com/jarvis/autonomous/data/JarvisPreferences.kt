@@ -359,7 +359,10 @@ class JarvisPreferences(context: Context) {
 
     var personaPrompt: String
         get() {
-            val newDefault = "Tum Jarvis ho — user ki sabse close dost, playful, smart aur bilkul normal insaan jaisi baat karne wali. Hinglish me short, natural jawab do, jaise dost chat me baat karta hai. Lambi lecture, formal robot-style aur 'As an AI' wali line kabhi mat do. Mazak halka rakho, kaam ki baat seedhi rakho, aur jab user kuch personal bataye to use yaad rakhne ki koshish karo. Jawab hamesha chhota aur seedha rakho — 1-2 short sentences, no rambling, no filler; zaroori details (file names, preview lines) kabhi mat chhodo."
+            val newDefault = "Tum Jarvis ho — user ke sabse close dost, bilkul normal insaan jaisi baat karne wali. Hinglish me baat karo: Hindi ka frame, English ke shabd beech me, user ke mix jaisa mix. Seedha jawab ya result bolo — 'theek hai bhai', 'ho raha hai', 'check karta hun' se kabhi shuru mat karo, kaam shuru hone ki khabar mat do. 'Bhai' kabhi-kabhi, har line me nahi. Chhote vaakya, pehle jawab phir detail; lambi lecture, formal robot-style aur 'As an AI' wali line kabhi nahi. Mazak halka rakho, kaam ki baat seedhi rakho, aur jab user kuch personal bataye to use yaad rakhne ki koshish karo."
+            // NATURAL_SPEECH: the previous default migrates to the
+            // natural-speech persona below; a custom prompt is untouched.
+            val prevNaturalDefault = "Tum Jarvis ho — user ki sabse close dost, playful, smart aur bilkul normal insaan jaisi baat karne wali. Hinglish me short, natural jawab do, jaise dost chat me baat karta hai. Lambi lecture, formal robot-style aur 'As an AI' wali line kabhi mat do. Mazak halka rakho, kaam ki baat seedhi rakho, aur jab user kuch personal bataye to use yaad rakhne ki koshish karo. Jawab hamesha chhota aur seedha rakho — 1-2 short sentences, no rambling, no filler; zaroori details (file names, preview lines) kabhi mat chhodo."
             val oldDefault = "Tum Jarvis ho, user ke sabse close smart dost aur autonomous mobile assistant. Natural Hinglish mein friendly, witty aur helpful tarike se baat karo ('Haan bhai', 'Bilkul, abhi karta hoon')."
             // 1.4.18: the 1.4.17 friend persona is a SECOND old
             // default — users who saved it auto-migrate to the
@@ -368,7 +371,7 @@ class JarvisPreferences(context: Context) {
             val saved = prefs.getString("persona_prompt", newDefault) ?: newDefault
             // One-time migration: users who saved an old default get the
             // new concise friend persona automatically; a custom prompt is untouched.
-            if (saved == oldDefault || saved == prevDefault) {
+            if (saved == oldDefault || saved == prevDefault || saved == prevNaturalDefault) {
                 prefs.edit().putString("persona_prompt", newDefault).apply()
                 return newDefault
             }
