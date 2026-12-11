@@ -477,7 +477,7 @@ class ShapingRuleTest {
             )
         )
         // Shaped extractive line differs from raw source dump.
-        val source = "Navigation menu Home Search Settings. " +
+        val source = "Home. Search. https://example.com/gold " +
             "Gold price today in India is quoted per ten grams " +
             "with making charges extra over the base rate today."
         assertFalse(
