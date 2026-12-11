@@ -413,7 +413,9 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
                     currentStepId = null,
                     answeredClarifications = engine.planAnsweredClarifications().toList(),
                     steps = steps,
-                    budget = taskBudget?.snapshot()
+                    budget = taskBudget?.snapshot(),
+                    // 1.81.0 plan stamp: birth section.
+                    sectionId = JarvisStateRepository.currentSectionId()
                 )
                 AgentPlanStore.save(context, plan)
                 publish(plan)
@@ -1469,7 +1471,11 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
         runCatching {
             engine.planMemoryIndex().indexTurn(
                 System.currentTimeMillis().toString(),
-                ChatSummary.summarize(effectivePlan.goal, summary)
+                ChatSummary.summarize(effectivePlan.goal, summary),
+                // 1.81.0: summary lands in the plan's own section.
+                effectivePlan.sectionId.ifBlank {
+                    JarvisStateRepository.currentSectionId()
+                }
             )
         }
         // 1.36.19 (C3): a CONTINUABLE plan is saved NOT completed

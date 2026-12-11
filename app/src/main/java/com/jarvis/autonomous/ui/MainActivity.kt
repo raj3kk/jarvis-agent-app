@@ -2203,7 +2203,11 @@ fun CommandCenterScreen(
                                             ExportTurn(it.sender, it.message, it.tsMs, effectiveSectionId(it))
                                         }
                                         val archive = prefs.getChatArchive()
-                                        val summaries = MemoryIndex(ctx).summaries().values.filter { it.isNotBlank() }
+                                        val summaries = (if (scopeId != null) {
+                                            MemoryIndex(ctx).summariesInSection(scopeId)
+                                        } else {
+                                            MemoryIndex(ctx).summaries()
+                                        }).values.filter { it.isNotBlank() }
                                         val now = System.currentTimeMillis()
                                         val base = ChatExportText.fileNameBase(now)
                                         val (bytes, ext) = when (fmt) {

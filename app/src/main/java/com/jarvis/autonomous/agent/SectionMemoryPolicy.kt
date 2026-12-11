@@ -30,6 +30,19 @@ object SectionMemoryPolicy {
     fun taskInSection(taskSectionId: String, sectionId: String): Boolean =
         taskSectionId.isBlank() || sectionId.isBlank() || taskSectionId == sectionId
 
+    /**
+     * 1.81.0 (vc146 remainder): summary/memory-index partition —
+     * a stamped summary is recalled ONLY inside its own section.
+     * Blank stamp = legacy, migrated once to the running section
+     * (MemoryIndex.stampLegacySections), never visible everywhere.
+     */
+    fun summaryInSection(summarySectionId: String, sectionId: String): Boolean =
+        sectionId.isBlank() || summarySectionId == sectionId
+
+    /** 1.81.0: plan stamp — a plan belongs to its birth section. */
+    fun planInSection(planSectionId: String, sectionId: String): Boolean =
+        planSectionId.isBlank() || sectionId.isBlank() || planSectionId == sectionId
+
     /** Follow-up queue key: the section itself (never one global queue). */
     fun queueKey(sectionId: String): String =
         sectionId.ifBlank { "main" }

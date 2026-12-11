@@ -706,6 +706,10 @@ fun LicenceScreen() {
             }
         }
 
+        // 1.81.0 (vc146): privacy/terms/DPDP + licence attribution
+        // + real on-device summary delete (ui/LegalScreen.kt).
+        LegalSection()
+
         if (status.isNotBlank()) {
             Text(status, fontSize = 13.sp, fontWeight = FontWeight.Bold)
         }

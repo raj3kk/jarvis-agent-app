@@ -3964,7 +3964,9 @@ class JarvisAgentEngine(
      *  I1 saved-document snippets, labelled, snippet-only) — the
      *  same context the pre-1.8.0 tail built inline. */
     private fun buildMemoryContext(goal: String, docContext: String, recallHitCount: Int): String {
-        val memorySummaries = memoryIndex.search(goal)
+        // 1.81.0: recall is partitioned to the running section.
+        val sectionId = JarvisStateRepository.currentSectionId()
+        val memorySummaries = memoryIndex.search(goal, sectionId)
             .mapNotNull { memoryIndex.getSummary(it) }
         val turnContext = memorySummaries.joinToString(" | ")
         // 1.40.0 (M1): semantic turn recall — hybrid (keyword +
@@ -3974,7 +3976,9 @@ class JarvisAgentEngine(
         val semanticTurnContext = runCatching {
             val hits = semanticMemory.semanticTurnHits(goal)
             if (hits.isEmpty()) "" else {
-                val resolved = hits.mapNotNull { hit ->
+                val resolved = hits
+                    .filter { memoryIndex.inSection(it.refId, JarvisStateRepository.currentSectionId()) }
+                    .mapNotNull { hit ->
                     memoryIndex.getSummary(hit.refId)?.let { summary ->
                         SemanticMemoryPolicy.ResolvedTurnHit(hit.refId, summary, hit.similarity)
                     }
@@ -4982,7 +4986,7 @@ class JarvisAgentEngine(
             }
         }
         runCatching {
-            val mem = memoryIndex.search(goal)
+            val mem = memoryIndex.search(goal, JarvisStateRepository.currentSectionId())
             if (mem.isNotEmpty()) {
                 val top = mem.take(3).joinToString("; ") { it.take(120) }
                 parts.add("Yaad rakha (memory): $top")
@@ -4993,7 +4997,9 @@ class JarvisAgentEngine(
         runCatching {
             val hits = semanticMemory.semanticTurnHits(goal)
             if (hits.isNotEmpty()) {
-                val resolved = hits.mapNotNull { hit ->
+                val resolved = hits
+                    .filter { memoryIndex.inSection(it.refId, JarvisStateRepository.currentSectionId()) }
+                    .mapNotNull { hit ->
                     memoryIndex.getSummary(hit.refId)?.let { summary ->
                         SemanticMemoryPolicy.ResolvedTurnHit(hit.refId, summary, hit.similarity)
                     }
@@ -10378,7 +10384,7 @@ class JarvisAgentEngine(
                                 .lastOrNull { it.sender == "Jarvis" }?.message ?: ""
                             val turnId = System.currentTimeMillis().toString()
                             val turnSummary = ChatSummary.summarize(initialGoal, lastReply)
-                            memoryIndex.indexTurn(turnId, turnSummary)
+                            memoryIndex.indexTurn(turnId, turnSummary, JarvisStateRepository.currentSectionId())
                             // 1.40.0 (M1): embed the turn summary in the
                             // background (no-op when the model is not
                             // ready — the backfill picks it up later).
@@ -15107,10 +15113,16 @@ class JarvisAgentEngine(
                     ExportTurn(it.sender, it.message, it.tsMs, it.sectionId.ifBlank { firstId })
                 }
                 val archive = prefs.getChatArchive()
-                val summaries = runCatching {
-                    MemoryIndex(context).summaries().values.filter { it.isNotBlank() }
-                }.getOrDefault(emptyList())
                 val currentId = live.lastOrNull()?.sectionId ?: firstId
+                // 1.81.0: current-scope export carries only that
+                // section's summaries; all-scope carries all.
+                val summaries = runCatching {
+                    val idx = MemoryIndex(context)
+                    val scoped = if (scope == "current") {
+                        idx.summariesInSection(currentId)
+                    } else idx.summaries()
+                    scoped.values.filter { it.isNotBlank() }
+                }.getOrDefault(emptyList())
                 val scopeId = if (scope == "current") currentId else null
                 val liveScoped = if (scope == "current") live.filter { it.sectionId == currentId } else live
                 val sectionsScoped = if (scope == "current") sections.filter { it.id == currentId } else sections

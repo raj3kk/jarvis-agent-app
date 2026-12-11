@@ -124,10 +124,19 @@ class MemoryIndex(context: Context) {
      * the turn's own keyword list is stored so a re-index can remove
      * exactly its old postings (O(old keywords), no full scan).
      */
-    fun indexTurn(id: String, summaryText: String) {
+    /**
+     * 1.81.0 (vc146, per-section partition): every summary is
+     * stamped with the chat section it belongs to. Recall for a
+     * section sees ONLY that section's summaries; legacy
+     * (pre-1.81, unstamped) summaries are stamped once to the
+     * section current at first use — the same first-section
+     * migration rule as chat history — never leaked everywhere.
+     */
+    fun indexTurn(id: String, summaryText: String, sectionId: String = "") {
         val cleanId = id.trim()
         val summary = summaryText.trim()
         if (cleanId.isEmpty() || summary.isEmpty()) return
+        if (sectionId.isNotBlank()) stampLegacySections(sectionId)
         val summaries = loadStringMap(KEY_SUMMARIES)
         val turnKeywords = loadStringListMap(KEY_TURN_KEYWORDS)
         val index = loadStringListMap(KEY_INDEX)
@@ -151,6 +160,11 @@ class MemoryIndex(context: Context) {
         }
         summaries[cleanId] = summary
         turnKeywords[cleanId] = keywords
+        if (sectionId.isNotBlank()) {
+            val sections = loadStringMap(KEY_TURN_SECTIONS)
+            sections[cleanId] = sectionId
+            saveStringMap(KEY_TURN_SECTIONS, sections)
+        }
 
         saveStringMap(KEY_SUMMARIES, summaries)
         saveStringListMap(KEY_TURN_KEYWORDS, turnKeywords)
@@ -169,13 +183,92 @@ class MemoryIndex(context: Context) {
      * the engine call sites (buildMemoryContext, planContextBlock)
      * are unchanged.
      */
-    fun search(query: String): List<String> {
+    fun search(query: String, sectionId: String? = null): List<String> {
         val queryKeywords = MemoryKeywords.extract(query)
         if (queryKeywords.isEmpty()) return emptyList()
+        if (sectionId.isNullOrBlank()) {
+            return rankCandidates(
+                queryKeywords, loadStringListMap(KEY_INDEX),
+                loadStringMap(KEY_SUMMARIES), loadOrder()
+            )
+        }
+        // Partition BEFORE ranking, so another section's turns
+        // can never crowd this section's hits out of the top-K.
+        stampLegacySections(sectionId)
+        val sections = loadStringMap(KEY_TURN_SECTIONS)
+        val mine = sections.filterValues { it == sectionId }.keys
+        val summaries = loadStringMap(KEY_SUMMARIES).filterKeys { it in mine }
         val index = loadStringListMap(KEY_INDEX)
+            .mapValues { (_, ids) -> ids.filter { it in mine } }
+            .filterValues { it.isNotEmpty() }
+        return rankCandidates(queryKeywords, index, summaries, loadOrder())
+    }
+
+    /** The section a summary belongs to ("" = legacy/unknown). */
+    fun sectionOf(id: String): String =
+        loadStringMap(KEY_TURN_SECTIONS)[id.trim()] ?: ""
+
+    /** True when [id]'s summary may be recalled inside [sectionId]. */
+    fun inSection(id: String, sectionId: String): Boolean =
+        sectionId.isBlank() || sectionOf(id) == sectionId
+
+    /**
+     * One-time migration: unstamped legacy summaries join
+     * [sectionId] (the running section). Idempotent — stamped
+     * entries never move.
+     */
+    fun stampLegacySections(sectionId: String) {
+        if (sectionId.isBlank()) return
         val summaries = loadStringMap(KEY_SUMMARIES)
-        val order = loadOrder()
-        return rankCandidates(queryKeywords, index, summaries, order)
+        if (summaries.isEmpty()) return
+        val sections = loadStringMap(KEY_TURN_SECTIONS)
+        var changed = false
+        for (id in summaries.keys) {
+            if (sections[id].isNullOrBlank()) {
+                sections[id] = sectionId
+                changed = true
+            }
+        }
+        if (changed) saveStringMap(KEY_TURN_SECTIONS, sections)
+    }
+
+    /**
+     * 1.81.0 (DPDP delete): erase one section's summaries +
+     * their index postings. Returns how many were removed.
+     */
+    fun deleteSectionSummaries(sectionId: String): Int {
+        if (sectionId.isBlank()) return 0
+        val sections = loadStringMap(KEY_TURN_SECTIONS)
+        val doomed = sections.filterValues { it == sectionId }.keys
+        return deleteSummaries(doomed)
+    }
+
+    /** 1.81.0 (DPDP delete): erase every summary. Returns count. */
+    fun deleteAllSummaries(): Int =
+        deleteSummaries(loadStringMap(KEY_SUMMARIES).keys.toSet())
+
+    private fun deleteSummaries(doomed: Set<String>): Int {
+        if (doomed.isEmpty()) return 0
+        val summaries = loadStringMap(KEY_SUMMARIES)
+        val turnKeywords = loadStringListMap(KEY_TURN_KEYWORDS)
+        val index = loadStringListMap(KEY_INDEX)
+        val sections = loadStringMap(KEY_TURN_SECTIONS)
+        var removed = 0
+        for (id in doomed) {
+            if (summaries.remove(id) != null) removed++
+            for (keyword in turnKeywords.remove(id).orEmpty()) {
+                val postings = index[keyword].orEmpty().filterNot { it == id }
+                if (postings.isEmpty()) index.remove(keyword) else index[keyword] = postings
+            }
+            sections.remove(id)
+        }
+        if (removed > 0) {
+            saveStringMap(KEY_SUMMARIES, summaries)
+            saveStringListMap(KEY_TURN_KEYWORDS, turnKeywords)
+            saveStringListMap(KEY_INDEX, index)
+            saveStringMap(KEY_TURN_SECTIONS, sections)
+        }
+        return removed
     }
 
     fun getSummary(id: String): String? {
@@ -246,6 +339,7 @@ class MemoryIndex(context: Context) {
         KEY_SUMMARIES -> "summaries"
         KEY_TURN_KEYWORDS -> "turnKeywords"
         KEY_INDEX -> "index"
+        KEY_TURN_SECTIONS -> "turnSections"
         else -> null
     }
 
@@ -259,6 +353,15 @@ class MemoryIndex(context: Context) {
     /** 1.35.0 (export appendix): the pre-80 one-line summaries —
      *  appendix only, never presented as full text. */
     fun summaries(): Map<String, String> = loadStringMap(KEY_SUMMARIES)
+
+    /** 1.81.0: only [sectionId]'s summaries (export scope). */
+    fun summariesInSection(sectionId: String): Map<String, String> {
+        if (sectionId.isBlank()) return summaries()
+        stampLegacySections(sectionId)
+        val sections = loadStringMap(KEY_TURN_SECTIONS)
+        return loadStringMap(KEY_SUMMARIES)
+            .filterKeys { sections[it] == sectionId }
+    }
 
     private fun loadStringMap(key: String): MutableMap<String, String> {
         if (JarvisStore.isMigrated()) {
@@ -419,6 +522,7 @@ class MemoryIndex(context: Context) {
         private const val KEY_SUMMARIES = "turn_summaries_json"
         private const val KEY_TURN_KEYWORDS = "turn_keywords_json"
         private const val KEY_INDEX = "keyword_index_json"
+        private const val KEY_TURN_SECTIONS = "turn_sections_json"
         private const val KEY_ORDER = "turn_order_json"
         private const val TOP_K = 5
 
