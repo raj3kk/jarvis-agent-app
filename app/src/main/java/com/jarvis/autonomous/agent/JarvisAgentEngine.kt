@@ -2168,6 +2168,12 @@ class JarvisAgentEngine(
                 ) || (d.cafeOp == "intake" &&
                     (d.cafePerson.isBlank() || d.cafeService.isBlank()))
             ) return GateOutcome.BLOCK_STEP to "CAFE op/person/service invalid"
+            // Common-services: the user's words are the intent —
+            // blank means nothing to classify (same shape as the
+            // LlmClient validation).
+            "COMMON_SERVICE" -> if (d.skillArgs.isBlank() && d.text.isBlank()) {
+                return GateOutcome.BLOCK_STEP to "COMMON_SERVICE skillArgs/text blank"
+            }
         }
         // 1.65.0 (§4.1): origin capabilities — an unattended run
         // may not pay, send to a new recipient, delete, change
@@ -3396,6 +3402,7 @@ class JarvisAgentEngine(
         "CONTACTS" -> "Contact dhoondhna"
         "PACKAGE_TRACKING" -> "Parcel track karna"
         "PODCAST_PLAY" -> "Podcast chalana"
+        "COMMON_SERVICE" -> "Common service check karna"
         // 1.52.0 (Automation + Flow→post).
         "AUTOMATION" -> "Automation chalana"
         "FLOW_VIDEO" -> "Flow se video banana"
@@ -14015,6 +14022,30 @@ class JarvisAgentEngine(
                         }
                     }
                 }
+            }
+
+            // Common-services top slice: COMMON_SERVICE — the
+            // deterministic ServicePattern executor (train/PNR,
+            // parcel, vehicle, bills, prices, cricket, currency,
+            // AQI, everyday tools). Intent + entities are
+            // extracted in code from the user's words; the
+            // executor posts one structured card (source +
+            // checked-at) and parks at login/OTP/captcha/payment.
+            // Browser work rides executeBrowserLoad (background
+            // tab, grounded search, captcha human-assist).
+            "COMMON_SERVICE" -> {
+                val executor = CommonServiceExecutor(
+                    context = context,
+                    browserLoad = { url, speakSummary, question ->
+                        executeBrowserLoad(url, speakSummary, question)
+                    },
+                    postChat = { line ->
+                        JarvisStateRepository.addChatMessage("Jarvis", line)
+                        persistChat()
+                    }
+                )
+                val outcome = executor.run(d.skillArgs.ifBlank { d.text })
+                ActionResult(outcome.ok, outcome.detail)
             }
 
             // 1.49.0 (P3, N12 podcasts-audiobooks): the
