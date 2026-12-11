@@ -234,7 +234,7 @@ object OnboardingPolicy {
         val pct = (doneBytes.coerceIn(0L, totalBytes) * 100 / totalBytes).toInt()
         val doneMb = doneBytes / (1024.0 * 1024.0)
         val totalMb = totalBytes / (1024.0 * 1024.0)
-        return "Download ho raha hai: $pct% (%.1f / %.1f MB)".format(doneMb, totalMb)
+        return "Download ho raha hai: $pct%% (%.1f / %.1f MB)".format(doneMb, totalMb)
     }
 
     // ---- Pairing recovery (point 2) ----
@@ -255,7 +255,7 @@ object OnboardingPolicy {
         PairingManager.PairingError.TOKEN_INVALID ->
             "Jodne ka code purana pad gaya (5 minute me khatam ho jata hai). Dobara \"Phone jodo\" dabao — naya code milega."
         PairingManager.PairingError.NO_PENDING ->
-            "Jodna abhi shuru hi nahi hua tha. Pehle \"Phone jodo\" dabao, code aaye to \"Confirm karo\" dabao."
+            "Jodna abhi shuru hi nahi hua tha. Dobara \"Phone jodo\" dabao, code aaye to \"Confirm karo\" dabao."
         PairingManager.PairingError.NETWORK ->
             "Internet nahi mil raha. Wi-Fi ya mobile data check karo, phir dobara try karo — tumhara data surakshit hai."
         PairingManager.PairingError.KEY_ERROR ->
