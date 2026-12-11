@@ -34,7 +34,16 @@ object AutomationNeev {
         SCREEN_ON("screen_on", "Screen on hote hi"),
         SCREEN_OFF("screen_off", "Screen off hote hi"),
         SCREEN_UNLOCK("screen_unlock", "Phone unlock hote hi"),
-        BATTERY_LOW("battery_low", "Battery low hote hi");
+        BATTERY_LOW("battery_low", "Battery low hote hi"),
+        // 1.84.0 (vc149) B3/B4: app-foreground, notification,
+        // calendar, SMS/call (notification channel se — call-log
+        // /phone-state permission kabhi nahi).
+        APP_FOREGROUND("app_foreground", "App khulte hi"),
+        NOTIFICATION("notification", "Notification aate hi"),
+        CALENDAR_START("calendar_start", "Calendar event shuru hote hi"),
+        CALENDAR_END("calendar_end", "Calendar event khatam hote hi"),
+        SMS_NOTIFICATION("sms_notification", "SMS/bank message aate hi"),
+        CALL_NOTIFICATION("call_notification", "Call notification aate hi");
 
         companion object {
             fun byId(id: String): ContextKind? = entries.firstOrNull { it.id == id }
@@ -237,13 +246,21 @@ object AutomationNeev {
             listOf("unlock kar", "phone khul", "lock khul") to ContextKind.SCREEN_UNLOCK,
             listOf("battery low", "battery kam") to ContextKind.BATTERY_LOW,
             listOf("ghar pahunch", "jagah pahunch", "location par aa", "wahan pahunch") to ContextKind.GEOFENCE_ENTER,
-            listOf("ghar se nikal", "jagah se nikal", "wahan se nikal") to ContextKind.GEOFENCE_EXIT
+            listOf("ghar se nikal", "jagah se nikal", "wahan se nikal") to ContextKind.GEOFENCE_EXIT,
+            listOf("app khulte hi", "app khule to", "app open hote hi") to ContextKind.APP_FOREGROUND,
+            listOf("notification aate hi", "notification aaye to") to ContextKind.NOTIFICATION,
+            listOf("meeting shuru", "calendar event shuru", "event shuru hote hi") to ContextKind.CALENDAR_START,
+            listOf("meeting khatam", "calendar event khatam", "event khatam hote hi") to ContextKind.CALENDAR_END,
+            listOf("bank sms", "sms aate hi", "bank message aate hi") to ContextKind.SMS_NOTIFICATION,
+            listOf("call aate hi", "missed call aate hi") to ContextKind.CALL_NOTIFICATION
         )
         for ((phrases, kind) in contextRules) {
             if (phrases.any { lower.contains(it) }) {
                 val coords = Regex("(-?\\d+\\.\\d+)\\s*,\\s*(-?\\d+\\.\\d+)").find(raw)
+                val quoted = Regex("\"([^\"]{2,64})\"").find(raw)?.groupValues?.get(1) ?: ""
                 contextSpec = ContextSpec(
                     kind = kind,
+                    match = quoted,
                     latitude = coords?.groupValues?.get(1)?.toDoubleOrNull(),
                     longitude = coords?.groupValues?.get(2)?.toDoubleOrNull()
                 )

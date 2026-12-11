@@ -94,6 +94,7 @@ class JarvisAccessibilityService : AccessibilityService() {
     // 1.43.0 (F-7): last UI-change event time (see onAccessibilityEvent).
     @Volatile
     private var lastUiEventMs: Long = 0L
+    @Volatile private var lastForegroundPkg: String = ""
 
     /** Milliseconds of the last UI-change event, or 0 when none arrived yet. */
     fun lastUiEventMs(): Long = lastUiEventMs
@@ -125,6 +126,24 @@ class JarvisAccessibilityService : AccessibilityService() {
         // read it to know whether the screen changed since a capture.
         if (event != null && event.eventType in UI_CHANGE_EVENT_TYPES) {
             lastUiEventMs = System.currentTimeMillis()
+        }
+        // 1.84.0 (vc149) B3: app-foreground trigger — sirf
+        // package badle tab, apna package kabhi nahi. Budget
+        // gate (cooldown/cap) ContextTriggerEngine me hai.
+        if (event != null &&
+            event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+        ) {
+            val pkg = event.packageName?.toString().orEmpty()
+            if (pkg.isNotBlank() && pkg != packageName && pkg != lastForegroundPkg) {
+                lastForegroundPkg = pkg
+                runCatching {
+                    com.jarvis.autonomous.data.ContextTriggerEngine.onEvent(
+                        applicationContext,
+                        com.jarvis.autonomous.data.AutomationNeev.ContextKind.APP_FOREGROUND,
+                        pkg
+                    )
+                }
+            }
         }
     }
 

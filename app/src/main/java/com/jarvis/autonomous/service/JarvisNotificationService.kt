@@ -166,6 +166,72 @@ class JarvisNotificationService : NotificationListenerService() {
             }
         }
 
+        // 1.84.0 (vc149) B3/B4/C12: notification-as-trigger +
+        // hooks. Match value me OTP masked hai — code kabhi
+        // automation tak nahi jaata, auto-use kabhi nahi.
+        // SMS/bank aur call bhi notification channel se hi
+        // (call-log/phone-state permission kabhi nahi).
+        runCatching {
+            val masked = com.jarvis.autonomous.agent.NotificationTriage.maskOtp(text)
+            val matchValue = "$pkg $title $masked"
+            com.jarvis.autonomous.data.ContextTriggerEngine.onEvent(
+                applicationContext,
+                com.jarvis.autonomous.data.AutomationNeev.ContextKind.NOTIFICATION,
+                matchValue
+            )
+            val lowerAll = "$pkg $title $text".lowercase()
+            if (pkg.contains("messaging") || lowerAll.contains("bank") ||
+                com.jarvis.autonomous.data.TriageTrust.parseExpense(text) != null
+            ) {
+                com.jarvis.autonomous.data.ContextTriggerEngine.onEvent(
+                    applicationContext,
+                    com.jarvis.autonomous.data.AutomationNeev.ContextKind.SMS_NOTIFICATION,
+                    matchValue
+                )
+            }
+            if (pkg.contains("dialer") || pkg.contains("telecom") ||
+                lowerAll.contains("missed call") || lowerAll.contains("incoming call")
+            ) {
+                com.jarvis.autonomous.data.ContextTriggerEngine.onEvent(
+                    applicationContext,
+                    com.jarvis.autonomous.data.AutomationNeev.ContextKind.CALL_NOTIFICATION,
+                    matchValue
+                )
+            }
+            val firedHooks = com.jarvis.autonomous.data.TriageTrust.runHooks(
+                applicationContext, "notification", matchValue, System.currentTimeMillis()
+            )
+            firedHooks.forEach { hook ->
+                JarvisStateRepository.addDiagnostic(
+                    "hooks", "HOOK_FIRED", "hook=${hook.id} keyword=${hook.keyword}"
+                )
+            }
+            // A4: worth-acting whitelisted message par draft
+            // banta hai — send sirf user confirm ke baad hoga.
+            if (prefs.notificationTriageEnabled) {
+                val enabled = prefs.notificationTriageWhitelist.split(",")
+                    .map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+                if (com.jarvis.autonomous.agent.NotificationTriage.isEnabled(pkg, enabled) &&
+                    com.jarvis.autonomous.agent.NotificationTriage.triage(text, title) ==
+                    com.jarvis.autonomous.agent.NotificationTriage.Verdict.WORTH_ACTING
+                ) {
+                    val draftText = com.jarvis.autonomous.data.TriageTrust.draftReply(title, text)
+                    if (draftText.isNotBlank()) {
+                        com.jarvis.autonomous.data.TriageTrust.addDraft(
+                            applicationContext,
+                            com.jarvis.autonomous.data.TriageTrust.Draft(
+                                id = com.jarvis.autonomous.data.TriageTrust.newId("draft"),
+                                packageName = pkg,
+                                sender = title,
+                                draftText = draftText,
+                                createdAtMs = System.currentTimeMillis()
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
         // If Auto-Announce is enabled in preferences, notify ForegroundService
         if (prefs.autoAnnounceNotifications && title.isNotEmpty() && text.isNotEmpty()) {
             val announceIntent = Intent(applicationContext, JarvisForegroundService::class.java).apply {

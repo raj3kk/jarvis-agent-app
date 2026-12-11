@@ -174,7 +174,22 @@ object ContextTriggerEngine {
             if (spec.match.isNotBlank()) {
                 // Named match needs a readable value — no guessing.
                 if (matchValue.isNullOrBlank()) continue
-                if (!matchValue.equals(spec.match, ignoreCase = true)) continue
+                // 1.84.0 (vc149): notification/app/calendar kinds
+                // par keyword substring match; baaki par exact.
+                val substringKinds = setOf(
+                    AutomationNeev.ContextKind.APP_FOREGROUND,
+                    AutomationNeev.ContextKind.NOTIFICATION,
+                    AutomationNeev.ContextKind.CALENDAR_START,
+                    AutomationNeev.ContextKind.CALENDAR_END,
+                    AutomationNeev.ContextKind.SMS_NOTIFICATION,
+                    AutomationNeev.ContextKind.CALL_NOTIFICATION
+                )
+                val matched = if (spec.kind in substringKinds) {
+                    matchValue.contains(spec.match, ignoreCase = true)
+                } else {
+                    matchValue.equals(spec.match, ignoreCase = true)
+                }
+                if (!matched) continue
             }
             when (val decision = AutomationNeev.shouldFire(automation, now, globalRunsToday, dayStart)) {
                 is AutomationNeev.FireDecision.Skip -> {
