@@ -811,7 +811,7 @@ class JarvisAgentEngine(
     private var executorTurnAlreadyPosted: Boolean = false
     // 1.75.0 (VOICE_FIX V7): turn id whose "You" line is in
     // chat — posted at handleUserCommand entry, deduped here.
-    private var youLinePostedTurnId: String = 
+    private var youLinePostedTurnId: String = ""
 
     // 1.28.3 (B-F1): one-deep parked TALK turn — a turn refused
     // with the busy line is parked here instead of dropped, and
