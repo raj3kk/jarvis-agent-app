@@ -447,7 +447,7 @@ dependencies {
     // ~118 MB, Wi-Fi-only download, SHA-256-verified). If CI ever
     // fails to resolve this pin, the fallback is the GitHub
     // release AAR — never a second STT engine.
-    implementation("com.github.k2-fsa.sherpa-onnx:sherpa-onnx:2.0.4")
+    implementation("com.github.k2-fsa.sherpa-onnx:sherpa-onnx:v2.0.4")
 
     // 1.7.1 (I1): unit tests for on-device document memory
     // (DocumentMemoryTest). JUnit4 for the pure search/chunk logic;
