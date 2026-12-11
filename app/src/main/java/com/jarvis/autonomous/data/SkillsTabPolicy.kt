@@ -1,20 +1,14 @@
 package com.jarvis.autonomous.data
 
 /**
- * 1.36.9 — the Skills tab's sections, filter and ordering. Pure,
- * no Android, no network, never throws — the JVM unit-test seam for
- * the tab rebuild (user order 2026-12-08 ~10:32 IST: Installed in
- * one section, Not-installed in another, filter, most useful on top,
- * full skill detail).
+ * Skills tab sections, filter, ordering, zero-install status and
+ * prerequisite badges. Pure, no Android, no network, never throws.
  *
- * Ordering rule ("most useful on top"), defined from evidence: the
- * Installed section comes FIRST — installed means the user already
- * chose the skill, so by definition it is the most useful to him.
- * Within Installed: enabled first, then name A–Z. Within
- * Not-installed: name A–Z. NO invented usage scores — no per-skill
- * use-count exists for catalog skills, so none is faked; the
- * planner's keyword ranking is a different path and does not apply
- * to the tab.
+ * Zero-install: there is no manual Install/Update/Uninstall. The
+ * tab shows taiyaar (installed) skills first — enabled first, then
+ * name A–Z — and a "taiyaar ho rahi hain" (pending) section for
+ * in-tier skills the automatic seed has not reached yet. NO
+ * invented usage scores.
  *
  * The filter is AND across its three parts: the search query matches
  * name / description / category / trigger (case-insensitive
@@ -40,12 +34,54 @@ object SkillsTabPolicy {
                     .thenBy { it.name.lowercase() }
             )
 
-    /** Not-installed skills, in display order (name A–Z). */
-    fun notInstalledSection(
+    /** Pending (automatic seed baaki) skills, name A–Z. Status only, no tap. */
+    fun pendingSection(
         skills: List<SkillsClient.CatalogSkill>
     ): List<SkillsClient.CatalogSkill> =
         skills.filter { !it.installed }
             .sortedBy { it.name.lowercase() }
+
+    /**
+     * Honest zero-install status line (ZM-15): never claims all
+     * taiyaar while seeding is incomplete.
+     */
+    fun statusLine(installed: Int, total: Int, remaining: Int): String = when {
+        total <= 0 -> "Skills automatic hain — pairing ke baad khud taiyaar ho jayengi."
+        remaining > 0 || installed < total ->
+            "Skills taiyaar ho rahi hain — $installed/$total taiyaar, baaki automatic aa jayengi. Kuch karna nahi hai."
+        else -> "Sab skills automatic hain — $installed/$total taiyaar ✓"
+    }
+
+    /** Prerequisite kinds a skill may need before it can actually run (ZM-11). */
+    enum class Prerequisite(val label: String, val where: String) {
+        GOOGLE("Google connect", "AI Brain tab me Google connect karo"),
+        ACCESSIBILITY("Accessibility", "Accessibility settings me Jarvis on karo"),
+        SHIZUKU("Shizuku", "Phone Control tab me Shizuku setup karo"),
+        VAULT("Vault login", "Vault me is site ka login save karo")
+    }
+
+    /**
+     * App-side prerequisite map v1 (ZM-11): keyword match over the
+     * skill's id/name/category/tools (not free-text instructions — too many false badges). Hub manifest
+     * `requires` field is the follow-up; until then this keeps
+     * "installed but silently broken" visible as "setup chahiye".
+     */
+    fun prerequisiteFor(skill: SkillsClient.CatalogSkill): Prerequisite? {
+        val hay = listOf(
+            skill.id, skill.name, skill.category,
+            skill.allowedTools.joinToString(" ")
+        ).joinToString(" ").lowercase()
+        fun has(vararg words: String) = words.any { it in hay }
+        return when {
+            has("shizuku") -> Prerequisite.SHIZUKU
+            has("accessibility", "phone-control", "phone control", "screen-control") ->
+                Prerequisite.ACCESSIBILITY
+            has("vault", "password", "credential") -> Prerequisite.VAULT
+            has("gmail", "google", "calendar", "drive", "email-management") ->
+                Prerequisite.GOOGLE
+            else -> null
+        }
+    }
 
     /** Distinct categories present in the loaded catalog, A–Z. */
     fun categories(skills: List<SkillsClient.CatalogSkill>): List<String> =

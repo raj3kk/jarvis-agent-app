@@ -41,6 +41,7 @@ import androidx.compose.ui.unit.sp
 import com.jarvis.autonomous.data.JarvisPreferences
 import com.jarvis.autonomous.data.LicenceKeyStore
 import com.jarvis.autonomous.data.PairingManager
+import com.jarvis.autonomous.data.SkillsClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -456,6 +457,13 @@ fun LicenceScreen() {
                                             }
                                             status = "Activated ✅ — licence is bound to this device. " +
                                                 "Paired bhi ho gaya ✅ — ab code type karne ki zaroorat nahi."
+                                            // Zero-install A5: setup moment —
+                                            // skills provision automatically,
+                                            // zero extra action.
+                                            scope.launch {
+                                                SkillsClient.syncInstalled(context.applicationContext)
+                                            }
+                                            status += " Skills automatic taiyaar ho rahi hain."
                                         }
                                         is PairingManager.AutoResult.Err -> {
                                             status = "Activated ✅ — licence is bound to this device. " +

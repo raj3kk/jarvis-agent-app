@@ -241,16 +241,17 @@ class JarvisBackstopWorker(
     private suspend fun maybeSyncSkills() {
         val prefs = JarvisPreferences(applicationContext)
         val nowMs = System.currentTimeMillis()
-        val due = prefs.skillsSyncPending ||
-            nowMs - prefs.lastSkillsSyncMs >= SKILLS_SYNC_THROTTLE_MS
+        val due = SkillsClient.shouldSyncSkills(
+            prefs.skillsSyncPending, prefs.lastSkillsSyncMs, nowMs
+        )
         if (!due) return
         when (val result = SkillsClient.syncInstalled(applicationContext)) {
             is SkillsClient.SyncOutcome.Ok ->
                 JarvisStateRepository.addDiagnostic(
                     "skills", "SKILLS_SYNC_BACKSTOP",
-                    "installed=${result.installed.size} seeded=${result.seeded.size} " +
+                    "installed=${result.installed.size}/${result.catalogTotal} seeded=${result.seeded.size} " +
                         "updated=${result.updated.size} remaining=${result.remaining} " +
-                        "refused=${result.refused.size}" +
+                        "refused=${result.refused.size} dropped=${result.dropped.size}" +
                         (result.stoppedEarly?.let { " stoppedEarly=$it" } ?: "")
                 )
             is SkillsClient.SyncOutcome.Err ->
