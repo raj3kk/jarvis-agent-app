@@ -154,7 +154,7 @@ fun PairingCard(prefs: JarvisPreferences) {
                 fontSize = 12.sp
             )
             Text(
-                text = "Phone juda hai: " + if (paired) "HAAN ✅" else "NAHI — neeche "Phone jodo" dabao",
+                text = "Phone juda hai: " + if (paired) "HAAN ✅" else "NAHI — neeche Phone jodo dabao",
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold
             )
