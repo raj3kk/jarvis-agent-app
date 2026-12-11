@@ -593,7 +593,7 @@ class JarvisForegroundService : Service() {
                     for ((i, entry) in dropped.withIndex()) {
                         val summary = ChatSummary.summarize(entry.message, "")
                         if (summary.isNotBlank()) {
-                            index.indexTurn("chat-${entry.id}-$i", summary)
+                            index.indexTurn("chat-${entry.id}-$i", summary, entry.sectionId)
                             indexed++
                         }
                     }

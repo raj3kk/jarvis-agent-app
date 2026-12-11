@@ -35,8 +35,10 @@ object OfflineSttPolicy {
     /** On-device directory name under filesDir/offline-stt/. */
     const val MODEL_DIR = "sherpa-onnx-moonshine-tiny-en-int8"
 
-    /** sherpa-onnx Android AAR (JitPack, official docs demo pin). */
-    const val SHERPA_VERSION = "1.13.5"
+    /** sherpa-onnx Android AAR (JitPack). 1.81.0: 2.0.4 — the
+     *  2.x line removed the GPL-3.0 phonemizer upstream; the
+     *  Moonshine OfflineRecognizer config is unchanged. */
+    const val SHERPA_VERSION = "2.0.4"
 
     /** Sample rate the Moonshine model expects (16 kHz mono PCM). */
     const val SAMPLE_RATE = 16000

@@ -49,8 +49,8 @@ android {
         applicationId = "com.jarvis.autonomous"
         minSdk = 26
         targetSdk = 34
-        versionCode = 145
-        versionName = "1.80.0-PRO"
+        versionCode = 146
+        versionName = "1.81.0-PRO"
 
         // 1.19.0 (R4.4 AppAuth plumbing): AppAuth's
         // RedirectUriReceiverActivity needs a redirect scheme at
@@ -152,7 +152,7 @@ android {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
         jniLibs {
-            // 1.49.0 (P3 rebase): sherpa-onnx 1.13.5 bundles its own
+            // 1.49.0 (P3 rebase): sherpa-onnx bundles its own
             // libonnxruntime.so AND onnxruntime-android 1.21.1 (1.40.0
             // M1 sentence-embeddings) ships the same path — without
             // this, mergeDebugNativeLibs fails on the duplicate
@@ -433,10 +433,12 @@ dependencies {
     implementation("pw.binom.db:ksqlite:0.1.6")
     // 1.49.0 (P3, offline STT): sherpa-onnx + Moonshine Tiny
     // (Apache-2.0, plan §3.1 — offline FALLBACK, cloud STT stays
-    // primary). JitPack coordinate pinned to v1.13.5 — the version
-    // the official k2-fsa Java/Android docs demo (the repo's own
-    // OfflineRecognizer example, type 21, is the model config
-    // this release uses). JitPack repo is already declared in
+    // primary). 1.81.0 (vc146, GPL removal): pinned to v2.0.4 —
+    // upstream 2.0.0 removed the GPL-3.0 phonemizer component
+    // from the runtime; Jarvis uses only OfflineRecognizer
+    // (Moonshine config unchanged in 2.x), so offline STT keeps
+    // working with no GPL code in the APK. JitPack repo is
+    // already declared in
     // settings.gradle.kts (DSBridge). The AAR is self-contained
     // (static-linked onnxruntime — it bundles its own libonnxruntime.so,
     // which duplicates onnxruntime-android 1.21.1's copy; the packaging
@@ -445,7 +447,7 @@ dependencies {
     // ~118 MB, Wi-Fi-only download, SHA-256-verified). If CI ever
     // fails to resolve this pin, the fallback is the GitHub
     // release AAR — never a second STT engine.
-    implementation("com.github.k2-fsa.sherpa-onnx:sherpa-onnx:1.13.5")
+    implementation("com.github.k2-fsa.sherpa-onnx:sherpa-onnx:2.0.4")
 
     // 1.7.1 (I1): unit tests for on-device document memory
     // (DocumentMemoryTest). JUnit4 for the pure search/chunk logic;

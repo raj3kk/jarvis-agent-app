@@ -120,7 +120,8 @@ data class PlanView(
     val planId: String,
     val goal: String,
     val steps: List<PlanStepView>,
-    val completed: Boolean
+    val completed: Boolean,
+    val sectionId: String = ""
 )
 
 /** R2.7 (ToolRegistry): one trajectory line — tool name + outcome +
@@ -183,7 +184,12 @@ data class AgentPlan(
      *  plus the Talker line is the whole feature. 0 = never
      *  escalated. Absent on old plans. */
     val escalatedAtMs: Long = 0L,
-    val escalationNeed: String = ""
+    val escalationNeed: String = "",
+    /** 1.81.0 (vc146 plan stamp): chat section the plan was born
+     *  in. Completion summary is indexed under this section, so
+     *  one section's plan never lands in another's memory.
+     *  Absent on old plans — blank = legacy. */
+    val sectionId: String = ""
 ) {
     fun toView(): PlanView = PlanView(
         planId = planId,
@@ -191,7 +197,8 @@ data class AgentPlan(
         steps = steps.map {
             PlanStepView(it.id, it.kind, it.title, it.detail, it.state, it.evidence)
         },
-        completed = completed
+        completed = completed,
+        sectionId = sectionId
     )
 
     fun toJson(): JSONObject = JSONObject().apply {
@@ -209,6 +216,7 @@ data class AgentPlan(
         }
         if (escalatedAtMs > 0) put("escalatedAtMs", escalatedAtMs)
         if (escalationNeed.isNotBlank()) put("escalationNeed", escalationNeed)
+        if (sectionId.isNotBlank()) put("sectionId", sectionId)
     }
 
     companion object {
@@ -252,7 +260,8 @@ data class AgentPlan(
                     budget = com.jarvis.autonomous.agent.TaskBudgetState.fromJson(obj.optJSONObject("budget")),
                     trajectory = trajectory,
                     escalatedAtMs = obj.optLong("escalatedAtMs", 0L),
-                    escalationNeed = obj.optString("escalationNeed", "")
+                    escalationNeed = obj.optString("escalationNeed", ""),
+                    sectionId = obj.optString("sectionId", "")
                 )
             } catch (e: Exception) {
                 null

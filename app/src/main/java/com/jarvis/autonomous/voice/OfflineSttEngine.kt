@@ -12,7 +12,7 @@ import java.io.File
  * 1.49.0 (P3, offline STT) — sherpa-onnx OfflineRecognizer
  * wrapper around the downloaded Moonshine Tiny int8 model.
  *
- * The config mirrors sherpa-onnx v1.13.5's own example (type 21,
+ * The config mirrors sherpa-onnx's own example (type 21,
  * `sherpa-onnx-moonshine-tiny-en-int8`): preprocessor + encoder
  * + uncached decoder + cached decoder + tokens, 16 kHz / 80-dim
  * features, greedy search. The recognizer is created lazily on
