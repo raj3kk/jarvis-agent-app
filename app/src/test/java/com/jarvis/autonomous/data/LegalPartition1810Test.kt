@@ -32,8 +32,9 @@ class LegalPartition1810Test {
         assertTrue(LegalInfo.PRIVACY_LINES.size >= 5)
         assertTrue(LegalInfo.TERMS_LINES.size >= 4)
         assertTrue(LegalInfo.DPDP_LINES.any { it.contains("Delete") })
-        // No fake unified-erasure claim: vc147 is named.
-        assertTrue(LegalInfo.DPDP_LINES.any { it.contains("agle release") })
+        // vc147: unified erasure is real now, retained records named.
+        assertTrue(LegalInfo.DPDP_LINES.any { it.contains("Unified erasure") })
+        assertTrue(LegalInfo.DPDP_LINES.any { it.contains("billing record") })
     }
 
     @Test

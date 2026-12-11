@@ -82,9 +82,10 @@ object LegalInfo {
     const val DPDP_TITLE = "DPDP — tumhare haq"
     val DPDP_LINES: List<String> = listOf(
         "Dekho: is phone par kya save hai, ye upar privacy me likha hai; Memory tab me summaries dikhte hain.",
-        "Delete: neeche ke button se is phone ki memory summaries (section-wise ya saari) turant delete kar sakte ho — count ke saath confirm hoga.",
+        "Delete: neeche ke button se memory summaries (section-wise ya saari) turant delete kar sakte ho — count ke saath confirm hoga.",
         "Chat section delete karne se us section ki baat-cheet phone se hat jaati hai.",
         "Hub par gaya pattern-data band karna ho to Licence tab ka global-learning opt-out ON karo.",
-        "Poora data ek saath mitana (phone + hub) agle release ka unified-erasure kaam hai — tab tak upar wale raaste sach me kaam karte hain, nakli button nahi hai."
+        "Unified erasure: neeche ek hi action se phone + hub + Qdrant ka user-data mit sakta hai — pehle counts dikhenge, confirm ke baad hi mitega. Licence aur billing record account ke liye rehte hain, ye saaf bataya jayega.",
+        "Backup: passphrase se encrypted backup file bana sakte ho (naye phone par restore ke liye). Password/API key backup me kabhi nahi jaate — naye phone par wo dobara bharne honge."
     )
 }
