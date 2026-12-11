@@ -266,6 +266,26 @@ object JarvisStateRepository {
         _holdPartial.value = text
     }
 
+    // 1.76.0 (vc141 point 5): always-on loop live partial —
+    // the transcript shows in a chat bubble BEFORE any action
+    // (vc140 loop partials were HUD-only). Cleared on turn
+    // complete / loop stop.
+    private val _loopPartial = MutableStateFlow("")
+    val loopPartial: StateFlow<String> = _loopPartial.asStateFlow()
+
+    fun setLoopPartial(text: String) {
+        _loopPartial.value = text
+    }
+
+    // 1.76.0 (vc141): AI Mode session-health TEXT for Jarvis
+    // Home (the hidden backend browser itself is never shown).
+    private val _aiModeHealth = MutableStateFlow("AI Mode session abhi check nahi hua")
+    val aiModeHealth: StateFlow<String> = _aiModeHealth.asStateFlow()
+
+    fun setAiModeHealth(line: String) {
+        _aiModeHealth.value = line
+    }
+
     fun setHoldFinal(text: String?) {
         _holdFinal.value = text
     }

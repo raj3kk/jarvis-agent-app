@@ -903,6 +903,7 @@ class JarvisForegroundService : Service() {
         // auto-started here: listening starts on user action.
         micManager = AlwaysOnMicManager(this, object : AlwaysOnMicListener {
             override fun onTurnComplete(text: String) {
+                JarvisStateRepository.setLoopPartial("")
                 val pending = pendingVoiceReply
                 if (pending != null && !pending.isCompleted) {
                     pending.complete(text)
@@ -957,7 +958,10 @@ class JarvisForegroundService : Service() {
             }
 
             override fun onPartialTranscript(text: String) {
-                // HUD "hearing…" text only — no engine action.
+                // 1.76.0 (vc141 point 5): loop partials live in
+                // the Command chat bubble, transcript visible
+                // before action. Still no engine action here.
+                JarvisStateRepository.setLoopPartial(text)
             }
 
             override fun onListeningStateChanged(listening: Boolean) {
@@ -1941,8 +1945,53 @@ class JarvisForegroundService : Service() {
             ACTION_HOLD_STOP -> {
                 if (::micManager.isInitialized) {
                     val text = micManager.finishHoldNow()
-                    micArbiter.release(MicOwner.CHAT_HOLD)
-                    JarvisStateRepository.setHoldFinal(text)
+                    if (!text.isNullOrBlank()) {
+                        micArbiter.release(MicOwner.CHAT_HOLD)
+                        JarvisStateRepository.setHoldFinal(text)
+                    } else {
+                        // 1.76.0 (vc141 point 4): recognizer
+                        // empty -> Gemini audio STT fallback.
+                        // Capture a fresh short clip (Silero
+                        // endpointed, echo-gated) and transcribe
+                        // on the user's BYOK key. Disclosure is
+                        // posted BEFORE capture; failure is
+                        // honest, never invented text.
+                        JarvisStateRepository.addChatMessage(
+                            "Jarvis",
+                            "Sun nahi paya bhai — ek baar phir bolo, " +
+                                "dusre tareeke se sun raha hoon. " +
+                                com.jarvis.autonomous.agent.SttFallbackPolicy.DISCLOSURE
+                        )
+                        serviceScope.launch(Dispatchers.IO) {
+                            val pcm = com.jarvis.autonomous.voice
+                                .VoiceCaptureFallback.capturePcm16(
+                                    this@JarvisForegroundService,
+                                    jarvisSpeaking = {
+                                        JarvisStateRepository.playbackState.value ==
+                                            com.jarvis.autonomous.data.PlaybackState.SPEAKING
+                                    }
+                                )
+                            val heard = if (pcm.isNotEmpty()) {
+                                runCatching {
+                                    agentEngine.transcribeFallback(pcm)
+                                }.getOrNull()
+                            } else null
+                            withContext(Dispatchers.Main) {
+                                micArbiter.release(MicOwner.CHAT_HOLD)
+                                if (!heard.isNullOrBlank()) {
+                                    JarvisStateRepository.setHoldFinal(heard)
+                                } else {
+                                    JarvisStateRepository.addChatMessage(
+                                        "Jarvis",
+                                        "Phir bhi sun nahi paya bhai — " +
+                                            "type karke bhej do, main turant karta hoon."
+                                    )
+                                    JarvisStateRepository.setHoldFinal(null)
+                                }
+                                refreshForegroundTypes()
+                            }
+                        }
+                    }
                     refreshForegroundTypes()
                 }
             }

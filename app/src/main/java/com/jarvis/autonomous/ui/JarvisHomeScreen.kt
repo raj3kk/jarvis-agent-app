@@ -115,6 +115,7 @@ fun JarvisHomeScreen(
     val micReconnecting by JarvisStateRepository.micReconnecting.collectAsState()
     val docConfirm by JarvisStateRepository.docConfirm.collectAsState()
     val playbackState by JarvisStateRepository.playbackState.collectAsState()
+    val aiModeHealth by JarvisStateRepository.aiModeHealth.collectAsState()
 
     Column(
         modifier = Modifier
@@ -191,6 +192,14 @@ fun JarvisHomeScreen(
                 }
             )
         }
+        Spacer(modifier = Modifier.height(6.dp))
+        // 1.76.0: AI Mode session health — text only, the
+        // hidden backend browser is never shown anywhere.
+        Text(
+            text = aiModeHealth,
+            fontSize = 12.sp,
+            color = JarvisTheme.Muted
+        )
         Spacer(modifier = Modifier.height(6.dp))
         RootCauseCards()
 

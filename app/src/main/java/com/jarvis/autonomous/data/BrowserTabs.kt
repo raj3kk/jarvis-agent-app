@@ -24,7 +24,13 @@ import org.json.JSONObject
  * the caps, and the resume math.
  */
 enum class BrowserTabKind {
-    FOREGROUND, BACKGROUND
+    FOREGROUND, BACKGROUND,
+    // 1.76.0 (vc141): separate hidden backend browser for AI
+    // Mode / live search. Never in the tab strip, never a
+    // mini-screen/HUD surface, DOM/JS-bridge driven (no
+    // Accessibility), cookies persist, history never shown
+    // or synced.
+    HIDDEN_BACKEND
 }
 
 data class BrowserTabState(

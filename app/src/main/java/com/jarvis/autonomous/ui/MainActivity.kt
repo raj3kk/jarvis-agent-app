@@ -1575,6 +1575,8 @@ fun CommandCenterScreen(
         label = "hold_pulse_scale"
     )
     val holdPartialText by JarvisStateRepository.holdPartial.collectAsState()
+    // 1.76.0 (vc141 point 5): loop live-partial chat bubble.
+    val loopPartialText by JarvisStateRepository.loopPartial.collectAsState()
     val holdFinalValue by JarvisStateRepository.holdFinal.collectAsState()
     fun sendHoldText(text: String) {
         autoScrollArmed = true
@@ -1622,7 +1624,10 @@ fun CommandCenterScreen(
             // round-trip never sends a stale turn later.
             holdSendPending = true
             uploadScope.launch {
-                delay(5000)
+                // 1.76.0: STT fallback capture+transcribe can
+                // take ~20 s; guard window widened (stale turns
+                // are cleared on hold start).
+                delay(25000)
                 holdSendPending = false
             }
         }
@@ -2382,6 +2387,28 @@ fun CommandCenterScreen(
             }
         }
         Spacer(modifier = Modifier.height(6.dp))
+
+        // 1.76.0 (vc141 point 5): loop live-partial bubble —
+        // spoken words appear in chat as they are heard,
+        // before any action runs.
+        if (loopPartialText.isNotBlank()) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                horizontalArrangement = Arrangement.End
+            ) {
+                Text(
+                    text = "Sun raha hoon… $loopPartialText",
+                    color = JarvisTheme.Muted,
+                    fontSize = 13.sp,
+                    modifier = Modifier
+                        .background(
+                            JarvisTheme.Surface,
+                            RoundedCornerShape(16.dp)
+                        )
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                )
+            }
+        }
 
         // Bottom Command Input Bar (pinned below the scroll area).
         // 1.68.0 (§7.2): [doc] [image] [camera] [field]

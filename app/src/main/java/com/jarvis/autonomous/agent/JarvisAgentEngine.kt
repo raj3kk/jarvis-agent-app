@@ -230,6 +230,21 @@ class JarvisAgentEngine(
     private val onWarmTts: (() -> Unit)? = null
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+
+    // 1.76.0 (vc141 point 1): structured-router verdict for the
+    // turn being classified (set by the handleUserCommand
+    // wrapper, consumed once in the classification block).
+    @Volatile
+    private var pendingRouterVerdict: StructuredIntentRouter.Verdict? = null
+
+    // 1.76.0 (vc141 AI Mode): dedicated ai-mode tab session +
+    // human-paced rate cap stamps.
+    private var aiModeSession: AiModeSessionPolicy.Session? = null
+    private val aiModeCallMs = mutableListOf<Long>()
+
+    /** 1.76.0 (vc141 point 4): STT fallback transcription. */
+    suspend fun transcribeFallback(pcm16: ByteArray): String? =
+        llmClient.transcribeAudioFallback(pcm16)
     private val llmClient = LlmClient(prefs)
     private val learnedRoutineStore = LearnedRoutineStore(context)
     private val memoryIndex = MemoryIndex(context)
@@ -5858,6 +5873,99 @@ class JarvisAgentEngine(
         if (prefs.provider == AiProvider.GEMINI && isCurrentInfoQuestion(lower)) {
             scope.launch {
                 try {
+                    // 1.76.0 (vc141 AI Mode): Google AI Mode is
+                    // the FIRST live-answer route (dedicated
+                    // ai-mode tab, pre-set prompt shape, session
+                    // reuse for related follow-ups, new chat on
+                    // topic change, wisely-use + rate cap). Any
+                    // failure (sign-in wall/captcha/blank) falls
+                    // through to Gemini grounding -> hub search
+                    // -> browser search. Never a fake answer.
+                    val aiQueryEn = AiModeSessionPolicy
+                        .redactPersonalDetails(
+                            SearchQueryPolicy.distil(trimmed)
+                                .ifBlank { trimmed }
+                        )
+                    val aiDecision = AiModeSessionPolicy.decide(
+                        aiModeSession, aiQueryEn, trimmed,
+                        System.currentTimeMillis()
+                    )
+                    if (aiDecision != AiModeSessionPolicy.SessionDecision.NOT_LIVE &&
+                        AiModeSessionPolicy.withinRateCap(
+                            aiModeCallMs, System.currentTimeMillis()
+                        )
+                    ) {
+                        aiModeCallMs += System.currentTimeMillis()
+                        aiModeSession = AiModeSessionPolicy.nextSession(
+                            aiModeSession, aiDecision, aiQueryEn,
+                            System.currentTimeMillis()
+                        )
+                        val aiPrompt = AiModeSessionPolicy.promptFor(
+                            aiQueryEn,
+                            AiModeSessionPolicy.shapeFor(trimmed)
+                        )
+                        JarvisStateRepository.addDiagnostic(
+                            "search", "AI_MODE_ATTEMPT",
+                            "decision=$aiDecision session=${aiModeSession?.id} " +
+                                "shape=${AiModeSessionPolicy.shapeFor(trimmed)}"
+                        )
+                        // Separate HIDDEN backend browser: no
+                        // tab, no mini-screen, no HUD, no
+                        // Accessibility — DWebView JS extraction
+                        // in its own dedicated tab instance.
+                        val hiddenTab = com.jarvis.autonomous.ui
+                            .JarvisBackgroundBrowser
+                            .acquireHiddenBackendTab(context)
+                        val aiResult = if (hiddenTab != null) {
+                            com.jarvis.autonomous.ui
+                                .JarvisBackgroundBrowser.browse(
+                                    context,
+                                    AiModeSessionPolicy.aiModeUrl(aiPrompt),
+                                    timeoutMs = 35_000L,
+                                    tabId = hiddenTab.id
+                                )
+                        } else null
+                        val aiText = aiResult?.mainText.orEmpty()
+                        val aiHealth = AiModeSessionPolicy
+                            .sessionHealth(aiText)
+                        JarvisStateRepository.setAiModeHealth(
+                            AiModeSessionPolicy.healthLine(aiHealth)
+                        )
+                        if (aiResult != null &&
+                            aiResult.status ==
+                            com.jarvis.autonomous.ui.BrowserBrowseStatus.COMPLETED &&
+                            AiModeSessionPolicy.classifyPageText(aiText) ==
+                            AiModeSessionPolicy.Extraction.ANSWER &&
+                            AiModeSessionPolicy.hasSources(aiText)
+                        ) {
+                            val stampDate = java.time.LocalDate.now().toString()
+                            // Shaping: own Hinglish words, sirf
+                            // kaam ki cheez — page copy-paste nahi.
+                            val shaped = llmClient.shapeLiveAnswer(
+                                trimmed, aiText,
+                                AiModeSessionPolicy.shapeFor(trimmed)
+                            )
+                            JarvisStateRepository.addChatMessage(
+                                "Jarvis",
+                                AiModeSessionPolicy.sourceStamp(
+                                    "Google AI Mode", stampDate
+                                ) + "\n" + shaped
+                            )
+                            persistChat()
+                            val spoken = AiModeSessionPolicy.spokenLine(
+                                    shaped,
+                                    AiModeSessionPolicy.shapeFor(trimmed)
+                                )
+                            if (spoken.isNotBlank()) {
+                                speak(spoken, alreadyPostedToChat = true)
+                            }
+                            return@launch
+                        }
+                        JarvisStateRepository.addDiagnostic(
+                            "search", "AI_MODE_FALLBACK",
+                            "AI Mode load not ok — grounding/hub fallback"
+                        )
+                    }
                     when (val result = llmClient.answerWithLiveSearch(trimmed)) {
                         is LlmClient.LiveSearchResult.Grounded -> {
                             // Spoken: at most 2 short sentences +
@@ -5867,10 +5975,17 @@ class JarvisAgentEngine(
                                 .split(Regex("""(?<=[.!?])\s+"""))
                                 .map { it.trim() }
                                 .filter { it.isNotBlank() }
+                            // Adaptive length: detail/options
+                            // pura, short fact short — fixed
+                            // sentence cap nahi.
                             val spokenBase = if (sentences.isEmpty()) {
-                                result.answer.take(280)
+                                result.answer
+                            } else if (
+                                AiModeSessionPolicy.wantsDetail(trimmed)
+                            ) {
+                                sentences.joinToString(" ")
                             } else {
-                                sentences.take(2).joinToString(" ")
+                                sentences.take(3).joinToString(" ")
                             }
                             val sourceName = result.sources.firstOrNull()
                                 ?.title?.ifBlank { null }
@@ -5923,6 +6038,34 @@ class JarvisAgentEngine(
                             // Samajhdar P1: the fallback searches the
                             // DISTILLED question, never the raw
                             // utterance verbatim.
+                            // 1.76.0 (vc141 point 8): hub
+                            // /api/search (Exa/Tavily/keyless)
+                            // before the scraped-Google fallback.
+                            val hubQuery = SearchQueryPolicy.distil(trimmed)
+                            val hubResult = runCatching {
+                                com.jarvis.autonomous.data.HubSearchClient
+                                    .search(context, hubQuery)
+                            }.getOrNull()
+                            if (hubResult is
+                                com.jarvis.autonomous.data.HubSearchClient.Result.Ok
+                            ) {
+                                val label = HubSearchPolicy.honestLabel(
+                                    hubResult.provider, hubResult.coverage
+                                )
+                                val chat = buildString {
+                                    if (label.isNotBlank()) append(label + "\n\n")
+                                    hubResult.hits.forEach { hit ->
+                                        append("- ${hit.title}: ${hit.snippet}\n  ${hit.url}\n")
+                                    }
+                                }
+                                JarvisStateRepository.addChatMessage("Jarvis", chat)
+                                speak(
+                                    hubResult.hits.firstOrNull()?.snippet
+                                        ?.take(280)
+                                        ?: "Jaankari chat me de di hai bhai."
+                                )
+                                return@launch
+                            }
                             val distilledQuery = SearchQueryPolicy.distil(trimmed)
                             val searchUrl = browserTargetForInput(
                                 distilledQuery.ifBlank { trimmed }
@@ -6227,6 +6370,39 @@ class JarvisAgentEngine(
      * launcher does not need an engine change.
      */
     fun handleUserCommand(
+        rawCommand: String,
+        origin: RunOrigin.Origin = RunOrigin.Origin.UI,
+        attendance: RunOrigin.Attendance = RunOrigin.Attendance.PRESENT,
+        executionSurface: String = "foreground"
+    ) {
+        // 1.76.0 (vc141 point 1): Gemini structured intent
+        // router is PRIMARY for turns the vc140 deterministic
+        // guard cannot decide. Guard-decided, bare stop/status
+        // and routine-marker turns never wait for the router;
+        // router failure/timeout = verdict null = old behaviour.
+        val trimmedTurn = rawCommand.trim()
+        val guard = IntentRoutePolicy.infer(trimmedTurn)
+        if (trimmedTurn.startsWith(RoutineStore.ROUTINE_RUN_MARKER) ||
+            !StructuredIntentRouter.shouldConsult(trimmedTurn, guard)
+        ) {
+            handleUserCommandInternal(
+                rawCommand, origin, attendance, executionSurface
+            )
+            return
+        }
+        scope.launch {
+            pendingRouterVerdict = runCatching {
+                kotlinx.coroutines.withTimeoutOrNull(9_000L) {
+                    llmClient.routeIntent(trimmedTurn)
+                }
+            }.getOrNull()
+            handleUserCommandInternal(
+                rawCommand, origin, attendance, executionSurface
+            )
+        }
+    }
+
+    private fun handleUserCommandInternal(
         rawCommand: String,
         origin: RunOrigin.Origin = RunOrigin.Origin.UI,
         attendance: RunOrigin.Attendance = RunOrigin.Attendance.PRESENT,
@@ -6724,6 +6900,84 @@ class JarvisAgentEngine(
                     }
                 }
                 null -> Unit
+            }
+            // 1.76.0 (vc141 point 1): structured-router verdict.
+            // Chat escape answers directly (normal baat kaam par
+            // nahi koodegi); clarify asks ONE question; work
+            // executes; confirm-first intents (message/payment/
+            // delete) NEVER execute on classifier confidence —
+            // they fall through to the normal gated paths.
+            val verdict = pendingRouterVerdict
+            pendingRouterVerdict = null
+            if (verdict != null) {
+                JarvisStateRepository.addDiagnostic(
+                    "intent", "ROUTER_VERDICT",
+                    "intent=${verdict.intent} conf=${verdict.confidence} " +
+                        "missing=${verdict.missingSlots.joinToString(",")}"
+                )
+                when (StructuredIntentRouter.route(verdict, guess)) {
+                    StructuredIntentRouter.Route.CHAT -> {
+                        if (verdict.chatReply.isNotBlank() &&
+                            guess.route != IntentRoutePolicy.Route.EXECUTE
+                        ) {
+                            postYouLineOnce(effectiveGoal)
+                            JarvisStateRepository.addChatMessage(
+                                "Jarvis", verdict.chatReply
+                            )
+                            persistChat()
+                            scope.launch {
+                                speak(
+                                    verdict.chatReply,
+                                    alreadyPostedToChat = true,
+                                    terminal = true
+                                )
+                            }
+                            return
+                        }
+                        if (talkerDecision ==
+                            TalkerDispatcher.TalkerDecision.EXECUTE_LOOP
+                        ) {
+                            talkerDecision =
+                                TalkerDispatcher.TalkerDecision.TALK
+                        }
+                    }
+                    StructuredIntentRouter.Route.CLARIFY -> {
+                        val question = verdict.clarifyQuestion.ifBlank {
+                            IntentRoutePolicy.clarifyingQuestion(effectiveGoal)
+                        }
+                        postYouLineOnce(effectiveGoal)
+                        JarvisStateRepository.addChatMessage("Jarvis", question)
+                        persistChat()
+                        scope.launch {
+                            speak(question, alreadyPostedToChat = true, terminal = true)
+                        }
+                        return
+                    }
+                    StructuredIntentRouter.Route.EXECUTE,
+                    StructuredIntentRouter.Route.CONFIRM_FIRST -> {
+                        // Claude-style loop: plan artefact VISIBLE
+                        // in chat (never spoken process filler)
+                        // before non-trivial work executes.
+                        ClaudeStyleLoop.planFor(effectiveGoal, verdict)
+                            ?.let { plan ->
+                                JarvisStateRepository.addChatMessage(
+                                    "Jarvis", plan.chatCard()
+                                )
+                                persistChat()
+                                JarvisStateRepository.addDiagnostic(
+                                    "plan", "PLAN_ARTEFACT",
+                                    "intent=${plan.intent} steps=${plan.steps.size} rev=${plan.revision}"
+                                )
+                            }
+                        if (talkerDecision ==
+                            TalkerDispatcher.TalkerDecision.TALK
+                        ) {
+                            talkerDecision =
+                                TalkerDispatcher.TalkerDecision.EXECUTE_LOOP
+                        }
+                    }
+                    StructuredIntentRouter.Route.FALLBACK -> Unit
+                }
             }
         }
 
@@ -9295,10 +9549,18 @@ class JarvisAgentEngine(
                         // ladder — retry-with-change (different
                         // route instruction), never terminal on
                         // first error.
-                        if (errorLadderRetries < 2) {
+                        val errorClass = ErrorTaxonomy.classify(decision.reply)
+                        val taxonomyRung = ErrorTaxonomy.ladderRung(errorClass)
+                        // 1.76.0 (vc141 point 7): taxonomy class
+                        // picks the rung; safety/captcha/permission
+                        // get NO rung — park+ask, never route around.
+                        if (errorLadderRetries < 2 && taxonomyRung != null) {
                             errorLadderRetries++
-                            val route = ObstacleLadder.ROUTES
-                                .getOrElse(errorLadderRetries) { "replan-with-evidence" }
+                            val route = taxonomyRung
+                            JarvisStateRepository.addDiagnostic(
+                                "ladder", "ERROR_CLASS",
+                                "class=${errorClass.name} rung=$route"
+                            )
                             pendingReAskHint = ObstacleLadder.alternativeInstruction(
                                 errorLadderRetries, route, decision.reply
                             )
@@ -12837,6 +13099,21 @@ class JarvisAgentEngine(
             "skill=${skill.id}: ${outcomes.joinToString("; ").take(300)}"
         )
         val ok = outcomes.none { it.contains("fail") || it.contains("gate ne roka") }
+        // 1.76.0 (vc141 point 6): skill outcome logging start —
+        // id + ok + error class only, no personal details.
+        JarvisStateRepository.addDiagnostic(
+            "skills", "SKILL_OUTCOME",
+            SkillOutcomeLog.line(
+                SkillOutcomeLog.Outcome(
+                    skillId = skill.id,
+                    ok = ok,
+                    errorClass = if (ok) "none" else
+                        ErrorTaxonomy.classify(outcomes.joinToString("; "))
+                            .name.lowercase(),
+                    atMs = System.currentTimeMillis()
+                )
+            )
+        )
         // 1.66.0: close the durable run record (DONE / FAILED) —
         // the journal entries below are the resume pointer; the
         // run record is the evidence of what ran and what it did.
