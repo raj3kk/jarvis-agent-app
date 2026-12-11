@@ -116,7 +116,16 @@ object SkillStepExecutor {
         "cat-data-analysis" to listOf("ANALYSE_DATA"),
         "cat-contacts-relationships" to listOf("CONTACTS"),
         "cat-package-tracking" to listOf("PACKAGE_TRACKING"),
-        "cat-podcasts-audiobooks" to listOf("PODCAST_PLAY")
+        "cat-podcasts-audiobooks" to listOf("PODCAST_PLAY"),
+        // Common-services top slice: the four roz-marra skills
+        // run the deterministic COMMON_SERVICE pattern engine
+        // instead of arming a playbook (the model has no
+        // entity-validation / source-routing tool, so a
+        // playbook-only run could only hallucinate a status).
+        "cat-train-enquiry" to listOf("COMMON_SERVICE"),
+        "cat-vehicle-details" to listOf("COMMON_SERVICE"),
+        "cat-bills-recharge" to listOf("COMMON_SERVICE"),
+        "cat-roz-marra-lookup" to listOf("COMMON_SERVICE")
     )
 
     /** The manifest steps for [skillId], or its deterministic

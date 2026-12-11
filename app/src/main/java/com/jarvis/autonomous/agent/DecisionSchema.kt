@@ -41,7 +41,7 @@ import org.json.JSONObject
  */
 object DecisionSchema {
 
-    /** The 63 actions parseDecisionJson accepts (exact strings). */
+    /** The 65 actions parseDecisionJson accepts (exact strings). */
     val ACTIONS: List<String> = listOf(
         "NONE", "OPEN_APP", "YOUTUBE_SEARCH", "YOUTUBE_PLAY",
         "WHATSAPP_SEND", "OPEN_URL", "OPEN_BROWSER", "BROWSER_CLICK",
@@ -163,7 +163,14 @@ object DecisionSchema {
         // Cafe 1 (CSC-on-phone): CAFE dispatches intake/tracker/
         // park/resume/ack/delete-person to cafe/CafeEngine
         // (`cafeOp` + `cafePerson` + `cafeService` + `cafeArgs`).
-        "CAFE"
+        "CAFE",
+        // Common-services top slice: COMMON_SERVICE — the
+        // deterministic ServicePattern executor (train/PNR,
+        // parcel, vehicle, bills, prices, cricket, currency,
+        // AQI, calculator/unit/EMI). The user's words ride
+        // `skillArgs`; intent + entities are extracted in code
+        // (CommonServicePolicy), never improvised by the planner.
+        "COMMON_SERVICE"
     )
 
     private fun stringProp(): JSONObject = JSONObject().put("type", "STRING")
