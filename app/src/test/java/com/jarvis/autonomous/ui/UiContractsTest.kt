@@ -92,6 +92,19 @@ class UiContractsTest {
         assertTrue(names.contains("pauseAll"))
     }
 
+    @Test fun `command contract carries the See and Ask actions`() {
+        val names = UiContracts.agentActions(0).map { it.name }
+        assertTrue(names.contains("takeSeeAskPhoto"))
+        assertTrue(names.contains("pickSeeAskPhoto"))
+        assertTrue(names.contains("askAboutPhoto"))
+        // See & Ask sends nothing and deletes nothing — none of
+        // its actions is gated (the photo leaves the phone only
+        // to the user's own BYOK endpoint, stated in the notes).
+        val ask = UiContracts.agentActions(0).first { it.name == "askAboutPhoto" }
+        assertTrue(!ask.gated)
+        assertTrue(UiContracts.contractFor(0)!!.notes.contains("BYOK"))
+    }
+
     @Test fun `dangerous actions are gated`() {
         val callDial = UiContracts.agentActions(12).first { it.name == "dial" }
         assertTrue(callDial.gated)

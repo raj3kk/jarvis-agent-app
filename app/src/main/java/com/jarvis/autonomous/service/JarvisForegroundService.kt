@@ -17,6 +17,7 @@ import android.media.AudioTrack
 import android.media.MediaRecorder
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -28,7 +29,13 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.jarvis.autonomous.R
 import com.jarvis.autonomous.agent.JarvisAgentEngine
+import com.jarvis.autonomous.agent.LlmClient
+import com.jarvis.autonomous.agent.SeeAskEngine
+import com.jarvis.autonomous.agent.SeeAskPolicy
+import com.jarvis.autonomous.agent.SeeAskResult
 import com.jarvis.autonomous.agent.TalkerReplyPolicy
+import com.jarvis.autonomous.agent.mlKitSeeAskOcr
+import com.jarvis.autonomous.agent.seeAskChatLine
 import com.jarvis.autonomous.data.AiProvider
 import com.jarvis.autonomous.data.HubWsClient
 import com.jarvis.autonomous.data.HudPermissionAnswer
@@ -67,6 +74,7 @@ import com.jarvis.autonomous.voice.MicControl
 import com.jarvis.autonomous.voice.MicOwner
 import com.jarvis.autonomous.voice.SwaraTtsClient
 import com.jarvis.autonomous.voice.VoiceManager
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -110,6 +118,15 @@ class JarvisForegroundService : Service() {
         const val ACTION_STOP_TASK = "com.jarvis.autonomous.ACTION_STOP_TASK"
         const val ACTION_TEXT_COMMAND = "com.jarvis.autonomous.ACTION_TEXT_COMMAND"
         const val EXTRA_COMMAND_TEXT = "extra_command_text"
+        // See & Ask (demand-audit top slice, D7): photo Uri +
+        // question from the Command tab sheet. Same pattern as
+        // ACTION_TEXT_COMMAND (a direct service action, never
+        // chat text) — the photo Uri is only valid in-process,
+        // so it rides as a String extra, never through the chat
+        // history or any store.
+        const val ACTION_SEE_ASK = "com.jarvis.autonomous.ACTION_SEE_ASK"
+        const val EXTRA_SEE_ASK_URI = "extra_see_ask_uri"
+        const val EXTRA_SEE_ASK_QUESTION = "extra_see_ask_question"
         // 1.36.7 (Work tab §1.1): the tab's per-task buttons —
         // Resume / Discard / Restart — arrive as direct service
         // actions (same pattern as ACTION_STOP_TASK), NOT as chat
@@ -285,6 +302,25 @@ class JarvisForegroundService : Service() {
     private var lastLiveFallbackMs: Long = 0L
 
     private fun isLiveActive(): Boolean = liveActive
+
+    /**
+     * See & Ask (demand-audit top slice, D7): delete ONLY our own
+     * camera cache file (cacheDir/seeask-photo-*.jpg, shared via
+     * our FileProvider — created by MainActivity for the TakePicture
+     * contract). A gallery Uri (any other authority/scheme) is
+     * never touched: that file is not ours to delete, and the
+     * engine only ever read it. The name comes from the Uri, so
+     * separators are rejected defensively — the delete can never
+     * escape cacheDir.
+     */
+    private fun deleteSeeAskCacheFile(uri: Uri) {
+        if (uri.scheme != "content") return
+        if (uri.authority != "${packageName}.fileprovider") return
+        val name = uri.lastPathSegment ?: return
+        if (name.contains("/") || name.contains("..")) return
+        if (!name.startsWith("seeask-photo-") || !name.endsWith(".jpg")) return
+        runCatching { java.io.File(cacheDir, name).delete() }
+    }
 
     /**
      * 1.4.0 echo gate: EVERY speak goes through here so the
@@ -1938,6 +1974,55 @@ class JarvisForegroundService : Service() {
                 val cmd = intent.getStringExtra(EXTRA_COMMAND_TEXT) ?: ""
                 if (cmd.isNotBlank()) {
                     agentEngine.handleUserCommand(cmd)
+                }
+            }
+
+            // See & Ask (demand-audit top slice, D7): photo Uri +
+            // question from the Command tab sheet. Live-mode
+            // rejection mirrors ACTION_TEXT_COMMAND (Live is
+            // conversation only). The user line posts immediately
+            // so the question is visible while the engine works;
+            // the answer posts + speaks when it returns (the
+            // speak goes through speakWrapped — the echo gate —
+            // never straight to Swara). The camera cache file is
+            // deleted after the call (gallery Uris are never
+            // copied, never deleted).
+            ACTION_SEE_ASK -> {
+                if (isLiveActive()) {
+                    JarvisStateRepository.addLog(
+                        "Live mode on hai — pehle Live band karo, phir photo poochho"
+                    )
+                    JarvisStateRepository.addDiagnostic(
+                        "live", "LIVE_SEE_ASK_REJECTED",
+                        "See & Ask rejected during Live (not routed to engine)."
+                    )
+                    return START_STICKY
+                }
+                val uriString = intent.getStringExtra(EXTRA_SEE_ASK_URI) ?: ""
+                val question = intent.getStringExtra(EXTRA_SEE_ASK_QUESTION) ?: ""
+                val uri = runCatching { Uri.parse(uriString) }.getOrNull()
+                if (uriString.isBlank() || uri == null) return START_STICKY
+                JarvisStateRepository.addChatMessage(
+                    "You",
+                    "📷 Photo: ${question.ifBlank { SeeAskPolicy.DEFAULT_QUESTION }}"
+                )
+                serviceScope.launch {
+                    val result = runCatching {
+                        SeeAskEngine(
+                            applicationContext,
+                            LlmClient(prefs),
+                            ::mlKitSeeAskOcr
+                        ).ask(uri, question)
+                    }.getOrElse { e ->
+                        if (e is CancellationException) throw e
+                        SeeAskResult.Failed(
+                            "Photo ka jawab nahi mila: ${(e.message ?: "error").take(120)}"
+                        )
+                    }
+                    val line = seeAskChatLine(result)
+                    JarvisStateRepository.addChatMessage("Jarvis", line)
+                    runCatching { speakWrapped(line, "see-ask") }
+                    runCatching { deleteSeeAskCacheFile(uri) }
                 }
             }
 
