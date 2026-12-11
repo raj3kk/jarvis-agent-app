@@ -1988,6 +1988,127 @@ class LlmClient(private val prefs: JarvisPreferences) {
         return FieldExtractor.parseLlmFieldsJson(raw, sourceDocId)
     }
 
+
+    /**
+     * 1.76.0 (vc141 point 1) — Gemini structured intent router.
+     * One call, responseSchema contract (StructuredIntentRouter),
+     * Hinglish few-shots, chat/clarify escapes. Gemini only;
+     * any failure returns null and the deterministic guard +
+     * keyword router decide exactly as before (never a dead
+     * turn because the router failed). Schema rejection retries
+     * once schema-less, same rule as the decision path.
+     */
+    suspend fun routeIntent(
+        userText: String,
+        recentContext: String = ""
+    ): StructuredIntentRouter.Verdict? = withContext(Dispatchers.IO) {
+        if (prefs.provider != AiProvider.GEMINI) return@withContext null
+        val apiKey = prefs.apiKey
+        if (apiKey.isBlank() || userText.isBlank()) return@withContext null
+        val model = prefs.modelName.trim().removePrefix("models/")
+            .ifBlank { return@withContext null }
+        val prompt = StructuredIntentRouter.prompt(userText, recentContext)
+        val raw = runCatching {
+            try {
+                callGeminiApi(
+                    apiKey = apiKey, model = model,
+                    systemPrompt = "You are an intent router. JSON only.",
+                    userPrompt = prompt,
+                    responseSchema = StructuredIntentRouter.schema(),
+                    timeoutMs = 8_000L
+                )
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                if (!isSchemaRejection(e)) throw e
+                callGeminiApi(
+                    apiKey = apiKey, model = model,
+                    systemPrompt = "You are an intent router. JSON only.",
+                    userPrompt = prompt, timeoutMs = 8_000L
+                )
+            }
+        }.getOrNull() ?: return@withContext null
+        StructuredIntentRouter.parse(raw)
+    }
+
+    /**
+     * 1.76.0 (vc141 point 4) — Gemini audio STT fallback.
+     * Called ONLY when the platform recognizer returned empty
+     * (SttFallbackPolicy.shouldFallback). PCM16 16 kHz mono is
+     * wrapped as WAV and sent as inlineData on the user's own
+     * BYOK key; the free-tier data-use disclosure is shown in
+     * chat before capture (FGS). Returns null on any failure.
+     */
+    suspend fun transcribeAudioFallback(pcm16: ByteArray): String? =
+        withContext(Dispatchers.IO) {
+            if (prefs.provider != AiProvider.GEMINI) return@withContext null
+            val apiKey = prefs.apiKey
+            if (apiKey.isBlank() || pcm16.isEmpty()) return@withContext null
+            val model = prefs.modelName.trim().removePrefix("models/")
+                .ifBlank { return@withContext null }
+            val wav = wavWrapPcm16(pcm16, 16000)
+            val b64 = android.util.Base64.encodeToString(
+                wav, android.util.Base64.NO_WRAP
+            )
+            val bodyJson = JSONObject().apply {
+                put("contents", JSONArray().put(JSONObject().apply {
+                    put("role", "user")
+                    put("parts", JSONArray().apply {
+                        put(JSONObject().put(
+                            "text",
+                            "Transcribe this Hinglish/Hindi speech exactly as spoken, " +
+                                "in Roman script. Reply with the transcript only, " +
+                                "no quotes, no explanation. If there is no speech, " +
+                                "reply with an empty string."
+                        ))
+                        put(JSONObject().put(
+                            "inlineData", JSONObject()
+                                .put("mimeType", "audio/wav")
+                                .put("data", b64)
+                        ))
+                    })
+                }))
+            }
+            runCatching {
+                val req = Request.Builder()
+                    .url("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent")
+                    .addHeader("x-goog-api-key", apiKey)
+                    .post(bodyJson.toString().toRequestBody("application/json".toMediaType()))
+                    .build()
+                clientForTimeout(20_000L).newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use null
+                    val root = JSONObject(resp.body?.string() ?: "")
+                    val parts = root.optJSONArray("candidates")
+                        ?.optJSONObject(0)?.optJSONObject("content")
+                        ?.optJSONArray("parts")
+                    val text = buildString {
+                        if (parts != null) for (i in 0 until parts.length()) {
+                            append(parts.optJSONObject(i)?.optString("text", "") ?: "")
+                        }
+                    }.trim().trim('"')
+                    text.takeIf { it.isNotBlank() }
+                }
+            }.getOrNull()
+        }
+
+    private fun wavWrapPcm16(pcm: ByteArray, sampleRate: Int): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        fun writeIntLE(v: Int) {
+            out.write(v and 0xFF); out.write((v shr 8) and 0xFF)
+            out.write((v shr 16) and 0xFF); out.write((v shr 24) and 0xFF)
+        }
+        fun writeShortLE(v: Int) {
+            out.write(v and 0xFF); out.write((v shr 8) and 0xFF)
+        }
+        out.write("RIFF".toByteArray()); writeIntLE(36 + pcm.size)
+        out.write("WAVE".toByteArray()); out.write("fmt ".toByteArray())
+        writeIntLE(16); writeShortLE(1); writeShortLE(1)
+        writeIntLE(sampleRate); writeIntLE(sampleRate * 2)
+        writeShortLE(2); writeShortLE(16)
+        out.write("data".toByteArray()); writeIntLE(pcm.size)
+        out.write(pcm)
+        return out.toByteArray()
+    }
+
     /**
      * 1.36.0 (F7): the decision call with the structured-output
      * schema ([DecisionSchema.build]). The schema is hardening

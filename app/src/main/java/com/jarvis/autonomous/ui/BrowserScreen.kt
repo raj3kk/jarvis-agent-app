@@ -747,7 +747,10 @@ object JarvisBackgroundBrowser {
 
     /** Live + saved tab states, most-recently-used first (the tab strip reads this). */
     fun listTabStates(): List<BrowserTabState> {
-        val live = tabs.map { it.toState() }
+        // 1.76.0: hidden backend tabs never appear anywhere.
+        val live = tabs
+            .filter { it.kind != BrowserTabKind.HIDDEN_BACKEND }
+            .map { it.toState() }
         val liveIds = live.map { it.tabId }.toSet()
         val saved = savedTabStates.filterNot { it.tabId in liveIds }
         return (live + saved).sortedByDescending { it.lastUsedMs }
@@ -873,6 +876,48 @@ object JarvisBackgroundBrowser {
         )
         tabs.add(tab)
         tabsVersion++
+        return tab
+    }
+
+    /**
+     * 1.76.0 (vc141): the separate hidden backend browser tab
+     * for AI Mode / live search. One dedicated DWebView,
+     * application-context (headless), JS-bridge extraction via
+     * browse(), no Accessibility, never active, never listed,
+     * never mini-screen. Cookies/session persist through the
+     * shared WebView cookie store (permanent policy); the
+     * visible browser's tabs/history are untouched. Process
+     * kill recovery: the tab is recreated on next use and the
+     * session record (engine) decides reuse vs new chat.
+     * Background JS throttling risk: extraction waits for
+     * page-finish + settle inside browse(); a throttled/
+     * blank result classifies EMPTY and falls back honestly.
+     */
+    fun acquireHiddenBackendTab(context: Context): BrowserTab? {
+        tabs.firstOrNull { it.kind == BrowserTabKind.HIDDEN_BACKEND }
+            ?.let {
+                it.lastUsedMs = System.currentTimeMillis()
+                return it
+            }
+        if (tabs.size >= MAX_TABS) {
+            // Evict an idle background tab; never foreground,
+            // never another hidden backend tab.
+            val victim = tabs.firstOrNull {
+                it.kind == BrowserTabKind.BACKGROUND &&
+                    it.taskId == null && !tabMutex(it.id).isLocked
+            } ?: return null
+            evictTabToSaved(victim.id)
+        }
+        val id = "tab-hidden-backend"
+        val webView = createTabWebView(context.applicationContext, id)
+        val tab = BrowserTab(
+            id = id,
+            webView = webView,
+            kind = BrowserTabKind.HIDDEN_BACKEND,
+            taskId = "ai-mode-backend",
+            purpose = "ai-mode"
+        )
+        tabs.add(tab)
         return tab
     }
 
