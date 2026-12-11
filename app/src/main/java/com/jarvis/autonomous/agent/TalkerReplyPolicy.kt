@@ -244,10 +244,19 @@ object TalkerReplyPolicy {
      * style — and a template is only the fallback.
      */
     fun speakableResultSentence(summary: String): String {
-        val sentence = TalkerVerificationPolicy.firstSpeakableSentence(summary)
-        if (sentence.isBlank()) return ""
-        if (isInternalLine(sentence) || looksLikeJsonSyntax(sentence)) return ""
-        return sentence
+        // 1.75.0 (VOICE_FIX S2): a filler first sentence
+        // ("Ho raha hai", "Theek hai bhai") is BLANK for result
+        // purposes — the template fallback must fire instead of
+        // speak() stripping it into silence. Later sentences
+        // are scanned for a real result sentence first.
+        for (chunk in summary.split(Regex("(?<=[.!?])\\s+"))) {
+            val sentence = TalkerVerificationPolicy.firstSpeakableSentence(chunk)
+            if (sentence.isBlank()) continue
+            if (isInternalLine(sentence) || looksLikeJsonSyntax(sentence)) continue
+            if (isFillerSentence(sentence)) continue
+            return sentence
+        }
+        return ""
     }
 
     /**

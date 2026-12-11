@@ -1,6 +1,7 @@
 package com.jarvis.autonomous.ui
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -103,6 +104,17 @@ class UiContractsTest {
         val ask = UiContracts.agentActions(0).first { it.name == "askAboutPhoto" }
         assertTrue(!ask.gated)
         assertTrue(UiContracts.contractFor(0)!!.notes.contains("BYOK"))
+        // 1.75.0 (VOICE_FIX C6/T9): Command has no persona;
+        // Jarvis Home carries persona + root-cause cards.
+        assertFalse(
+            UiContracts.contractFor(0)!!.actions.any { it.name == "view3dCharacter" }
+        )
+        assertTrue(
+            UiContracts.contractFor(17)!!.actions.any { it.name == "view3dCharacter" }
+        )
+        assertTrue(
+            UiContracts.contractFor(17)!!.actions.any { it.name == "readBounceReport" }
+        )
     }
 
     @Test fun `dangerous actions are gated`() {

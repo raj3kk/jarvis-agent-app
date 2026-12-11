@@ -51,7 +51,8 @@ object SpeechTextShaper {
         "athaanve", "ninnyaanve"
     )
 
-    private fun under100(n: Int): String = WORDS[n]
+    private fun under100(n: Int): String =
+        if (n in 0..99) WORDS[n] else indianNumberWords(n.toLong())
 
     /**
      * Indian-grouping verbalisation for a non-negative integer:
@@ -210,7 +211,7 @@ object SpeechTextShaper {
         }
         out = PERCENT.replace(out) { m ->
             val n = m.groupValues[1].toInt()
-            if (n in 0..100) "${WORDS[n]} percent" else m.value
+            if (n in 0..999) "${under100(n)} percent" else m.value
         }
 
         // Ellipsis reads as a malfunction pause in a status voice —

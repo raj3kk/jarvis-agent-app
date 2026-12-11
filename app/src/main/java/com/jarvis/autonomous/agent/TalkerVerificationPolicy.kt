@@ -125,7 +125,10 @@ object TalkerVerificationPolicy {
      */
     fun verifiedResultSpokenLine(summary: String, isLate: Boolean): String {
         val sentence = firstSpeakableSentence(summary)
-        if (sentence.isBlank()) return verifiedSpokenLine(isLate)
+        // 1.75.0 (VOICE_FIX S2): filler first sentence = blank.
+        if (sentence.isBlank() || TalkerReplyPolicy.isFillerSentence(sentence)) {
+            return verifiedSpokenLine(isLate)
+        }
         val prefix = if (isLate) "Der se hi sahi — " else ""
         return prefix + sentence
     }
