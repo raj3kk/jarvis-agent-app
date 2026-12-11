@@ -63,7 +63,9 @@ class DecisionSchemaTest {
             // effect, delete scope, hand-off reason, delegated job,
             // rewritten plan checklist.
             "risk", "effect", "deleteScope",
-            "handReason", "delegateTask", "planText"
+            "handReason", "delegateTask", "planText",
+            // Cafe 1: CAFE op/person/service/args.
+            "cafeOp", "cafePerson", "cafeService", "cafeArgs"
         )
         assertEquals(expected.size, props.length())
         for (field in expected) {
@@ -139,9 +141,9 @@ class DecisionSchemaTest {
     }
 
     @Test
-    fun actionEnumHasAll63ParserActions() {
-        assertEquals(63, DecisionSchema.ACTIONS.size)
-        assertEquals(63, DecisionSchema.ACTIONS.toSet().size) // no duplicates
+    fun actionEnumHasAll64ParserActions() {
+        assertEquals(64, DecisionSchema.ACTIONS.size)
+        assertEquals(64, DecisionSchema.ACTIONS.toSet().size) // no duplicates
         val expected = listOf(
             "NONE", "OPEN_APP", "YOUTUBE_SEARCH", "YOUTUBE_PLAY",
             "WHATSAPP_SEND", "OPEN_URL", "OPEN_BROWSER", "BROWSER_CLICK",
@@ -175,12 +177,14 @@ class DecisionSchemaTest {
             // sub-loop, UPDATE_PLAN rewrites the plan checklist).
             "HAND_TO_USER", "DELEGATE", "UPDATE_PLAN",
             // Samajhdar P3: the planner tab verbs.
-            "TAB_OPEN", "TAB_SWITCH", "TAB_CLOSE", "TAB_LIST"
+            "TAB_OPEN", "TAB_SWITCH", "TAB_CLOSE", "TAB_LIST",
+            // Cafe 1: CSC-on-phone dispatch.
+            "CAFE"
         )
         assertEquals(expected, DecisionSchema.ACTIONS)
         val enumJson = schema().getJSONObject("properties")
             .getJSONObject("action").getJSONArray("enum")
-        assertEquals(63, enumJson.length())
+        assertEquals(64, enumJson.length())
         for (i in expected.indices) {
             assertEquals(expected[i], enumJson.getString(i))
         }

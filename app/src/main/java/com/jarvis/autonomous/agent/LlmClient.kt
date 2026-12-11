@@ -158,6 +158,16 @@ data class AgentDecision(
     val handReason: String = "",
     val delegateTask: String = "",
     val planText: String = "",
+    // Cafe 1 (CSC-on-phone): CAFE op (services|intake|list|status|
+    // open|park|resume|ack|delete-person), person name, service id
+    // (rtps-certificates|nsp-scholarship|bihar-pms|bihar-medhasoft|
+    // generic-form), and key=value; args (variant, district,
+    // consent, case, ack, kind, amount...). Identifier values
+    // never ride these fields into logs/hub.
+    val cafeOp: String = "",
+    val cafePerson: String = "",
+    val cafeService: String = "",
+    val cafeArgs: String = "",
     // 1.28.4 (G1): PASTE_CLIPBOARD target — "BROWSER" (open a copied
     // link), "TYPE" (type the copied text into the focused field),
     // "AUTO" (default: a link opens, other text is typed). Blank
@@ -1684,6 +1694,7 @@ class LlmClient(private val prefs: JarvisPreferences) {
             - "HAND_TO_USER": Hand the phone back to the user with the exact reason — use this at a login wall, a captcha, an OTP, or a payment step (never guess past these). Fill `handReason` (e.g. "Login page aaya — password aapko daalna hai"). The run parks; the user finishes that step and Jarvis resumes.
             - "DELEGATE": Hand a concrete repetitive job to the fast model (e.g. "results ko end tak scroll karke naam aur price collect karo"). Fill `delegateTask`. The sub-loop is bounded (10 calls from this run's budget, 12 steps) and reports back; every decision after the report is still yours.
             - "UPDATE_PLAN": Rewrite the plan checklist when the goal changed. Fill `planText` (one item per line).
+            - "CAFE": CSC/Cafe kaam — sarkari form, certificate (Bihar RTPS residence/caste/income/NCL/EWS/character), scholarship (NSP, Bihar PMS, MedhaSoft), ya koi document apply/create karne me madad. Fill `cafeOp` ("services", "intake", "list", "status", "open", "park", "resume", "ack" or "delete-person"), `cafePerson` (vyakti ka naam), `cafeService` (all-India catalogue: "rtps-certificates", "state-certificates" for any other state's certificate, "nsp-scholarship", "bihar-pms", "bihar-medhasoft", "pan-card", "aadhaar-services", "voter-id", "pm-kisan", "ayushman-card", "digilocker", "irctc-ticket", "passport-seva", "e-shram", "driving-licence" or "generic-form"), `cafeArgs` ("key=value;key=value" — variant, state, district, consent, case, ack, kind, amount, url). Jarvis kaam ke PATTERN se karta hai (certificate/scholarship/form/document/status/download) — kisi bhi rajya ka portal pattern + official-host jaanch se handle karo, Bihar tak seemit nahi. Intake se pehle vyakti ki anumati zaroori hai: consent=yes sirf tab bhejo jab vyakti saamne hai aur usne haan kaha hai. OTP/captcha/payment/declaration/submit hamesha vyakti khud karega — wahan park karo. Certificate/scholarship portal par muft hai; paisa maangne wali site dhokha hai. Jarvis CSC/VLE nahi hai, nakli document kabhi nahi.
             - Every decision declares its own risk: fill `risk` ("safe", "money", "security", "delete", "send" or "change"), `effect` (what this action does, in plain words), and — for a delete — `deleteScope` ("single", "all", "trash", "uninstall" or "reset"). A strong keyword on screen (pay now, delete, OTP) always stands — declaring "safe" never lowers it.
             - "EXECUTE_SKILL": Run an installed skill by its steps (the generic skill executor — use this when the goal matches an installed skill that has no dedicated action above; the INSTALLED SKILLS section names the skill id). Fill `skillId` (the skill's catalog id, e.g. "cat-task-control") and `skillArgs` (the user's words for the skill, if any). The skill's gate still applies (a confirm/approval skill asks first); a skill with no steps and no instructions cannot run — say so instead of emitting this.
             - "SHOW_SCREEN": Read what is on the phone's screen right now (OCR snapshot) and describe it to the user. No fields. Never use for OTP/banking/password screens — those are excluded by design; if the screen is one of those, say you cannot read it instead of guessing.
@@ -2962,6 +2973,10 @@ class LlmClient(private val prefs: JarvisPreferences) {
         val handReason = obj.optString("handReason", "")
         val delegateTask = obj.optString("delegateTask", "")
         val planText = obj.optString("planText", "")
+        val cafeOp = obj.optString("cafeOp", "").lowercase().trim()
+        val cafePerson = obj.optString("cafePerson", "").trim()
+        val cafeService = obj.optString("cafeService", "").lowercase().trim()
+        val cafeArgs = obj.optString("cafeArgs", "")
         // 1.28.4 (G1): blank from the model means AUTO — the
         // engine resolves it from the clipboard text (a link
         // opens, other text is typed). A stray value fails
@@ -3185,6 +3200,14 @@ class LlmClient(private val prefs: JarvisPreferences) {
             "HAND_TO_USER" -> need(handReason.isNotBlank(), "HAND_TO_USER handReason blank")
             "DELEGATE" -> need(delegateTask.isNotBlank(), "DELEGATE delegateTask blank")
             "UPDATE_PLAN" -> need(planText.isNotBlank(), "UPDATE_PLAN planText blank")
+            "CAFE" -> need(
+                cafeOp in setOf(
+                    "services", "intake", "list", "status", "open",
+                    "park", "resume", "ack", "delete-person"
+                ) && (cafeOp != "intake" ||
+                    (cafePerson.isNotBlank() && cafeService.isNotBlank())),
+                "CAFE op/person/service invalid"
+            )
         }
         return AgentDecision(
             reply = obj.optString("reply", ""),
@@ -3254,6 +3277,10 @@ class LlmClient(private val prefs: JarvisPreferences) {
             handReason = handReason,
             delegateTask = delegateTask,
             planText = planText,
+            cafeOp = cafeOp,
+            cafePerson = cafePerson,
+            cafeService = cafeService,
+            cafeArgs = cafeArgs,
             pasteTarget = pasteTarget,
             askUser = obj.optBoolean("askUser", false),
             // A-H1 (1.4.25-PRO Step 1A): isCompleted defaults FALSE

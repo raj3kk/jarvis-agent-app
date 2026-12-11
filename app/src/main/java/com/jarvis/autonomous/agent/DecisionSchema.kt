@@ -159,7 +159,11 @@ object DecisionSchema {
         // inventory summary feeds the next decision round). The
         // executor enforces the close rules (never the user's
         // active foreground tab or a mid-task tab without a gate).
-        "TAB_OPEN", "TAB_SWITCH", "TAB_CLOSE", "TAB_LIST"
+        "TAB_OPEN", "TAB_SWITCH", "TAB_CLOSE", "TAB_LIST",
+        // Cafe 1 (CSC-on-phone): CAFE dispatches intake/tracker/
+        // park/resume/ack/delete-person to cafe/CafeEngine
+        // (`cafeOp` + `cafePerson` + `cafeService` + `cafeArgs`).
+        "CAFE"
     )
 
     private fun stringProp(): JSONObject = JSONObject().put("type", "STRING")
@@ -304,6 +308,10 @@ object DecisionSchema {
             put("handReason", stringProp())
             put("delegateTask", stringProp())
             put("planText", stringProp())
+            put("cafeOp", stringProp())
+            put("cafePerson", stringProp())
+            put("cafeService", stringProp())
+            put("cafeArgs", stringProp())
         }
         return JSONObject().apply {
             put("type", "OBJECT")

@@ -20,6 +20,10 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.core.content.FileProvider
+import com.jarvis.autonomous.cafe.CafeCaseStore
+import com.jarvis.autonomous.cafe.CafeFillResolver
+import com.jarvis.autonomous.cafe.CafePortalPolicy
+import com.jarvis.autonomous.cafe.CafeStatus
 import com.jarvis.autonomous.data.FieldFillPolicy
 import com.jarvis.autonomous.data.FieldStore
 import com.jarvis.autonomous.data.FileFieldStorage
@@ -1912,12 +1916,56 @@ class JarvisJobEngine(private val ctx: Context) {
                                     f.optString("value", "")
                                 )
                             }
+                            // Cafe 1 (audit R-1): on a Cafe portal
+                            // with an active non-self case, owner
+                            // FieldStore values never override the
+                            // fill — resolution is bound to the
+                            // case person, secret-class fields are
+                            // never auto-filled.
+                            val cafeHost = CafePortalPolicy.hostOf(
+                                readCurrentUrl(wv) ?: lastFinalUrl
+                            )
+                            val cafeCase = if (cafeHost != null &&
+                                CafePortalPolicy.verdictForHost(cafeHost) ==
+                                CafePortalPolicy.HostVerdict.OFFICIAL
+                            ) {
+                                runCatching { CafeCaseStore.list(ctx) }
+                                    .getOrDefault(emptyList())
+                                    .firstOrNull {
+                                        it.portalHost == cafeHost && !it.isSelf &&
+                                            it.status !in setOf(
+                                                CafeStatus.DONE, CafeStatus.CLOSED
+                                            )
+                                    }
+                            } else null
                             val resolved = runCatching {
-                                FieldFillPolicy.resolveFillFields(
-                                    inputs,
-                                    currentUserTurn = job.optString("user_turn", "")
-                                ) { match ->
-                                    fieldStore.lookup(match)
+                                if (cafeCase != null) {
+                                    val fields = inputs.map { input ->
+                                        val key = FieldFillPolicy
+                                            .resolveCanonicalName(input.match)
+                                            ?: input.match.lowercase().trim()
+                                        val value = CafeFillResolver.resolve(
+                                            cafeCase, key
+                                        )
+                                        FieldFillPolicy.ResolvedField(
+                                            input.match,
+                                            value ?: input.value,
+                                            value != null
+                                        )
+                                    }
+                                    FieldFillPolicy.FillResolution(
+                                        fields,
+                                        fields.count { it.fromMemory },
+                                        fields.filter { it.fromMemory }
+                                            .map { it.match }
+                                    )
+                                } else {
+                                    FieldFillPolicy.resolveFillFields(
+                                        inputs,
+                                        currentUserTurn = job.optString("user_turn", "")
+                                    ) { match ->
+                                        fieldStore.lookup(match)
+                                    }
                                 }
                             }.getOrNull()
                             val fieldsJson = if (resolved != null) {

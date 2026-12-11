@@ -111,7 +111,12 @@ object FieldFillPolicy {
         "driving licence" to "driving licence",
         "license number" to "driving licence",
         "voter id" to "voter id",
-        "employee id" to "employee id"
+        "employee id" to "employee id",
+        // Cafe 1 aliases (Hindi/romanised portal labels).
+        "gaon" to "village", "prakhand" to "block",
+        "jila" to "district", "jaati" to "caste",
+        "shreni" to "category", "salana aay" to "annual income",
+        "pati ka naam" to "spouse name", "patni ka naam" to "spouse name"
     )
 
     /** Every name extraction may produce (and the LLM may return). */
@@ -121,7 +126,10 @@ object FieldFillPolicy {
         "mother name", "account number", "pan", "aadhaar", "gstin",
         "upi", "ifsc", "card", "udyam", "blood group", "gender",
         "nationality", "passport", "driving licence", "voter id",
-        "employee id"
+        "employee id",
+        // Cafe 1: RTPS/scholarship jurisdiction + family fields.
+        "village", "block", "tehsil", "district", "caste", "category",
+        "annual income", "spouse name", "school/college", "course"
     )
 
     /** Lowercase, single spaces, underscores to spaces, no trailing

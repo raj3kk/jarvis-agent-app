@@ -20,6 +20,10 @@ import android.provider.Settings
 import android.net.NetworkCapabilities
 import com.jarvis.autonomous.BuildConfig
 import com.jarvis.autonomous.automation.AutomationSessionGate
+import com.jarvis.autonomous.cafe.CafeCaseStore
+import com.jarvis.autonomous.cafe.CafeEngine
+import com.jarvis.autonomous.cafe.CafePortalPolicy
+import com.jarvis.autonomous.cafe.CafeStatus
 import com.jarvis.autonomous.data.AgentPlanStore
 import com.jarvis.autonomous.data.BackstopResumeMarkers
 import com.jarvis.autonomous.data.AgentRunState
@@ -1420,6 +1424,8 @@ class JarvisAgentEngine(
             )
         } else if (d.action == "AUTOMATION") {
             "AUTOMATION:delete:${d.automationName}"
+        } else if (d.action == "CAFE") {
+            "CAFE:delete-person:${d.cafePerson}:${d.cafeArgs}"
         } else {
             "${d.action}:${d.contact.ifBlank { d.text.take(40) }}"
         }
@@ -2154,6 +2160,14 @@ class JarvisAgentEngine(
             ) {
                 return GateOutcome.BLOCK_STEP to "TAB_OPEN url/purpose blank"
             }
+            // Cafe 1: same shape as LlmClient validation.
+            "CAFE" -> if (
+                d.cafeOp !in setOf(
+                    "services", "intake", "list", "status", "open",
+                    "park", "resume", "ack", "delete-person"
+                ) || (d.cafeOp == "intake" &&
+                    (d.cafePerson.isBlank() || d.cafeService.isBlank()))
+            ) return GateOutcome.BLOCK_STEP to "CAFE op/person/service invalid"
         }
         // 1.65.0 (§4.1): origin capabilities — an unattended run
         // may not pay, send to a new recipient, delete, change
@@ -2221,7 +2235,9 @@ class JarvisAgentEngine(
             )) ||
             // 1.52.0 (SL-2): deleting an automation removes its
             // schedule too — the gate asks first, naming it.
-            (d.action == "AUTOMATION" && d.automationOp == "delete")
+            (d.action == "AUTOMATION" && d.automationOp == "delete") ||
+            // Cafe 1 (SL-2): erasing a person's case data asks first.
+            (d.action == "CAFE" && d.cafeOp == "delete-person")
         if (!isSensitive) return GateOutcome.ALLOW to ""
         // 1.65.0: the confirmation key (see sensitiveKeyFor) — a
         // confirmed payee + amount (or path, or platform set) must
@@ -2272,6 +2288,7 @@ class JarvisAgentEngine(
             // 1.52.0 (SL-2): the delete question names the
             // automation (its schedule goes with it).
             "AUTOMATION" -> "Is automation ko hata dun: ${d.automationName}? Iska schedule bhi band ho jayega."
+            "CAFE" -> "${d.cafePerson} ka Cafe data mita dun? Uske case aur file hamesha ke liye jayenge."
             // 1.65.0 (§3.7): a RiskGuard-flagged tap/type has no
             // dedicated question — the tier word names the risk in
             // plain words.
@@ -3383,6 +3400,7 @@ class JarvisAgentEngine(
         "AUTOMATION" -> "Automation chalana"
         "FLOW_VIDEO" -> "Flow se video banana"
         "POST_SOCIAL" -> "Video post karna"
+        "CAFE" -> "Cafe kaam (form/certificate/scholarship)"
         "FLASHLIGHT" -> "Torch ${if (d.enableFlag) "on" else "off"} karna"
         "VOLUME" -> "Volume set karna"
         "WAIT" -> "Intezaar karna"
@@ -6269,6 +6287,22 @@ class JarvisAgentEngine(
             val id = trimmed.removePrefix(AutomationStore.AUTOMATION_APPROVE_POST_MARKER).trim()
             if (id.isNotBlank()) {
                 scope.launch { approvePendingPost(id) }
+            }
+            return
+        }
+        // Cafe 1: scheduled status-check reminder. Never a
+        // background OTP/captcha — it only reminds and re-arms.
+        if (trimmed.startsWith(CafeEngine.STATUS_MARKER)) {
+            val caseId = trimmed.removePrefix(CafeEngine.STATUS_MARKER).trim()
+            if (caseId.isNotBlank()) {
+                scope.launch {
+                    val line = CafeEngine.handleStatusDue(context, caseId)
+                    if (line != null) {
+                        JarvisStateRepository.addChatMessage("Jarvis", line)
+                        persistChat()
+                        speak(line, alreadyPostedToChat = true)
+                    }
+                }
             }
             return
         }
@@ -11221,7 +11255,20 @@ class JarvisAgentEngine(
                 // user's own details (same class as doc snippets in
                 // context); secrets are never stored, so they can
                 // never appear here.
-                if (inventory != null) {
+                // Cafe 1 (audit R-1): on a Cafe portal with an
+                // active NON-SELF case, owner FieldStore values
+                // must never enter LLM context or fill another
+                // person's form. Suppress the whole block.
+                val cafeHost = CafePortalPolicy.hostOf(currentUrl)
+                val cafeNonSelfActive = cafeHost != null &&
+                    CafePortalPolicy.verdictForHost(cafeHost) ==
+                    CafePortalPolicy.HostVerdict.OFFICIAL &&
+                    runCatching { CafeCaseStore.list(context) }.getOrDefault(emptyList())
+                        .any {
+                            it.portalHost == cafeHost && !it.isSelf &&
+                                it.status !in setOf(CafeStatus.DONE, CafeStatus.CLOSED)
+                        }
+                if (inventory != null && !cafeNonSelfActive) {
                     val remembered = inventory.forms.flatMap { it.fields }
                         .filter { !it.hidden }
                         .mapNotNull { f ->
@@ -11464,7 +11511,14 @@ class JarvisAgentEngine(
                     // (best-effort, never fails the task; the
                     // parent owns the flow — a sub-task never
                     // files).
-                    if (!subTask) {
+                    // Cafe 1 (audit R-4): a Cafe portal flow is
+                    // never filed as a skill proposal — params
+                    // could carry a person's values to the hub.
+                    val cafeSite = CafePortalPolicy.hostOf(currentUrl)
+                    val isCafeFlow = cafeSite != null &&
+                        CafePortalPolicy.verdictForHost(cafeSite) ==
+                        CafePortalPolicy.HostVerdict.OFFICIAL
+                    if (!subTask && !isCafeFlow) {
                         fileBrowserFlowSkill(
                             goal = goal, site = BrowserScreenMap.siteOf(currentUrl),
                             startUrl = startUrl, doneResult = result,
@@ -14731,6 +14785,30 @@ class JarvisAgentEngine(
                         }
                     }
                 }
+            }
+
+            // Cafe 1 (CSC-on-phone): consent-bound case spine.
+            // Intake/tracker/park/resume/ack/delete dispatch to
+            // CafeEngine; an official portal URL opens in Jarvis's
+            // own browser for the fill-assist flow. OTP/captcha/
+            // payment/declaration/submit stay the person's step.
+            "CAFE" -> {
+                val result = CafeEngine.dispatch(
+                    context, d.cafeOp, d.cafePerson, d.cafeService, d.cafeArgs
+                )
+                JarvisStateRepository.addChatMessage("Jarvis", result.lineHinglish)
+                persistChat()
+                if (result.ok && result.openUrl.isNotBlank()) {
+                    if (onShowBrowserPage != null) {
+                        onShowBrowserPage?.invoke(result.openUrl)
+                    } else {
+                        executeBrowserLoad(result.openUrl, speakSummary = false)
+                    }
+                }
+                ActionResult(
+                    result.ok,
+                    "CAFE(${d.cafeOp}/${d.cafeService}) -> case=${result.caseId} ok=${result.ok}"
+                )
             }
 
             // 1.36.16 (Audit 1 D1/D2/D3 + Audit 3 S3-2/S3-4/S3-5):
