@@ -201,9 +201,11 @@ class MicArbiterTest {
     }
 
     @Test
-    fun oneShotPreemptsHoldAndDoesNotRestoreIt() {
-        // A one-shot cannot restore a hold (the hold's recognizer
-        // session is gone) — the mic ends free, not re-held.
+    fun oneShotPreemptsHoldAndRestoresLoopBeneath() {
+        // 1.75.0 (VOICE_FIX V2): a one-shot cannot restore a
+        // hold (its session is gone), but the owner STACK
+        // walks down to the LOOP beneath — mic never wedges
+        // free while the loop was on.
         val control = FakeControl()
         val arb = arbiter(control)
         assertTrue(arb.acquire(MicOwner.LOOP))
@@ -211,6 +213,6 @@ class MicArbiterTest {
         assertTrue(arb.acquire(MicOwner.ONE_SHOT))
         assertEquals(MicOwner.CHAT_HOLD, arb.previousOwner())
         assertTrue(arb.release(MicOwner.ONE_SHOT))
-        assertNull(arb.currentOwner())
+        assertEquals(MicOwner.LOOP, arb.currentOwner())
     }
 }
