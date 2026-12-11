@@ -171,6 +171,31 @@ class JarvisPreferences(context: Context) {
         get() = prefs.getString("pairing_tenant_id", "") ?: ""
         set(value) = prefs.edit().putString("pairing_tenant_id", value).apply()
 
+    // 1.77.0-PRO (vc142): first-run onboarding state. "" = kabhi
+    // decide nahi hua (fresh install ya purana user — OnboardingPolicy
+    // signals se decide karta hai; purana paired/licence/key wala user
+    // silently completed mark hota hai, use checklist kabhi nahi
+    // dikhti). "in_progress" par step resume hota hai, "skipped" par
+    // Jarvis Home se dobara khul sakta hai, "completed" final hai.
+    var onboardingState: String
+        get() = prefs.getString("onboarding_state", "") ?: ""
+        set(value) = prefs.edit().putString("onboarding_state", value).apply()
+
+    var onboardingStep: Int
+        get() = prefs.getInt("onboarding_step", 0)
+        set(value) = prefs.edit().putInt("onboarding_step", value).apply()
+
+    // 1.77.0-PRO (vc142): self-update prompt throttling — dismissed
+    // version dobara nahi satata (force/min-version par phir bhi
+    // dikhta hai), check zyada se zyada 6 ghante me ek baar auto.
+    var updateDismissedVersionCode: Int
+        get() = prefs.getInt("update_dismissed_vc", 0)
+        set(value) = prefs.edit().putInt("update_dismissed_vc", value).apply()
+
+    var updateLastCheckMs: Long
+        get() = prefs.getLong("update_last_check_ms", 0L)
+        set(value) = prefs.edit().putLong("update_last_check_ms", value).apply()
+
     // 1.46.0 (Memory M3 — OSS OCR): which OCR engine reads photos.
     // Default "mlkit" — ML Kit stays the shipped OCR until the OSS
     // path proves equal on the Vivo (the A/B record). "auto" =
