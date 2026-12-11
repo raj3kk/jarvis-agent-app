@@ -898,6 +898,8 @@ class LlmClient(private val prefs: JarvisPreferences) {
         tabInventory: String = "",
         offerInventory: String = ""
     ): AgentDecision = withContext(Dispatchers.IO) {
+        VirtualTestLlm.decision(prefs, userGoal, stepNumber, previousActions)
+            ?.let { return@withContext it }
         // 1.20.0: the on-device LOCAL (Gemma) fast path that lived
         // here is deleted — all chat goes through the cloud LLM
         // below (Gemini 3.5-flash-lite primary, 3.1-flash-lite
@@ -1368,6 +1370,8 @@ class LlmClient(private val prefs: JarvisPreferences) {
         offerInventory: String = "",
         tabInventory: String = ""
     ): BrowserAgentPolicy.BrowserAgentStep? = withContext(Dispatchers.IO) {
+        VirtualTestLlm.browserStep(prefs, goal, pageContext, history)
+            ?.let { return@withContext it }
         val apiKey = prefs.apiKey
         if (apiKey.isBlank()) {
             runCatching {
@@ -1851,6 +1855,9 @@ class LlmClient(private val prefs: JarvisPreferences) {
      * is the normal decide() error surfacing, already recorded).
      */
     suspend fun testApiKey(): String {
+        if (VirtualTestLlm.isFakeKey(prefs)) {
+            return "Virtual test provider active hai — real key test nahi hua."
+        }
         return withContext(Dispatchers.IO) {
             try {
                 if (prefs.provider != AiProvider.GEMINI) {
@@ -1920,6 +1927,9 @@ class LlmClient(private val prefs: JarvisPreferences) {
      * or diagnostic (same rule as testApiKey).
      */
     suspend fun researchCandidates(prompt: String): String = withContext(Dispatchers.IO) {
+        if (VirtualTestLlm.isFakeKey(prefs)) {
+            throw IllegalStateException("Virtual test research scenario define nahi hai")
+        }
         val apiKey = prefs.apiKey
         if (apiKey.isBlank()) throw IllegalStateException("API key missing in preferences")
         val systemPrompt = "You are a research assistant. Reply with JSON only, exactly in the shape the user asks for. No prose, no markdown fences."
@@ -2002,6 +2012,7 @@ class LlmClient(private val prefs: JarvisPreferences) {
         userText: String,
         recentContext: String = ""
     ): StructuredIntentRouter.Verdict? = withContext(Dispatchers.IO) {
+        if (VirtualTestLlm.isFakeKey(prefs)) return@withContext null
         if (prefs.provider != AiProvider.GEMINI) return@withContext null
         val apiKey = prefs.apiKey
         if (apiKey.isBlank() || userText.isBlank()) return@withContext null
@@ -2361,6 +2372,10 @@ class LlmClient(private val prefs: JarvisPreferences) {
         deadlineMs: Long = 20_000L,
         onSentence: suspend (String) -> Unit
     ): String = withContext(Dispatchers.IO) {
+        VirtualTestLlm.chatReply(prefs, prompt)?.let { reply ->
+            onSentence(reply)
+            return@withContext reply
+        }
         val apiKey = prefs.apiKey
         if (apiKey.isBlank()) {
             throw IllegalStateException("API key missing in preferences")
@@ -2670,6 +2685,11 @@ class LlmClient(private val prefs: JarvisPreferences) {
 
     suspend fun answerWithLiveSearch(question: String): LiveSearchResult =
         withContext(Dispatchers.IO) {
+            if (VirtualTestLlm.isFakeKey(prefs)) {
+                return@withContext LiveSearchResult.Failed(
+                    "Virtual test me live-search provider band hai."
+                )
+            }
             if (prefs.provider != AiProvider.GEMINI) {
                 return@withContext LiveSearchResult.Failed(
                     "Live search sirf Gemini provider par hai."
@@ -2822,6 +2842,8 @@ class LlmClient(private val prefs: JarvisPreferences) {
         // diagnostics.
         ocrText: String? = null
     ): VisionAnswer = withContext(Dispatchers.IO) {
+        VirtualTestLlm.visionAnswer(prefs, question, ocrText)
+            ?.let { return@withContext it }
         val apiKey = prefs.apiKey
         if (apiKey.isBlank()) {
             return@withContext VisionAnswer.Failed(
@@ -3532,6 +3554,7 @@ class LlmClient(private val prefs: JarvisPreferences) {
         // NAMES (never values) for plan-ahead login handling.
         offerInventory: String = ""
     ): PlanResult = withContext(Dispatchers.IO) {
+        VirtualTestLlm.plan(prefs, goal)?.let { return@withContext it }
         val apiKey = prefs.apiKey
         if (apiKey.isBlank()) {
             JarvisStateRepository.addDiagnostic("llm", "NO_KEY", "API key missing in preferences (planner)")

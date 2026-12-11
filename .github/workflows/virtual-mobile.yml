@@ -1,0 +1,170 @@
+name: Virtual Mobile Test
+
+# Manual only: workflow_dispatch, or add the `virtual-test` label
+# to a PR. Never runs on every push (private-repo minutes).
+on:
+  workflow_dispatch:
+    inputs:
+      api-level:
+        description: "Emulator API level (35 = Android 15, user's phone)"
+        required: true
+        default: "35"
+        type: choice
+        options:
+          - "35"
+          - "34"
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: virtual-mobile-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  virtual-mobile:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      github.event.label.name == 'virtual-test'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      API_LEVEL: ${{ inputs.api-level || '35' }}
+      APP_PACKAGE: com.jarvis.autonomous.debug
+      TEST_PACKAGE: com.jarvis.autonomous.debug.test
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: "17"
+          distribution: "temurin"
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+
+      - name: Ensure Android SDK packages
+        run: |
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-34" "platforms;android-36" \
+            "build-tools;34.0.0" "platform-tools" \
+            "ndk;27.2.12479018" "cmake;3.22.1"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v3
+
+      - name: Build virtualTest, androidTest and release APKs
+        run: |
+          ./gradlew assembleVirtualTest assembleVirtualTestAndroidTest assembleRelease \
+            --no-daemon -Dorg.gradle.jvmargs=-Xmx2g --stacktrace
+          APP_APK=$(find app/build/outputs/apk/virtualTest -name '*.apk' | head -1)
+          TEST_APK=$(find app/build/outputs/apk/androidTest/virtualTest -name '*.apk' | head -1)
+          RELEASE_APK=$(find app/build/outputs/apk/release -name '*.apk' | head -1)
+          echo "APP_APK=$APP_APK" >> "$GITHUB_ENV"
+          echo "TEST_APK=$TEST_APK" >> "$GITHUB_ENV"
+          echo "RELEASE_APK=$RELEASE_APK" >> "$GITHUB_ENV"
+          ls -lh "$APP_APK" "$TEST_APK" "$RELEASE_APK"
+
+      - name: Verify native ABI contents
+        run: |
+          mkdir -p artifacts/virtual-mobile
+          python3 - <<'PY'
+          import os, zipfile
+          from pathlib import Path
+
+          def native_libs(apk):
+              with zipfile.ZipFile(apk) as z:
+                  return sorted(n for n in z.namelist() if n.startswith("lib/") and n.endswith(".so"))
+
+          app = os.environ["APP_APK"]
+          release = os.environ["RELEASE_APK"]
+          app_libs = native_libs(app)
+          release_libs = native_libs(release)
+          app_abis = sorted({p.split("/")[1] for p in app_libs})
+          release_abis = sorted({p.split("/")[1] for p in release_libs})
+          app_names = {Path(p).name for p in app_libs}
+          release_names = {Path(p).name for p in release_libs}
+          missing_x86 = sorted(release_names - app_names)
+          extra_x86 = sorted(app_names - release_names)
+          lines = [
+              f"virtualTest APK: {app}",
+              f"virtualTest ABIs: {app_abis}",
+              "virtualTest native libraries:",
+              *[f"  {p}" for p in app_libs],
+              f"release APK: {release}",
+              f"release ABIs: {release_abis}",
+              "release native libraries:",
+              *[f"  {p}" for p in release_libs],
+              f"release libraries missing from x86_64 virtualTest: {missing_x86}",
+              f"x86_64 libraries not in release: {extra_x86}",
+          ]
+          text = "\n".join(lines) + "\n"
+          Path("artifacts/virtual-mobile/native-libs.txt").write_text(text)
+          print(text)
+          if app_abis != ["x86_64"]:
+              raise SystemExit(f"FAIL: virtualTest ABIs must be x86_64 only, got {app_abis}")
+          if release_abis != ["arm64-v8a"]:
+              raise SystemExit(f"FAIL: release ABIs must be arm64-v8a only, got {release_abis}")
+          if not app_libs:
+              raise SystemExit("FAIL: virtualTest APK has no x86_64 native libraries")
+          PY
+          cat artifacts/virtual-mobile/native-libs.txt >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Cache AVD
+        uses: actions/cache@v4
+        id: avd-cache
+        with:
+          path: |
+            ~/.android/avd/*
+            ~/.android/adb*
+          key: avd-api${{ env.API_LEVEL }}-google_apis-x86_64-pixel_7_pro-v1
+
+      - name: Create AVD snapshot (cache miss only)
+        if: steps.avd-cache.outputs.cache-hit != 'true'
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ env.API_LEVEL }}
+          target: google_apis
+          arch: x86_64
+          profile: pixel_7_pro
+          cores: 2
+          ram-size: 4096M
+          force-avd-creation: false
+          emulator-boot-timeout: 600
+          disable-animations: false
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: echo "AVD snapshot created"
+
+      - name: Run virtual-mobile first batch
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ env.API_LEVEL }}
+          target: google_apis
+          arch: x86_64
+          profile: pixel_7_pro
+          cores: 2
+          ram-size: 4096M
+          force-avd-creation: false
+          emulator-boot-timeout: 600
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -no-snapshot-save
+          script: bash .github/scripts/virtual-mobile-run.sh
+      - name: Upload virtual-mobile artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: virtual-mobile-${{ github.run_id }}
+          path: artifacts/virtual-mobile
+          retention-days: 7
+          if-no-files-found: warn

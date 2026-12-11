@@ -676,7 +676,7 @@ object ShizukuManager {
      * shows anything. Only runs when Shizuku is actually usable right
      * now; if the server is not running, do nothing — the settings
      * persist across reboots anyway, and the next app open shows the
-     * real state. The [pendingResult] is always finished (capped at
+     * real state. [onFinished] is always called (capped at
      * [BOOT_REAPPLY_TIMEOUT_MS]).
      *
      * 1.28.0 (Batch 8, §3.2.2): also records a BOOT_GUARD
@@ -686,7 +686,7 @@ object ShizukuManager {
      */
     fun reapplyOnBootAsync(
         context: Context,
-        pendingResult: BroadcastReceiver.PendingResult
+        onFinished: () -> Unit
     ) {
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             var recorded = false
@@ -718,7 +718,7 @@ object ShizukuManager {
             } catch (e: Exception) {
                 // Silent by design: boot must never be blocked.
             } finally {
-                runCatching { pendingResult.finish() }
+                runCatching { onFinished() }
             }
         }
     }

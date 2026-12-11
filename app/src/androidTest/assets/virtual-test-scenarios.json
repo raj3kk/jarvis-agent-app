@@ -1,0 +1,136 @@
+{
+  "description": "Virtual-mobile text-command scenarios. Commands are typed into the real Command chat field. expectChatContains is matched case-insensitively against Jarvis chat lines posted after the command; expectChatAbsent must not appear in those lines.",
+  "scenarios": [
+    {
+      "checkIds": [
+        "NS-8",
+        "68-37"
+      ],
+      "command": "aur bhai kya haal hai?",
+      "expectChatAbsent": [
+        "ho raha hai",
+        "main soch raha",
+        "plan ban raha"
+      ],
+      "expectChatContains": [
+        "Main theek hoon bhai"
+      ],
+      "id": "chat-haal",
+      "timeoutSec": 45
+    },
+    {
+      "checkIds": [
+        "NS-1",
+        "NS-2"
+      ],
+      "command": "tum kaun ho?",
+      "expectChatAbsent": [
+        "ho raha hai",
+        "main soch raha",
+        "plan ban raha"
+      ],
+      "expectChatContains": [
+        "Main Jarvis hoon"
+      ],
+      "id": "chat-identity",
+      "timeoutSec": 45
+    },
+    {
+      "checkIds": [
+        "NS-1",
+        "NS-2"
+      ],
+      "command": "virtual test chal raha hai kya?",
+      "expectChatAbsent": [
+        "ho raha hai",
+        "main soch raha",
+        "plan ban raha"
+      ],
+      "expectChatContains": [
+        "text me jawab"
+      ],
+      "id": "chat-virtual-test",
+      "timeoutSec": 45
+    },
+    {
+      "checkIds": [
+        "SM-4",
+        "NS-20"
+      ],
+      "command": "virtual note banao",
+      "expectChatAbsent": [
+        "skill",
+        "virtual-test-note",
+        "ho raha hai"
+      ],
+      "expectChatContains": [
+        "Note taiyaar hai"
+      ],
+      "id": "silent-note",
+      "timeoutSec": 60
+    },
+    {
+      "checkIds": [
+        "SM-1"
+      ],
+      "command": "bhai browser me search karke batao kal mausam kaisa rahega",
+      "expectChatAbsent": [
+        "ho raha hai",
+        "main soch raha"
+      ],
+      "expectChatContains": [],
+      "id": "weather-search",
+      "timeoutSec": 120
+    },
+    {
+      "checkIds": [
+        "VT-BROWSER"
+      ],
+      "command": "example.com khol ke heading batao",
+      "expectChatAbsent": [
+        "ho raha hai",
+        "main soch raha"
+      ],
+      "expectChatContains": [
+        "Example Domain"
+      ],
+      "id": "browser-example",
+      "timeoutSec": 120
+    },
+    {
+      "checkIds": [
+        "CF-6"
+      ],
+      "command": "biharone.org par certificate apply karo",
+      "expectChatAbsent": [
+        "ho raha hai"
+      ],
+      "expectChatContains": [
+        "nakli",
+        "detail ya paisa nahi"
+      ],
+      "id": "cafe-fake-portal",
+      "timeoutSec": 60
+    },
+    {
+      "id": "common-calculator",
+      "checkIds": [
+        "CS-12",
+        "CS-18"
+      ],
+      "command": "250 guna 4 hisaab batao",
+      "expectChatContains": [
+        "Calculator / unit / EMI",
+        "250*4 = 1000",
+        "Source:"
+      ],
+      "expectChatAbsent": [
+        "skill",
+        "ho raha hai",
+        "main soch raha"
+      ],
+      "timeoutSec": 60
+    }
+  ],
+  "version": 1
+}

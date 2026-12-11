@@ -77,7 +77,19 @@ class BootCompletedReceiver : BroadcastReceiver() {
             // (the settings persist across reboots anyway). No UI, no
             // notification, never blocks boot — goAsync() is finished
             // by the manager within 25 s at most.
-            ShizukuManager.reapplyOnBootAsync(context, goAsync())
+            // Android allows goAsync() only once per onReceive; a
+            // second call returns null and pending.finish() crashes
+            // the process (caught by virtual-mobile run 48792072145).
+            // Both boot workers share one PendingResult and finish it
+            // only after both complete.
+            val pending = goAsync()
+            val remaining = java.util.concurrent.atomic.AtomicInteger(2)
+            val bootWorkerDone: () -> Unit = {
+                if (remaining.decrementAndGet() == 0) {
+                    runCatching { pending.finish() }
+                }
+            }
+            ShizukuManager.reapplyOnBootAsync(context, bootWorkerDone)
             // 1.65.0 (Phone Control): boot gains three best-effort
             // steps, all on a background thread, all honest on
             // failure — (a) the watchdog re-apply: when the grant
@@ -93,7 +105,7 @@ class BootCompletedReceiver : BroadcastReceiver() {
             // stays foreground-only and says so); (c) the helper
             // restart attempt. None of these blocks boot, and none
             // of them claims success it did not verify.
-            reapplyWatchdogAndHelperOnBoot(context)
+            reapplyWatchdogAndHelperOnBoot(context, bootWorkerDone)
         }
     }
 
@@ -103,8 +115,10 @@ class BootCompletedReceiver : BroadcastReceiver() {
      * must return fast); every step is best-effort and reports
      * its real result as a diagnostic.
      */
-    private fun reapplyWatchdogAndHelperOnBoot(context: Context) {
-        val pending = goAsync()
+    private fun reapplyWatchdogAndHelperOnBoot(
+        context: Context,
+        onFinished: () -> Unit
+    ) {
         Thread {
             try {
                 val prefs = JarvisPreferences(context)
@@ -172,7 +186,7 @@ class BootCompletedReceiver : BroadcastReceiver() {
                     "Boot restore fail: ${e.message}"
                 )
             } finally {
-                pending.finish()
+                onFinished()
             }
         }.start()
     }
