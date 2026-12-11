@@ -279,6 +279,20 @@ object JarvisStore {
         return ok
     }
 
+    /** 1.82.0 (vc147 backup): deep copy of all sections. */
+    fun snapshotSections(): JSONObject = synchronized(lock) {
+        val secs = sections ?: return JSONObject()
+        JSONObject(secs.toString())
+    }
+
+    /** 1.82.0 (vc147 restore): replace all sections + flush. */
+    fun restoreSections(restored: JSONObject): Boolean = synchronized(lock) {
+        if (sections == null) return false
+        sections = JSONObject(restored.toString())
+        dirty = true
+        saveNowLocked()
+    }
+
     /** Flush the in-memory sections to disk (atomic tmp + rename +
      *  fsync, previous good copy rotated to .bak). */
     fun saveNow(): Boolean = synchronized(lock) { saveNowLocked() }
