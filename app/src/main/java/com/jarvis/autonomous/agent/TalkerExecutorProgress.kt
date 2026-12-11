@@ -181,11 +181,10 @@ data class ExecutorProgress(
      */
     val nextLabel: String = "",
     /**
-     * 1.36.14 (F1): the hub skill behind this step's action
-     * (SkillAttribution.skillForAction) — "" when the action has no
-     * skill. The Talker shows it in the progress line and the card,
-     * so the user SEES which skill is running. Additive wire field:
-     * fromJson defaults to "" when a peer omits it.
+     * 1.36.14 (F1) field, disarmed by Samajhdar P4: skills are
+     * silent, so producers no longer populate this and no surface
+     * renders it. Kept on the wire for compatibility (fromJson
+     * defaults to "" when a peer omits it); always "" in practice.
      */
     val skillName: String = "",
     val emittedAtMs: Long = System.currentTimeMillis()

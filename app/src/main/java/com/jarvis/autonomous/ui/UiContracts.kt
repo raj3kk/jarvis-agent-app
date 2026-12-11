@@ -90,6 +90,10 @@ object UiContracts {
                 UiAction("askAboutPhoto", "Ask the question about the pending photo (typed, spoken, or the default question).", "SeeAskEngine via JarvisForegroundService.ACTION_SEE_ASK"),
                 UiAction("openPermissions", "Go to the Permissions tab.", "MainActivity selectedTab"),
                 UiAction("openBrowser", "Go to the Browser tab.", "MainActivity selectedTab"),
+                UiAction("tabOpen", "Open/reuse a purpose-named browser tab (TAB_OPEN).", "JarvisBackgroundBrowser"),
+                UiAction("tabSwitch", "Switch to a tab by purpose/host/id (TAB_SWITCH).", "JarvisBackgroundBrowser"),
+                UiAction("tabClose", "Close a tab by purpose/host/id; foreground/mid-task gated (TAB_CLOSE).", "JarvisBackgroundBrowser", gated = true),
+                UiAction("tabList", "List open tabs with purpose/host (TAB_LIST).", "JarvisBackgroundBrowser"),
                 UiAction("renameSection", "Rename a chat section.", "ChatSectionStore"),
                 UiAction("moveSection", "Move a message to another chat section.", "ChatSectionStore"),
                 UiAction("exportChat", "Export the chat as PDF / Text / Markdown / JSON (on-device only).", "Chat export"),
@@ -184,11 +188,15 @@ object UiContracts {
                 UiAction("listElements", "List the page's numbered elements.", "BrowserVision"),
                 UiAction("fillForm", "Fill a form field.", "JarvisJobEngine"),
                 UiAction("readCookies", "Read cookie counts/status (never values).", "Cookie store"),
-                UiAction("openTab", "Open a browser tab.", "TabManager"),
-                UiAction("closeTab", "Close a browser tab.", "TabManager")
+                UiAction("openTab", "Open a browser tab.", "JarvisBackgroundBrowser"),
+                UiAction("closeTab", "Close a browser tab (foreground/mid-task gated for the agent).", "JarvisBackgroundBrowser", gated = true),
+                UiAction("switchTab", "Switch to a tab by purpose/host/id.", "JarvisBackgroundBrowser"),
+                UiAction("listTabs", "List tabs (id, purpose, host, active/background).", "JarvisBackgroundBrowser"),
+                UiAction("setTabPurpose", "Name what a tab is for (persisted purpose label).", "JarvisBackgroundBrowser"),
+                UiAction("savedLogins", "Saved-login hosts + auto-login consent (values never shown).", "CredentialVault", needsUser = true)
             ),
-            stateSources = listOf("TabManager", "BrowserPageInventory", "BrowserVision", "Cookie store"),
-            notes = "The browser agent's home. Cookies are permanent; cookie VALUES are never read, shown or synced. Sign-in inside the WebView is the 1.36.18 blank-page investigation."
+            stateSources = listOf("JarvisBackgroundBrowser", "BrowserPageInventory", "BrowserVision", "Cookie store", "CredentialVault"),
+            notes = "The browser agent's home. Tabs carry a persisted purpose; the planner manages them with TAB_OPEN/TAB_SWITCH/TAB_CLOSE/TAB_LIST and never closes the user's foreground or a mid-task tab without a gate. Cookies are permanent; cookie VALUES are never read, shown or synced. Sign-in inside the WebView is the 1.36.18 blank-page investigation."
         ),
         UiContract(
             tabId = 6, tabName = "Licence", screenFile = "ui/LicenceScreen.kt",

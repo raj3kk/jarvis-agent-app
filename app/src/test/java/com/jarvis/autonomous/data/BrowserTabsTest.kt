@@ -253,4 +253,19 @@ class BrowserTabsTest {
         )
         assertEquals(incoming, BrowserTaskStore.mergeStepInfo(other, incoming))
     }
+
+    @Test
+    fun `purpose round-trips and old JSON defaults blank`() {
+        val withPurpose = tab("tab-p").copy(purpose = "orders dekho")
+        val decoded = BrowserTabStore.decode(BrowserTabStore.encode(listOf(withPurpose)))
+        assertEquals("orders dekho", decoded[0].purpose)
+        // Pre-P3 JSON has no purpose key.
+        val legacy = BrowserTabStore.decode(
+            JSONObject(
+                "{\"tabs\":[{\"tabId\":\"old\",\"kind\":\"BACKGROUND\"," +
+                    "\"url\":\"https://example.com\"}]}"
+            )
+        )
+        assertEquals("", legacy[0].purpose)
+    }
 }

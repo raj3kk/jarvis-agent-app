@@ -38,6 +38,8 @@ class DecisionSchemaTest {
             "volumePercent", "waitMs", "contact", "alarmHour", "alarmMinute",
             "memoryNote", "projectName", "fileName", "fileContent",
             "browserUrl", "browserSpeakSummary", "browserShowPage",
+            // Samajhdar P1: distilled search query + intent label.
+            "searchQuery", "intent",
             "pasteTarget", "askUser", "isCompleted", "taskRef",
             // 1.36.10: HEALTH_READ / UPI_HELPER / CHAT_EXPORT fields.
             "healthMetric", "healthPeriod", "upiAction", "upiPeriod",
@@ -84,6 +86,9 @@ class DecisionSchemaTest {
         assertEquals("BOOLEAN", props.getJSONObject("askUser").getString("type"))
         assertEquals("BOOLEAN", props.getJSONObject("isCompleted").getString("type"))
         assertEquals("BOOLEAN", props.getJSONObject("browserShowPage").getString("type"))
+        // Samajhdar P1: searchQuery + intent are strings.
+        assertEquals("STRING", props.getJSONObject("searchQuery").getString("type"))
+        assertEquals("STRING", props.getJSONObject("intent").getString("type"))
         // 1.36.7: RESUME_TASK's task reference is a string.
         assertEquals("STRING", props.getJSONObject("taskRef").getString("type"))
         // 1.36.10: the new skill-executor fields — strings, except
@@ -134,9 +139,9 @@ class DecisionSchemaTest {
     }
 
     @Test
-    fun actionEnumHasAll59ParserActions() {
-        assertEquals(59, DecisionSchema.ACTIONS.size)
-        assertEquals(59, DecisionSchema.ACTIONS.toSet().size) // no duplicates
+    fun actionEnumHasAll63ParserActions() {
+        assertEquals(63, DecisionSchema.ACTIONS.size)
+        assertEquals(63, DecisionSchema.ACTIONS.toSet().size) // no duplicates
         val expected = listOf(
             "NONE", "OPEN_APP", "YOUTUBE_SEARCH", "YOUTUBE_PLAY",
             "WHATSAPP_SEND", "OPEN_URL", "OPEN_BROWSER", "BROWSER_CLICK",
@@ -168,12 +173,14 @@ class DecisionSchemaTest {
             // 1.65.0: the OPU-loop actions (HAND_TO_USER parks the
             // run, DELEGATE hands a bounded job to the fast-model
             // sub-loop, UPDATE_PLAN rewrites the plan checklist).
-            "HAND_TO_USER", "DELEGATE", "UPDATE_PLAN"
+            "HAND_TO_USER", "DELEGATE", "UPDATE_PLAN",
+            // Samajhdar P3: the planner tab verbs.
+            "TAB_OPEN", "TAB_SWITCH", "TAB_CLOSE", "TAB_LIST"
         )
         assertEquals(expected, DecisionSchema.ACTIONS)
         val enumJson = schema().getJSONObject("properties")
             .getJSONObject("action").getJSONArray("enum")
-        assertEquals(59, enumJson.length())
+        assertEquals(63, enumJson.length())
         for (i in expected.indices) {
             assertEquals(expected[i], enumJson.getString(i))
         }

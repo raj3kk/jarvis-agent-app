@@ -1447,10 +1447,18 @@ class JarvisForegroundService : Service() {
             runCatching {
                 when (val result = SkillsClient.syncInstalledOnServiceStart(applicationContext)) {
                     is SkillsClient.SyncOutcome.Ok -> {
+                        // Samajhdar P7: the full auto picture —
+                        // seeded / auto-updated / remaining /
+                        // refused / early-stop reason. A partial
+                        // seed is never invisible again.
                         JarvisStateRepository.addDiagnostic(
                             "skills", "SKILLS_SYNC",
-                            "installed=${result.installed.size}" +
-                                if (result.seeded.isNotEmpty()) " seeded=${result.seeded.size}" else ""
+                            "installed=${result.installed.size} " +
+                                "seeded=${result.seeded.size} " +
+                                "updated=${result.updated.size} " +
+                                "remaining=${result.remaining} " +
+                                "refused=${result.refused.size}" +
+                                (result.stoppedEarly?.let { " stoppedEarly=$it" } ?: "")
                         )
                         // 1.66.0 (superpowers Phase 3): warm the
                         // skill-embedding cache in the background —

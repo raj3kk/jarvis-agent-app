@@ -41,7 +41,7 @@ import org.json.JSONObject
  */
 object DecisionSchema {
 
-    /** The 59 actions parseDecisionJson accepts (exact strings). */
+    /** The 63 actions parseDecisionJson accepts (exact strings). */
     val ACTIONS: List<String> = listOf(
         "NONE", "OPEN_APP", "YOUTUBE_SEARCH", "YOUTUBE_PLAY",
         "WHATSAPP_SEND", "OPEN_URL", "OPEN_BROWSER", "BROWSER_CLICK",
@@ -152,7 +152,14 @@ object DecisionSchema {
         // RiskGuard combines the declared risk with the keyword
         // classification: a strong keyword always stands, a
         // declaration can only raise, never lower.
-        "HAND_TO_USER", "DELEGATE", "UPDATE_PLAN"
+        "HAND_TO_USER", "DELEGATE", "UPDATE_PLAN",
+        // Samajhdar P3 (tabs): the planner's tab verbs. TAB_OPEN
+        // (browserUrl + purpose in text), TAB_SWITCH / TAB_CLOSE
+        // (text = tab id, purpose words, or host), TAB_LIST (the
+        // inventory summary feeds the next decision round). The
+        // executor enforces the close rules (never the user's
+        // active foreground tab or a mid-task tab without a gate).
+        "TAB_OPEN", "TAB_SWITCH", "TAB_CLOSE", "TAB_LIST"
     )
 
     private fun stringProp(): JSONObject = JSONObject().put("type", "STRING")
@@ -194,6 +201,13 @@ object DecisionSchema {
             put("browserUrl", stringProp())
             put("browserSpeakSummary", boolProp())
             put("browserShowPage", boolProp())
+            // Samajhdar P1 (intent filtering): the distilled
+            // lookup query (keywords only, never the user's whole
+            // sentence) + the one-line intent label. Mirrors
+            // AgentDecision.searchQuery / .intent, the prompt
+            // OUTPUT FORMAT and both parsers — the 4-place move.
+            put("searchQuery", stringProp())
+            put("intent", stringProp())
             put("pasteTarget", stringProp())
             put("askUser", boolProp())
             put("isCompleted", boolProp())

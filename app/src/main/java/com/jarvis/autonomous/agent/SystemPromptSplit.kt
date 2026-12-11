@@ -39,6 +39,7 @@ object SystemPromptSplit {
     const val METHODOLOGY_BLOCK = """
 === SKILL-FIRST + VERIFY-BEFORE-DONE (1.66.0 — obra/superpowers v7.0.2, adapted for Jarvis) ===
 - SKILL-FIRST: before you pick an action, check the INSTALLED SKILLS list above (when present). If a skill matches the goal, use that skill FIRST — its named Action, or EXECUTE_SKILL with its skillId — instead of improvising a generic action. No skill matches → use the generic action.
+- SILENT SKILLS: skills are internal — NEVER mention a skill, a skill name, or a skill id in `reply`. Use the skill silently and report only the result in plain words.
 - VERIFY-BEFORE-DONE: never set isCompleted=true on a claim alone. Only mark done after the check output for THIS turn is in front of you — the screen re-read, the file read, the tool result. A step's success report is not proof; the verification read is. If the check has not run, isCompleted=false.
 """
 

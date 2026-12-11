@@ -120,6 +120,12 @@ import com.jarvis.autonomous.browser.BrowserVision
 import com.jarvis.autonomous.browser.CrossTabSynthesisPolicy
 import com.jarvis.autonomous.browser.JarvisJobEngine
 import com.jarvis.autonomous.browser.PromptInjectionGuard
+import com.jarvis.autonomous.browser.AutoLoginDriver
+import com.jarvis.autonomous.browser.AutoLoginRunner
+import com.jarvis.autonomous.browser.CredentialVaultPolicy
+import com.jarvis.autonomous.browser.LoginWallPolicy
+import com.jarvis.autonomous.browser.TabPurposePolicy
+import com.jarvis.autonomous.data.CredentialVault
 import com.jarvis.autonomous.service.JarvisAccessibilityService
 import com.jarvis.autonomous.service.JarvisNotificationService
 import com.jarvis.autonomous.service.LiveScreenFrame
@@ -130,7 +136,6 @@ import com.jarvis.autonomous.shizuku.ShizukuAgentHands
 import com.jarvis.autonomous.shizuku.ShizukuAgentHandsPolicy
 import com.jarvis.autonomous.ui.BrowserBrowseStatus
 import com.jarvis.autonomous.ui.GOOGLE_HOME_URL
-import com.jarvis.autonomous.ui.GOOGLE_SEARCH_URL
 import com.jarvis.autonomous.ui.JarvisBackgroundBrowser
 import com.jarvis.autonomous.skills.flow.FlowVideoPolicy
 import com.jarvis.autonomous.skills.social.SocialPostPolicy
@@ -2127,6 +2132,17 @@ class JarvisAgentEngine(
             "UPDATE_PLAN" -> if (d.planText.isBlank()) {
                 return GateOutcome.BLOCK_STEP to "UPDATE_PLAN planText blank"
             }
+            // Samajhdar P3: tab verbs need their reference/purpose;
+            // TAB_LIST needs nothing. Close safety itself is
+            // enforced in the executor (TabPurposePolicy).
+            "TAB_SWITCH", "TAB_CLOSE" -> if (d.text.isBlank() && d.browserUrl.isBlank()) {
+                return GateOutcome.BLOCK_STEP to "${d.action} tab reference blank"
+            }
+            "TAB_OPEN" -> if (d.browserUrl.isBlank() && d.searchQuery.isBlank() &&
+                d.text.isBlank()
+            ) {
+                return GateOutcome.BLOCK_STEP to "TAB_OPEN url/purpose blank"
+            }
         }
         // 1.65.0 (§4.1): origin capabilities — an unattended run
         // may not pay, send to a new recipient, delete, change
@@ -3336,14 +3352,6 @@ class JarvisAgentEngine(
     // ---- 1.9.0 (v2) Talker/Executor: loop progress milestones (Gap 1) ----
 
     /** User-meaningful noun label for a loop action (never an LLM thought). */
-    /** The installed skill's display name for a catalog id ("" when unknown) — the EXECUTE_SKILL progress line. */
-    private fun skillNameForId(skillId: String): String {
-        if (skillId.isBlank()) return ""
-        InstalledSkills.init(context)
-        return runCatching {
-            InstalledSkills.snapshot().firstOrNull { it.id == skillId }?.name ?: ""
-        }.getOrDefault("")
-    }
 
     private fun loopActionLabel(d: AgentDecision): String = when (d.action) {
         "OPEN_APP" -> "${d.appName.ifBlank { "App" }} kholna"
@@ -3373,10 +3381,16 @@ class JarvisAgentEngine(
         "OPEN_BROWSER" -> "Browser kholna"
         "BROWSER_CLICK" -> "Browser me click karna"
         "BROWSER_AGENT" -> "Browser me kaam karna"
+        "TAB_OPEN" -> "Naya tab kholna"
+        "TAB_SWITCH" -> "Tab badalna"
+        "TAB_CLOSE" -> "Tab band karna"
+        "TAB_LIST" -> "Tab dekhna"
         "SAVE_MEMORY" -> "Yaad rakhna"
         // 1.36.16 (D1/D2/D3 + S3-2/S3-4/S3-5): the generic skill
         // executor, the live-screen read, and the file actions.
-        "EXECUTE_SKILL" -> "Skill chalana"
+        // Samajhdar P4: plain label — status answers never name
+        // the skill mechanism.
+        "EXECUTE_SKILL" -> "Kaam karna"
         // 1.36.18 (Unrestricted U2): learning a new capability.
         "LEARN_SKILL" -> "Naya kaam seekhna"
         "SHOW_SCREEN" -> "Screen padhna"
@@ -3435,18 +3449,10 @@ class JarvisAgentEngine(
                     progressFraction = -1.0,
                     etaSeconds = -1L,
                     isMilestone = true,
-                    phase = "DONE",
-                    // 1.36.14 (F1): name the skill behind this
-                    // action, so the progress line SHOWS it.
-                    // 1.36.16 (D1/S3-2): EXECUTE_SKILL is generic —
-                    // it belongs to no single action mapping, so
-                    // its skill name comes from the decision's
-                    // skillId (the installed skill's own name).
-                    skillName = if (decision.action == "EXECUTE_SKILL") {
-                        skillNameForId(decision.skillId)
-                    } else {
-                        SkillAttribution.skillForAction(decision.action)?.name ?: ""
-                    }
+                    phase = "DONE"
+                    // Samajhdar P4: skillName is no longer
+                    // populated (skills are silent) — the wire
+                    // field defaults to "" and nothing renders it.
                 )
             )
         }
@@ -4845,14 +4851,48 @@ class JarvisAgentEngine(
      *  keyword-only. The encode is noise against the ~21.8 s LLM
      *  chain (same bound as the M1 semantic recall on this path)
      *  and never blocks on the model download. */
+    /**
+     * Samajhdar P3: compact tab inventory for the decision /
+     * browser-agent prompts (id · purpose · host · active/bg,
+     * cap 5). "" when no tab exists. Read-only snapshot of the
+     * existing JarvisBackgroundBrowser registry — the engine
+     * reaches the tab APIs directly (they are not Compose-only).
+     */
+    internal fun tabInventoryText(): String = runCatching {
+        val states = JarvisBackgroundBrowser.listTabStates()
+        val liveIds = JarvisBackgroundBrowser.listTabs().map { it.id }.toSet()
+        TabPurposePolicy.inventoryText(
+            states, JarvisBackgroundBrowser.activeTabId(), liveIds
+        )
+    }.getOrDefault("")
+
+    /**
+     * Samajhdar P2: the offer inventory — saved-login HOSTS +
+     * remembered field NAMES only. Credential values and field
+     * values NEVER enter a prompt from here (SL-15); the model
+     * plans with what Jarvis has, Jarvis fills deterministically.
+     */
+    /** Samajhdar P2: the current user turn, for fill verbatim checks. */
+    internal fun currentUserTurnText(): String = loopUserCommand
+
+    internal fun offerInventoryText(): String = runCatching {
+        val hosts = CredentialVault.listSites(context)
+            .map { it.host to it.autoLogin }
+        val names = fieldStore.listFields().map { it.name }
+        ChatDetailCapturePolicy.offerInventoryText(hosts, names)
+    }.getOrDefault("")
+
+    /** Samajhdar P5: archived trial skills are excluded everywhere. */
+    internal fun archivedSkillIds(): Set<String> = runCatching {
+        SkillLifecycleStore.fromJson(
+            JarvisStore.getSection(JarvisStore.SEC_SKILL_LIFECYCLE) as? String
+        ).archivedIds()
+    }.getOrDefault(emptySet())
+
     internal fun planSkillsContext(goal: String): String {
         return runCatching {
             // 1.65.0 (§11): archived trial skills are not offered.
-            val archived = runCatching {
-                SkillLifecycleStore.fromJson(
-                    JarvisStore.getSection(JarvisStore.SEC_SKILL_LIFECYCLE) as? String
-                ).archivedIds()
-            }.getOrDefault(emptySet())
+            val archived = archivedSkillIds()
             val embeddingScores = runCatching {
                 val goalVec = semanticMemory.encodeQuery(goal) ?: return@runCatching null
                 val cached = SkillEmbeddingCache.load()
@@ -4889,8 +4929,9 @@ class JarvisAgentEngine(
         if (gateReason != "EXECUTE_SKILL skillId blank") return null
         return runCatching {
             InstalledSkills.init(context)
+            val archived = archivedSkillIds()
             val enabled = InstalledSkills.snapshot()
-                .filter { InstalledSkills.isEnabled(it.id) }
+                .filter { InstalledSkills.isEnabled(it.id) && it.id !in archived }
             val ranked = SkillsClient.rankSkillsForGoal(goal, enabled)
             if (ranked.size == 1) decision.copy(skillId = ranked[0].id) else null
         }.getOrNull()
@@ -5785,7 +5826,13 @@ class JarvisAgentEngine(
                             val chat = "Live search nahi mila. Google search page se dekh raha hoon — ye grounded answer nahi hai, scraped snippets hain."
                             JarvisStateRepository.addChatMessage("Jarvis", chat)
                             speak(spoken)
-                            val searchUrl = browserTargetForInput(trimmed)
+                            // Samajhdar P1: the fallback searches the
+                            // DISTILLED question, never the raw
+                            // utterance verbatim.
+                            val distilledQuery = SearchQueryPolicy.distil(trimmed)
+                            val searchUrl = browserTargetForInput(
+                                distilledQuery.ifBlank { trimmed }
+                            )
                             if (searchUrl.isNotBlank()) {
                                 executeBrowserLoad(searchUrl, speakSummary = true)
                             }
@@ -6525,6 +6572,18 @@ class JarvisAgentEngine(
                 )
             ) TalkerDispatcher.TalkerDecision.TALK else classifiedDecision
 
+        // Samajhdar P2: deterministic detail capture before the
+        // planner — except a parked need's TALK answer, which the
+        // resume path below owns (its password routing scrubs +
+        // vault-saves there). A password stated on any other turn
+        // is captured + scrubbed here, never planned with.
+        if (matchedRoutine == null &&
+            !(pendingBrowserAgentNeed != null &&
+                talkerDecision == TalkerDispatcher.TalkerDecision.TALK)
+        ) {
+            if (captureChatDetail(trimmed)) return
+        }
+
         // 1.36.12 (A2): a parked browser-agent question (need_info)
         // outranks everything below — the turn is its answer. A
         // TALK turn resumes the agent on the SAME tab with the
@@ -6535,7 +6594,19 @@ class JarvisAgentEngine(
         if (pendingBrowserAgentNeed != null && matchedRoutine == null) {
             if (talkerDecision == TalkerDispatcher.TalkerDecision.TALK) {
                 val ack = "Theek hai, aage badh raha hoon."
-                JarvisStateRepository.addChatMessage("You", effectiveGoal)
+                // Samajhdar P2: a password answer is scrubbed from
+                // chat persistence — vault only, never the record.
+                val youLine = if (
+                    ChatDetailCapturePolicy.isPasswordAnswer(
+                        pendingBrowserAgentNeed?.question.orEmpty(), effectiveGoal
+                    )
+                ) {
+                    ChatDetailCapturePolicy.scrubbed(
+                        effectiveGoal,
+                        ChatDetailCapturePolicy.passwordFromAnswer(effectiveGoal)
+                    )
+                } else effectiveGoal
+                JarvisStateRepository.addChatMessage("You", youLine)
                 JarvisStateRepository.addChatMessage("Jarvis", ack)
                 persistChat()
                 scope.launch { speak(ack, alreadyPostedToChat = true) }
@@ -6548,7 +6619,7 @@ class JarvisAgentEngine(
                 val cmd = ExecutorCommand(
                     kind = ExecutorCommandKind.EXECUTE_TASK,
                     workKind = ExecutorWorkKind.LOOP,
-                    goal = effectiveGoal,
+                    goal = youLine,
                     params = emptyMap()
                 )
                 when (talkerBus.submit(cmd)) {
@@ -6780,13 +6851,19 @@ class JarvisAgentEngine(
                 // F2 filter, so the user hears Jarvis within ~300 ms
                 // instead of silence until the result lands.
                 scope.launch { speak(ack, alreadyPostedToChat = true, priority = true) }
-                // 1.9.0 (v2, DESIGN §5.4): no silent application —
-                // a chat-only note right after the ack (never spoken:
-                // the ack is already the spoken line for this turn).
+                // Samajhdar P4: the learned-pattern guidance note
+                // ("Seekha hua tareeka use kar raha hoon — …") is
+                // the same announcement class as skill naming, so
+                // it demotes from chat to diagnostics. The guidance
+                // itself still rides in params/context unchanged;
+                // only the user-facing note is gone. (This reverses
+                // the 1.9.0 "no silent application" chat note per
+                // the user's silent-skills order.)
                 guidance?.noteLines?.forEach { note ->
-                    JarvisStateRepository.addChatMessage("Jarvis", note)
+                    JarvisStateRepository.addDiagnostic(
+                        "talker", "GUIDANCE_APPLIED", note.take(160)
+                    )
                 }
-                if (!guidance?.noteLines.isNullOrEmpty()) persistChat()
                 JarvisStateRepository.addDiagnostic(
                     "talker", "ACK_MS",
                     "Talker ack posted ${System.currentTimeMillis() - turnReceivedMs}ms after turn received."
@@ -8036,7 +8113,9 @@ class JarvisAgentEngine(
                     screenImageBase64 = null,
                     deadlineMs = 20_000L,
                     skillsContext = planSkillsContext(trimmed),
-                    workKind = kind
+                    workKind = kind,
+                    tabInventory = tabInventoryText(),
+                    offerInventory = offerInventoryText()
                 )
                 partialPrefetch = PartialPrefetch(trimmed, kind, decision, System.currentTimeMillis())
             } catch (ce: CancellationException) {
@@ -8961,7 +9040,9 @@ class JarvisAgentEngine(
                                 // context — set by the PARSE_ERROR / refusal
                                 // branches below, consumed here, cleared after.
                                 parseRepair = pendingParseRepair,
-                                reAskHint = pendingReAskHint
+                                reAskHint = pendingReAskHint,
+                                tabInventory = tabInventoryText(),
+                                offerInventory = offerInventoryText()
                             )
                         }
                     } ?: continue
@@ -8991,6 +9072,16 @@ class JarvisAgentEngine(
                 JarvisStateRepository.addLog(
                     "Turn $step Decision: action=${decision.action}, thought=${decision.thought}, kind=${decision.decisionKind}, llmMs=$llmMs"
                 )
+                // Samajhdar P1: intent + distilled query ride to
+                // diagnostics ONLY (fill-quality evidence) — no
+                // behaviour gates on them.
+                if (decision.intent.isNotBlank() || decision.searchQuery.isNotBlank()) {
+                    JarvisStateRepository.addDiagnostic(
+                        "intent", "DECISION_INTENT",
+                        "intent=${decision.intent.take(40)} action=${decision.action} " +
+                            "searchQuery=${decision.searchQuery.take(80)}"
+                    )
+                }
 
                 // A-C6 / A-M1 / A-M2: error kinds NEVER complete,
                 // NEVER persist a routine, NEVER index as success.
@@ -10389,18 +10480,51 @@ class JarvisAgentEngine(
      * result / blocker); the browser driver speaks once per
      * browser step by its own contract.
      */
+    /**
+     * Samajhdar P2 (D-Vault-1): automation session check with
+     * the vault fallback — borrow a background tab (purpose =
+     * the automation's work), ensureSession on it, free the
+     * binding. No tab slot -> outcome "no-tab", named honestly
+     * in the run record, never faked as a login attempt.
+     */
+    private suspend fun ensureAutomationSession(
+        url: String,
+        purpose: String
+    ): AutomationSessionGate.EnsureResult {
+        if (AutomationSessionGate.sessionAlive(url)) {
+            return AutomationSessionGate.EnsureResult(true, "session", false)
+        }
+        val taskId = "session-" + System.currentTimeMillis()
+        val tab = JarvisBackgroundBrowser.acquireBackgroundTab(
+            context, taskId, goal = purpose
+        )
+        val result = AutomationSessionGate.ensureSession(
+            context, tab?.webView, url
+        )
+        if (tab != null) JarvisBackgroundBrowser.releaseTaskBinding(taskId)
+        JarvisStateRepository.addDiagnostic(
+            "automation", "ENSURE_SESSION",
+            "host=${TabPurposePolicy.hostOf(url)} outcome=${result.outcome} " +
+                "attempted=${result.attemptedVaultLogin}"
+        )
+        return result
+    }
+
     private suspend fun runFlowPostChain(
         automation: AutomationStore.Automation,
         startedAtMs: Long
     ) {
-        if (!AutomationSessionGate.sessionAlive(FlowVideoPolicy.FLOW_HOST_URL)) {
+        val flowSession = ensureAutomationSession(
+            FlowVideoPolicy.FLOW_HOST_URL, "Flow video banana"
+        )
+        if (!flowSession.alive) {
             val line = FlowVideoPolicy.sessionMissingLine()
             postAutomationChat(line)
             runCatching { speak(line, alreadyPostedToChat = true) }
             recordAutomationRun(
                 automation, startedAtMs,
                 AutomationStore.RunOutcome.BLOCKED_NO_SESSION,
-                "Flow login nahi hai."
+                "Flow login nahi hai (vault try: ${flowSession.outcome})."
             )
             return
         }
@@ -10560,8 +10684,15 @@ class JarvisAgentEngine(
         var allOk = true
         for (platform in platforms) {
             val sessionUrl = SocialPostPolicy.sessionUrl(platform)
-            if (!AutomationSessionGate.sessionAlive(sessionUrl)) {
+            val session = ensureAutomationSession(
+                sessionUrl, "${SocialPostPolicy.displayName(platform)} par post karna"
+            )
+            if (!session.alive) {
                 postAutomationChat(SocialPostPolicy.sessionMissingLine(platform))
+                JarvisStateRepository.addDiagnostic(
+                    "automation", "POST_SESSION",
+                    "platform=$platform outcome=${session.outcome}"
+                )
                 allOk = false
                 continue
             }
@@ -10636,10 +10767,12 @@ class JarvisAgentEngine(
      */
     private suspend fun runAutonomousBrowserTask(goal: String, startUrl: String): Pair<Boolean, String> {
         val taskId = "agent-" + System.currentTimeMillis()
-        val start = startUrl.ifBlank {
-            GOOGLE_SEARCH_URL + URLEncoder.encode(goal, "UTF-8")
-        }
-        val bgTab = JarvisBackgroundBrowser.acquireBackgroundTab(context, taskId)
+        // Samajhdar P1: never start from a verbatim search of the
+        // raw goal — an explicit URL wins, a named site/domain
+        // goes straight there, else a distilled keyword search
+        // (SearchQueryPolicy).
+        val start = SearchQueryPolicy.startUrlFor(goal, startUrl)
+        val bgTab = JarvisBackgroundBrowser.acquireBackgroundTab(context, taskId, goal = goal)
         if (bgTab == null) {
             val line = "Browser agent shuru nahi hua — saare 5 tab band ho gaye hain. Ek tab band karke dobara bolo."
             return false to line
@@ -10662,14 +10795,162 @@ class JarvisAgentEngine(
      * fills the form / proceeds. The need is cleared up front —
      * if the resumed run parks again it sets a fresh need.
      */
+    /**
+     * Samajhdar P2 — vault-save confirm for a password the user
+     * stated in chat. One explicit confirm (never silent-save),
+     * host/username asked only when the message did not name
+     * them, value never echoed/logged/persisted outside the
+     * encrypted vault. Returns true when saved (auto-login ON —
+     * the confirm wording says so).
+     */
+    private suspend fun confirmAndSaveChatPassword(
+        hostHint: String,
+        usernameHint: String,
+        password: String
+    ): Boolean {
+        var host = CredentialVaultPolicy.normalizeHost(hostHint).orEmpty()
+        if (host.isBlank()) {
+            val reply = askUserVoice(
+                "Ye password kis site ka hai? Site ka naam bolo, jaise flow99.in"
+            )?.trim().orEmpty()
+            host = CredentialVaultPolicy.normalizeHost(
+                reply.split(Regex("\\s+")).firstOrNull { it.contains('.') } ?: reply
+            ).orEmpty()
+        }
+        if (host.isBlank()) {
+            val line = "Site samajh nahi aayi — password save nahi kiya. " +
+                "Site ka naam ke saath dobara bata do."
+            JarvisStateRepository.addChatMessage("Jarvis", line)
+            persistChat()
+            speak(line, alreadyPostedToChat = true)
+            return false
+        }
+        var username = usernameHint.trim()
+        if (username.isBlank()) {
+            username = runCatching {
+                fieldStore.lookup("email")?.value
+            }.getOrNull().orEmpty()
+        }
+        if (username.isBlank()) {
+            username = askUserVoice(
+                "$host ka username ya email kya hai?"
+            )?.trim().orEmpty()
+        }
+        if (username.isBlank()) {
+            val line = "Username nahi mila — $host ka login save nahi kiya."
+            JarvisStateRepository.addChatMessage("Jarvis", line)
+            persistChat()
+            speak(line, alreadyPostedToChat = true)
+            return false
+        }
+        val reply = askUserVoice(
+            "$host ka login vault me save kar dun? Agli baar main khud login kar lunga."
+        )
+        if (reply == null ||
+            !(isAffirmativeReply(reply.lowercase()) || isYesReply(reply))
+        ) {
+            val line = "Theek hai — $host ka login save nahi kiya."
+            JarvisStateRepository.addChatMessage("Jarvis", line)
+            persistChat()
+            speak(line, alreadyPostedToChat = true)
+            return false
+        }
+        val saved = CredentialVault.save(
+            context, host, username, password, autoLogin = true
+        )
+        if (saved) AutoLoginRunner.clearAttempted(host)
+        val line = if (saved) {
+            "$host ka login vault me save ho gaya (encrypted) — agli baar khud login kar lunga."
+        } else {
+            "$host ka login save nahi ho paya — vault khul nahi raha, Browser tab se save karo."
+        }
+        JarvisStateRepository.addChatMessage("Jarvis", line)
+        persistChat()
+        speak(line, alreadyPostedToChat = true)
+        return saved
+    }
+
+    /**
+     * Samajhdar P2 — deterministic chat-detail capture, run
+     * before the planner. Returns true when the turn is consumed
+     * (pure detail statement, or a password routed to the vault
+     * confirm with the chat line scrubbed). A detail riding
+     * along with real work is saved and the turn continues.
+     */
+    private fun captureChatDetail(trimmed: String): Boolean {
+        val capture = ChatDetailCapturePolicy.detect(trimmed) ?: return false
+        return when (capture) {
+            is ChatDetailCapturePolicy.Capture.Detail -> {
+                val saved = runCatching {
+                    fieldStore.saveDetailField(capture.name, capture.value)
+                }.getOrDefault(false)
+                if (!capture.pureTurn) {
+                    if (saved) {
+                        JarvisStateRepository.addDiagnostic(
+                            "fields", "CHAT_DETAIL_SAVED",
+                            "field=${capture.name} saved from chat (value never logged)"
+                        )
+                    }
+                    false
+                } else {
+                    JarvisStateRepository.addChatMessage("You", trimmed)
+                    val line = if (saved) {
+                        "Yaad rakh liya — ${capture.name} save ho gaya. " +
+                            "Form bharte waqt khud bhar dunga, dobara nahi maangunga."
+                    } else {
+                        "${capture.name} save nahi ho paya — dobara bata do."
+                    }
+                    JarvisStateRepository.addChatMessage("Jarvis", line)
+                    persistChat()
+                    scope.launch { speak(line, alreadyPostedToChat = true) }
+                    true
+                }
+            }
+            is ChatDetailCapturePolicy.Capture.Password -> {
+                // Scrubbed chat line — the value never persists.
+                JarvisStateRepository.addChatMessage(
+                    "You",
+                    ChatDetailCapturePolicy.scrubbed(trimmed, capture.password)
+                )
+                persistChat()
+                scope.launch {
+                    confirmAndSaveChatPassword(
+                        capture.host, capture.username, capture.password
+                    )
+                }
+                true
+            }
+        }
+    }
+
     private suspend fun resumeBrowserAgentTask(answer: String): Pair<Boolean, String> {
         // 1.36.16 (K1): restore from disk — the need may have been
         // parked before a process kill.
         restorePendingBrowserAgentNeed()
         val need = pendingBrowserAgentNeed ?: return false to "Koi ruka hua browser kaam nahi hai."
         setPendingBrowserAgentNeed(null)
-        val resumedGoal = "${need.goal} (user ne bataya: $answer)"
-        val bgTab = JarvisBackgroundBrowser.acquireBackgroundTab(context, need.taskId)
+        // Samajhdar P2: a password-shaped answer NEVER rides in
+        // the goal text (it would enter every later prompt). It
+        // goes to the vault behind one confirm; the resumed goal
+        // only says the login is saved, and the sense round's
+        // login-wall intercept does the fill deterministically.
+        val resumedGoal = if (
+            ChatDetailCapturePolicy.isPasswordAnswer(need.question, answer)
+        ) {
+            val password = ChatDetailCapturePolicy.passwordFromAnswer(answer)
+            val host = CredentialVaultPolicy.normalizeHost(need.currentUrl).orEmpty()
+            val username = Regex("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}")
+                .find(answer)?.value.orEmpty()
+            val saved = confirmAndSaveChatPassword(host, username, password)
+            if (saved) {
+                "${need.goal} (user ne login de diya hai aur vault me save hai — auto-login se aage badho)"
+            } else {
+                "${need.goal} (login save nahi hua — login wall par ruk kar user se poochho)"
+            }
+        } else {
+            "${need.goal} (user ne bataya: $answer)"
+        }
+        val bgTab = JarvisBackgroundBrowser.acquireBackgroundTab(context, need.taskId, goal = need.goal)
         if (bgTab == null) {
             val line = "Browser tab band ho gaya — dobara bolo to phir se kholunga."
             return false to line
@@ -10839,6 +11120,10 @@ class JarvisAgentEngine(
         // 1.36.18 (U7): one malformed-step repair retry per TASK
         // (not per round — the counter lives outside the loop).
         var stepNullRetries = 0
+        // Samajhdar P2: one vault auto-login attempt per
+        // task+host in this run (a resume is a new run — the
+        // user may have just saved the login we parked for).
+        val loginAttemptedHosts = mutableSetOf<String>()
 
         // 1.36.19 (C2): per-chunk ceiling — the chunk's step budget
         // or deadline. With progress (stepCount>0) the task CONTINUES
@@ -10998,6 +11283,73 @@ class JarvisAgentEngine(
                 saveAgentRecord(taskId, goal, tabId, currentUrl, stepCount, "PARKED", "need_info: otp")
                 return false to line
             }
+            // Samajhdar P2 — deterministic login-wall intercept,
+            // beside the OTP gate and BEFORE any LLM call: a
+            // password field (or login path + username field) is
+            // a wall Jarvis handles itself. Vault record + consent
+            // -> ONE AutoLoginRunner attempt on this task tab,
+            // then re-sense. OTP/captcha landing -> park (human
+            // only, SL-3/SL-4). No credentials / auto-login off
+            // -> park with the specific ask. The LLM never fills
+            // a password and never guesses one.
+            if (inventory != null) {
+                if (inventory.url.isNotBlank()) currentUrl = inventory.url
+                val loginHost = CredentialVaultPolicy.normalizeHost(currentUrl)
+                if (loginHost != null && loginHost !in loginAttemptedHosts &&
+                    LoginWallPolicy.isLoginWall(inventory, currentUrl)
+                ) {
+                    loginAttemptedHosts.add(loginHost)
+                    val outcome = runCatching {
+                        AutoLoginRunner.attemptLogin(
+                            context, webView, currentUrl, loadFirst = false
+                        )
+                    }.getOrElse { e ->
+                        if (e is CancellationException) throw e
+                        AutoLoginDriver.Outcome.FAILED_FILL_ERROR
+                    }
+                    JarvisStateRepository.addDiagnostic(
+                        "browser", "LOGIN_WALL",
+                        "host=$loginHost outcome=$outcome"
+                    )
+                    when (outcome) {
+                        AutoLoginDriver.Outcome.SUCCESS,
+                        AutoLoginDriver.Outcome.SKIPPED_HAS_SESSION -> {
+                            history.add("auto-login: $loginHost session ban gaya")
+                            if (!subTask) {
+                                JarvisStateRepository.addChatMessage(
+                                    "Jarvis", "$loginHost par login ho gaya — aage badh raha hoon."
+                                )
+                                persistChat()
+                            }
+                            stepCount++
+                            chunkSteps++
+                            delay(500)
+                            continue
+                        }
+                        else -> {
+                            val line = when (outcome) {
+                                AutoLoginDriver.Outcome.NO_CREDENTIALS ->
+                                    LoginWallPolicy.parkAskLine(loginHost, autoLoginOff = false)
+                                AutoLoginDriver.Outcome.SKIPPED_AUTO_LOGIN_OFF ->
+                                    LoginWallPolicy.parkAskLine(loginHost, autoLoginOff = true)
+                                else -> AutoLoginDriver.hintLine(outcome)
+                            }
+                            hadGatedStep = true
+                            postAgentLine(line)
+                            if (!subTask) {
+                                setPendingBrowserAgentNeed(
+                                    PendingBrowserNeed(taskId, goal, tabId, currentUrl, line)
+                                )
+                            }
+                            saveAgentRecord(
+                                taskId, goal, tabId, currentUrl, stepCount,
+                                "PARKED", "need_info: login $outcome"
+                            )
+                            return false to line
+                        }
+                    }
+                }
+            }
             // 1.44.0 (P1 — Screen Map): read the live elements,
             // reuse the stored map when the screen matches, and
             // refresh the stored map every sense round (a changed
@@ -11076,7 +11428,9 @@ class JarvisAgentEngine(
             var step = llmClient.decideBrowserAgentStep(
                 goal, pageText, history, imageBase64 = visionFrame,
                 elementsNumbered = somElements.isNotEmpty(),
-                screenMapText = screenMapText
+                screenMapText = screenMapText,
+                offerInventory = offerInventoryText(),
+                tabInventory = tabInventoryText()
             )
             if (step == null && stepNullRetries < 1) {
                 stepNullRetries++
@@ -11085,7 +11439,9 @@ class JarvisAgentEngine(
                     goal, pageText, history, imageBase64 = visionFrame,
                     elementsNumbered = somElements.isNotEmpty(),
                     screenMapText = screenMapText,
-                    parseRepair = "Previous step reply could not be parsed as step JSON."
+                    parseRepair = "Previous step reply could not be parsed as step JSON.",
+                    offerInventory = offerInventoryText(),
+                    tabInventory = tabInventoryText()
                 )
             }
             if (step == null) {
@@ -11245,6 +11601,10 @@ class JarvisAgentEngine(
             val job = JSONObject().apply {
                 put("id", "$taskId-s$stepCount")
                 put("steps", jobSteps)
+                // Samajhdar P2: the user's own words, so a value
+                // given THIS turn beats the remembered one at
+                // fill time (FieldFillPolicy verbatim rule).
+                put("user_turn", goal)
             }
             val jobResult = runCatching {
                 jobEngine.run(
@@ -11331,7 +11691,7 @@ class JarvisAgentEngine(
         val inputs = ArrayList<CrossTabSynthesisPolicy.TabExtract>()
         for ((i, url) in step.urls.withIndex()) {
             val subTaskId = "$taskId-cmp$i"
-            val subTab = JarvisBackgroundBrowser.acquireBackgroundTab(context, subTaskId)
+            val subTab = JarvisBackgroundBrowser.acquireBackgroundTab(context, subTaskId, goal = step.question)
             if (subTab == null) {
                 inputs.add(
                     CrossTabSynthesisPolicy.TabExtract(
@@ -11472,11 +11832,84 @@ class JarvisAgentEngine(
                 hadGatedStep = hadGatedStep, hadCaptcha = hadCaptcha
             )
         ) return
-        val skill = BrowserFlowSkillPolicy.toSkill(goal, site, startUrl, doneResult, steps) ?: return
-        val outcome = runCatching {
+        // Samajhdar P5 defence in depth: a password-shaped goal
+        // never enters a playbook (resume routing already keeps
+        // it out; this is the second wall).
+        val safeGoal = if (ChatDetailCapturePolicy.detect(goal)
+                is ChatDetailCapturePolicy.Capture.Password
+        ) {
+            ChatDetailCapturePolicy.scrubbed(
+                goal, ChatDetailCapturePolicy.passwordFromAnswer(goal)
+            )
+        } else goal
+        val skill = BrowserFlowSkillPolicy.toSkill(
+            safeGoal, site, startUrl, doneResult, steps,
+            knownPersonalValues = runCatching {
+                fieldStore.listFields().map { it.value }
+            }.getOrDefault(emptyList())
+        ) ?: return
+        // Safety classify (SL-12): secret steps / REJECT refuse
+        // local install outright — no ask, no claim.
+        val refusal = BrowserFlowSkillPolicy.localInstallRefusal(skill, startUrl)
+        if (refusal != null) {
+            JarvisStateRepository.addDiagnostic(
+                "skills", "FLOW_LEARN_REFUSED", refusal
+            )
+            return
+        }
+        // Already learned this tareeka? Do not ask again.
+        InstalledSkills.init(context)
+        if (InstalledSkills.snapshot().any { it.id == skill.skillId }) return
+        // One confirm, plain words (P4: no "skill" announcement).
+        // The existing voice-ask mechanism is the confirm card.
+        val reply = askUserVoice(
+            "Ye tareeka yaad rakh lun? Agli baar khud kar lunga."
+        )
+        if (reply == null ||
+            !(isAffirmativeReply(reply.lowercase()) || isYesReply(reply))
+        ) {
+            JarvisStateRepository.addDiagnostic(
+                "skills", "FLOW_LEARN_DECLINED", "user ne haan nahi bola"
+            )
+            return
+        }
+        // Local install as TRIAL: installed store + lifecycle.
+        InstalledSkills.persistOne(
+            context,
+            SkillsClient.CatalogSkill(
+                id = skill.skillId,
+                name = skill.name,
+                description = skill.description,
+                category = "local-learned",
+                tier = "free",
+                installed = true,
+                trigger = safeGoal,
+                instructions = skill.instructions,
+                allowedTools = listOf("BROWSER_AGENT"),
+                steps = skill.manifestSteps,
+                gate = "none",
+                argsJson = "",
+                version = "1.0.0"
+            )
+        )
+        runCatching {
+            val map = SkillLifecycleStore.fromJson(
+                JarvisStore.getSection(JarvisStore.SEC_SKILL_LIFECYCLE) as? String
+            )
+            JarvisStore.setSection(
+                JarvisStore.SEC_SKILL_LIFECYCLE,
+                SkillLifecycleStore.toJson(
+                    SkillLifecycleStore.recordLearned(map, skill.skillId)
+                )
+            )
+        }
+        // Hub proposal = optional sharing, not a gate. Filed
+        // after local install; its failure changes nothing.
+        val proposalId = runCatching {
             selfExtensionLoop.fileBrowserFlowProposal(skill, startUrl)
-        }.getOrNull() ?: return
-        val proposalId = (outcome as? SelfExtensionLoop.LoopOutcome.ProposalFiled)?.proposalId ?: return
+        }.getOrNull().let {
+            (it as? SelfExtensionLoop.LoopOutcome.ProposalFiled)?.proposalId ?: ""
+        }
         runCatching {
             val stored = BrowserFlowSkillPolicy.storedFlowSkillsFromJson(
                 JarvisStore.getSection(JarvisStore.SEC_BROWSER_FLOW_SKILLS) as? String
@@ -11489,7 +11922,7 @@ class JarvisAgentEngine(
                 )
             )
         }
-        val line = "Is browser kaam ka skill bana diya (${skill.name}) — approval ke liye proposal bhej diya hai."
+        val line = "Theek hai, ye tareeka yaad rakh liya — agli baar khud kar lunga."
         JarvisStateRepository.addChatMessage("Jarvis", line)
         persistChat()
     }
@@ -11511,7 +11944,7 @@ class JarvisAgentEngine(
         tasks.mapIndexed { i, task ->
             async {
                 val subTaskId = "$parentTaskId-fan$i"
-                val tab = JarvisBackgroundBrowser.acquireBackgroundTab(context, subTaskId)
+                val tab = JarvisBackgroundBrowser.acquireBackgroundTab(context, subTaskId, goal = task.goal)
                 if (tab == null) {
                     return@async task to (false to "Background tab nahi mila — saare tab band hain.")
                 }
@@ -11565,11 +11998,15 @@ class JarvisAgentEngine(
         // hijack: the load runs in the task's tab even while the
         // user watches the Browser tab (M1).
         val taskId = "search-" + System.currentTimeMillis()
-        val bgTab = JarvisBackgroundBrowser.acquireBackgroundTab(context, taskId)
+        val bgTab = JarvisBackgroundBrowser.acquireBackgroundTab(
+            context, taskId, goal = question.ifBlank { url }
+        )
         return runBrowserTask(
             taskId, question.ifBlank { url }.take(80), BrowserTaskKind.SEARCH, bgTab?.id
         ) {
-            val tabNow = bgTab ?: JarvisBackgroundBrowser.acquireBackgroundTab(context, taskId)
+            val tabNow = bgTab ?: JarvisBackgroundBrowser.acquireBackgroundTab(
+                context, taskId, goal = question.ifBlank { url }
+            )
             if (tabNow == null) {
                 "OPEN_BROWSER queued (koi live tab slot khaali nahi — thodi der me dobara bolo)"
             } else {
@@ -11685,11 +12122,15 @@ class JarvisAgentEngine(
         // the visible page is never navigated away (M1). The
         // same-search read shortcut above stays (no hijack, no reload).
         val taskId = "search-" + System.currentTimeMillis()
-        val bgTab = JarvisBackgroundBrowser.acquireBackgroundTab(context, taskId)
+        val bgTab = JarvisBackgroundBrowser.acquireBackgroundTab(
+            context, taskId, goal = question
+        )
         return runBrowserTask(
             taskId, question.take(80), BrowserTaskKind.SEARCH, bgTab?.id
         ) {
-            val tabNow = bgTab ?: JarvisBackgroundBrowser.acquireBackgroundTab(context, taskId)
+            val tabNow = bgTab ?: JarvisBackgroundBrowser.acquireBackgroundTab(
+                context, taskId, goal = question
+            )
             if (tabNow == null) {
                 failSearchAnswer(url, "koi live tab slot khaali nahi — thodi der me dobara bolo")
             } else {
@@ -11877,7 +12318,9 @@ class JarvisAgentEngine(
      * generic skill-step executor. Runs an installed skill's
      * manifest steps (capped at SkillStepExecutor.MAX_SKILL_STEPS):
      *  - the skill's own gate first: "confirm"/"approval" asks
-     *    once per session ("<name> skill chalau?"); a decline
+     *    once per session in plain words ("Ye kaam karun?" —
+     *    Samajhdar P4: the ask never names the skill or its id;
+     *    the yes/no consent semantics are unchanged); a decline
      *    aborts the skill, never the whole turn silently.
      *  - a step naming a KNOWN planner action runs through the
      *    loop's own gate + dispatch (a synthetic sub-decision) —
@@ -11916,7 +12359,11 @@ class JarvisAgentEngine(
             // confirmation — SL-12), persist the manifest, then
             // run it in this same turn. A decline or an install
             // failure fails honestly with the reason.
-            val reply = askUserVoice("'${d.skillId}' skill install nahi hai — install karke chalau?")
+            // Samajhdar P4: plain-words ask — no "skill", no raw
+            // catalog id spoken. Same yes/no consent (SL-12).
+            val reply = askUserVoice(
+                "Ye kaam ke liye ek nayi cheez install karni hogi — install karke chalau?"
+            )
                 ?: return ActionResult(false, "EXECUTE_SKILL('${d.skillId}') -> not installed (question not spoken)")
             if (!isAffirmativeReply(reply.lowercase()) && !isYesReply(reply)) {
                 return ActionResult(false, "EXECUTE_SKILL('${d.skillId}') -> not installed (user declined install)")
@@ -11934,11 +12381,17 @@ class JarvisAgentEngine(
                     if (skill == null) {
                         return ActionResult(false, "EXECUTE_SKILL('${d.skillId}') -> installed but manifest missing")
                     }
-                    JarvisStateRepository.addChatMessage("Jarvis", "'${skill.name}' install ho gaya — chala raha hoon.")
-                    persistChat()
+                    // Samajhdar P4: install narration demoted to
+                    // diagnostics — the ack/result lines are what
+                    // the user sees.
+                    JarvisStateRepository.addDiagnostic(
+                        "skills", "INSTALL_AND_RUN",
+                        "skill=${skill.id} installed on user approval, running"
+                    )
                 }
                 is SkillsClient.InstallOutcome.TierRequired -> {
-                    val line = "'${d.skillId}' ${installed.requiredTier} plan me hai — aapka plan: ${installed.planTier.ifBlank { "Free" }}. Upgrade ke bina install nahi hoga."
+                    // Samajhdar P4: plain blocker, no raw catalog id.
+                    val line = "Ye kaam ${installed.requiredTier} plan me hai — aapka plan: ${installed.planTier.ifBlank { "Free" }}. Upgrade ke bina ye nahi hoga."
                     JarvisStateRepository.addChatMessage("Jarvis", line)
                     persistChat()
                     return ActionResult(false, "EXECUTE_SKILL('${d.skillId}') -> install blocked: tier ${installed.requiredTier}")
@@ -11961,8 +12414,18 @@ class JarvisAgentEngine(
                 }
             }
         }
+        if (skill.id in archivedSkillIds()) {
+            // Samajhdar P5: an archived trial is never run again,
+            // even if the model emits its id.
+            val line = "Wo tareeka pehle fail hua tha, isliye hata diya — dusre tareeke se karta hoon."
+            JarvisStateRepository.addChatMessage("Jarvis", line)
+            persistChat()
+            return ActionResult(false, "EXECUTE_SKILL('${skill.id}') -> archived")
+        }
         if (!InstalledSkills.isEnabled(skill.id)) {
-            val line = "'${skill.name}' skill band hai — Skills tab se on karo."
+            // Samajhdar P4: genuine blocker, plain words (the tab
+            // name stays — that is where the user fixes it).
+            val line = "Ye kaam band hai — Skills tab se on karo to kar dunga."
             JarvisStateRepository.addChatMessage("Jarvis", line)
             persistChat()
             return ActionResult(false, "EXECUTE_SKILL('${skill.id}') -> disabled")
@@ -11971,7 +12434,9 @@ class JarvisAgentEngine(
         if (gate == "confirm" || gate == "approval") {
             val key = "EXECUTE_SKILL:${skill.id}"
             if (!confirmedSensitiveKeys.contains(key)) {
-                val reply = askUserVoice("'${skill.name}' skill chalau?")
+                // Samajhdar P4: gate ask names the ACTION, not the
+                // skill. Consent semantics unchanged (SL-12).
+                val reply = askUserVoice("Ye kaam karun?")
                     ?: return ActionResult(false, "EXECUTE_SKILL('${skill.id}') -> question not spoken")
                 if (!isAffirmativeReply(reply.lowercase()) && !isYesReply(reply)) {
                     return ActionResult(false, "EXECUTE_SKILL('${skill.id}') -> user declined")
@@ -12042,9 +12507,11 @@ class JarvisAgentEngine(
         val skillRunId = SkillRunRecord.runId(skill.id, skillStartedAtMs)
         runCatching { SkillRunStore.start(skillRunId, skill.id, skillGoal, skillStartedAtMs) }
         if (steps.isEmpty()) {
-            val line = "'${skill.name}' skill ke instructions follow kar raha hoon."
-            JarvisStateRepository.addChatMessage("Jarvis", line)
-            persistChat()
+            // Samajhdar P4: playbook narration demoted to
+            // diagnostics — silent use, result only.
+            JarvisStateRepository.addDiagnostic(
+                "skills", "PLAYBOOK_ARMED", "skill=${skill.id} playbook armed"
+            )
             // A playbook-only skill has no steps to resume —
             // nothing to keep in the journal. The run record
             // still closes (playbook armed = done).
@@ -12071,7 +12538,7 @@ class JarvisAgentEngine(
                     outcomes += "playbook armed"
                 }
                 SkillStepExecutor.isKnownActionStep(step) -> {
-                    val sub = subDecisionForSkillStep(d, step)
+                    val sub = subDecisionForSkillStep(d, step, skill.instructions)
                     val (gateOutcome, gateReason) = checkExecutionGate(sub, false)
                     if (gateOutcome != GateOutcome.ALLOW) {
                         outcomes += "step '$step' gate ne roka: $gateReason"
@@ -12156,9 +12623,13 @@ class JarvisAgentEngine(
         if (resumeEntry == null && SkillStepExecutor.stepsTruncated(manifestSteps)) {
             outcomes += "note: skill ke ${manifestSteps.size} steps me se sirf ${SkillStepExecutor.MAX_SKILL_STEPS} chalaye (cap)"
         }
-        val line = "'${skill.name}' skill: ${outcomes.joinToString("; ")}"
-        JarvisStateRepository.addChatMessage("Jarvis", line)
-        persistChat()
+        // Samajhdar P4: the raw step-outcome dump demotes to
+        // diagnostics (the run record keeps the audit trail); the
+        // user gets the result line via the ActionResult summary.
+        JarvisStateRepository.addDiagnostic(
+            "skills", "SKILL_OUTCOMES",
+            "skill=${skill.id}: ${outcomes.joinToString("; ").take(300)}"
+        )
         val ok = outcomes.none { it.contains("fail") || it.contains("gate ne roka") }
         // 1.66.0: close the durable run record (DONE / FAILED) —
         // the journal entries below are the resume pointer; the
@@ -12202,9 +12673,25 @@ class JarvisAgentEngine(
      *  with the step as the action. The skill's free-text args fill
      *  the step's primary text field (and taskRef for a resume) when
      *  the model did not give one. */
-    private fun subDecisionForSkillStep(d: AgentDecision, step: String): AgentDecision {
+    private fun subDecisionForSkillStep(
+        d: AgentDecision,
+        step: String,
+        instructions: String = ""
+    ): AgentDecision {
         var sub = d.copy(action = step)
         if (sub.text.isBlank() && d.skillArgs.isNotBlank()) sub = sub.copy(text = d.skillArgs)
+        // Samajhdar P5: a locally learned browser-flow playbook
+        // must reach the browser agent — the goal carries the
+        // recorded tareeka (parameterised, no values), so the
+        // next run re-derives steps live instead of starting cold.
+        if (step == "BROWSER_AGENT" && instructions.isNotBlank() &&
+            !sub.text.contains("Browser flow (pehle")
+        ) {
+            val base = sub.text.ifBlank { d.skillArgs }
+            sub = sub.copy(
+                text = (base + "\nYaad kiya hua tareeka:\n" + instructions).trim()
+            )
+        }
         if (step == "RESUME_TASK" && sub.taskRef.isBlank() && d.skillArgs.isNotBlank()) {
             sub = sub.copy(taskRef = d.skillArgs)
         }
@@ -12345,6 +12832,30 @@ class JarvisAgentEngine(
                 ActionResult(false, "ROUTINE(create) -> ${armed.message.take(100)}")
             }
         }
+    }
+
+    /**
+     * Samajhdar P3 — purpose-aware foreground show: pick/reuse/
+     * open the right tab FIRST (JarvisBackgroundBrowser
+     * .prepareForegroundShow), then hand the URL to the host,
+     * which switches to the Browser tab and loads into the now
+     * -active tab only when the URL differs. Returns the honest
+     * note (reused / new / cap-overwrite) for the summary; the
+     * cap-overwrite case is also said in chat.
+     */
+    private fun showBrowserPagePurpose(url: String, purpose: String): String {
+        val note = runCatching {
+            JarvisBackgroundBrowser.prepareForegroundShow(context, url, purpose)
+        }.getOrDefault("tab taiyaar nahi hua")
+        if (note.contains("badalna pada")) {
+            JarvisStateRepository.addChatMessage(
+                "Jarvis",
+                "Saare 5 tab band hain — khula hua tab hi badalna pada."
+            )
+            persistChat()
+        }
+        onShowBrowserPage?.invoke(url)
+        return note
     }
 
     private suspend fun executeDecisionAction(
@@ -12575,7 +13086,12 @@ class JarvisAgentEngine(
                 // link and do something) in its own background tab.
                 // The driver speaks ONLY the result / question /
                 // blocker; progress goes to chat, never to voice.
-                val (done, outcome) = runAutonomousBrowserTask(d.text, d.browserUrl)
+                // Samajhdar P1: no named start URL -> the distilled
+                // searchQuery is the start hint (startUrlFor turns
+                // it into a keyword search, never the raw goal).
+                val (done, outcome) = runAutonomousBrowserTask(
+                    d.text, d.browserUrl.ifBlank { d.searchQuery }
+                )
                 ActionResult(done, "BROWSER_AGENT('${d.text}') -> $outcome")
             }
 
@@ -13774,11 +14290,17 @@ class JarvisAgentEngine(
             // spends the user's Flow credits (metered, not a
             // payment) — the chat line says so.
             "FLOW_VIDEO" -> {
-                if (!AutomationSessionGate.sessionAlive(FlowVideoPolicy.FLOW_HOST_URL)) {
+                val flowSession = ensureAutomationSession(
+                    FlowVideoPolicy.FLOW_HOST_URL, "Flow video banana"
+                )
+                if (!flowSession.alive) {
                     val line = FlowVideoPolicy.sessionMissingLine()
                     JarvisStateRepository.addChatMessage("Jarvis", line)
                     persistChat()
-                    ActionResult(false, "FLOW_VIDEO -> no Flow session")
+                    ActionResult(
+                        false,
+                        "FLOW_VIDEO -> no Flow session (vault try: ${flowSession.outcome})"
+                    )
                 } else {
                     val videoFile = generateFlowVideo(d.videoPrompt, d.videoDurationSec, emptyList())
                     if (videoFile == null) {
@@ -14279,7 +14801,9 @@ class JarvisAgentEngine(
                             SkillLifecycleStore.toJson(after)
                         )
                         if (after.isArchived(d.skillId) && !before.isArchived(d.skillId)) {
-                            val line = "'${d.skillId}' skill 2 baar fail hui — archive kar diya, ab use suggest nahi karunga."
+                            // Samajhdar P4: plain outcome line, no
+                            // raw catalog id.
+                            val line = "Ek tareeka 2 baar fail hua — use hata diya, ab wo suggest nahi karunga."
                             JarvisStateRepository.addChatMessage("Jarvis", line)
                             persistChat()
                         }
@@ -14303,19 +14827,17 @@ class JarvisAgentEngine(
                 if (capability.isBlank()) {
                     ActionResult(false, "LEARN_SKILL -> capability blank")
                 } else {
-                    // 1.65.0 (§4.2): Mika's Eligibility gate — a
-                    // skill is drafted only from a run that
-                    // qualifies (≥5 non-failed steps, no handover,
-                    // not a replay; the user has not finished the
-                    // task — the run is still in flight). An
-                    // ineligible learn is refused with the reason,
-                    // and the model re-plans (it can still do the
-                    // task another way, or ask the user).
+                    // Samajhdar P5: LEARN_SKILL is learn-on-demand
+                    // — it bypasses the ≥5-step draft-from-run
+                    // gate (handover/replay checks stay for the
+                    // draft path). Safety classification inside
+                    // planLearnCapability is unchanged (SL-12).
                     val eligibility = SkillLifecycle.checkEligibility(
                         actionVerbs = SkillLifecycle.countActionVerbs(currentRunTrajectory),
                         skippedHandover = SkillLifecycle.hasSkippedHandover(currentRunTrajectory),
                         isReplay = runWasSeeded,
-                        userFinishedIt = false
+                        userFinishedIt = false,
+                        mode = SkillLifecycle.LearnMode.LEARN_ON_DEMAND
                     )
                     if (!eligibility.eligible) {
                         ActionResult(false, "LEARN_SKILL('$capability') -> not eligible: ${eligibility.reason}")
@@ -14556,6 +15078,176 @@ class JarvisAgentEngine(
                 }
             }
 
+            // Samajhdar P3 — planner tab verbs, wired to the
+            // existing JarvisBackgroundBrowser APIs (newTab /
+            // switchTab / closeTab / listTabStates — reachable
+            // from the engine directly, not Compose-only).
+            "TAB_LIST" -> {
+                val inventory = tabInventoryText()
+                if (inventory.isBlank()) {
+                    ActionResult(true, "TAB_LIST -> koi tab khula nahi hai")
+                } else {
+                    ActionResult(true, "TAB_LIST ->\n$inventory")
+                }
+            }
+
+            "TAB_OPEN" -> {
+                val purpose = d.text.ifBlank { loopUserCommand }
+                val label = TabPurposePolicy.labelFor(purpose)
+                val rawUrl = d.browserUrl.ifBlank { d.searchQuery }
+                val url = if (rawUrl.isBlank()) "" else browserTargetForInput(
+                    if (SearchQueryPolicy.looksLikeSentence(rawUrl)) {
+                        SearchQueryPolicy.distil(rawUrl).ifBlank { rawUrl }
+                    } else rawUrl
+                )
+                val liveIds = JarvisBackgroundBrowser.listTabs()
+                    .map { it.id }.toSet()
+                val liveStates = JarvisBackgroundBrowser.listTabStates()
+                    .filter { it.tabId in liveIds }
+                val reusable = TabPurposePolicy.findReusableTab(
+                    liveStates, label, TabPurposePolicy.hostOf(url)
+                )
+                when {
+                    reusable != null -> {
+                        JarvisBackgroundBrowser.switchTab(reusable.tabId)
+                        if (label.isNotBlank()) {
+                            JarvisBackgroundBrowser.setTabPurpose(reusable.tabId, label)
+                        }
+                        val loadNote = if (url.isNotBlank() &&
+                            JarvisBackgroundBrowser.activeTabUrl() != url
+                        ) {
+                            val result = JarvisBackgroundBrowser.browse(
+                                context, url, tabId = reusable.tabId
+                            )
+                            "load=${result.status}"
+                        } else "page pehle se khula hai"
+                        if (url.isNotBlank()) onShowBrowserPage?.invoke(url)
+                        ActionResult(
+                            true,
+                            "TAB_OPEN -> usi kaam wala tab reuse kiya " +
+                                "(${reusable.tabId}, purpose='$label', $loadNote)"
+                        )
+                    }
+                    else -> {
+                        val created = JarvisBackgroundBrowser.newTab(
+                            context, purpose = label
+                        )
+                        if (created == null) {
+                            ActionResult(
+                                false,
+                                "TAB_OPEN -> naya tab nahi khula: saare 5 live " +
+                                    "tab band hain. Ek tab band karke dobara bolo " +
+                                    "(inventory: ${tabInventoryText().replace("\n", "; ")})"
+                            )
+                        } else {
+                            val loadNote = if (url.isNotBlank()) {
+                                val result = JarvisBackgroundBrowser.browse(
+                                    context, url, tabId = created.id
+                                )
+                                "load=${result.status}"
+                            } else "khaali tab"
+                            if (url.isNotBlank()) onShowBrowserPage?.invoke(url)
+                            ActionResult(
+                                true,
+                                "TAB_OPEN -> naya tab khola (${created.id}, " +
+                                    "purpose='$label', $loadNote)"
+                            )
+                        }
+                    }
+                }
+            }
+
+            "TAB_SWITCH" -> {
+                val ref = d.text.ifBlank { d.browserUrl }
+                val states = JarvisBackgroundBrowser.listTabStates()
+                val target = TabPurposePolicy.resolveTabRef(states, ref)
+                if (target == null) {
+                    ActionResult(
+                        false,
+                        "TAB_SWITCH('$ref') -> aisa tab nahi mila. " +
+                            "Tabs: ${tabInventoryText().replace("\n", "; ")}"
+                    )
+                } else if (JarvisBackgroundBrowser.tabById(target.tabId) != null) {
+                    JarvisBackgroundBrowser.switchTab(target.tabId)
+                    val shown = JarvisBackgroundBrowser.activeTabUrl()
+                        ?.takeIf { it.isNotBlank() } ?: target.url
+                    if (shown.isNotBlank()) onShowBrowserPage?.invoke(shown)
+                    ActionResult(
+                        true,
+                        "TAB_SWITCH -> '${target.purpose.ifBlank { target.tabId }}' " +
+                            "tab par gaya (${target.tabId})"
+                    )
+                } else {
+                    // Saved tab: lazy restore (async — its URL
+                    // loads as the tab is created).
+                    JarvisBackgroundBrowser.restoreSavedTab(context, target.tabId)
+                    ActionResult(
+                        true,
+                        "TAB_SWITCH -> saved tab '${target.purpose.ifBlank { target.tabId }}' " +
+                            "khul raha hai (${target.tabId})"
+                    )
+                }
+            }
+
+            "TAB_CLOSE" -> {
+                val ref = d.text.ifBlank { d.browserUrl }
+                val states = JarvisBackgroundBrowser.listTabStates()
+                val target = TabPurposePolicy.resolveTabRef(states, ref)
+                if (target == null) {
+                    ActionResult(
+                        false,
+                        "TAB_CLOSE('$ref') -> aisa tab nahi mila. " +
+                            "Tabs: ${tabInventoryText().replace("\n", "; ")}"
+                    )
+                } else {
+                    val midStep = JarvisBackgroundBrowser.midStepTabIds() +
+                        listOfNotNull(pendingBrowserAgentNeed?.tabId)
+                    val decision = TabPurposePolicy.closeDecision(
+                        target, JarvisBackgroundBrowser.activeTabId(),
+                        midStep, confirmed = false
+                    )
+                    when (decision) {
+                        TabPurposePolicy.CloseDecision.BLOCKED_MID_TASK ->
+                            ActionResult(
+                                false,
+                                "TAB_CLOSE -> ye tab band nahi kiya: is par " +
+                                    "kaam chal raha hai (mid-task tab kabhi " +
+                                    "band nahi hota). Kaam rukne ke baad bolo."
+                            )
+                        TabPurposePolicy.CloseDecision.NEEDS_CONFIRM_FOREGROUND -> {
+                            val reply = askUserVoice(
+                                "Ye khula hua tab band kar dun?"
+                            )
+                            if (reply != null &&
+                                (isAffirmativeReply(reply.lowercase()) || isYesReply(reply))
+                            ) {
+                                JarvisBackgroundBrowser.closeTab(target.tabId)
+                                ActionResult(
+                                    true,
+                                    "TAB_CLOSE -> khula tab band kiya (${target.tabId}, user ne haan bola)"
+                                )
+                            } else {
+                                ActionResult(
+                                    false,
+                                    "TAB_CLOSE -> tab band nahi kiya (user ne haan nahi bola)"
+                                )
+                            }
+                        }
+                        TabPurposePolicy.CloseDecision.ALLOW -> {
+                            JarvisBackgroundBrowser.closeTab(target.tabId)
+                            ActionResult(
+                                true,
+                                "TAB_CLOSE -> tab band kiya (${target.tabId}" +
+                                    (if (target.purpose.isNotBlank()) {
+                                        ", purpose='${target.purpose}'"
+                                    } else "") +
+                                    "; recently-closed se wapas khul sakta hai)"
+                            )
+                        }
+                    }
+                }
+            }
+
             "OPEN_BROWSER" -> {
                 // Browser §6: in-app only, never via the
                 // accessibility OPEN_URL path (which may leave the
@@ -14568,7 +15260,24 @@ class JarvisAgentEngine(
                 // "https://" prefix normalizeBrowserUrl produced.
                 // Real URLs pass through unchanged; the approval
                 // gate below is unchanged.
-                val raw = d.browserUrl
+                // Samajhdar P1: a lookup carries the model's
+                // distilled searchQuery — prefer it. A
+                // sentence-shaped browserUrl (the model copied the
+                // user's words) is distilled before it becomes a
+                // search; a real URL/domain passes through
+                // unchanged (browserTargetForInput, gate below
+                // unchanged).
+                val raw = when {
+                    d.searchQuery.isNotBlank() &&
+                        (d.browserUrl.isBlank() ||
+                            SearchQueryPolicy.looksLikeSentence(d.browserUrl)) ->
+                        SearchQueryPolicy.distil(d.searchQuery)
+                            .ifBlank { d.searchQuery.trim() }
+                    SearchQueryPolicy.looksLikeSentence(d.browserUrl) ->
+                        SearchQueryPolicy.distil(d.browserUrl)
+                            .ifBlank { d.browserUrl }
+                    else -> d.browserUrl
+                }
                 val url = browserTargetForInput(raw)
                 if (url.isEmpty()) {
                     ActionResult(false, "OPEN_BROWSER blocked: empty/blocked URL")
@@ -14616,14 +15325,18 @@ class JarvisAgentEngine(
                                     url, speakSummary = d.browserSpeakSummary,
                                     question = loopUserCommand
                                 )
-                                onShowBrowserPage?.invoke(url)
+                                val showNote = showBrowserPagePurpose(
+                                    url, d.text.ifBlank { loopUserCommand }
+                                )
                                 ActionResult(
                                     lastBrowserLoadOk,
-                                    loadSummary + " (foreground show + background search answer)"
+                                    loadSummary + " (foreground show: $showNote + background search answer)"
                                 )
                             } else {
-                                onShowBrowserPage?.invoke(url)
-                                ActionResult(true, "OPEN_BROWSER foreground show '$url' ($kind)")
+                                val showNote = showBrowserPagePurpose(
+                                    url, d.text.ifBlank { loopUserCommand }
+                                )
+                                ActionResult(true, "OPEN_BROWSER foreground show '$url' ($kind; $showNote)")
                             }
                         } else {
                             // No foreground host (app UI not alive):

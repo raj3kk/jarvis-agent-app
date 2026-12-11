@@ -54,7 +54,12 @@ data class InstalledSkill(
     val gate: String,
     /** The persisted manifest version — the version actually installed, not the catalog's. */
     val version: String = "1.0.0",
-    /** 1.31.0 (S6): true when the catalog lists a newer version than [version]. */
+    /**
+     * 1.31.0 (S6) field, legacy since Samajhdar P7: sync now
+     * auto-applies a newer catalog manifest, so a fresh sync
+     * never sets this. Kept for stored-JSON compatibility — an
+     * old snapshot may still carry it until the next sync.
+     */
     val updateAvailable: Boolean = false,
     /** The newer catalog version seen at the last sync ("" when no update is pending). */
     val latestVersion: String = "",
@@ -75,7 +80,7 @@ object InstalledSkills {
     internal data class StoredInstalledSkill(
         val skill: SkillsClient.CatalogSkill,
         val enabled: Boolean,
-        /** 1.31.0 (S6): an update is pending — the stored manifest is still the OLD version. */
+        /** Legacy pending-update flag (pre-P7 snapshots only; sync auto-applies now). */
         val updateAvailable: Boolean = false,
         /** The newer catalog version the update would bring ("" when none pending). */
         val latestVersion: String = ""
@@ -185,45 +190,73 @@ object InstalledSkills {
     fun syncedAtMs(): Long = runCatching { loadStored().second }.getOrDefault(0L)
 
     /**
-     * Replace the whole installed list with a fresh sync result.
-     * The `enabled` flag of an already-stored skill survives a
-     * re-sync (a disabled skill stays disabled when the hub
-     * re-lists it); a brand-new skill starts enabled.
-     *
-     * 1.31.0 (S6): [updates] maps skill id -> the newer catalog
-     * version for skills with an update pending. For those the
-     * OLD manifest is KEPT (never auto-updated) and only the
-     * flag + [StoredInstalledSkill.latestVersion] are recorded;
-     * the new manifest lands only via [persistOne] when the
-     * user taps Update. A skill with no pending update is
-     * stored from the catalog as before, flag cleared.
+     * Samajhdar P7 — the pure sync merge (JVM test seam): fold a
+     * fresh catalog list into the stored entries.
+     * - A catalog manifest NEWER than the stored one auto-applies
+     *   (the sync already downloaded it — zero extra network):
+     *   the new manifest replaces the old, `enabled` is preserved,
+     *   the legacy update flag clears, and the id is reported in
+     *   the returned updated list.
+     * - A catalog manifest OLDER than the stored one never
+     *   downgrades it: the stored manifest and `enabled` survive
+     *   (a hub rollback or a stale list cannot un-fix a phone).
+     * - Same version: the catalog copy wins (freshest text),
+     *   `enabled` preserved. A brand-new skill starts enabled.
+     * A skill absent from [skills] drops out (the hub no longer
+     * lists it for this tenant — tier downgrade / removal) —
+     * EXCEPT locally learned skills (Samajhdar P5: id prefix
+     * `browser-flow-` / category `local-learned`): the hub never
+     * listed them, so a sync must not erase what Jarvis learned
+     * on this phone.
+     */
+    internal fun mergeForSync(
+        previous: List<StoredInstalledSkill>,
+        skills: List<SkillsClient.CatalogSkill>
+    ): Pair<List<StoredInstalledSkill>, List<String>> {
+        val previousById = previous.associateBy { it.skill.id }
+        val updated = ArrayList<String>()
+        val stored = skills.map { skill ->
+            val prev = previousById[skill.id]
+            when {
+                prev == null -> StoredInstalledSkill(skill, true)
+                SkillsClient.isNewerVersion(skill.version, prev.skill.version) -> {
+                    updated += skill.id
+                    StoredInstalledSkill(skill, prev.enabled)
+                }
+                SkillsClient.isNewerVersion(prev.skill.version, skill.version) ->
+                    // No-downgrade guard: keep the newer local
+                    // manifest; only the enabled flag rides along.
+                    StoredInstalledSkill(prev.skill, prev.enabled)
+                else -> StoredInstalledSkill(skill, prev.enabled)
+            }
+        }
+        val catalogIds = skills.map { it.id }.toSet()
+        val localLearned = previous.filter {
+            it.skill.id !in catalogIds &&
+                (it.skill.id.startsWith("browser-flow-") ||
+                    it.skill.category == "local-learned")
+        }
+        return (stored + localLearned) to updated
+    }
+
+    /**
+     * Replace the whole installed list with a fresh sync result
+     * ([mergeForSync] semantics: auto-update, no downgrade,
+     * `enabled` preserved). Returns the ids whose manifest was
+     * auto-updated by this sync (empty when none, or on failure).
      */
     internal fun persist(
         context: Context,
         skills: List<SkillsClient.CatalogSkill>,
-        syncedAtMs: Long,
-        updates: Map<String, String> = emptyMap()
-    ) {
+        syncedAtMs: Long
+    ): List<String> {
         init(context)
-        runCatching {
+        return runCatching {
             val (previous, _) = loadStored()
-            val previousById = previous.associateBy { it.skill.id }
-            val stored = skills.map { skill ->
-                val prev = previousById[skill.id]
-                val latestVersion = updates[skill.id]
-                if (latestVersion != null && prev != null) {
-                    StoredInstalledSkill(
-                        prev.skill,
-                        prev.enabled,
-                        updateAvailable = true,
-                        latestVersion = latestVersion
-                    )
-                } else {
-                    StoredInstalledSkill(skill, prev?.enabled ?: true)
-                }
-            }
+            val (stored, updated) = mergeForSync(previous, skills)
             saveStored(stored, syncedAtMs)
-        }
+            updated
+        }.getOrDefault(emptyList())
     }
 
     /**
@@ -231,12 +264,10 @@ object InstalledSkills {
      * snapshot includes it without waiting for the next sync. The
      * `enabled` flag of a re-installed skill is preserved.
      *
-     * 1.31.0 (S6): an install IS the update — the new manifest
-     * replaces the old one and any pending update flag is
-     * cleared. Callers must only call this when the hub
-     * actually returned the new version (see SkillsScreen's
-     * Update path); a deduped reply carrying the old version
-     * must NOT clear the flag.
+     * An install IS the update — the new manifest replaces the
+     * old one and any legacy pending-update flag is cleared
+     * (Samajhdar P7: sync auto-applies updates too; this path
+     * remains for a manual install's immediate persist).
      */
     internal fun persistOne(context: Context, skill: SkillsClient.CatalogSkill) {
         init(context)

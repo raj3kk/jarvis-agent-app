@@ -94,6 +94,7 @@ import com.jarvis.autonomous.browser.BrowserModePolicy
 import com.jarvis.autonomous.browser.BrowserScreenMap
 import com.jarvis.autonomous.browser.CaptchaHudSurfacePolicy
 import com.jarvis.autonomous.browser.BrowserSignInPolicy
+import com.jarvis.autonomous.browser.TabPurposePolicy
 import com.jarvis.autonomous.browser.FlowStepStatus
 import com.jarvis.autonomous.browser.GoogleSignInGuard
 import com.jarvis.autonomous.browser.JarvisBrowserFileHost
@@ -691,6 +692,10 @@ object JarvisBackgroundBrowser {
         val webView: DWebView,
         val kind: BrowserTabKind = BrowserTabKind.FOREGROUND,
         var taskId: String? = null,
+        // Samajhdar P3: what this tab is for (short label, set
+        // from the task goal at acquire time; persisted via
+        // BrowserTabState.purpose).
+        var purpose: String = "",
         var lastUsedMs: Long = System.currentTimeMillis(),
         // 1.65.0 (Phone Control): the display this tab lives on
         // (Display.DEFAULT_DISPLAY = the main screen; a helper
@@ -735,6 +740,7 @@ object JarvisBackgroundBrowser {
         url = webView.url ?: "",
         title = webView.title ?: "",
         taskId = taskId,
+        purpose = purpose,
         createdAtMs = 0L,
         lastUsedMs = lastUsedMs
     )
@@ -774,11 +780,17 @@ object JarvisBackgroundBrowser {
     fun acquireBackgroundTab(
         context: Context,
         taskId: String,
-        displayId: Int = android.view.Display.DEFAULT_DISPLAY
+        displayId: Int = android.view.Display.DEFAULT_DISPLAY,
+        // Samajhdar P3: the task goal — distilled into the tab's
+        // purpose label so the tab is named work, not plumbing.
+        goal: String = ""
     ): BrowserTab? {
         tabForTask(taskId)?.let {
             if (it.displayId == displayId) {
                 it.lastUsedMs = System.currentTimeMillis()
+                if (goal.isNotBlank()) {
+                    it.purpose = TabPurposePolicy.labelFor(goal)
+                }
                 return it
             }
             // Same task, wrong display: unbind the old tab (it
@@ -787,7 +799,7 @@ object JarvisBackgroundBrowser {
             // must never be bound to one task.
             it.taskId = null
         }
-        if (tabs.size < MAX_TABS) return newBackgroundTab(context, taskId, displayId)
+        if (tabs.size < MAX_TABS) return newBackgroundTab(context, taskId, displayId, goal)
         val states = tabs.map { it.toState() }
         val finishedIds = tabs.filter { it.kind == BrowserTabKind.BACKGROUND && it.taskId == null }
             .map { it.id }.toSet()
@@ -798,7 +810,7 @@ object JarvisBackgroundBrowser {
         val victim = BrowserTabStore.evictionCandidate(states, finishedIds, queuedIds, midStepIds)
             ?: return null
         evictTabToSaved(victim.tabId)
-        return newBackgroundTab(context, taskId, displayId)
+        return newBackgroundTab(context, taskId, displayId, goal)
     }
 
     /** Evict one live background tab to a saved record (state saved before destroy — nothing is lost). */
@@ -821,7 +833,8 @@ object JarvisBackgroundBrowser {
     private fun newBackgroundTab(
         context: Context,
         taskId: String,
-        displayId: Int = android.view.Display.DEFAULT_DISPLAY
+        displayId: Int = android.view.Display.DEFAULT_DISPLAY,
+        goal: String = ""
     ): BrowserTab? {
         if (tabs.size >= MAX_TABS) return null
         val id = "tab-bg-" + System.currentTimeMillis() + "-" + tabs.size
@@ -854,6 +867,7 @@ object JarvisBackgroundBrowser {
             webView = webView,
             kind = BrowserTabKind.BACKGROUND,
             taskId = taskId,
+            purpose = TabPurposePolicy.labelFor(goal),
             displayId = displayId,
             virtualDisplayHost = host
         )
@@ -920,12 +934,13 @@ object JarvisBackgroundBrowser {
      * tab starts blank (Google on first load, same as the old
      * single-tab behaviour in JarvisWebView).
      */
-    fun newTab(context: Context, isPopup: Boolean = false): BrowserTab? {
+    fun newTab(context: Context, isPopup: Boolean = false, purpose: String = ""): BrowserTab? {
         if (tabs.size >= MAX_TABS) return null
         val id = "tab-" + System.currentTimeMillis() + "-" + tabs.size
         val tab = BrowserTab(
             id = id,
-            webView = createTabWebView(context.applicationContext, id, isPopup)
+            webView = createTabWebView(context.applicationContext, id, isPopup),
+            purpose = purpose.take(TabPurposePolicy.MAX_PURPOSE_CHARS)
         )
         tabs.add(tab)
         activeTabId = tab.id
@@ -997,6 +1012,85 @@ object JarvisBackgroundBrowser {
         }
     }
 
+    /** Samajhdar P3: name a tab's purpose (persisted). */
+    fun setTabPurpose(tabId: String, purpose: String) {
+        val tab = tabs.firstOrNull { it.id == tabId } ?: return
+        tab.purpose = purpose.take(TabPurposePolicy.MAX_PURPOSE_CHARS)
+        tabsVersion++
+        persistTabsSoon(tab.webView.context)
+    }
+
+    /**
+     * Samajhdar P2: drop a task binding without closing the tab
+     * (automation session check borrows a tab, then frees it so
+     * the real task can reuse it by purpose/host).
+     */
+    fun releaseTaskBinding(taskId: String) {
+        var changed = false
+        tabs.forEach {
+            if (it.taskId == taskId) {
+                it.taskId = null
+                changed = true
+            }
+        }
+        if (changed) {
+            tabsVersion++
+            persistTabsSoon(tabs.firstOrNull()?.webView?.context)
+        }
+    }
+
+    /** Samajhdar P3: tabs with a step in flight (mutex locked). */
+    fun midStepTabIds(): Set<String> =
+        tabs.filter { tabMutex(it.id).isLocked }.map { it.id }.toSet()
+
+    /**
+     * Samajhdar P3 — purpose-aware foreground show. Before this,
+     * every show loaded into whichever tab was active, overwriting
+     * the user's (or another task's) visible page. Now: reuse the
+     * live tab with this purpose/host (switch to it), else open a
+     * new tab when a slot is free, else — only at the cap with no
+     * evictable tab — overwrite the active tab AND say so in the
+     * returned note. The caller then sets the host foreground URL
+     * (BrowserHostState.showLoadedPage), which loads into the now
+     * -active tab only when the URL differs.
+     */
+    fun prepareForegroundShow(context: Context, url: String, purpose: String): String {
+        val label = TabPurposePolicy.labelFor(purpose)
+        val liveStates = tabs.map { it.toState() }
+        val reusable = TabPurposePolicy.findReusableTab(
+            liveStates, label, TabPurposePolicy.hostOf(url),
+            allowTaskBound = true
+        )
+        if (reusable != null) {
+            switchTab(reusable.tabId)
+            if (label.isNotBlank()) setTabPurpose(reusable.tabId, label)
+            return "usi kaam wala tab khola (${reusable.tabId})"
+        }
+        if (tabs.size < MAX_TABS) {
+            val created = newTab(context, purpose = label)
+            if (created != null) return "naya tab khola (${created.id})"
+        }
+        // At cap: evict a purpose-less idle background tab if one
+        // exists, then open fresh; only with nothing evictable
+        // does the active tab get overwritten — and the note
+        // says so plainly.
+        val victim = TabPurposePolicy.evictionOrder(
+            liveStates, midStepTabIds()
+        ).firstOrNull { it.taskId == null }
+        if (victim != null) {
+            evictTabToSaved(victim.tabId)
+            val created = newTab(context, purpose = label)
+            if (created != null) {
+                return "purana khaali tab hata ke naya tab khola (${created.id})"
+            }
+        }
+        val active = tabs.firstOrNull { it.id == activeTabId }
+        if (active != null && label.isNotBlank()) {
+            setTabPurpose(active.id, label)
+        }
+        return "saare 5 tab band hain — khula hua tab hi badalna pada"
+    }
+
     /**
      * 1.34.0 (multitask §2.2): open a SAVED tab — its WebView is
      * created on demand (lazy restore) and its URL re-loaded with
@@ -1040,6 +1134,7 @@ object JarvisBackgroundBrowser {
             webView = createTabWebView(context.applicationContext, state.tabId),
             kind = state.kind,
             taskId = state.taskId,
+            purpose = state.purpose,
             lastUsedMs = System.currentTimeMillis()
         )
         tabs.add(tab)
@@ -3570,7 +3665,10 @@ private fun WebViewBrowserScreen(
         ) {
             for (tab in browserTabs) {
                 val liveTab = JarvisBackgroundBrowser.tabById(tab.tabId)
-                val label = (tab.title.takeIf { it.isNotBlank() }
+                // Samajhdar P3: the strip names the tab's purpose
+                // first — which work this tab belongs to.
+                val label = (tab.purpose.takeIf { it.isNotBlank() }
+                    ?: tab.title.takeIf { it.isNotBlank() }
                     ?: tab.url.let { hostOfUrl(it) }
                     ?: "Naya tab").take(14)
                 val isActive = tab.tabId == activeTabId

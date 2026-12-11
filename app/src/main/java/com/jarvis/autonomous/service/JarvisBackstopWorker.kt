@@ -25,6 +25,7 @@ import com.jarvis.autonomous.data.JarvisStateRepository
 import com.jarvis.autonomous.data.JarvisStore
 import com.jarvis.autonomous.data.LocalScheduler
 import com.jarvis.autonomous.data.PhoneControlStore
+import com.jarvis.autonomous.data.SkillsClient
 import com.jarvis.autonomous.data.PlanState
 import com.jarvis.autonomous.shell.HelperProcess
 import com.jarvis.autonomous.shizuku.ShizukuGuard
@@ -101,6 +102,8 @@ class JarvisBackstopWorker(
         const val BLOCKED_NUDGE_AFTER_MS = 6L * 60 * 60 * 1000
         /** 1.36.19 (L4/A3): a PARKED browser task is "long-parked" after this long (1 h). */
         const val PARKED_NUDGE_AFTER_MS = 1L * 60 * 60 * 1000
+        /** Samajhdar P7: skills re-sync throttle — at most one catalog pull per 6 h unless a paced seed is pending. */
+        const val SKILLS_SYNC_THROTTLE_MS = 6L * 60 * 60 * 1000
         /** 1.34.0 (B3): SharedPreferences holding the due-job handoff list (JSON string). */
         const val HANDOFF_PREFS = "jarvis_due_job_handoffs"
         const val HANDOFF_KEY = "handoffs_json"
@@ -200,6 +203,14 @@ class JarvisBackstopWorker(
                 runCatching { fireDueLocalJobs() }
                 // 1.30.0 (A4): trash cleanup — 24 h + 200 MB cap.
                 runCatching { runTrashCleanup() }
+                // Samajhdar P7 (skills auto): finish a paced seed
+                // (skillsSyncPending) on the next tick, and
+                // re-sync at least every 6 h so a long-lived FGS
+                // still sees new skills + auto-updates. Network
+                // is already checked by this block; the throttle
+                // keeps the ~150-200 KB catalog pull to ≤4/day
+                // plus pending-seed ticks.
+                runCatching { maybeSyncSkills() }
             }
             // 1.30.0 (T-5, backstop-tick half): ONE re-ask nudge
             // per day when a plan has sat BLOCKED for a long time.
@@ -214,6 +225,38 @@ class JarvisBackstopWorker(
             // A backstop must never crash-loop: the next tick retries.
             Log.w(TAG, "backstop error: ${e.message}")
             Result.success()
+        }
+    }
+
+    /**
+     * Samajhdar P7: skills sync trigger for the backstop tick.
+     * Runs [SkillsClient.syncInstalled] (auto-update + paced
+     * seed) when a seed remainder is pending OR the last
+     * successful sync is older than [SKILLS_SYNC_THROTTLE_MS].
+     * The caller already verified the network. Best-effort: the
+     * outcome lands in diagnostics with the full remainder
+     * picture (seeded/updated/remaining/stoppedEarly/refused),
+     * never a crash, never a user-facing line.
+     */
+    private suspend fun maybeSyncSkills() {
+        val prefs = JarvisPreferences(applicationContext)
+        val nowMs = System.currentTimeMillis()
+        val due = prefs.skillsSyncPending ||
+            nowMs - prefs.lastSkillsSyncMs >= SKILLS_SYNC_THROTTLE_MS
+        if (!due) return
+        when (val result = SkillsClient.syncInstalled(applicationContext)) {
+            is SkillsClient.SyncOutcome.Ok ->
+                JarvisStateRepository.addDiagnostic(
+                    "skills", "SKILLS_SYNC_BACKSTOP",
+                    "installed=${result.installed.size} seeded=${result.seeded.size} " +
+                        "updated=${result.updated.size} remaining=${result.remaining} " +
+                        "refused=${result.refused.size}" +
+                        (result.stoppedEarly?.let { " stoppedEarly=$it" } ?: "")
+                )
+            is SkillsClient.SyncOutcome.Err ->
+                JarvisStateRepository.addDiagnostic(
+                    "skills", "SKILLS_SYNC_BACKSTOP_FAIL", result.message.take(80)
+                )
         }
     }
 

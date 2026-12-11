@@ -236,6 +236,23 @@ class JarvisPreferences(context: Context) {
             .putString("skills_seed_blocked_ids", value.sorted().joinToString(","))
             .apply()
 
+    // Samajhdar P7 (skills auto): true when a paced seed run left
+    // skills still to install (remaining > 0 for a retryable
+    // reason) — the 15-min backstop tick then re-runs the sync
+    // instead of waiting for the next service start. Cleared by
+    // the first sync that seeds everything it may.
+    var skillsSyncPending: Boolean
+        get() = prefs.getBoolean("skills_sync_pending", false)
+        set(value) = prefs.edit().putBoolean("skills_sync_pending", value).apply()
+
+    // Samajhdar P7: epoch ms of the last successful skills sync
+    // (0 = never). The backstop re-syncs when this is > 6 h old,
+    // so a long-lived foreground service still sees new skills
+    // and auto-updates without pulling the catalog every tick.
+    var lastSkillsSyncMs: Long
+        get() = prefs.getLong("last_skills_sync_ms", 0L)
+        set(value) = prefs.edit().putLong("last_skills_sync_ms", value).apply()
+
     // 1.12.0 FCM: last FCM token registered with the hub (plain prefs —
     // the token is useless without the hub's server key, and Firebase
     // keeps its own copy in prefs anyway). Used only to skip

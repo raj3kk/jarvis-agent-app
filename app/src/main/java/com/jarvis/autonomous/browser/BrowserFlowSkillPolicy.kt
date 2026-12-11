@@ -4,6 +4,8 @@ import com.jarvis.autonomous.agent.CapabilityClassifier
 import com.jarvis.autonomous.agent.ResearchCandidate
 import com.jarvis.autonomous.agent.SkillKind
 import com.jarvis.autonomous.agent.SkillStep
+import com.jarvis.autonomous.data.FieldFillPolicy
+import com.jarvis.autonomous.data.PatternRedactionPolicy
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -30,11 +32,13 @@ import org.json.JSONObject
  * 2. No silent install: the self-extension classifier's frozen
  *    KNOWN_ACTIONS (CapabilityClassifier) do not include
  *    BROWSER_AGENT, so a browser-flow candidate classifies CODE →
- *    APPROVAL (C4), never AUTO. The engine files it as a PROPOSAL
- *    through SelfExtensionLoop (the existing CODE path — proposal
- *    filed, never auto-installed); the skill is usable only after
- *    hub approval + catalogue publish. InstallGate (E1) is not
- *    bypassed anywhere in this release.
+ *    APPROVAL (C4), never AUTO. Samajhdar P5: that approval is
+ *    the user's one confirm ask ("Ye tareeka yaad rakh lun?") —
+ *    on yes the playbook installs LOCALLY as TRIAL
+ *    ([localInstallRefusal] still refuses secret steps and
+ *    classifier REJECT); the hub proposal is optional sharing,
+ *    not a gate to local use. InstallGate (E1) is not bypassed:
+ *    nothing installs without the confirm.
  *
  * Privacy: form values and typed text are USER DATA — they are
  * parameterised to `{{param:<slug>}}` in the playbook AND in the
@@ -117,8 +121,16 @@ object BrowserFlowSkillPolicy {
         site: String,
         startUrl: String,
         doneResult: String,
-        steps: List<FlowStepRecord>
+        steps: List<FlowStepRecord>,
+        knownPersonalValues: List<String> = emptyList()
     ): FlowSkill? {
+        // Samajhdar P5 correction: pattern only, no personal
+        // details — goal/result/URL and every recorded step are
+        // redacted (known FieldStore values + structured ids +
+        // long numbers) before anything is saved or proposed.
+        val safeGoal = PatternRedactionPolicy.redactPattern(goal, knownPersonalValues)
+        val safeDone = PatternRedactionPolicy.redactPattern(doneResult, knownPersonalValues)
+        val safeStart = PatternRedactionPolicy.redactPattern(startUrl, knownPersonalValues)
         val kept = steps.take(MAX_FLOW_STEPS)
         val params = ArrayList<String>()
         val playbook = StringBuilder()
@@ -126,20 +138,25 @@ object BrowserFlowSkillPolicy {
         for ((i, rec) in kept.withIndex()) {
             val obj = runCatching { JSONObject(rec.jobJson) }.getOrNull() ?: continue
             val converted = parameteriseStep(obj, params) ?: continue
-            stepsArr.put(converted)
-            playbook.appendLine("${i + 1}. ${describePlaybookStep(converted)}")
+            val safeStep = JSONObject(
+                PatternRedactionPolicy.redactPattern(
+                    converted.toString(), knownPersonalValues
+                )
+            )
+            stepsArr.put(safeStep)
+            playbook.appendLine("${i + 1}. ${describePlaybookStep(safeStep)}")
         }
         if (stepsArr.length() < MIN_FLOW_STEPS) return null
         val siteSlug = slugify(site.ifBlank { "site" }, 24)
-        val goalSlug = slugify(goal, 32)
+        val goalSlug = slugify(safeGoal, 32)
         val skillId = "browser-flow-$siteSlug-$goalSlug".take(64).trimEnd('-')
-        val name = "Browser: ${goal.take(60)}".take(80)
-        val description = "Browser flow — $goal on $site. ${doneResult.take(100)}".take(200)
+        val name = "Browser: ${safeGoal.take(60)}".take(80)
+        val description = "Browser flow — $safeGoal on $site. ${safeDone.take(100)}".take(200)
         val instructions = buildString {
             appendLine("Browser flow (pehle $site par poora hua — dobara isi tareeke se karo):")
             appendLine("Site: $site")
-            appendLine("Shuru: $startUrl")
-            appendLine("Goal: $goal")
+            appendLine("Shuru: $safeStart")
+            appendLine("Goal: $safeGoal")
             append(playbook.toString())
             if (params.isNotEmpty()) {
                 appendLine("Params (user se lo, guess mat karo): ${params.joinToString(", ") { "{{param:$it}}" }}")
@@ -201,6 +218,54 @@ object BrowserFlowSkillPolicy {
             candidate, candidate.suggestedSteps, scanHit = null
         )
         return verdict.value.name
+    }
+
+    /**
+     * Samajhdar P5 — local-install safety refusal, or null when
+     * the playbook may install locally as TRIAL after the user's
+     * one confirm. Refuses when: any fill/type/select label is a
+     * secret label (password/OTP/PIN/CVV — a playbook must never
+     * carry a secret step), or the safety classifier says REJECT
+     * (SL-12). APPROVAL is the expected verdict for a browser
+     * flow; the user's confirm ask IS that approval for local
+     * use — the hub proposal stays optional sharing, not a gate.
+     */
+    fun localInstallRefusal(skill: FlowSkill, siteUrl: String): String? {
+        val secretParam = skill.params.firstOrNull { FieldFillPolicy.isSecretLabel(it) }
+        if (secretParam != null) {
+            return "secret field ($secretParam) — playbook me secret step nahi rakhta"
+        }
+        val steps = runCatching { JSONArray(skill.stepsJson) }.getOrNull()
+        if (steps != null) {
+            for (i in 0 until steps.length()) {
+                val step = steps.optJSONObject(i) ?: continue
+                val fields = step.optJSONArray("fields")
+                if (fields != null) {
+                    for (j in 0 until fields.length()) {
+                        val match = fields.optJSONObject(j)?.optString("match", "").orEmpty()
+                        if (FieldFillPolicy.isSecretLabel(match)) {
+                            return "secret field ($match) — playbook me secret step nahi rakhta"
+                        }
+                    }
+                }
+                val selector = step.optString("selector", "")
+                if (selector.isNotBlank() && FieldFillPolicy.isSecretLabel(selector)) {
+                    return "secret field ($selector) — playbook me secret step nahi rakhta"
+                }
+            }
+        }
+        if (expectedClassification(skill, siteUrl) == "REJECT") {
+            return "safety classifier REJECT"
+        }
+        // Pattern-only guard: anything personal still visible
+        // after redaction refuses the save (never half-redacted).
+        if (PatternRedactionPolicy.containsPersonalDetail(skill.instructions) ||
+            PatternRedactionPolicy.containsPersonalDetail(skill.stepsJson) ||
+            PatternRedactionPolicy.containsPersonalDetail(skill.description)
+        ) {
+            return "personal detail pattern me reh gaya — save refused"
+        }
+        return null
     }
 
     /** A filed flow skill, as persisted in the Store (audit trail — the full playbook survives filing). */
@@ -308,10 +373,23 @@ object BrowserFlowSkillPolicy {
                     put("text", "{{param:$slug}}")
                 }
             }
+            // Samajhdar P5: a select value is user data too —
+            // parameterise it like fill_form/type.
+            "select" -> {
+                val selector = obj.optString("selector", "")
+                if (selector.isBlank()) return null
+                val slug = slugify(selector, 24)
+                if (slug !in params) params.add(slug)
+                JSONObject().apply {
+                    put("action", "select")
+                    put("selector", selector)
+                    put("value", "{{param:$slug}}")
+                }
+            }
             // Verbatim actions (no user data in them): goto, clicks,
-            // extract, select, check, scroll, waits, cookies_count.
+            // extract, check, scroll, waits, cookies_count.
             "goto", "click_link", "click_text", "click_selector", "extract",
-            "select", "check", "scroll", "wait_text", "assert_text", "cookies_count" -> JSONObject(obj.toString())
+            "check", "scroll", "wait_text", "assert_text", "cookies_count" -> JSONObject(obj.toString())
             else -> null
         }
     }

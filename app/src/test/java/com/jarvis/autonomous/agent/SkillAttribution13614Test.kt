@@ -185,16 +185,17 @@ class SkillAttribution13614Test {
     }
 
     @Test
-    fun `progress line names the skill when present`() {
+    fun `progress line never names the skill (Samajhdar P4 silent skills)`() {
+        // Even a legacy wire value in skillName must not render:
+        // the F1 "Skill: <name> — " prefix is disarmed.
         val withSkill = ExecutorProgress(
             commandId = "c", stepIndex = 1, stepTotal = 0,
             stepLabel = "Health padho", phase = "DONE", skillName = "Health Connect"
         )
         val line = TalkerReplyPolicy.progressLine(withSkill, null)
-        assertTrue(line.startsWith("Skill: Health Connect — "))
-        assertTrue(line.contains("ho gaya"))
+        assertEquals("Health padho ho gaya", line)
         val chatLine = TalkerReplyPolicy.progressChatLine(withSkill, null)
-        assertTrue(chatLine.contains("Skill: Health Connect"))
+        assertEquals("⏳ Health padho ho gaya", chatLine)
     }
 
     @Test
