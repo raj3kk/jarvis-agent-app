@@ -148,7 +148,7 @@ object WebsiteQuality {
      * Inline style.css + script.js into index.html so the result is
      * ONE shareable file that opens anywhere (WhatsApp, Files,
      * browser) with no server. Honest limit (stated in UI): extra
-     * pages and data/*.json fetches do not ride along — the JS must
+     * pages and data JSON files fetches do not ride along — the JS must
      * carry embedded fallback data (builder prompt requires it).
      */
     fun bundleSingleHtml(files: Map<String, String>): String? {
