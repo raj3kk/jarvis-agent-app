@@ -119,6 +119,7 @@ class InstalledSkillsUpdateTest {
         InstalledSkills.persist(context, listOf(emailSkill("1.0.0", "Free."), pro), 3L)
         assertEquals(2, InstalledSkills.snapshot().size)
         assertFalse(InstalledSkills.isEnabled("cat-pro-thing"))
+    }
 
     @Test
     fun mergeForSyncSelectsAutoApplyNoDowngradeAndNew() {
@@ -163,7 +164,6 @@ class InstalledSkillsUpdateTest {
         assertEquals("New playbook v2.", snap[0].instructions)
         assertFalse(snap[0].updateAvailable)
         assertEquals("", snap[0].latestVersion)
-    }
     }
 
     @Test
