@@ -154,22 +154,6 @@ class InstalledSkillsUpdateTest {
     }
 
     @Test
-    fun mergeForSyncPreservesLocalLearnedSkills() {
-        // Samajhdar P5 kept at rebase: hub sync must not erase
-        // or report dropped a locally learned skill.
-        val learned = emailSkill("1.0.0", "Learned.").copy(
-            id = "browser-flow-abc", category = "local-learned"
-        )
-        val result = InstalledSkills.mergeForSync(
-            listOf(InstalledSkills.StoredInstalledSkill(learned, false)),
-            listOf(emailSkill("1.0.0", "Free."))
-        )
-        assertEquals(2, result.stored.size)
-        assertTrue(result.droppedIds.isEmpty())
-        assertFalse(result.stored.first { it.skill.id == "browser-flow-abc" }.enabled)
-    }
-
-    @Test
     fun persistOneClearsLegacyPendingUpdateFlag() {
         InstalledSkills.init(context)
         InstalledSkills.persistOne(context, emailSkill("1.0.0", "Old playbook v1."))
@@ -222,7 +206,7 @@ class InstalledSkillsUpdateTest {
             steps = listOf("BROWSER_AGENT"),
             version = "1.0.0"
         )
-        val (merged, _) = InstalledSkills.mergeForSync(
+        val merged = InstalledSkills.mergeForSync(
             listOf(
                 InstalledSkills.StoredInstalledSkill(local, enabled = false),
                 InstalledSkills.StoredInstalledSkill(
@@ -231,7 +215,8 @@ class InstalledSkillsUpdateTest {
             ),
             listOf(emailSkill("1.0.0", "playbook"))
         )
-        val kept = merged.firstOrNull { it.skill.id == local.id }
+        assertTrue(merged.droppedIds.isEmpty())
+        val kept = merged.stored.firstOrNull { it.skill.id == local.id }
         assertTrue(kept != null)
         assertFalse(kept!!.enabled)
     }
