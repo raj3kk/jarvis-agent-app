@@ -162,6 +162,7 @@ object ProjectStore {
     fun listProjects(context: Context): List<Project> {
         val root = rootDir(context)
         return (root.listFiles()?.filter { it.isDirectory } ?: emptyList())
+            .filter { !it.name.startsWith(".") }
             .sortedBy { it.name.lowercase() }
             .map { dir ->
                 // All files, including nested pages, as paths relative
@@ -211,9 +212,6 @@ object ProjectStore {
         // custom backend/data content.
         if (!File(dir, "data/items.json").exists()) {
             writeFile(context, name, "data/items.json", seedJson())
-        }
-        if (!File(dir, "backend/api.md").exists()) {
-            writeFile(context, name, "backend/api.md", backendApiMd(name))
         }
         if (!File(dir, "backend/server.js").exists()) {
             writeFile(context, name, "backend/server.js", backendServerJs(name))
@@ -277,6 +275,10 @@ object ProjectStore {
         }
         val dir = projectDir(context, project)
         val file = File(dir, safe)
+        // 1.80.0: keep the previous version before any overwrite so
+        // a bad edit/rebuild is always undoable (throttled: one
+        // snapshot per burst of writes, not one per file).
+        if (file.exists() && file.readText() != content) snapshotProject(context, dir.name)
         file.parentFile?.mkdirs()
         val ok = runCatching { file.writeText(content) }.isSuccess
         if (!ok) return WriteResult(false, false)
@@ -403,7 +405,7 @@ object ProjectStore {
      *  and resolved them all against the project root, so a nested
      *  page's "style.css" (really pages/style.css) validated against
      *  the wrong file, and a missing nested asset passed silently. */
-    fun validateProject(context: Context, project: String): ProjectValidation {
+    fun validateProject(context: Context, project: String, qualityGate: Boolean = true): ProjectValidation {
         val name = sanitizeProjectName(project)
         val missing = mutableListOf<String>()
         val empty = mutableListOf<String>()
@@ -608,6 +610,15 @@ object ProjectStore {
                 }
             }
         }
+        // 1.80.0 (vc145): design/content quality gate — a bland or
+        // placeholder page no longer earns "validation OK" on the
+        // build path. Preview passes qualityGate=false: looking at
+        // an old site is never blocked by design taste.
+        if (qualityGate && index is FileRead.Ok) {
+            val fileMap = allProjectFiles.associateWith { readFile(context, name, it) }
+                .filterValues { it.isNotBlank() }
+            WebsiteQuality.qualityIssues(fileMap).forEach { invalid.add("quality: $it") }
+        }
         return ProjectValidation(
             ok = missing.isEmpty() && empty.isEmpty() && invalid.isEmpty(),
             missingFiles = missing.distinct(),
@@ -705,83 +716,144 @@ object ProjectStore {
         }
     }
 
-    // ---- Default website template (creamy, mobile-friendly, no build) ----
+    // ---- 1.80.0: versions, share export, auto-preview signal ----
+
+    @Volatile private var lastSnapshotAt: Long = 0L
+
+    private fun versionsDir(context: Context, project: String): File =
+        File(File(rootDir(context), ".versions"), sanitizeProjectName(project))
+
+    /** Snapshot the whole project (outside the project dir, so it
+     *  never pollutes file chips/validation). Throttled to one per
+     *  60s per process — a build burst keeps the pre-build state. */
+    fun snapshotProject(context: Context, project: String): Boolean {
+        val now = System.currentTimeMillis()
+        if (now - lastSnapshotAt < 60_000L) return false
+        val src = projectDirNoCreate(context, project)
+        if (!src.isDirectory) return false
+        val dest = File(versionsDir(context, project), "v$now")
+        val ok = runCatching {
+            src.walkTopDown().filter { it.isFile }.forEach { f ->
+                val t = File(dest, f.relativeTo(src).path)
+                t.parentFile?.mkdirs(); f.copyTo(t, overwrite = true)
+            }
+            true
+        }.getOrDefault(false)
+        if (ok) {
+            lastSnapshotAt = now
+            // Keep the newest 5 versions only.
+            versionsDir(context, project).listFiles()
+                ?.filter { it.isDirectory }?.sortedByDescending { it.name }
+                ?.drop(5)?.forEach { it.deleteRecursively() }
+        }
+        return ok
+    }
+
+    fun versionCount(context: Context, project: String): Int =
+        versionsDir(context, project).listFiles()?.count { it.isDirectory } ?: 0
+
+    /** Restore the newest snapshot (snapshotting current first, so
+     *  restore itself is undoable). */
+    fun restoreLatestVersion(context: Context, project: String): Boolean {
+        val latest = versionsDir(context, project).listFiles()
+            ?.filter { it.isDirectory }?.maxByOrNull { it.name } ?: return false
+        lastSnapshotAt = 0L
+        snapshotProject(context, project)
+        val dest = projectDir(context, project)
+        var ok = true
+        latest.walkTopDown().filter { it.isFile }.forEach { f ->
+            val rel = f.relativeTo(latest).path.replace('\\', '/')
+            if (!writeFile(context, project, rel, f.readText())) ok = false
+        }
+        recordLastTouched(context, dest.name)
+        return ok
+    }
+
+    /** One self-contained HTML file (CSS+JS inlined) in cacheDir,
+     *  ready for the share sheet. Null when there is no index. */
+    fun exportSingleHtml(context: Context, project: String): File? {
+        val name = sanitizeProjectName(project)
+        val files = listProjects(context).firstOrNull { it.name == name }?.files ?: return null
+        val map = files.associateWith { readFile(context, name, it) }.filterValues { it.isNotBlank() }
+        val html = WebsiteQuality.bundleSingleHtml(map) ?: return null
+        val dir = File(context.cacheDir, "website-share").apply { mkdirs() }
+        val out = File(dir, "$name.html")
+        return runCatching { out.writeText(html); out }.getOrNull()
+    }
+
+    /** Auto-preview signal: engine sets it when a build verifies;
+     *  MainActivity switches to Projects, ProjectsScreen opens the
+     *  preview. Consumed once. */
+    @Volatile var pendingPreviewProject: String? = null
+    fun requestPreview(project: String) { pendingPreviewProject = sanitizeProjectName(project) }
+    fun consumePendingPreview(): String? {
+        val p = pendingPreviewProject; pendingPreviewProject = null; return p
+    }
+
+    // ---- Default website template (1.80.0 design system) ----
 
     fun websiteTemplate(title: String): String = """
         <!DOCTYPE html>
-        <html lang="en">
+        <html lang="hi">
         <head>
           <meta charset="UTF-8">
           <meta name="viewport" content="width=device-width, initial-scale=1.0">
+          <meta name="description" content="$title — Jarvis se bani website, phone par preview ke saath.">
           <title>$title</title>
           <link rel="stylesheet" href="style.css">
         </head>
         <body>
-          <nav><a href="index.html">Home</a></nav>
+          <nav class="nav"><a class="logo" href="index.html">$title</a><span class="nav-links"><a href="#about">About</a><a href="#features">Features</a><a class="btn btn-small" href="#contact">Sampark</a></span></nav>
           <header class="hero">
             <h1>$title</h1>
-            <p>Jarvis ne banaya — phone par, bina server ke.</p>
-            <button id="helloBtn">Hello Jarvis 👋</button>
-            <p id="helloMsg"></p>
+            <p class="lead">Aapki website taiyaar hai — Jarvis ko bolo kya badalna hai, design aur content waisa hi ho jayega.</p>
+            <p><a class="btn" href="#features">Dekho kya-kya hai</a> <button class="btn btn-ghost" id="helloBtn" type="button">Hello bolo</button></p>
+            <p id="helloMsg" class="msg" role="status"></p>
           </header>
-          <main>
-            <section class="card">
-              <h2>About</h2>
-              <p>Is section ko Jarvis se badalwa sakte ho — bas bolo "is website me ye section add kar do".</p>
-            </section>
-            <section class="card">
-              <h2>Features</h2>
-              <ul>
-                <li>Fast, mobile-friendly, no build step</li>
-                <li>HTML + CSS + JS — sirf 3 files</li>
-                <li>Localhost preview + Documents folder me save</li>
-              </ul>
-            </section>
+          <main class="container">
+            <section class="card" id="about"><h2>About</h2><p>Ye section aapke business/kaam ki kahani ke liye hai. Jarvis se bolo — "about me ye likho" — aur ye turant badal jayega.</p></section>
+            <section class="card" id="features"><h2>Features</h2><div class="grid"><div class="tile"><h3>Mobile-first</h3><p>Phone par perfect, badi screen par bhi saaf.</p></div><div class="tile"><h3>Turant preview</h3><p>Har badlav ke baad preview khud khulta hai.</p></div><div class="tile"><h3>Ek file share</h3><p>Share HTML se poori site ek file me bhejo.</p></div></div></section>
+            <section class="card" id="contact"><h2>Sampark karein</h2><p>Call ya WhatsApp par sampark karein — number Jarvis ko batao to yahan jud jayega.</p></section>
           </main>
-          <footer>Made with Jarvis on Android</footer>
+          <footer class="footer">$title — Jarvis ke saath bani website</footer>
           <script src="script.js"></script>
         </body>
         </html>
     """.trimIndent()
 
     private fun defaultCss(): String = """
-        * { box-sizing: border-box; }
-        body { margin: 0; font-family: system-ui, sans-serif; background: #FFF8ED; color: #3B2F2A; }
-        nav { text-align: center; padding: 12px; background: #FFF1DC; }
-        nav a { color: #B85C38; margin: 0 8px; }
-        .hero { padding: 48px 20px; text-align: center; background: #FFF1DC; }
-        .hero h1 { margin: 0 0 8px; font-size: 32px; }
-        .hero button { padding: 12px 22px; border: 0; border-radius: 24px; background: #B85C38; color: #fff; font-size: 16px; }
-        main { max-width: 720px; margin: 0 auto; padding: 20px; }
-        .card { background: #fff; border-radius: 16px; padding: 20px; margin-bottom: 16px; box-shadow: 0 2px 10px rgba(0,0,0,0.06); }
-        footer { text-align: center; padding: 20px; color: #8A7A70; }
-        @media (max-width: 480px) {
-          .hero { padding: 24px 12px; }
-          .hero h1 { font-size: 24px; }
-          main { padding: 12px; }
-        }
+        :root { --bg:#0f172a; --surface:#ffffff; --ink:#172033; --muted:#5b6b82; --brand:#6d28d9; --brand-ink:#ffffff; --radius:18px; --space:20px; }
+        * { box-sizing:border-box; }
+        body { margin:0; font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; background:#f4f6fb; color:var(--ink); line-height:1.6; }
+        .nav { position:sticky; top:0; z-index:10; display:flex; justify-content:space-between; align-items:center; gap:12px; padding:14px var(--space); background:rgba(255,255,255,.9); backdrop-filter:blur(10px); border-bottom:1px solid #e5e9f2; }
+        .logo { font-weight:800; color:var(--ink); text-decoration:none; }
+        .nav-links a { color:var(--muted); text-decoration:none; margin-left:16px; font-weight:600; }
+        .hero { padding:64px var(--space); text-align:center; color:#fff; background:linear-gradient(135deg,var(--bg),var(--brand)); }
+        .hero h1 { margin:0 0 12px; font-size:clamp(30px,6vw,52px); line-height:1.15; }
+        .lead { max-width:640px; margin:0 auto 24px; opacity:.92; font-size:clamp(16px,2.5vw,19px); }
+        .btn { display:inline-block; padding:13px 26px; border:0; border-radius:999px; background:var(--brand); color:var(--brand-ink); font-size:16px; font-weight:700; text-decoration:none; cursor:pointer; }
+        .hero .btn { background:#fff; color:var(--brand); }
+        .btn-ghost { background:transparent; color:#fff; border:2px solid rgba(255,255,255,.7); }
+        .btn-small { padding:8px 16px; font-size:14px; color:var(--brand-ink) !important; }
+        .msg { min-height:24px; font-weight:600; }
+        .container { max-width:1100px; margin:0 auto; padding:28px var(--space); display:grid; gap:20px; }
+        .card { background:var(--surface); border-radius:var(--radius); padding:26px; box-shadow:0 8px 30px rgba(15,23,42,.07); }
+        .grid { display:grid; grid-template-columns:repeat(3,1fr); gap:16px; }
+        .tile { background:#f4f6fb; border-radius:14px; padding:18px; }
+        .footer { text-align:center; padding:28px var(--space); color:var(--muted); }
+        a:focus-visible, button:focus-visible { outline:3px solid var(--brand); outline-offset:2px; }
+        @media (max-width:640px) { .grid { grid-template-columns:1fr; } .hero { padding:40px 16px; } .nav-links a { margin-left:10px; } }
     """.trimIndent()
 
     private fun defaultJs(title: String): String = """
+        var items = [{ name: 'Pehli cheez' }, { name: 'Doosri cheez' }];
         document.getElementById('helloBtn').addEventListener('click', function () {
-          document.getElementById('helloMsg').textContent = 'Hello! Ye "$title" Jarvis ke phone se chal rahi hai.';
+          document.getElementById('helloMsg').textContent = 'Hello! "$title" chal rahi hai — ' + items.length + ' items taiyaar hain.';
         });
-        // 1.4.20 (item 4): fetch-with-fallback pattern — the preview
-        // server serves data/items.json as application/json, so this
-        // fetch always resolves on a template project; the .catch
-        // keeps a visible message instead of a silent blank section.
         fetch('data/items.json')
           .then(function (response) { return response.json(); })
-          .then(function (items) {
-            var msg = document.getElementById('helloMsg');
-            if (msg && items && items.length) {
-              msg.textContent = 'Items loaded: ' + items.length;
-            }
-          })
-          .catch(function () {
-            var msg = document.getElementById('helloMsg');
-            if (msg) { msg.textContent = 'Data load nahi hua'; }
-          });
+          .then(function (data) { if (data && data.length) { items = data; } })
+          .catch(function () { /* embedded fallback data already hai — page khaali nahi hoga */ });
     """.trimIndent()
 
     // ---- 1.4.20 (item 4): full-stack template files ----
@@ -796,7 +868,7 @@ object ProjectStore {
      *  data/items.json, so the preview-time data source IS the seed. */
     private fun seedJson(): String = """
         [
-          { "id": 1, "name": "Sample item", "detail": "Jarvis se bana sample data" },
+          { "id": 1, "name": "Pehli cheez", "detail": "Jarvis se badal sakte ho" },
           { "id": 2, "name": "Doosra item", "detail": "Is data ko builder se badalwa sakte ho" }
         ]
     """.trimIndent()

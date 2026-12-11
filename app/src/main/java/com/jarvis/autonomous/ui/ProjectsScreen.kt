@@ -18,7 +18,10 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import android.content.Intent
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.core.content.FileProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -117,6 +120,31 @@ fun ProjectsScreen(browserHost: BrowserHostState? = null) {
     // --- Helpers (after the state they mutate).
     fun refresh() {
         projects = ProjectStore.listProjects(context)
+    }
+
+    // 1.80.0: share the site as ONE self-contained HTML file (user
+    // tap = the SL-13 confirm). Honest limit in status text: this
+    // is a file, not a public live link.
+    fun shareHtml(project: String) {
+        val file = ProjectStore.exportSingleHtml(context, project)
+        if (file == null) { status = "Share nahi hua — index.html nahi mili."; return }
+        runCatching {
+            val uri = FileProvider.getUriForFile(context, context.packageName + ".fileprovider", file)
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/html"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_SUBJECT, project)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(Intent.createChooser(intent, "Website file bhejo"))
+            status = "Ek HTML file share ho rahi hai (CSS+JS andar) — ye public live link nahi hai, file kholne par site chalegi."
+        }.onFailure { status = "Share nahi hua: ${it.message}" }
+    }
+
+    fun restoreVersion(project: String) {
+        status = if (ProjectStore.restoreLatestVersion(context, project)) {
+            refresh(); "Purana version wapas aa gaya — Preview dabakar dekho (ye badlav bhi undo ho sakta hai)."
+        } else "Purana version rakha hi nahi hai abhi."
     }
 
     fun loadFile(project: String, file: String) {
@@ -293,7 +321,7 @@ fun ProjectsScreen(browserHost: BrowserHostState? = null) {
         previewStarting = true
         scope.launch {
             val validation = withContext(Dispatchers.IO) {
-                ProjectStore.validateProject(context, clean)
+                ProjectStore.validateProject(context, clean, qualityGate = false)
             }
             if (!validation.ok) {
                 previewStarting = false
@@ -329,7 +357,7 @@ fun ProjectsScreen(browserHost: BrowserHostState? = null) {
         val clean = ProjectStore.sanitizeProjectName(project)
         scope.launch {
             val validation = withContext(Dispatchers.IO) {
-                ProjectStore.validateProject(context, clean)
+                ProjectStore.validateProject(context, clean, qualityGate = false)
             }
             if (!validation.ok) {
                 previewError = "Browser me nahi khol sakta — ${validationDetail(validation)}. Pehle Projects editor me file theek karo ya Jarvis ko dobara banane bolo."
@@ -354,6 +382,20 @@ fun ProjectsScreen(browserHost: BrowserHostState? = null) {
                 host.loadUrl(url)
                 status = "Browser tab me preview khul gaya: $url"
             }
+        }
+    }
+
+    // 1.80.0: build verified -> preview opens by itself (user ko
+    // Projects tab dhundna nahi padta). Polled signal from engine.
+    LaunchedEffect(Unit) {
+        while (true) {
+            val pending = ProjectStore.pendingPreviewProject
+            if (pending != null) {
+                ProjectStore.consumePendingPreview()
+                refresh()
+                startPreview(pending)
+            }
+            kotlinx.coroutines.delay(700)
         }
     }
 
@@ -534,10 +576,14 @@ fun ProjectsScreen(browserHost: BrowserHostState? = null) {
                         fontSize = 11.sp,
                         color = JarvisTheme.Muted
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(onClick = { openProject(project.name) }) { Text("Open", fontSize = 12.sp) }
                         OutlinedButton(onClick = { startPreview(project.name) }) { Text("Preview", fontSize = 12.sp) }
                         OutlinedButton(onClick = { openInBrowser(project.name) }) { Text("Browser me kholo", fontSize = 12.sp) }
+                        OutlinedButton(onClick = { shareHtml(project.name) }) { Text("Share HTML", fontSize = 12.sp) }
+                        if (ProjectStore.versionCount(context, project.name) > 0) {
+                            OutlinedButton(onClick = { restoreVersion(project.name) }) { Text("Purana version", fontSize = 12.sp) }
+                        }
                         OutlinedButton(
                             onClick = {
                                 // U6 (R1): Delete only ARMS the

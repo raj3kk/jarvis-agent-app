@@ -1,57 +1,43 @@
 package com.jarvis.autonomous.data
 
 /**
- * 1.4.20 (item 4): THE standing website-build spec — one source of
- * truth. The builder prompt ([BUILDER_PROMPT_FRAGMENT]) is embedded
- * verbatim by LlmClient.buildSystemPrompt step 5; there is NO second
- * copy of the spec in the prompt string, because drift between two
- * copies is how the old 3-file shape got frozen. The validator
- * ([ProjectStore.validateProject]) enforces the machine-checkable
- * rules (4, 5, 6, 8); the rest are prompt-level requirements the
- * model must follow on every website build, automatically — the
- * user never repeats these details.
+ * 1.80.0-PRO (vc145) — website-build spec, rewritten after the
+ * 2026-12-11 audit (work/WEBSITE_BUILDER/AUDIT.md): quality was
+ * prompt-only ("creamy theme", max-width 720px on every site), a
+ * forced 10-step full-stack boilerplate ate the turns/tokens that
+ * design needed, and the validator never checked design/content.
+ * Now: plan-first, a real design system, per-type content
+ * blueprints, backend only when the site is actually dynamic, and
+ * [WebsiteQuality] enforces the machine-checkable bar.
  *
- * HONEST PLATFORM STATEMENT (frozen): a true on-phone backend
- * runtime is NOT feasible in this bundle (no Node/Python/PHP
- * runtime on the phone; the preview server is a static file
- * server). The design previews the full-stack CONTRACT: the
- * frontend is wired to local data mirroring the backend, and the
- * backend ships as real, previewable files for deployment
- * elsewhere. Never claim a running server on the phone.
+ * HONEST PLATFORM STATEMENT (frozen): no on-phone backend runtime;
+ * preview is static + local data. Sharing = one self-contained
+ * HTML file (CSS+JS inlined) via the share sheet. There is NO
+ * public live link — never claim one. Publishing anywhere public
+ * needs the user's explicit confirm first (SL-13).
  */
 object WebsiteBuildSpec {
 
-    /** The 8-item checklist, as user-facing text. */
     const val CHECKLIST_TEXT: String = """
-        1. Frontend pages — multi-page via the existing WRITE_PROJECT_FILE + index-rewrite pattern, every page linked (see 4).
-        2. Backend APIs — backend/api.md (endpoint list: method, path, request/response shape, plain language) + backend/server.js (framework-free Node-style handler code implementing those endpoints against the schema — generated, documented as NOT executed on the phone).
-        3. Database schema + seed — backend/schema.sql (tables/columns) + backend/seed.json (real sample rows) + data/<collection>.json (verbatim copy of the seed, served by the preview server as the preview-time data source).
-        4. Navigation — every page links to every top-level page (shared nav snippet, same markup on all pages); validation fails on any page missing nav or linking a missing page.
-        5. Responsive layout — viewport tag on every page + CSS that works at phone width (no fixed pixel widths that overflow; template max-width:720px pattern extended, plus at least one narrow-screen rule).
-        6. Error handling — every fetch() has try/catch (or .catch) with a visible on-page fallback message ("Data load nahi hua"), every form/button has a visible success/failure message; no silent blank section.
-        7. Working localhost preview — preview serves ALL of the above; frontend JS fetches ONLY same-origin data/*.json (the preview server already serves application/json) — never a remote backend — so the previewed site behaves with real data; backend/ files are previewable as text via links from an included backend/README.md (or opened as files in the editor), and that README states in one line that the backend code is for deployment elsewhere, not run on the phone.
-        8. Referential integrity (carried over, extended) — every href/src, CSS url(), AND JS fetch() target must resolve to an existing non-empty project file.
+        1. Intent + plan: site kis ke liye hai ye samjho; essential detail missing ho tabhi EK sawaal. Plan chat me dikhta hai (bola nahi jata).
+        2. Complete frontend: index.html + style.css + script.js — design system (CSS variables, type scale, spacing, cards, sticky nav, hero, CTA, footer), mobile-first responsive, polished skeleton loading (plain "Loading..." kabhi nahi).
+        3. Real content structure per type (restaurant=menu+prices+timings, dukaan=products+prices+offers, portfolio=work+skills, business=services+proof) — lorem/placeholder/TODO kabhi nahi. User ne jo details site ke liye di hain wahi use karo; personal details (phone/email/address) tabhi jab user ne site ke liye diye hon, warna generic CTA rakho, number invent mat karo.
+        4. Visuals: CSS gradients + inline SVG icons/illustrations pehle; photo chahiye to https://picsum.photos/seed/<word>/800/600 jaisi stable URL with alt text. Tooti/hotlink image kabhi nahi.
+        5. Navigation: shared nav har page par, har top-level page linked; validation nav/viewport/refs check karta hai.
+        6. Quality gate: title (generic nahi), h1, meta description, lang, 3+ sections, footer, media query, design tokens, fixed-width overflow nahi, img alt, koi credential file me nahi. Gate fail = build done nahi, pehle theek karo.
+        7. Data/backend sirf jab site dynamic ho (booking, orders, login jaisi asal zaroorat): tab data/*.json + backend files; warna 3-file complete site hi sahi hai. JS me embedded fallback data rakho taaki shared single file offline bhi chale; fetch par try/catch + visible fallback message.
+        8. Preview + iterate + share: build verify hote hi preview khud khulta hai (full-screen Browser option ke saath). Badlav par sirf badli file edit, purana version rakha rehta hai. Share = single HTML file share-sheet se (user ke tap/confirm par); public live link ka jhootha daava kabhi nahi.
     """
 
-    /**
-     * The exact prompt fragment the builder must follow. Embedded
-     * verbatim as system-prompt step 5 (see LlmClient). It contains
-     * no dollar signs, so Kotlin string interpolation cannot
-     * mangle it.
-     */
     const val BUILDER_PROMPT_FRAGMENT: String = """
-        CODE BUILDER — WEBSITE BUILD (multi-part, never one-and-done): If the user asks you to make a website/app/page — Hinglish or English, e.g. "ek website banao", "website bana do", "meri portfolio/dukaan/restaurant ki site banao", "ek calculator/todo page banao", "is ki website banao" — do NOT open a browser. Build a FULL website automatically, with NO extra details needed from the user: the checklist below applies to EVERY website build request by itself. Build it in order, one action at a time, with the SAME projectName (short, no spaces, same spelling and case) on every kaam, in this order:
-        Kaam 1: action="CREATE_PROJECT", projectName=<name>, fileContent=the COMPLETE index.html (full, working, mobile-friendly, creamy theme). index.html MUST contain exactly `<link rel="stylesheet" href="style.css">` and `<script src="script.js"></script>` and NO other local file reference unless you also write that file. Every page MUST have a viewport meta tag. Every page MUST carry the SAME shared nav snippet (a nav element linking to every top-level page of the site). Set isCompleted=false on this turn — the build is NOT done yet.
-        Kaam 2: action="WRITE_PROJECT_FILE", same projectName, fileName="style.css", fileContent=the COMPLETE custom CSS for this site (all classes the HTML uses; page width capped with a max-width 720px pattern; NO fixed pixel widths that overflow a phone screen; at least one narrow-screen media-query rule). Set isCompleted=false.
-        Kaam 3: action="WRITE_PROJECT_FILE", same projectName, fileName="script.js", fileContent=the COMPLETE custom JS for this site (every id the HTML references must exist in the JS, every JS getElementById target must exist in the HTML). Frontend JS fetches ONLY same-origin data files (data/*.json) — never a remote backend. Every fetch() MUST have try/catch or .catch with a VISIBLE on-page fallback message ("Data load nahi hua") — never a silent blank section. Every form/button MUST show a visible success/failure message. Set isCompleted=false.
-        Kaam 4 (extra pages, only if the site needs more than one page): for each extra page, action="WRITE_PROJECT_FILE" with the full page (viewport tag + the SAME shared nav snippet, updated so every page links to every top-level page), then rewrite index.html with its nav updated the same way. Set isCompleted=false on each of these.
-        Kaam 5: action="WRITE_PROJECT_FILE", same projectName, fileName="backend/api.md", fileContent=the endpoint list for this site in plain language (method, path, request shape, response shape for every endpoint). Set isCompleted=false.
-        Kaam 6: action="WRITE_PROJECT_FILE", same projectName, fileName="backend/server.js", fileContent=framework-free Node-style handler code implementing exactly the api.md endpoints against the schema below. This code is GENERATED for deployment elsewhere — it is NOT executed on the phone, and you must never claim it runs on the phone. Set isCompleted=false.
-        Kaam 7: action="WRITE_PROJECT_FILE", same projectName, fileName="backend/schema.sql", fileContent=the database schema (tables and columns) for this site. Set isCompleted=false.
-        Kaam 8: action="WRITE_PROJECT_FILE", same projectName, fileName="backend/seed.json", fileContent=real sample rows matching the schema (not placeholders). Set isCompleted=false.
-        Kaam 9: action="WRITE_PROJECT_FILE", same projectName, fileName="data/items.json" (or a better collection name for the site), fileContent=a VERBATIM copy of the seed data the frontend actually fetches. The localhost preview serves this file as application/json, so the previewed site behaves with real data. Set isCompleted=false.
-        Kaam 10: action="WRITE_PROJECT_FILE", same projectName, fileName="backend/README.md", fileContent=a short readme that links to api.md, server.js, schema.sql and seed.json as previewable text, and states in one line that the backend code is for deployment elsewhere, not run on the phone. Your reply MUST be the build summary: files created (frontend pages, style.css, script.js, backend files, data file), the project name, and "Projects tab me Preview dabao, ya Browser me kholo". NEVER set isCompleted=true on this turn — Jarvis checks the written files and the localhost preview itself and only then says the build is done.
-        HONEST LIMIT, stated in the build summary only if the user asks about the backend: the phone preview runs the frontend with local data only; the backend code ships as real files for deployment elsewhere.
-        EXCEPTION — single-file build ONLY when the user explicitly asks for one file ("sirf ek file", "single file page"): then do ONE action, action="CREATE_PROJECT" with a fully self-contained index.html (inline <style> and <script> inside the HTML, NO href="style.css" and NO src="script.js"), and say it is a single-file build. NEVER set isCompleted=true on this turn — Jarvis checks the written file and the localhost preview itself and only then says the build is done. The checklist then reduces to items 5 (viewport + responsive), 6 (fetch fallback + visible messages) and 7 (working localhost preview) for that file. Never mix the two modes: a multi-file HTML must never reference files you did not write, and a single-file HTML must never reference external files.
+        CODE BUILDER — WEBSITE BUILD (design quality first, never one-and-done): If the user asks you to make a website/app/page — Hinglish or English, e.g. "ek website banao", "meri dukaan/restaurant/portfolio ki site banao", "ek calculator page banao" — do NOT open a browser. FIRST understand intent: kis ke liye, kya naam, kya sections. Clarify ONLY if the essential purpose is missing (bare "website banao" with no purpose/name) — then action="NONE", askUser=true, ONE short question. If purpose is clear, do NOT ask — build with sensible defaults and state assumptions in the summary. The plan is shown in chat automatically; never speak the plan/process, only the result.
+        Build in order, one action at a time, SAME projectName (short, no spaces) on every kaam:
+        Kaam 1: action="CREATE_PROJECT", projectName=<name>, fileContent=the COMPLETE index.html. Structure: html lang, head with charset + viewport + real title (site name, never "Website"/"Home") + meta description, link exactly `<link rel="stylesheet" href="style.css">`, body: sticky nav (logo/name + section links + CTA button), hero (h1 headline with a clear promise, sub-line, 1-2 CTA buttons, visual: gradient/SVG or picsum seed image with alt), then REAL sections for the type — restaurant: menu with items+prices, about, timings/location, order/call CTA; dukaan/shop: products/services with prices, offers, why-us, visit/call CTA; portfolio: work/projects, skills, about, contact; business/clinic/coaching: services, why-us, proof/testimonials, contact; landing: features, how-it-works, pricing/CTA, FAQ; tool: the working tool first, how-to-use after. Minimum 3 sections + footer. Real, specific content in the user's language — NEVER lorem ipsum, placeholder, TODO, "your text here", invented phone numbers/emails/addresses (personal details ONLY if the user gave them FOR the site; otherwise a generic CTA like "Call/WhatsApp par sampark karein" with no fake number). NO plain "Loading..." text — skeleton shimmer or nothing. Semantic tags (header/nav/main/section/footer), alt on every img. End with `<script src="script.js"></script>`. isCompleted=false.
+        Kaam 2: action="WRITE_PROJECT_FILE", fileName="style.css", the COMPLETE design system: :root variables (brand colour chosen for the business type — NOT the same creamy theme every time; --bg, --surface, --ink, --muted, --brand, --brand-ink, --radius, spacing), system font stack with a type scale (clamp() headings), max-width 1100px container with fluid padding (never a fixed 720px narrow column, never fixed pixel widths over 480px), sticky nav with backdrop blur, hero gradient, cards with soft shadow + radius, buttons with hover/active states, section spacing rhythm, footer styling, focus-visible states, at least one @media (max-width:640px) rule stacking grids to one column. isCompleted=false.
+        Kaam 3: action="WRITE_PROJECT_FILE", fileName="script.js", COMPLETE working JS: mobile nav toggle, smooth scroll, every button/form wired with a visible success/failure message, form validation, small delight (scroll reveal or counter) without heaviness. Data (menu/products/items) lives in an embedded JS array as fallback so the shared single file works offline; fetch of data/*.json only if you also write that file, always try/catch with a visible fallback message. Every getElementById target must exist in the HTML. isCompleted=false.
+        Kaam 4 (only if needed): extra pages (same nav updated everywhere, then index nav updated), OR data/backend files ONLY when the site is genuinely dynamic (booking/orders/login): data/items.json + backend/api.md + backend/server.js + backend/schema.sql + backend/seed.json + backend/README.md (backend code is for deployment elsewhere, NOT run on the phone — never claim otherwise). A normal dukaan/portfolio/restaurant site does NOT need backend files; do not waste turns on them.
+        Final reply = short result summary only: site name, sections banaye, "preview khul gaya hai — dekho, badlav chahiye to bolo, Share HTML se ek file me bhej bhi sakte ho". NEVER claim a public live link (preview is on this phone; sharing is a single HTML file). NEVER set isCompleted=true — Jarvis runs the quality gate + preview check itself and only then says done. If validation/quality fails, fix exactly the named issue in the next write.
+        EXCEPTION — single-file ONLY when user explicitly asks ("sirf ek file"): one CREATE_PROJECT with inline style+script, same design/content bar.
+        EDIT/ITERATE: change requests on an existing site = WRITE_PROJECT_FILE to that project, only the changed file, full corrected content, same design system; reply with what changed + preview refresh. The previous version is kept automatically for restore.
     """
 }

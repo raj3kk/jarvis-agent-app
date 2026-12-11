@@ -10303,10 +10303,11 @@ class JarvisAgentEngine(
                                         JarvisStateRepository.addChatMessage("Jarvis", it)
                                         persistChat()
                                     }
+                                    ProjectStore.requestPreview(projectName)
                                     doneSummary = "Project '$projectName' ban gaya — " +
                                         "files: ${builtFiles.joinToString(", ")}. " +
-                                        "Preview: ${ProjectStore.localhostUrl(projectName)} — " +
-                                        "Projects tab me Preview dabao, ya Browser me kholo (full-screen, wahi preview)."
+                                        "Preview khul raha hai (full-screen ke liye Browser me kholo). " +
+                                        "Badlav chahiye to bolo; Share HTML se ek file me bhej sakte ho — public live link nahi hai."
                                     plainSpeakLine = "Ho gaya bhai! $doneSummary"
                                     plainChatLine = plainSpeakLine
                                 } else {
@@ -15721,6 +15722,13 @@ class JarvisAgentEngine(
 
             "CREATE_PROJECT" -> {
                 val name = d.projectName.ifBlank { "jarvis-site" }
+                // 1.80.0: plan chat me visible (spoken nahi — ye
+                // chat-only message hai, TTS path se nahi jata).
+                JarvisStateRepository.addChatMessage(
+                    "Jarvis",
+                    com.jarvis.autonomous.data.WebsiteQuality.planText(loopUserCommand, ProjectStore.sanitizeProjectName(name))
+                )
+                persistChat()
                 ProjectStore.createProject(context, name, d.fileContent.ifBlank { null })
                 val v = ProjectStore.validateProject(context, name)
                 lastBuildValidation = v
@@ -15732,7 +15740,7 @@ class JarvisAgentEngine(
                 ActionResult(
                     v.ok,
                     "CREATE_PROJECT('$name') -> files=[${files.joinToString(", ")}], " +
-                        "validation=${if (v.ok) "OK" else "FAILED missing=${v.missingFiles} empty=${v.emptyFiles}"}, " +
+                        "validation=${if (v.ok) "OK" else "FAILED missing=${v.missingFiles} empty=${v.emptyFiles} invalid=${v.invalidRefs}"}, " +
                         "preview at ${ProjectStore.localhostUrl(name)}"
                 )
             }
@@ -15765,7 +15773,7 @@ class JarvisAgentEngine(
                     ActionResult(
                         written && v.ok,
                         "WRITE_PROJECT_FILE('$name/$file', written=$written, ${d.fileContent.length} chars) -> " +
-                            "validation=${if (v.ok) "OK" else "FAILED missing=${v.missingFiles} empty=${v.emptyFiles}"}, " +
+                            "validation=${if (v.ok) "OK" else "FAILED missing=${v.missingFiles} empty=${v.emptyFiles} invalid=${v.invalidRefs}"}, " +
                             "preview at ${ProjectStore.localhostUrl(name)}"
                     )
                 }
