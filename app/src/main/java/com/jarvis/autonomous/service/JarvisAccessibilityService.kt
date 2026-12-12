@@ -82,6 +82,15 @@ class JarvisAccessibilityService : AccessibilityService() {
     private val latestNodesMap = mutableMapOf<Int, AccessibilityNodeInfo>()
     private val latestElementsMap = mutableMapOf<Int, ScreenElement>()
 
+    /**
+     * 2.0.2 (vc167): element identity for [nodeId] in the LATEST
+     * snapshot, or null. Callers must read this BEFORE taking a new
+     * snapshot (capture renumbers ids) and re-resolve by identity —
+     * a bare numeric id from an older snapshot taps whatever now
+     * sits at that index.
+     */
+    fun elementForId(nodeId: Int): ScreenElement? = latestElementsMap[nodeId]
+
     // 1.28.0 (F13): torch state, tracked via CameraManager's
     // TorchCallback — Android exposes no torch-state query, so
     // the callback is the only observable state. Registered

@@ -4493,6 +4493,10 @@ fun AiBrainSettingsScreen(
                 prefs.languageMode = languageMode
                 prefs.personaPrompt = personaPrompt
                 prefs.wakeWordEnabled = wakeWordEnabled
+                // 2.0.2: explicit settings Save is wake consent
+                // for this process; fresh launch holds it pending.
+                JarvisForegroundService.wakeUserStartedThisProcess = wakeWordEnabled
+                if (wakeWordEnabled) JarvisStateRepository.setMicResumePending(false)
                 prefs.floatingOverlayEnabled = overlayEnabled
                 prefs.visionModeEnabled = visionMode
                 prefs.autoAnnounceNotifications = autoAnnounceNotifs

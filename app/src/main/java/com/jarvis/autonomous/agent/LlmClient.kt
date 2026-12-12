@@ -17,14 +17,21 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlin.coroutines.coroutineContext
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.OkHttpClient
+import okhttp3.Response
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 data class AgentDecision(
@@ -1251,12 +1258,15 @@ class LlmClient(private val prefs: JarvisPreferences) {
                     )
                 }
                 return@withContext AgentDecision(
-                    reply = "Time zyada lag gaya — dobara bolo to phir se koshish karunga.",
+                    reply = PhoneReport2020Policy.TIMEOUT_REPLY,
                     thought = "LLM per-turn deadline ($deadlineMs ms) exceeded",
                     action = "NONE",
                     askUser = false,
                     isCompleted = false,
-                    decisionKind = "ERROR"
+                    // 2.0.2: TIMEOUT is terminal — the whole bounded
+                    // chain already ran; the engine must not ladder-
+                    // retry it (that was the stuck step-13 loop).
+                    decisionKind = PhoneReport2020Policy.KIND_TIMEOUT
                 )
             }
             val decision = parseDecisionJson(rawJson ?: throw (lastError ?: IllegalStateException("No model responded")))
@@ -1267,6 +1277,13 @@ class LlmClient(private val prefs: JarvisPreferences) {
                 )
             }
             decision
+        } catch (ce: CancellationException) {
+            // 2.0.2 (vc167) ROOT FIX: cancellation (user STOP, new
+            // command superseding, launch bounce) must propagate.
+            // The old catch(Exception) turned it into an ERROR
+            // decision, so a cancelled turn posted an error and the
+            // ladder re-ran the goal — stuck/duplicate/late answer.
+            throw ce
         } catch (e: Exception) {
             // Do NOT truncate the error to 60 chars any more: that hid the
             // "404 model not found" detail that would have named the fix.
@@ -1283,11 +1300,14 @@ class LlmClient(private val prefs: JarvisPreferences) {
             val kind = when {
                 e is DecisionParseException -> "PARSE_ERROR"
                 detail.contains("429") -> "RATE_LIMITED"
+                PhoneReport2020Policy.isTimeoutFailure(e.message, e.javaClass.name) ->
+                    PhoneReport2020Policy.KIND_TIMEOUT
                 else -> "ERROR"
             }
             val reply = when (kind) {
                 "PARSE_ERROR" -> "Model ka jawab adhoora/gadbad aaya, dobara koshish kar raha hoon."
                 "RATE_LIMITED" -> "Rate limit lag gaya hai, thodi der me dobara koshish karunga."
+                PhoneReport2020Policy.KIND_TIMEOUT -> PhoneReport2020Policy.TIMEOUT_REPLY
                 // 1.79.0 (vc144, P6): raw provider text never
                 // reaches the user ("API error: HTTP 503: This
                 // model is currently experiencing high demand"
@@ -2027,7 +2047,7 @@ class LlmClient(private val prefs: JarvisPreferences) {
         val model = prefs.modelName.trim().removePrefix("models/")
             .ifBlank { return@withContext null }
         val prompt = StructuredIntentRouter.prompt(userText, recentContext)
-        val raw = runCatching {
+        val raw = try {
             try {
                 callGeminiApi(
                     apiKey = apiKey, model = model,
@@ -2045,7 +2065,11 @@ class LlmClient(private val prefs: JarvisPreferences) {
                     userPrompt = prompt, timeoutMs = 8_000L
                 )
             }
-        }.getOrNull() ?: return@withContext null
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            null
+        } ?: return@withContext null
         StructuredIntentRouter.parse(raw)
     }
 
@@ -2174,7 +2198,7 @@ class LlmClient(private val prefs: JarvisPreferences) {
      * diagnosed (LLM_SCHEMA_FALLBACK) so it is visible, never
      * silent. Cancellation is never retried.
      */
-    private fun callGeminiDecisionApi(
+    private suspend fun callGeminiDecisionApi(
         apiKey: String,
         model: String,
         systemPrompt: String,
@@ -2226,6 +2250,34 @@ class LlmClient(private val prefs: JarvisPreferences) {
      * instead of eating the whole chain deadline: the call is
      * really stopped (socket closed), not merely abandoned.
      */
+    /**
+     * 2.0.2 (vc167): cancellable HTTP execute. The old blocking
+     * execute() ignored coroutine cancellation — a hedge loser, a
+     * chain-deadline timeout, or a user STOP kept the socket (and
+     * quota) running to its socket timeout, and the late result
+     * could surface as a duplicate/stuck answer. Enqueue +
+     * call.cancel() on coroutine cancel closes the socket at once.
+     * Returns (httpCode, body); transport failure throws the
+     * IOException (SocketTimeoutException keeps its type so the
+     * per-model timeout diagnostics still fire).
+     */
+    private suspend fun executeCancellable(call: Call): Pair<Int, String> =
+        suspendCancellableCoroutine { cont ->
+            cont.invokeOnCancellation { runCatching { call.cancel() } }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (cont.isActive) cont.resumeWithException(e)
+                }
+                override fun onResponse(call: Call, response: Response) {
+                    val body = runCatching { response.body?.string() ?: "" }
+                        .getOrDefault("")
+                    val code = response.code
+                    runCatching { response.close() }
+                    if (cont.isActive) cont.resume(code to body)
+                }
+            })
+        }
+
     private fun clientForTimeout(timeoutMs: Long?): OkHttpClient =
         if (timeoutMs == null) httpClient
         else httpClient.newBuilder()
@@ -2234,7 +2286,7 @@ class LlmClient(private val prefs: JarvisPreferences) {
             .writeTimeout(timeoutMs, TimeUnit.MILLISECONDS)
             .build()
 
-    private fun callGeminiApi(
+    private suspend fun callGeminiApi(
         apiKey: String,
         model: String,
         systemPrompt: String,
@@ -2314,10 +2366,11 @@ class LlmClient(private val prefs: JarvisPreferences) {
 
         // 1.36.19 (S-D/D1): the per-model timeout rides on the
         // client for this one call (see [clientForTimeout]).
-        clientForTimeout(timeoutMs).newCall(req).execute().use { resp ->
-            val respBody = resp.body?.string() ?: ""
-            if (!resp.isSuccessful) {
-                throw IllegalStateException("HTTP ${resp.code}: ${respBody.take(400)}")
+        val (respCode, respBody) =
+            executeCancellable(clientForTimeout(timeoutMs).newCall(req))
+        run {
+            if (respCode !in 200..299) {
+                throw IllegalStateException("HTTP $respCode: ${respBody.take(400)}")
             }
             val root = JSONObject(respBody)
             val candidates = root.optJSONArray("candidates")
@@ -2936,7 +2989,7 @@ class LlmClient(private val prefs: JarvisPreferences) {
         VisionAnswer.Failed(reason.take(200))
     }
 
-    private fun callOpenAiCompatibleApi(
+    private suspend fun callOpenAiCompatibleApi(
         provider: AiProvider,
         baseUrl: String,
         apiKey: String,
@@ -3000,10 +3053,11 @@ class LlmClient(private val prefs: JarvisPreferences) {
 
         // 1.36.19 (S-D/D1): the per-model timeout rides on the
         // client for this one call (see [clientForTimeout]).
-        clientForTimeout(timeoutMs).newCall(req).execute().use { resp ->
-            val respBody = resp.body?.string() ?: ""
-            if (!resp.isSuccessful) {
-                throw IllegalStateException("HTTP ${resp.code}: ${respBody.take(400)}")
+        val (respCode, respBody) =
+            executeCancellable(clientForTimeout(timeoutMs).newCall(req))
+        run {
+            if (respCode !in 200..299) {
+                throw IllegalStateException("HTTP $respCode: ${respBody.take(400)}")
             }
             val root = JSONObject(respBody)
             val choices = root.optJSONArray("choices")

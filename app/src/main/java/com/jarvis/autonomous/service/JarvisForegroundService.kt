@@ -188,6 +188,17 @@ class JarvisForegroundService : Service() {
         const val STALL_CHECK_INTERVAL_MS: Long = 60_000L
         /** A-M8: SharedPreferences key for the mic-enabled flag. */
         const val KEY_MIC_LOOP_PERSISTED: String = "mic_loop_enabled_persisted"
+
+        // 2.0.2 (vc167): process-scoped mic consent. True ONLY after
+        // the user explicitly starts mic/wake in THIS process.
+        // Fresh process = false = persisted intent is HELD visible,
+        // never auto-started (mic never auto-starts rule).
+        @Volatile var micUserStartedThisProcess: Boolean = false
+        @Volatile var wakeUserStartedThisProcess: Boolean = false
+        // 2.0.2: duplicate speak-intent guard (launch bounce).
+        @Volatile var lastSpeakIntentAction: String? = null
+        @Volatile var lastSpeakIntentHash: Int = 0
+        @Volatile var lastSpeakIntentAtMs: Long = 0L
     }
 
     private lateinit var prefs: JarvisPreferences
@@ -437,7 +448,12 @@ class JarvisForegroundService : Service() {
         }
         JarvisStateRepository.addDiagnostic(
             "tts", "SPK_END",
-            "Speak finished: ok=$ok, ms=${System.currentTimeMillis() - startMs}."
+            // 2.0.2: cause rides the line — ok=false ms=654 alone
+            // was undecidable in the phone report.
+            "Speak finished: ok=$ok, ms=${System.currentTimeMillis() - startMs}, " +
+                "swaraFailure=${com.jarvis.autonomous.voice.SwaraTtsClient.lastFailure}, " +
+                "fallbackStage=${com.jarvis.autonomous.voice.SystemTtsFallbackSpeaker.lastFailureStage}, " +
+                "fallbackStarted=${com.jarvis.autonomous.voice.SystemTtsFallbackSpeaker.lastUtteranceStarted}."
         )
         // WAVE-2 (§D-8): cleared-on-return — marker/done/
         // cancel all land here (SPK_END is unconditional), so
@@ -1259,15 +1275,20 @@ class JarvisForegroundService : Service() {
             }
         }
 
-        if (prefs.wakeWordEnabled) {
-            // 1.4.5 (item 3): recogniser-start marker — no
-            // marker existed for it, so a launch trace could not
-            // show whether wake listening started at all.
+        if (prefs.wakeWordEnabled && wakeUserStartedThisProcess) {
             JarvisStateRepository.addDiagnostic(
                 "mic", "WAKE_START",
-                "Wake-word listening starting (service onCreate)."
+                "Wake-word listening restoring (same process, user started it)."
             )
             voiceManager.startWakeWordListening()
+        } else if (prefs.wakeWordEnabled) {
+            // 2.0.2: wake intent held at fresh-process launch —
+            // listening never auto-starts; visible pending state.
+            JarvisStateRepository.addDiagnostic(
+                "mic", "WAKE_HELD",
+                "Wake-word ON hai par sunna khud shuru nahi kiya (fresh process) — mic dabao."
+            )
+            JarvisStateRepository.setMicResumePending(true)
         }
 
         // A-M8: restore the mic loop across service recreation
@@ -1279,7 +1300,25 @@ class JarvisForegroundService : Service() {
             val granted = ContextCompat.checkSelfPermission(
                 this, Manifest.permission.RECORD_AUDIO
             ) == PackageManager.PERMISSION_GRANTED
-            if (!granted) {
+            val restoreDecision = com.jarvis.autonomous.agent.PhoneReport2020Policy
+                .micRestoreDecision(true, micUserStartedThisProcess, granted)
+            if (restoreDecision ==
+                com.jarvis.autonomous.agent.PhoneReport2020Policy.MicRestore.HELD_PENDING_USER
+            ) {
+                // 2.0.2 ROOT FIX: persisted loop intent is an
+                // explicit setting, kept + VISIBLE, but listening
+                // does NOT auto-start in a fresh process.
+                JarvisStateRepository.setMicLoopEnabled(false)
+                JarvisStateRepository.setMicListening(false)
+                JarvisStateRepository.setMicResumePending(true)
+                JarvisStateRepository.addDiagnostic(
+                    "mic", "MIC_RESTORE_HELD",
+                    com.jarvis.autonomous.agent.PhoneReport2020Policy.MIC_HELD_LINE
+                )
+                JarvisStateRepository.addLog(
+                    com.jarvis.autonomous.agent.PhoneReport2020Policy.MIC_HELD_LINE
+                )
+            } else if (!granted) {
                 setMicLoopPersisted(false)
                 JarvisStateRepository.addLog(
                     "Mic not restored: RECORD_AUDIO revoked since last run."
@@ -1321,6 +1360,13 @@ class JarvisForegroundService : Service() {
                 // the arbiter — starting the loop without
                 // acquire(LOOP) desynced arbiter/manager after
                 // every install/recreation and wedged the mic.
+                // 2.0.2: bounce duplicate guard — already-running
+                // healthy loop is published, never re-started.
+                if (micManager.isEnabled() && micManager.isLoopHealthy()) {
+                    JarvisStateRepository.setMicLoopEnabled(true)
+                    JarvisStateRepository.setMicResumePending(false)
+                    JarvisStateRepository.addLog("Mic loop already running — duplicate restore skip.")
+                } else {
                 micArbiter.acquire(MicOwner.LOOP)
                 if (micArbiter.currentOwner() == MicOwner.LOOP && micManager.start()) {
                     // 1.4.13 (Part A 4c): restore MUST publish
@@ -1347,6 +1393,7 @@ class JarvisForegroundService : Service() {
                 } else {
                     micArbiter.abandon(MicOwner.LOOP)
                     JarvisStateRepository.addLog("Mic loop restore failed — arbiter released.")
+                }
                 }
             }
         }
@@ -1595,6 +1642,33 @@ class JarvisForegroundService : Service() {
                 }
             }
         }.start()
+        // 2.0.2: launch-bounce duplicate speak-intent guard —
+        // same action+text re-delivered within 2s speaks once.
+        val speakIntentText = when (intent?.action) {
+            ACTION_SPEAK_TEXT -> intent.getStringExtra(EXTRA_SPEAK_TEXT) ?: ""
+            ACTION_SPEAK_FCM_PUSH ->
+                (intent.getStringExtra(EXTRA_FCM_KIND) ?: "") +
+                    (intent.getStringExtra(EXTRA_FCM_TEXT) ?: "")
+            ACTION_SPEAK_TEST -> "speak_test"
+            else -> null
+        }
+        if (speakIntentText != null) {
+            val nowMs = System.currentTimeMillis()
+            if (com.jarvis.autonomous.agent.PhoneReport2020Policy.isDuplicateSpeakIntent(
+                    lastSpeakIntentAction, lastSpeakIntentHash, lastSpeakIntentAtMs,
+                    intent?.action ?: "", speakIntentText.hashCode(), nowMs
+                )
+            ) {
+                JarvisStateRepository.addDiagnostic(
+                    "tts", "SPK_DUP_DROPPED",
+                    "Duplicate speak intent dropped (launch bounce, action=${intent?.action})."
+                )
+                return START_STICKY
+            }
+            lastSpeakIntentAction = intent?.action
+            lastSpeakIntentHash = speakIntentText.hashCode()
+            lastSpeakIntentAtMs = nowMs
+        }
         when (intent?.action) {
             // 1.4.8 (G8 F4): standalone voice test — speaks a
             // sample line through the NORMAL speak path (the
@@ -1789,6 +1863,8 @@ class JarvisForegroundService : Service() {
                             // direction — the next turn is never
                             // media-gated.
                             micManager.markUserDirectedTurn()
+                            micUserStartedThisProcess = true
+                            JarvisStateRepository.setMicResumePending(false)
                             setMicLoopPersisted(true)
                             JarvisStateRepository.setMicFatal(null)
                             JarvisStateRepository.setMicLoopEnabled(true)
@@ -1840,6 +1916,9 @@ class JarvisForegroundService : Service() {
                 if (callInitiated) {
                     JarvisStateRepository.addLog("Mic paused for call (persisted flag kept).")
                 } else {
+                    micUserStartedThisProcess = false
+                    wakeUserStartedThisProcess = false
+                    JarvisStateRepository.setMicResumePending(false)
                     setMicLoopPersisted(false)
                     JarvisCallCompanionService.clearMicPausedByCall()
                     JarvisStateRepository.addLog("Mic stopped from UI (mic off button).")
@@ -1876,6 +1955,8 @@ class JarvisForegroundService : Service() {
                     if (micArbiter.acquire(MicOwner.LOOP) && micManager.start()) {
                         // 1.4.18: Retry tap is fresh user direction.
                         micManager.markUserDirectedTurn()
+                        micUserStartedThisProcess = true
+                        JarvisStateRepository.setMicResumePending(false)
                         setMicLoopPersisted(true)
                         JarvisStateRepository.setMicFatal(null)
                         JarvisStateRepository.setMicLoopEnabled(true)
@@ -2176,8 +2257,12 @@ class JarvisForegroundService : Service() {
                 // to it.
                 if (::micManager.isInitialized && micManager.isEnabled()) {
                     // Mic loop owns listening; nothing to change.
-                } else if (prefs.wakeWordEnabled) {
+                } else if (prefs.wakeWordEnabled && wakeUserStartedThisProcess) {
                     voiceManager.startWakeWordListening()
+                } else if (prefs.wakeWordEnabled) {
+                    // 2.0.2: overlay refresh (launch path) never
+                    // auto-starts listening in a fresh process.
+                    JarvisStateRepository.setMicResumePending(true)
                 } else {
                     voiceManager.stopListeningInternal()
                 }

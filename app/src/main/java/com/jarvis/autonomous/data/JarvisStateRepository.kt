@@ -273,6 +273,12 @@ object JarvisStateRepository {
     private val _micLoopEnabled = MutableStateFlow(false)
     val micLoopEnabled: StateFlow<Boolean> = _micLoopEnabled.asStateFlow()
 
+    // 2.0.2 (vc167): persisted mic intent HELD at fresh-process
+    // launch (mic never auto-starts) — visible pending state until
+    // the user taps mic. True only while held, never while listening.
+    private val _micResumePending = MutableStateFlow(false)
+    val micResumePending: StateFlow<Boolean> = _micResumePending.asStateFlow()
+
     private val _micListening = MutableStateFlow(false)
 
     // 1.68.0 (§7.3): hold-to-talk state — the FGS publishes the
@@ -627,6 +633,10 @@ object JarvisStateRepository {
 
     fun setMicLoopEnabled(enabled: Boolean) {
         _micLoopEnabled.value = enabled
+    }
+
+    fun setMicResumePending(pending: Boolean) {
+        _micResumePending.value = pending
     }
 
     fun setMicListening(listening: Boolean) {
