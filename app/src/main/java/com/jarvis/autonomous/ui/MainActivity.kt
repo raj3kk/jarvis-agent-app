@@ -1319,6 +1319,11 @@ fun JarvisMainApp(
                 27 -> GmailDriveActivityScreen(
                     onSendTextCommand = onSendTextCommand
                 )
+
+                // 1.92.0 (vc157): Subagent Team section 28.
+                28 -> SubagentTeamScreen(
+                    onSendTextCommand = onSendTextCommand
+                )
             }
         }
         }
