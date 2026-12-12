@@ -170,7 +170,12 @@ object DecisionSchema {
         // AQI, calculator/unit/EMI). The user's words ride
         // `skillArgs`; intent + entities are extracted in code
         // (CommonServicePolicy), never improvised by the planner.
-        "COMMON_SERVICE"
+        "COMMON_SERVICE",
+        // 1.95.0 (vc160): SCRAPE — internet se data/details
+        // nikaalna (article/structured/table/list/sitemap/RSS/
+        // price-compare/crawl). Robots respect, captcha/login
+        // bypass kabhi nahi (SL-4).
+        "SCRAPE"
     )
 
     private fun stringProp(): JSONObject = JSONObject().put("type", "STRING")

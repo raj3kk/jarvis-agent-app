@@ -155,7 +155,9 @@ object SkillStepExecutor {
         "cat-scholarship-apply" to listOf("CAFE"),
         // 1.94.0 Cafe 2 + common slice2.
         "cat-cafe-central" to listOf("CAFE"),
-        "cat-booking-prepare" to listOf("COMMON_SERVICE")
+        "cat-booking-prepare" to listOf("COMMON_SERVICE"),
+        // 1.95.0 (vc160): scraping deterministic SCRAPE engine.
+        "cat-web-scraping" to listOf("SCRAPE")
     )
 
     /** The manifest steps for [skillId], or its deterministic
