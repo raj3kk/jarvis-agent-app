@@ -67,6 +67,12 @@ object SystemTtsFallbackSpeaker {
     @Volatile
     private var currentTts: TextToSpeech? = null
 
+    /** 2.0.2: last fallback stage for SPK_END cause + retry gate. */
+    @Volatile var lastFailureStage: String? = null
+        private set
+    @Volatile var lastUtteranceStarted: Boolean = false
+        private set
+
     /** Cuts the fallback utterance in flight, if any (no-op otherwise). */
     fun stop() {
         runCatching { currentTts?.stop() }
@@ -87,7 +93,9 @@ object SystemTtsFallbackSpeaker {
     }
 
     suspend fun speak(context: Context, text: String): Boolean {
-        if (text.isBlank()) return false
+        lastFailureStage = null
+        lastUtteranceStarted = false
+        if (text.isBlank()) { lastFailureStage = "blank"; return false }
         JarvisStateRepository.addDiagnostic(
             "tts", "TTS_FALLBACK_INIT",
             "System-TTS fallback init started (Swara latched/unavailable)."
@@ -154,6 +162,7 @@ object SystemTtsFallbackSpeaker {
         if (tts == null) {
             val attempt2 = buildTts(appContext)
             if (attempt2 == null) {
+                lastFailureStage = "construct"
                 JarvisStateRepository.addDiagnostic(
                     "tts", "TTS_FALLBACK_FAILED",
                     "System-TTS fallback unavailable: TextToSpeech construction threw (both engine attempts)."
@@ -164,6 +173,7 @@ object SystemTtsFallbackSpeaker {
             currentTts = candidate
             val status = awaitInit(initResult)
             if (status != TextToSpeech.SUCCESS) {
+                lastFailureStage = "init"
                 JarvisStateRepository.addDiagnostic(
                     "tts", "TTS_FALLBACK_FAILED",
                     "System-TTS fallback init failed (status=$status, timedOut=${status == null}) — no system engine."
@@ -208,6 +218,7 @@ object SystemTtsFallbackSpeaker {
             val done = CompletableDeferred<Boolean>()
             engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(utteranceId: String?) {
+                    lastUtteranceStarted = true
                     // WAVE-2 (§D-8): fallback first audio ≈
                     // utterance start — upgrade PREPARING
                     // (set by speakWrapped) to SPEAKING here.

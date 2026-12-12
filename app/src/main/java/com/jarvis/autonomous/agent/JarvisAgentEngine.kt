@@ -1,5 +1,6 @@
 package com.jarvis.autonomous.agent
 
+import com.jarvis.autonomous.data.SubagentSystem
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
@@ -353,14 +354,34 @@ class JarvisAgentEngine(
         acc: JarvisAccessibilityService?,
         label: String,
         expectedText: String?,
-        run: suspend () -> Boolean
+        targetNodeId: Int? = null,
+        allowCoordinateRetry: Boolean = false,
+        run: suspend (Int?) -> Boolean
     ): ActionResult {
         if (acc == null) {
             return ActionResult(false, "$label -> Accessibility service band hai — Settings me Jarvis Accessibility ON karo")
         }
-        // Node-exposure opt-out (R3.2): the foreground app shows no
-        // nodes at all — tapping is blind. Tell the user (via the
-        // failure summary the loop speaks) and park, never tap blind.
+        // 2.0.2 (vc167) ROOT FIX: identity BEFORE any new snapshot.
+        // captureScreenSnapshot() clears + renumbers the id map, so
+        // the old code's pre-snapshot silently re-pointed the
+        // decision's nodeId at a different element, and the retry
+        // tapped the same numeric id in yet another snapshot —
+        // the YouTube wrong-tap/no-change loop. Now: capture the
+        // target identity first, re-resolve it in every fresh
+        // snapshot, and never tap when it is gone/ambiguous.
+        val original = targetNodeId?.let { acc.elementForId(it) }
+        if (targetNodeId != null && original == null) {
+            return ActionResult(
+                false,
+                "$label -> target purani screen ka hai, ab nahi mila — tap nahi kiya." +
+                    PhoneReport2020Policy.tapRecoveryHint("")
+            )
+        }
+        val target = original?.let {
+            PhoneReport2020Policy.TapTarget(
+                it.text, it.contentDesc, it.viewId, it.centerX, it.centerY, it.isClickable
+            )
+        }
         val preSnapshot = acc.captureScreenSnapshot()
         if (preSnapshot.elements.isEmpty()) {
             return ActionResult(
@@ -372,29 +393,83 @@ class JarvisAgentEngine(
         val watcher = liveWatcher()
         watcher?.noteTapActivity()
         watcher?.startWatch { frame -> sendLiveFrameToHub(frame) }
-        val preHash = preSnapshot.formattedTree.hashCode()
+        fun signatureOf(snap: com.jarvis.autonomous.service.ScreenSnapshot) =
+            PhoneReport2020Policy.screenSignature(
+                snap.packageName,
+                snap.elements.map { it.text.ifBlank { it.contentDesc } }
+            )
+        val preSignature = signatureOf(preSnapshot)
+        var snapshot = preSnapshot
         repeat(2) { attempt ->
-            val ok = runCatching { run() }.getOrDefault(false)
-            if (!ok) {
-                if (attempt == 1) {
-                    return ActionResult(false, "$label -> success=false (2 koshish)")
-                }
-                delay(300L)
-                return@repeat
+            // Re-resolve identity in the CURRENT snapshot.
+            val resolvedId = if (target != null) {
+                PhoneReport2020Policy.resolveTargetId(
+                    target,
+                    snapshot.elements.map {
+                        it.id to PhoneReport2020Policy.TapTarget(
+                            it.text, it.contentDesc, it.viewId,
+                            it.centerX, it.centerY, it.isClickable
+                        )
+                    }
+                )
+            } else null
+            if (target != null && resolvedId == null) {
+                return ActionResult(
+                    false,
+                    "$label -> target screen par ab nahi hai — galat tap rok diya." +
+                        PhoneReport2020Policy.tapRecoveryHint(snapshot.packageName)
+                )
             }
-            delay(300L)
-            val verified = verifyScreenChanged(acc, preHash, expectedText)
+            val resolvedEl = resolvedId?.let { id ->
+                snapshot.elements.firstOrNull { it.id == id }
+            }
+            val ok = runCatching {
+                if (attempt == 1 && allowCoordinateRetry && resolvedEl != null) {
+                    // 2.0.2: second attempt is a REAL coordinate tap
+                    // at the re-resolved centre — ACTION_CLICK can
+                    // return true yet no-op (YouTube rows); repeating
+                    // the same click was the loop.
+                    acc.tapCoordinates(resolvedEl.centerX, resolvedEl.centerY)
+                } else {
+                    run(resolvedId)
+                }
+            }.getOrDefault(false)
+            if (!ok && attempt == 1) {
+                return ActionResult(
+                    false,
+                    "$label -> success=false (2 koshish)" +
+                        PhoneReport2020Policy.tapRecoveryHint(snapshot.packageName)
+                )
+            }
+            // Evidence-based verify: poll up to ~1.8s for a real
+            // signature change (package/labels), not one 300ms
+            // hash check that slow transitions (YouTube) fail.
+            var verified = false
+            var waited = 0L
+            while (waited <= 1_800L) {
+                delay(300L); waited += 300L
+                val post = acc.captureScreenSnapshot()
+                snapshot = post
+                if (PhoneReport2020Policy.screenChanged(preSignature, signatureOf(post))) {
+                    verified = true; break
+                }
+                val expected = expectedText?.takeIf { it.isNotBlank() }
+                if (expected != null &&
+                    post.formattedTree.contains(expected, ignoreCase = true)
+                ) { verified = true; break }
+            }
             if (verified) {
-                return ActionResult(ok, "$label -> success=true (verify: screen badla)")
+                return ActionResult(true, "$label -> success=true (verify: screen badla)")
             }
             if (attempt == 1) {
                 return ActionResult(
                     false,
-                    "$label -> tap chala par screen nahi badla (2 koshish) — " +
-                        "galat jagah tap hua ho sakta hai ya app respond nahi kar raha."
+                    "$label -> tap chala par screen nahi badla (2 koshish, verify poll 1.8s) — " +
+                        "galat jagah tap hua ho sakta hai ya app respond nahi kar raha." +
+                        PhoneReport2020Policy.tapRecoveryHint(snapshot.packageName)
                 )
             }
-            delay(300L)
+            // else: loop — attempt 2 re-resolves + coordinate tap.
         }
         return ActionResult(false, "$label -> success=false")
     }
@@ -874,6 +949,8 @@ class JarvisAgentEngine(
     // 1.36.12 (B3): a persisted loop task older than this is stale
     // and is never auto-relaunched (loop watchdog is 15 min).
     private companion object {
+        // 2.0.2: once-per-process launch housekeeping guard.
+        val housekeepingDoneThisProcess = java.util.concurrent.atomic.AtomicBoolean(false)
         const val LOOP_RESUME_MAX_AGE_MS: Long = 30 * 60 * 1000L
         // 1.36.19 (L6): the loop-relaunch cap (2 per goal per day)
         // now lives in LoopRelaunchPolicy (durable, per IST day,
@@ -1804,7 +1881,9 @@ class JarvisAgentEngine(
             .getOrDefault(speakable)
         val spoken = if (shaped.isBlank()) {
             false
-        } else if (priority && onSpeakPriority != null) {
+        } else if ((priority || terminal) && onSpeakPriority != null) {
+            // 2.0.2: terminal answer uses priority lane — a queue
+            // FULL refusal must never drop the final answer.
             onSpeakPriority(shaped, origin)
         } else {
             onSpeakAndAwait(shaped, origin)
@@ -1823,8 +1902,19 @@ class JarvisAgentEngine(
         // before calling speak() must not get a duplicate line on
         // TTS failure — the failure re-post exists only for callers
         // that did NOT pre-post (greeting / askUserVoice paths).
-        if (!spoken && !alreadyPostedToChat && surface.chatText != null) {
-            JarvisStateRepository.addChatMessage("Jarvis", surface.chatText)
+        if (!spoken) {
+            // 2.0.2: chat guarantee — TTS failure (654ms fast fail
+            // included) never loses the answer, even when shaping
+            // produced no chatText.
+            PhoneReport2020Policy.chatGuaranteeText(
+                alreadyPostedToChat, surface.chatText, sanitized
+            )?.let { JarvisStateRepository.addChatMessage("Jarvis", it) }
+            // Addendum point 7: bolna fail ho to visible note.
+            if (terminal && shaped.isNotBlank()) {
+                JarvisStateRepository.addChatMessage(
+                    "Jarvis", "Awaaz me nahi bol paya — jawab upar chat me hai."
+                )
+            }
         }
         return spoken
     }
@@ -4428,6 +4518,15 @@ class JarvisAgentEngine(
      *  A separate loop-resume call would race the plan resume's
      *  planLaunch and cancel it, so none exists. */
     fun resumePersistedPlanIfAny() {
+        // 2.0.2: launch-bounce guard — same-process FGS recreation
+        // must not re-run housekeeping / duplicate diagnostics.
+        if (!housekeepingDoneThisProcess.compareAndSet(false, true)) {
+            JarvisStateRepository.addDiagnostic(
+                "backstop", "FGS_START_SILENT_DUP",
+                "duplicate FGS start same process — housekeeping skip (2.0.2)"
+            )
+            return
+        }
         // 2.0.1 (vc166, user order word-by-word): app/FGS khule to
         // Jarvis CHUP. Pehle ye plan/loop/skill/browser khud resume
         // karta, adhure card ghusata aur goal ko user ke naam se
@@ -5485,6 +5584,10 @@ class JarvisAgentEngine(
      * longer word cannot false-match.
      */
     private fun isCurrentInfoQuestion(lower: String): Boolean {
+        // 2.0.2 addendum: train/live Hinglish is live-info;
+        // action commands (login kro) never are.
+        if (PhoneReport2020Policy.isLiveInfoQuestion(lower)) return true
+        if (PhoneReport2020Policy.isActionCommand(lower)) return false
         // 1.4.22 (item 2): task/memory turns ("aaj mere kaam kya
         // hain", "kal ki baat yaad hai?") and app-self turns
         // ("live preview kaisa hai", "jarvis ka voice kaisa hai")
@@ -5927,19 +6030,19 @@ class JarvisAgentEngine(
                                 trimmed, aiText,
                                 AiModeSessionPolicy.shapeFor(trimmed)
                             )
+                            // 2.0.2 point 7/9: wahi jawab chat +
+                            // awaaz, source hamesha naam se.
+                            val spoken = shaped.trim() + " " +
+                                PhoneReport2020Policy.sourceLabel("ai_mode") + "."
                             JarvisStateRepository.addChatMessage(
                                 "Jarvis",
                                 AiModeSessionPolicy.sourceStamp(
                                     "Google AI Mode", stampDate
-                                ) + "\n" + shaped
+                                ) + "\n" + spoken
                             )
                             persistChat()
-                            val spoken = AiModeSessionPolicy.spokenLine(
-                                    shaped,
-                                    AiModeSessionPolicy.shapeFor(trimmed)
-                                )
                             if (spoken.isNotBlank()) {
-                                speak(spoken, alreadyPostedToChat = true)
+                                speak(spoken, alreadyPostedToChat = true, terminal = true)
                             }
                             return@launch
                         }
@@ -5979,11 +6082,14 @@ class JarvisAgentEngine(
                             } else {
                                 "$spokenBase (source: $sourceName)"
                             }
-                            speak(spoken)
-                            // Chat: full grounded answer + Sources
-                            // list of titles with URLs (tappable
-                            // text, not spoken).
+                            // 2.0.2 point 7/9: shown == spoken
+                            // (pehli line wahi jo bola), source
+                            // naam ke saath; baaki detail neeche.
                             val chat = buildString {
+                                append(spoken)
+                                append("\n")
+                                append(PhoneReport2020Policy.sourceLabel("grounded"))
+                                append("\n\n")
                                 append(result.answer)
                                 append("\n\nSources:")
                                 result.sources.forEach { src ->
@@ -5991,6 +6097,8 @@ class JarvisAgentEngine(
                                 }
                             }
                             JarvisStateRepository.addChatMessage("Jarvis", chat)
+                            persistChat()
+                            speak(spoken, alreadyPostedToChat = true, terminal = true)
                         }
                         is LlmClient.LiveSearchResult.Failed -> {
                             // FAILURE HONESTY: never fall back
@@ -6351,6 +6459,193 @@ class JarvisAgentEngine(
      * voice/text (UI) — the seam exists so the first channel
      * launcher does not need an engine change.
      */
+
+    // ---- 2.0.2 addendum helpers (points 6/10/11) ----
+
+    private fun loadIntentSlots(): PhoneReport2020Policy.Slots {
+        val o = JarvisStore.getSection(JarvisStore.SEC_INTENT_SLOTS) as? JSONObject
+            ?: return PhoneReport2020Policy.Slots()
+        return PhoneReport2020Policy.Slots(
+            topic = o.optString("topic"), action = o.optString("action"),
+            from = o.optString("from"), to = o.optString("to"),
+            whenText = o.optString("when"), lastGoal = o.optString("lastGoal")
+        )
+    }
+
+    private fun rememberIntentSlots(text: String) {
+        runCatching {
+            val slots = PhoneReport2020Policy.extractSlots(text, loadIntentSlots())
+            JarvisStore.setSection(
+                JarvisStore.SEC_INTENT_SLOTS,
+                JSONObject()
+                    .put("topic", slots.topic).put("action", slots.action)
+                    .put("from", slots.from).put("to", slots.to)
+                    .put("when", slots.whenText).put("lastGoal", slots.lastGoal)
+            )
+        }
+    }
+
+    /**
+     * Point 6: screen sawal asal state se, turant. Accessibility
+     * ON hai to live snapshot (package + upar ke labels); band hai
+     * to ek saaf line + alternative route (apna browser) — lecture
+     * nahi, park nahi. Chat == awaaz.
+     */
+    private suspend fun answerScreenNow() {
+        val acc = JarvisAccessibilityService.instance
+        val line = if (acc != null) {
+            val snap = runCatching { acc.captureScreenSnapshot() }.getOrNull()
+            JarvisStateRepository.addDiagnostic(
+                "screen", "SCREEN_STATE",
+                "acc=on pkg=${snap?.packageName} elements=${snap?.elements?.size ?: 0}"
+            )
+            if (snap == null || snap.elements.isEmpty()) {
+                "Bhai, Accessibility ON hai par screen par abhi kuch padh nahi paya — app khula hai ya screen lock hai, check karo."
+            } else {
+                val labels = snap.elements
+                    .map { it.text.ifBlank { it.contentDesc } }
+                    .filter { it.isNotBlank() }.distinct().take(6)
+                "Bhai, screen par ${snap.packageName} khula hai. Dikha raha hai: " +
+                    labels.joinToString(", ") + "."
+            }
+        } else {
+            JarvisStateRepository.addDiagnostic(
+                "screen", "SCREEN_STATE", "acc=off — alternative route diya"
+            )
+            "Bhai, Accessibility band hai isliye dusre app ki screen nahi dekh sakta. " +
+                "Mere apne browser ka page main dikha sakta hoon — bolo browser kholo, ya Settings se Accessibility ON karo."
+        }
+        JarvisStateRepository.addChatMessage("Jarvis", line)
+        persistChat()
+        speak(line, alreadyPostedToChat = true, terminal = true)
+    }
+
+    /**
+     * Point 11: subagent team asal engine path se — pehle sirf
+     * Team screen UI se chalta tha, chat/voice command kabhi nahi.
+     * Planner split, parallel workers, Keeper context, Supervisor
+     * ping/route-change, Checker jaanch — har kadam diagnostic
+     * (SUBAGENT_*) + log me, process chat/awaaz me nahi. Final
+     * merge chat == awaaz. Phone-exclusive Browser asal browser
+     * agent chalata hai; Research asal live search; baaki role
+     * role-prompt LLM + evidence gate.
+     */
+    private fun runSubagentTeam(goal: String) {
+                val plan = SubagentSystem.plan(goal)
+        JarvisStateRepository.addDiagnostic(
+            "subagent", "SUBAGENT_PLAN",
+            "goal=${goal.take(80)} briefs=" +
+                plan.briefs.joinToString(",") { it.role.label } +
+                " budget=${plan.totalBudget}"
+        )
+        activeTaskJob?.cancel()
+        setActiveTaskJob(scope.launch {
+            val keeper = SubagentSystem.Keeper(
+                SubagentSystem.loadRuns(context).take(5).map { (g, rs) ->
+                    SubagentSystem.Fact(
+                        "pichla kaam",
+                        "$g: " + rs.joinToString { it.role.label + "=" + it.status },
+                        SubagentSystem.FactScope.SECTION, "default", "team-history"
+                    )
+                } + listOf(
+                    SubagentSystem.Fact(
+                        "intent slots", loadIntentSlots().toString().take(200),
+                        SubagentSystem.FactScope.SECTION, "default", "slots"
+                    )
+                )
+            )
+            JarvisStateRepository.addDiagnostic(
+                "subagent", "SUBAGENT_KEEPER",
+                "keeper facts=${keeper.all().size} context pack taiyaar"
+            )
+            val executor = SubagentSystem.Executor { brief, attempt, failureNote, heartbeat ->
+                heartbeat()
+                JarvisStateRepository.addDiagnostic(
+                    "subagent", "SUBAGENT_START",
+                    "${brief.role.label} attempt=$attempt goal=${brief.goal.take(70)}"
+                )
+                val raw = when (brief.role) {
+                    SubagentSystem.Role.BROWSER -> {
+                        val (done, outcome) = runAutonomousBrowserTask(
+                            brief.goal, ""
+                        )
+                        heartbeat()
+                        SubagentSystem.RawResult(
+                            summary = outcome.take(300),
+                            evidence = if (done) listOf(
+                                SubagentSystem.Evidence("page", "browser-agent", outcome.take(160))
+                            ) else emptyList(),
+                            transientFail = if (done) "" else outcome.take(160)
+                        )
+                    }
+                    SubagentSystem.Role.RESEARCH -> {
+                        when (val r = llmClient.answerWithLiveSearch(brief.goal)) {
+                            is LlmClient.LiveSearchResult.Grounded -> SubagentSystem.RawResult(
+                                summary = r.answer.take(400),
+                                evidence = r.sources.take(3).map {
+                                    SubagentSystem.Evidence("source", it.uri, it.title)
+                                }
+                            )
+                            is LlmClient.LiveSearchResult.Failed -> SubagentSystem.RawResult(
+                                summary = "", transientFail = r.reason.take(160)
+                            )
+                        }
+                    }
+                    else -> {
+                        val text = try {
+                            llmClient.researchCandidates(
+                                SubagentSystem.rolePrompt(brief, failureNote)
+                            )
+                        } catch (e: Exception) {
+                            if (e is kotlinx.coroutines.CancellationException) throw e
+                            ""
+                        }
+                        heartbeat()
+                        if (text.isBlank()) {
+                            SubagentSystem.RawResult(
+                                summary = "", transientFail = "model fail"
+                            )
+                        } else {
+                            SubagentSystem.parseModelResult(text)
+                                ?: SubagentSystem.RawResult(
+                                    summary = "",
+                                    transientFail = "model jawab samajh nahi aaya"
+                                )
+                        }
+                    }
+                }
+                JarvisStateRepository.addDiagnostic(
+                    "subagent", "SUBAGENT_END",
+                    "${brief.role.label} attempt=$attempt evidence=${raw.evidence.size} " +
+                        "fail=${raw.transientFail.take(60)}"
+                )
+                raw
+            }
+            val results = SubagentSystem.runTeam(
+                plan, executor, keeper = keeper,
+                onProgress = { line ->
+                    JarvisStateRepository.addDiagnostic(
+                        "subagent", "SUBAGENT_PROGRESS", line.take(220)
+                    )
+                    JarvisStateRepository.addLog("Subagent: $line")
+                }
+            )
+            SubagentSystem.saveRun(context, goal, results)
+            JarvisStateRepository.addDiagnostic(
+                "subagent", "SUBAGENT_FINAL",
+                results.joinToString(",") { "${it.role.label}:${it.status}" }
+            )
+            val merged = SubagentSystem.mergeFinal(goal, results)
+            JarvisStateRepository.addChatMessage("Jarvis", merged)
+            persistChat()
+            speak(merged, alreadyPostedToChat = true, terminal = true)
+            JarvisStateRepository.setAgentState(
+                AgentRunState.IDLE, "Ready for next command"
+            )
+            JarvisStateRepository.setCurrentGoal("")
+        })
+    }
+
     fun handleUserCommand(
         rawCommand: String,
         origin: RunOrigin.Origin = RunOrigin.Origin.UI,
@@ -6661,6 +6956,30 @@ class JarvisAgentEngine(
         // 1.75.0 (VOICE_FIX V7): user words in chat NOW,
         // before every intercept/branch below.
         postYouAtEntry(trimmed)
+        // 2.0.2 addendum (points 6/8/10/11): naya kaam purane
+        // atke kaam se upar. Screen sawal, subagent team aur
+        // slot follow-up ("jo bole the") yahin turant handle —
+        // active-task/busy queue inhe hijack nahi karegi.
+        rememberIntentSlots(trimmed)
+        if (PhoneReport2020Policy.isScreenQuestion(trimmed)) {
+            scope.launch { answerScreenNow() }
+            return
+        }
+        if (SubagentSystem.isTeamCommand(trimmed)) {
+            runSubagentTeam(
+                SubagentSystem.teamGoal(trimmed)
+            )
+            return
+        }
+        val slotGoal = PhoneReport2020Policy.resolveSlotFollowUp(
+            trimmed, loadIntentSlots()
+        )
+        if (slotGoal != null && slotGoal.lowercase() != trimmed.lowercase()) {
+            JarvisStateRepository.addDiagnostic(
+                "slots", "SLOT_RESOLVED", "follow-up -> $slotGoal"
+            )
+            return handleUserCommand(slotGoal, suppressYouLine = true)
+        }
         // 1.91.0 (vc156): active-task continuity BEFORE resume
         // card, clarification and plan template. A resolved turn
         // stays on its task (site/step/method remembered); a
@@ -7696,7 +8015,7 @@ class JarvisAgentEngine(
                         ?: activeExecutorCommand
                     val busyGoal = running?.goal
                         ?: if (isTaskRunning()) JarvisStateRepository.currentGoal.value else null
-                    if (busyGoal != null && isOnline() && !mentionsScreen(effectiveGoal) && !isBrowserOfferAffirmation(effectiveGoal)) {
+                    if (busyGoal != null && isOnline() && !isBrowserOfferAffirmation(effectiveGoal)) {
                         // 1.36.12 (B1): a plain chat turn while a
                         // task runs gets a REAL answer on the side
                         // channel — the task keeps running, the user
@@ -9755,7 +10074,9 @@ class JarvisAgentEngine(
                 // A-C6 / A-M1 / A-M2: error kinds NEVER complete,
                 // NEVER persist a routine, NEVER index as success.
                 when (decision.decisionKind) {
-                    "ERROR" -> {
+                    // 2.0.2: TIMEOUT shares the clean terminal path
+                    // but ladderRetriesFor(TIMEOUT)=0 — no re-run.
+                    "ERROR", PhoneReport2020Policy.KIND_TIMEOUT -> {
                         // 1.75.0 (VOICE_FIX L4): ERROR enters the
                         // ladder — retry-with-change (different
                         // route instruction), never terminal on
@@ -9765,7 +10086,7 @@ class JarvisAgentEngine(
                         // 1.76.0 (vc141 point 7): taxonomy class
                         // picks the rung; safety/captcha/permission
                         // get NO rung — park+ask, never route around.
-                        if (errorLadderRetries < 2 && taxonomyRung != null) {
+                        if (errorLadderRetries < PhoneReport2020Policy.ladderRetriesFor(decision.decisionKind) && taxonomyRung != null) {
                             errorLadderRetries++
                             val route = taxonomyRung
                             JarvisStateRepository.addDiagnostic(
@@ -13232,13 +13553,25 @@ class JarvisAgentEngine(
         source: String
     ): String {
         val ranked = BrowserSearchAnswer.rankSearchResults(question, results)
+            .filter {
+                PhoneReport2020Policy.cleanScrapedSnippet(it.result.snippet).isNotBlank() ||
+                    PhoneReport2020Policy.cleanScrapedSnippet(it.result.title).isNotBlank()
+            }
         if (ranked.isEmpty()) return failSearchAnswer(url, "kuch relevant nahi mila")
-        val answer = BrowserSearchAnswer.composeSearchAnswer(question, ranked)
-        JarvisStateRepository.addChatMessage("Jarvis", answer)
+        // 2.0.2 point 9: scraped saaf filter, grounded kabhi nahi
+        // bola, source hamesha, shown == spoken pehli line.
+        val cleanLines = ranked.take(3).map { r ->
+            val snip = PhoneReport2020Policy.cleanScrapedSnippet(r.result.snippet)
+            val title = r.result.title.trim().take(90)
+            if (snip.isBlank()) "• $title" else "• $title — $snip"
+        }
+        val spoken = cleanLines.first().removePrefix("• ").take(300) + " " +
+            PhoneReport2020Policy.sourceLabel("scraped") + "."
+        val answer = spoken + "\n" + cleanLines.drop(1).joinToString("\n")
+        JarvisStateRepository.addChatMessage("Jarvis", answer.trim())
         persistChat()
         if (speakSummary) {
-            val spoken = BrowserSearchAnswer.composeSpokenSummary(ranked)
-            if (spoken.isNotBlank()) speak(spoken, alreadyPostedToChat = true)
+            speak(spoken, alreadyPostedToChat = true, terminal = true)
         }
         lastBrowserLoadOk = true
         return "OPEN_BROWSER search answer '$url' ($source): ${ranked.size} results, chars=${answer.length}"
@@ -13996,11 +14329,53 @@ class JarvisAgentEngine(
                     )
                 } else {
                     val opened = acc.searchYouTube(query)
-                    // 1.4.7 (B): no blind 3000ms wait — the poll
-                    // inside findFirstYouTubeVideo covers the load.
                     val video = acc.findFirstYouTubeVideo()
-                    val ok = if (video != null) acc.tapNode(video.id) else false
-                    ActionResult(opened && ok, "YOUTUBE_PLAY('$query') -> opened=$opened, video='${video?.text?.ifBlank { video?.contentDesc }}', played=$ok")
+                    // 2.0.2: evidence before/after — a dispatched tap
+                    // alone is not "played". Verify package stays
+                    // YouTube AND (music active OR screen signature
+                    // changed from search results), polling ~2.4s.
+                    val preSnap = acc.captureScreenSnapshot()
+                    val preSig = PhoneReport2020Policy.screenSignature(
+                        preSnap.packageName,
+                        preSnap.elements.map { it.text.ifBlank { it.contentDesc } }
+                    )
+                    // Re-resolve the video row in this fresh snapshot
+                    // (findFirst's snapshot ids may already be stale).
+                    val resolvedVideoId = video?.let { v ->
+                        PhoneReport2020Policy.resolveTargetId(
+                            PhoneReport2020Policy.TapTarget(
+                                v.text, v.contentDesc, v.viewId,
+                                v.centerX, v.centerY, v.isClickable
+                            ),
+                            preSnap.elements.map {
+                                it.id to PhoneReport2020Policy.TapTarget(
+                                    it.text, it.contentDesc, it.viewId,
+                                    it.centerX, it.centerY, it.isClickable
+                                )
+                            }
+                        )
+                    }
+                    val tapped = resolvedVideoId?.let { acc.tapNode(it) } ?: false
+                    var played = false
+                    if (tapped) {
+                        var waited = 0L
+                        while (waited <= 2_400L && !played) {
+                            delay(400L); waited += 400L
+                            val post = acc.captureScreenSnapshot()
+                            val postSig = PhoneReport2020Policy.screenSignature(
+                                post.packageName,
+                                post.elements.map { it.text.ifBlank { it.contentDesc } }
+                            )
+                            played = post.packageName.contains("youtube", ignoreCase = true) &&
+                                (acc.isMusicActive() ||
+                                    PhoneReport2020Policy.screenChanged(preSig, postSig))
+                        }
+                    }
+                    ActionResult(
+                        opened && played,
+                        "YOUTUBE_PLAY('$query') -> opened=$opened, video='${video?.text?.ifBlank { video?.contentDesc }}', tapped=$tapped, played=$played" +
+                            if (!played) PhoneReport2020Policy.tapRecoveryHint("com.google.android.youtube") else ""
+                    )
                 }
             }
 
@@ -14158,8 +14533,8 @@ class JarvisAgentEngine(
             "TAP_NODE" -> {
                 // R3.2 CFD: verify via live screen, 1 retry, then
                 // fail with the reason (loop decides / escalates).
-                tapActionWithVerify(acc, "TAP_NODE(${d.nodeId})", null) {
-                    acc?.tapNode(d.nodeId) ?: false
+                tapActionWithVerify(acc, "TAP_NODE(${d.nodeId})", null, targetNodeId = d.nodeId, allowCoordinateRetry = true) { resolvedId ->
+                    acc?.tapNode(resolvedId ?: d.nodeId) ?: false
                 }
             }
 
@@ -14270,8 +14645,8 @@ class JarvisAgentEngine(
                 } else {
                     // R3.2 CFD: verify = typed text now on screen
                     // (node tree or live OCR).
-                    tapActionWithVerify(acc, "TYPE_TEXT(node=$nodeId, text='${d.text}', enter=${d.pressEnter})", d.text) {
-                        acc?.typeText(nodeId, d.text, d.pressEnter) ?: false
+                    tapActionWithVerify(acc, "TYPE_TEXT(node=$nodeId, text='${d.text}', enter=${d.pressEnter})", d.text, targetNodeId = nodeId) { resolvedId ->
+                        acc?.typeText(resolvedId ?: nodeId, d.text, d.pressEnter) ?: false
                     }
                 }
             }

@@ -115,6 +115,7 @@ fun JarvisHomeScreen(
     val isAccConnected by JarvisStateRepository.isAccessibilityConnected.collectAsState()
     val micFatal by JarvisStateRepository.micFatal.collectAsState()
     val micLoopEnabled by JarvisStateRepository.micLoopEnabled.collectAsState()
+    val micResumePending by JarvisStateRepository.micResumePending.collectAsState()
     val micReconnecting by JarvisStateRepository.micReconnecting.collectAsState()
     val docConfirm by JarvisStateRepository.docConfirm.collectAsState()
     val playbackState by JarvisStateRepository.playbackState.collectAsState()
@@ -239,6 +240,29 @@ fun JarvisHomeScreen(
         Spacer(modifier = Modifier.height(6.dp))
         RootCauseCards()
 
+        // 2.0.2: held mic intent is VISIBLE — listening never
+        // auto-started; one tap resumes the explicit loop setting.
+        if (micResumePending && !micLoopEnabled) {
+            Card(
+                modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+                colors = CardDefaults.cardColors(containerColor = JarvisTheme.Cream)
+            ) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Text(
+                        "Mic loop pehle ON tha — sunna khud shuru nahi kiya.",
+                        fontSize = 13.sp, fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        "Mic dabao to loop phir chalega. Bina dabaye Jarvis nahi sun raha.",
+                        fontSize = 12.sp
+                    )
+                    Button(
+                        onClick = onStartVoice,
+                        colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
+                    ) { Text("Mic ON karo", color = JarvisTheme.OnDark) }
+                }
+            }
+        }
         if (micLoopEnabled && micFatal == null && micReconnecting == null) {
             Row(
                 modifier = Modifier.fillMaxWidth(),

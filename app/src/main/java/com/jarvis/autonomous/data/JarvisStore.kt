@@ -178,6 +178,7 @@ object JarvisStore {
     // 2.0.1: website plan pending — JSONObject {goal, askedAtMs}.
     // Plan dikhaya, user ke jawab ka intezaar; jawab aaye tab code.
     const val SEC_WEBSITE_PLAN = "website_plan"
+    const val SEC_INTENT_SLOTS = "intent_slots" // 2.0.2 slot/context memory
 
     private val lock = Any()
     private var filesDir: File? = null

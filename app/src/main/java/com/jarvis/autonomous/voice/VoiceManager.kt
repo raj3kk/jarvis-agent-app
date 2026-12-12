@@ -420,11 +420,32 @@ class VoiceManager(
     private suspend fun speakViaFallback(text: String): Boolean {
         val focus = requestTransientFocus()
         speakInProgress = true
-        val ok = try {
+        var ok = try {
             SystemTtsFallbackSpeaker.speak(context, text)
         } finally {
             speakInProgress = false
             abandonFocus(focus)
+        }
+        // 2.0.2 (vc167): bounded ONE retry when fallback failed
+        // before any utterance audio (fast init/engine failure —
+        // the 654ms ok=false class). Mid-utterance failure never
+        // replays. Chat guarantee in the engine covers total failure.
+        if (!ok && com.jarvis.autonomous.agent.PhoneReport2020Policy
+                .shouldRetryFallback(SystemTtsFallbackSpeaker.lastUtteranceStarted, 0)
+        ) {
+            JarvisStateRepository.addDiagnostic(
+                "tts", "TTS_FALLBACK_RETRY",
+                "Fallback pre-utterance failure (stage=${SystemTtsFallbackSpeaker.lastFailureStage}) — one bounded retry."
+            )
+            delay(300L)
+            val focus2 = requestTransientFocus()
+            speakInProgress = true
+            ok = try {
+                SystemTtsFallbackSpeaker.speak(context, text)
+            } finally {
+                speakInProgress = false
+                abandonFocus(focus2)
+            }
         }
         // 1.4.19: restart wake on EVERY fallback exit, not only
         // on ok — same failed-speak stranding fix as speakLocked.
