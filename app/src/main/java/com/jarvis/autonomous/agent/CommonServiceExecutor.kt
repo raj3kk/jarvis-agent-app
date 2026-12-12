@@ -12,7 +12,10 @@ import com.jarvis.autonomous.data.WeatherClient
 import com.jarvis.autonomous.skills.commonservices.BookingPrepare1940
 import com.jarvis.autonomous.skills.commonservices.CommonServiceClient
 import com.jarvis.autonomous.skills.commonservices.CommonServicePolicy
+import com.jarvis.autonomous.data.UpiSmsPolicy
+import com.jarvis.autonomous.data.UpiSmsReader
 import com.jarvis.autonomous.skills.commonservices.EverydayTools
+import com.jarvis.autonomous.skills.commonservices.ShopDaily1970
 import com.jarvis.autonomous.skills.commonservices.ServicePatternRegistry
 import com.jarvis.autonomous.skills.tracking.PackageTrackingPolicy
 import java.net.URLEncoder
@@ -79,6 +82,8 @@ class CommonServiceExecutor(
             "train-booking", "flight-booking", "bus-booking", "hotel-booking" ->
                 bookingPrepare(pattern, entities, now)
             "bill-recharge" -> bill(pattern, entities, rawText, now)
+            "shopping-compare" -> shopping(pattern, entities, now)
+            "daily-money" -> dailyMoney(pattern, entities, now)
             "weather-hook" -> weather(pattern, entities, now)
             "translate-hook" -> {
                 postChat(
@@ -485,6 +490,9 @@ class CommonServiceExecutor(
         lines += "Live bill amount biller ke app / aapke UPI app me hi dikhega — " +
             "mere paas Bharat Connect (BBPS) ka licence/API nahi hai, isliye amount andaze se nahi bataunga."
         lines += "Dhyaan: bijli katne ki dhamki wale SMS/call fraud hote hain — unke number par kabhi call/payment mat karo."
+        lines += ShopDaily1970.rechargeHonestyLine()
+        lines += ShopDaily1970.billGateLine()
+        lines += ShopDaily1970.upiFraudLine()
 
         var nextStep = ""
         val entityKey = consumerId ?: biller
@@ -545,6 +553,146 @@ class CommonServiceExecutor(
         )
         postChat(card.format())
         return Outcome(true, "COMMON_SERVICE(bill) -> saved/remind/prepare")
+    }
+
+    /**
+     * Slice 3 shopping: compare card + entity-built search in
+     * the user's session, then PARK at checkout. Payment/PIN/
+     * OTP/captcha are the user's step (SL-1/3/4). A stated order
+     * id is captured on-device with a delivery watch.
+     */
+    private suspend fun shopping(
+        pattern: ServicePatternRegistry.ServicePattern,
+        entities: CommonServicePolicy.Entities,
+        now: Long
+    ): Outcome {
+        val shop = entities.shop
+            ?: return Outcome(false, "COMMON_SERVICE(shopping) -> no shop entities")
+        val oid = shop.orderId
+        if (oid != null) {
+            val label = "Order ${ServicePatternRegistry.maskTail(oid)}"
+            val next = saveAndMaybeWatch(
+                pattern, oid, label, "Order id note ho gaya", entities, now
+            )
+            val card = ServicePatternRegistry.ResultCard(
+                patternId = pattern.id, title = pattern.title,
+                status = ServicePatternRegistry.CardStatus.OK,
+                lines = listOf(
+                    "Order id note kar liya (phone par hi hai, masked dikhega).",
+                    "Delivery status poochhne par check karke bataunga; parcel ka AWB mile to wo bhi bata dena."
+                ),
+                source = pattern.sourceName, checkedAtMs = now, nextStep = next
+            )
+            postChat(card.format())
+            return Outcome(true, "COMMON_SERVICE(shopping) -> order id captured")
+        }
+        val lines = ShopDaily1970.prepareCardLines(shop)
+        val key = shop.product ?: pattern.id
+        val next = saveAndMaybeWatch(
+            pattern, key, pattern.title, lines.firstOrNull().orEmpty(), entities, now
+        )
+        val card = ServicePatternRegistry.ResultCard(
+            patternId = pattern.id, title = pattern.title,
+            status = ServicePatternRegistry.CardStatus.PARKED,
+            lines = lines, source = pattern.sourceName,
+            checkedAtMs = now, nextStep = next
+        )
+        postChat(card.format())
+        val query = CommonServicePolicy.searchQuery(pattern.id, entities)
+            ?: return Outcome(true, "COMMON_SERVICE(shopping) -> card only")
+        val url = "https://www.google.com/search?q=" + URLEncoder.encode(query, "UTF-8")
+        val result = browserLoad(url, true, query)
+        return Outcome(true, "COMMON_SERVICE(shopping) -> compare search: ${result.take(80)}")
+    }
+
+    /**
+     * Slice 3 daily-money: UPI link only from a user-stated VPA
+     * + amount (link opens the user's own UPI app, PIN is his —
+     * SL-1); spending summary from bank SMS debits only, bodies
+     * never logged or shown.
+     */
+    private fun dailyMoney(
+        pattern: ServicePatternRegistry.ServicePattern,
+        entities: CommonServicePolicy.Entities,
+        now: Long
+    ): Outcome {
+        val money = entities.money
+            ?: return Outcome(false, "COMMON_SERVICE(daily-money) -> no money entities")
+        return when (money.kind) {
+            ShopDaily1970.MoneyKind.UPI_PAY -> {
+                val link = if (money.vpa != null && money.amountRupees != null) {
+                    UpiPaymentPolicy.buildUpiLink(money.vpa, money.amountRupees)
+                } else {
+                    null
+                }
+                if (link == null) {
+                    postChat(
+                        "UPI link nahi bana — sahi UPI id aur rakam batao. " +
+                            "Naam se UPI id guess nahi karunga."
+                    )
+                    return Outcome(false, "COMMON_SERVICE(daily-money) -> bad vpa/amount")
+                }
+                val opened = runCatching {
+                    context.startActivity(
+                        Intent(Intent.ACTION_VIEW, Uri.parse(link))
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                    true
+                }.getOrDefault(false)
+                val card = ServicePatternRegistry.ResultCard(
+                    patternId = pattern.id, title = pattern.title,
+                    status = ServicePatternRegistry.CardStatus.PARKED,
+                    lines = listOf(
+                        if (opened) {
+                            "UPI app khol diya hai ${EverydayTools.formatRupees(money.amountRupees!!)} ke saath."
+                        } else {
+                            "UPI app nahi khula — apne UPI app me khud pay karo."
+                        },
+                        ShopDaily1970.upiGateLine(),
+                        ShopDaily1970.upiFraudLine()
+                    ),
+                    source = pattern.sourceName, checkedAtMs = now
+                )
+                postChat(card.format())
+                Outcome(true, "COMMON_SERVICE(daily-money) -> upi link opened=$opened")
+            }
+            ShopDaily1970.MoneyKind.SPENDING -> {
+                if (!UpiSmsReader.hasSmsPermission(context)) {
+                    postChat(
+                        "Kharcha bank SMS se ginna hai — SMS permission doge to " +
+                            "debit wala kharcha jod kar bata dunga. SMS chat me " +
+                            "kabhi nahi dikhaunga, sirf kul rakam."
+                    )
+                    return Outcome(false, "COMMON_SERVICE(daily-money) -> no sms permission")
+                }
+                val spanMs = when (money.period) {
+                    "today" -> 24L * 60 * 60 * 1000
+                    "week" -> 7L * 24 * 60 * 60 * 1000
+                    else -> 30L * 24 * 60 * 60 * 1000
+                }
+                val rows = runCatching {
+                    UpiSmsReader.readSmsRows(context, now - spanMs, now, 2000)
+                }.getOrDefault(emptyList())
+                val entries = rows.mapNotNull { (body, dateMs, sender) ->
+                    UpiSmsPolicy.parseSms(body, dateMs, sender)
+                }
+                val summary = UpiSmsPolicy.summarize(entries)
+                val card = ServicePatternRegistry.ResultCard(
+                    patternId = pattern.id, title = pattern.title,
+                    status = ServicePatternRegistry.CardStatus.OK,
+                    lines = listOf(
+                        UpiSmsPolicy.formatSummary(summary, money.period),
+                        "Sirf bank SMS ke debit gine hain — credit/refund nahi. " +
+                            "Cash kharcha isme nahi aata."
+                    ),
+                    source = pattern.sourceName, checkedAtMs = now
+                )
+                postChat(card.format())
+                Outcome(true, "COMMON_SERVICE(daily-money) -> spending count=${summary.count}")
+            }
+            ShopDaily1970.MoneyKind.BILL_RECHARGE ->
+                Outcome(false, "COMMON_SERVICE(daily-money) -> bill kind routed elsewhere")
+        }
     }
 
     private suspend fun weather(

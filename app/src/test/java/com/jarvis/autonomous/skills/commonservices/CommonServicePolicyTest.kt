@@ -169,7 +169,8 @@ class CommonServicePolicyTest {
                 val query = CommonServicePolicy.searchQuery(
                     pattern.id,
                     CommonServicePolicy.Entities(
-                        flightNumber = "6E123", crop = "makka", city = "Purnea"
+                        flightNumber = "6E123", crop = "makka", city = "Purnea",
+                        shop = ShopDaily1970.ShopEntities(product = "phone")
                     )
                 )
                 assertNotNull("${pattern.id} needs a query builder", query)
