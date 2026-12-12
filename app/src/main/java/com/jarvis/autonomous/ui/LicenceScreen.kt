@@ -1,6 +1,8 @@
 package com.jarvis.autonomous.ui
 
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.provider.Settings
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -41,6 +43,7 @@ import androidx.compose.ui.unit.sp
 import com.jarvis.autonomous.data.JarvisPreferences
 import com.jarvis.autonomous.data.LicenceKeyStore
 import com.jarvis.autonomous.data.PairingManager
+import com.jarvis.autonomous.data.SellingPolicy2000
 import com.jarvis.autonomous.data.SkillsClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -286,17 +289,20 @@ fun LicenceScreen() {
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Bold
                 )
-                Text(text = LICENCE_SERVER_URL, fontSize = 13.sp, color = JarvisTheme.Primary)
+                Text(text = SellingPolicy2000.SIGNUP_URL, fontSize = 13.sp, color = JarvisTheme.Primary)
+                SellingPolicy2000.SIGNUP_LINES.forEach { line ->
+                    Text(text = "• $line", fontSize = 12.sp, color = JarvisTheme.Muted)
+                }
+                Button(onClick = {
+                    runCatching {
+                        context.startActivity(
+                            Intent(Intent.ACTION_VIEW, Uri.parse(SellingPolicy2000.SIGNUP_URL))
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                    }
+                }) { Text("Free licence banao — email code se") }
                 Text(
-                    text = "Web signup / dashboard abhi nahi hai (Phase 2 me aayega) — " +
-                        "licence abhi owner se milti hai. Key milne par neeche " +
-                        "paste karke Activate dabao.",
-                    fontSize = 12.sp,
-                    color = JarvisTheme.Muted
-                )
-                Text(
-                    text = "1. Licence key owner se lo.\n" +
-                        "2. Paste the key below and tap Activate.",
+                    text = "Key mil jaye to neeche paste karke Activate dabao.",
                     fontSize = 13.sp
                 )
                 Text(
@@ -306,6 +312,53 @@ fun LicenceScreen() {
                     fontSize = 12.sp,
                     color = JarvisTheme.Muted
                 )
+            }
+        }
+
+        // 2.0.0 selling launch: plan / trial / payment-state / support.
+        // Asli signup-trial-billing hub dashboard par hai; app sach
+        // dikhata hai aur sahi page kholta hai. Paisa user hi deta hai.
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = JarvisTheme.Surface)
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(text = "Plan aur 7-din Pro trial", fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                SellingPolicy2000.PLANS.forEach { plan ->
+                    Text(text = "${plan.name} — ${plan.priceLine}", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    plan.lines.forEach { line ->
+                        Text(text = "• $line", fontSize = 12.sp, color = JarvisTheme.Muted)
+                    }
+                }
+                SellingPolicy2000.TRIAL_LINES.forEach { line ->
+                    Text(text = line, fontSize = 12.sp)
+                }
+                Text(text = SellingPolicy2000.paymentLine(vpaConfigured = false), fontSize = 12.sp)
+                Text(text = SellingPolicy2000.REFUND_LINE, fontSize = 12.sp, color = JarvisTheme.Muted)
+                SellingPolicy2000.SUPPORT_LINES.forEach { line ->
+                    Text(text = "• $line", fontSize = 12.sp, color = JarvisTheme.Muted)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = {
+                        runCatching {
+                            context.startActivity(
+                                Intent(Intent.ACTION_VIEW, Uri.parse(SellingPolicy2000.DASHBOARD_URL))
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        }
+                    }) { Text("Trial / dashboard") }
+                    OutlinedButton(onClick = {
+                        runCatching {
+                            context.startActivity(
+                                Intent(Intent.ACTION_VIEW, Uri.parse(SellingPolicy2000.SUPPORT_URL))
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        }
+                    }) { Text("Support") }
+                }
             }
         }
 

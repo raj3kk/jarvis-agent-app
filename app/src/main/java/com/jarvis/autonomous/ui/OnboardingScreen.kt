@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.jarvis.autonomous.data.AiProvider
+import com.jarvis.autonomous.data.SellingPolicy2000
 import com.jarvis.autonomous.data.JarvisPreferences
 import com.jarvis.autonomous.data.MuseSurfaces
 import com.jarvis.autonomous.data.OnboardingPolicy
@@ -189,6 +190,9 @@ private fun WelcomeStep() {
                 "Pehle 2 minute ka setup kar lete hain, ek-ek karke, wajah ke saath. Kuch bhi zabardasti nahi hai.",
             fontSize = 13.sp
         )
+        SellingPolicy2000.FIRST_RUN_LINES.forEach { line ->
+            Text("• $line", fontSize = 12.sp)
+        }
         Text("Tumhari privacy — saaf shabdon me:", fontWeight = FontWeight.Bold, fontSize = 13.sp)
         OnboardingPolicy.PRIVACY_LINES.forEach { line ->
             Text("• $line", fontSize = 12.sp)
