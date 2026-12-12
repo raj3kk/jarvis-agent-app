@@ -93,7 +93,7 @@ data class AppSection(
  */
 val APP_SECTION_GROUPS: List<Pair<String, List<Int>>> = listOf(
     "Baat" to listOf(0, 17),
-    "Kaam" to listOf(13, 15, 4, 18, 19, 21, 22),
+    "Kaam" to listOf(13, 15, 4, 18, 19, 21, 22, 23, 24, 25),
     "Browser & Live" to listOf(5, 14),
     "Seekhna & Yaad" to listOf(3, 9, 10, 20),
     "Phone" to listOf(12, 16, 11),
@@ -155,7 +155,11 @@ val APP_SECTIONS: List<AppSection> = listOf(
     AppSection(23, Icons.Default.Search, "Voice & Research", "Kaam"),
     // 1.87.0 (vc152): Lite & People — data-saver mode +
     // people/groups pages (on-device, confirmed facts hi).
-    AppSection(24, Icons.Default.AccountCircle, "Lite & People", "Kaam")
+    AppSection(24, Icons.Default.AccountCircle, "Lite & People", "Kaam"),
+    // 1.88.0 (vc153): Creator & MCP — caption pipeline,
+    // suggested routines, MCP server, audio briefing,
+    // live mini-view patterns.
+    AppSection(25, Icons.Default.Videocam, "Creator & MCP", "Kaam")
 )
 
 /** The TopAppBar title for a tab index; "Jarvis" for an unknown index. */

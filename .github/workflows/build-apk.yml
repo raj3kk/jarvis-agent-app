@@ -321,6 +321,18 @@ jobs:
           fi
           echo "APK budget + people on-device gate OK"
 
+      # 1.88.0 (vc153) B18/vscreen: MCP default BAND + local-only
+      # pin, AGPL detector kabhi nahi (grep gate).
+      - name: Creator MCP gate (1.88.0)
+        run: |
+          set -e
+          grep -q "val enabled: Boolean = false" app/src/main/java/com/jarvis/autonomous/data/CreatorMcp.kt
+          grep -q "127.0.0.1" app/src/main/java/com/jarvis/autonomous/data/CreatorMcp.kt
+          if grep -rniE "paddleocr|icon_detector|IconDetector" app/src/main/java/com/jarvis/autonomous/data/CreatorMcp.kt app/src/main/java/com/jarvis/autonomous/ui/CreatorMcpScreen.kt; then
+            echo "FAIL: AGPL detector code nahi aayega"; exit 1
+          fi
+          echo "Creator MCP gate OK"
+
       - name: Rename release APK to Jarvis2026.apk
         run: |
           set -e
