@@ -34,6 +34,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jarvis.autonomous.data.ProjectPreviewServer
+import com.jarvis.autonomous.data.JarvisPreferences
+import com.jarvis.autonomous.data.PageState1980
+import com.jarvis.autonomous.data.ProjectQuality1980
 import com.jarvis.autonomous.data.ProjectStore
 import com.jarvis.autonomous.data.WebsiteBuildSpec
 import kotlinx.coroutines.Dispatchers
@@ -74,8 +77,30 @@ fun ProjectsScreen(browserHost: BrowserHostState? = null) {
     var projects by remember { mutableStateOf(ProjectStore.listProjects(context)) }
     var newName by remember { mutableStateOf("") }
     var newFileName by remember { mutableStateOf("") }
-    var selected by remember { mutableStateOf<String?>(null) }
-    var selectedFile by remember { mutableStateOf("index.html") }
+    // 1.98.0: chuna project/file restart ke baad wahi (project
+    // delete ho gaya ho to khaali — crash nahi).
+    val restored1980 = remember {
+        PageState1980.decode(JarvisPreferences(context).pageState1980)
+    }
+    var selected by remember {
+        mutableStateOf<String?>(
+            restored1980?.projectName?.ifBlank { null }
+                ?.takeIf { name -> projects.any { it.name == name } }
+        )
+    }
+    var selectedFile by remember {
+        mutableStateOf(restored1980?.projectFile?.ifBlank { "index.html" } ?: "index.html")
+    }
+    LaunchedEffect(selected, selectedFile) {
+        val p = JarvisPreferences(context)
+        val old = PageState1980.decode(p.pageState1980) ?: PageState1980.Snapshot()
+        p.pageState1980 = PageState1980.encode(
+            old.copy(
+                projectName = selected ?: "", projectFile = selectedFile,
+                updatedAtMs = System.currentTimeMillis()
+            )
+        )
+    }
     var fileContent by remember { mutableStateOf("") }
     var fileError by remember { mutableStateOf<String?>(null) }
     var previewBaseUrl by remember { mutableStateOf<String?>(null) }
@@ -419,6 +444,25 @@ fun ProjectsScreen(browserHost: BrowserHostState? = null) {
             fontSize = 12.sp,
             color = JarvisTheme.Muted
         )
+        // 1.98.0: chune project ki quality report — score, kami
+        // list, preview proof. "Complete" ka saboot, andaza nahi.
+        val qualityProject = selected
+        if (qualityProject != null) {
+            val quality = remember(qualityProject, projects) {
+                val files = projects.firstOrNull { it.name == qualityProject }?.files ?: emptyList()
+                ProjectQuality1980.check(
+                    files.associateWith { ProjectStore.readFile(context, qualityProject, it) }
+                )
+            }
+            Text(
+                quality.summaryLine(),
+                fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                color = if (quality.ok) JarvisTheme.Success else JarvisTheme.Error
+            )
+            for (issue in quality.issues.take(6)) {
+                Text("• $issue", fontSize = 11.sp, color = JarvisTheme.Muted)
+            }
+        }
 
         if (previewMode) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -1211,6 +1211,14 @@ object JarvisStateRepository {
         val time = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
         val entry = "[$time] $log"
         _executionLogs.value = (_executionLogs.value + entry).takeLast(150)
+        // 1.98.0-PRO (vc163): workflow log (browser/subagent/executor)
+        // ab file me bhi — restart ke baad Logs section me pura
+        // workflow dikhe. Sanitized choke wahi hai jo diagnostics ka.
+        runCatching {
+            JarvisDiagnosticsFile.append(
+                DiagnosticEntry(time, "workflow", "LOG", sanitizeDiagnosticMessage(log))
+            )
+        }
     }
 
     fun clearLogs() {

@@ -53,11 +53,12 @@ data class BrowserTabState(
     fun toJson(): JSONObject = JSONObject().apply {
         put("tabId", tabId)
         put("kind", kind.name.lowercase())
-        put("url", url)
+        // 1.98.0: credential-shaped query params kabhi save nahi.
+        put("url", PageState1980.safeUrl(url))
         put("title", title)
         put("scrollX", scrollX)
         put("scrollY", scrollY)
-        put("historyStack", JSONArray(historyStack))
+        put("historyStack", JSONArray(historyStack.map { PageState1980.safeUrl(it) }))
         put("historyIndex", historyIndex)
         if (taskId != null) put("taskId", taskId)
         if (purpose.isNotBlank()) put("purpose", purpose)

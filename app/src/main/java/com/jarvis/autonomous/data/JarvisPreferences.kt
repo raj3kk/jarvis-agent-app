@@ -244,6 +244,13 @@ class JarvisPreferences(context: Context) {
         get() = prefs.getString("active_task_1910_json", "") ?: ""
         set(value) = prefs.edit().putString("active_task_1910_json", value).apply()
 
+    // 1.98.0-PRO (vc163): page/state recovery snapshot (encoded by
+    // PageState1980 — tab, back-stack, chat section, safe draft,
+    // project/file). Sensitive drafts are dropped before encoding.
+    var pageState1980: String
+        get() = prefs.getString("page_state_1980", "") ?: ""
+        set(value) = prefs.edit().putString("page_state_1980", value).apply()
+
     var lastPodcastQuery: String
         get() = prefs.getString("last_podcast_query", "") ?: ""
         set(value) = prefs.edit().putString("last_podcast_query", value.trim()).apply()
