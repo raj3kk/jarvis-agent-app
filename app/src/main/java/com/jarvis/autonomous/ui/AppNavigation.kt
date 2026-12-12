@@ -152,7 +152,10 @@ val APP_SECTIONS: List<AppSection> = listOf(
     AppSection(22, Icons.Default.Send, "Share & Surface", "Kaam"),
     // 1.86.0 (vc151): Voice & Research — latency/barge-in,
     // Bengali/Marathi, cited deep research, compare, file links.
-    AppSection(23, Icons.Default.Search, "Voice & Research", "Kaam")
+    AppSection(23, Icons.Default.Search, "Voice & Research", "Kaam"),
+    // 1.87.0 (vc152): Lite & People — data-saver mode +
+    // people/groups pages (on-device, confirmed facts hi).
+    AppSection(24, Icons.Default.AccountCircle, "Lite & People", "Kaam")
 )
 
 /** The TopAppBar title for a tab index; "Jarvis" for an unknown index. */

@@ -303,6 +303,24 @@ jobs:
           if grep -rn "Build\.MODEL\|Build\.MANUFACTURER" app/src/main/java/com/jarvis/autonomous/voice/AecNative.kt app/src/main/java/com/jarvis/autonomous/voice/AecAudioPipeline.kt app/src/main/java/com/jarvis/autonomous/voice/AlwaysOnMicManager.kt app/src/main/java/com/jarvis/autonomous/voice/SwaraTtsClient.kt app/src/main/java/com/jarvis/autonomous/agent/DecisionSchema.kt; then echo "FAIL: device-model check in AEC path"; exit 1; fi
           echo "AEC gates OK: libjarvis_aec.so present, no model checks"
 
+      # 1.87.0 (vc152) A6: APK size budget gate — release APK
+      # 100 MiB (LitePeople.APK_BUDGET_BYTES) se bada ho to FAIL.
+      # Lite/data-saver ka matlab app khud bhi halka rahe.
+      # C13: people data on-device hi — LitePeople.kt me koi
+      # network/hub code nahi hona chahiye (grep gate).
+      - name: APK budget + people on-device gate (1.87.0)
+        run: |
+          set -e
+          for APK in app/build/outputs/apk/release/*.apk; do
+            SIZE=$(stat -c%s "$APK")
+            echo "APK size: $SIZE bytes (budget 104857600)"
+            if [ "$SIZE" -gt 104857600 ]; then echo "FAIL: APK budget se bada hai"; exit 1; fi
+          done
+          if grep -nE "https?://|HttpURLConnection|OkHttp|URL\(" app/src/main/java/com/jarvis/autonomous/data/LitePeople.kt; then
+            echo "FAIL: LitePeople me network code hai — people data phone se bahar nahi jayega"; exit 1
+          fi
+          echo "APK budget + people on-device gate OK"
+
       - name: Rename release APK to Jarvis2026.apk
         run: |
           set -e
