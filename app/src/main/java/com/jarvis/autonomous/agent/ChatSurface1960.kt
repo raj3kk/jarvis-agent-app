@@ -51,7 +51,11 @@ object ChatSurface1960 {
         Regex("""^\s*(\[|\{)"""),
         Regex("""```"""),
         Regex("""\b(subagent|sub-agent|delegate|executor|tool[_ ]?call|function[_ ]?call)\b""", RegexOption.IGNORE_CASE),
-        Regex("""^\s*(system|plan|thinking|thought|reasoning|tool|action|observation|debug|trace|log)\s*[:\-]""", RegexOption.IGNORE_CASE),
+        Regex("""^\s*(system|plan|thinking|thought|reasoning|tool|action|observation|debug|trace|log)\b.*[:\-]""", RegexOption.IGNORE_CASE),
+        // 2.0.1: generic plan card + resume/process narration
+        // kabhi chat/speak nahi (export: Plan (rev 1) har baar).
+        Regex("""^\s*plan\s*\(rev""", RegexOption.IGNORE_CASE),
+        Regex("""^\s*(resume kar raha|pichla kaam dobara|pehla kaam rok diya|browsing ruk gaya|screen off hai|adhure kaam \(force stop)""", RegexOption.IGNORE_CASE),
         Regex("""^\s*step\s*\d+\s*[:\-]\s*([A-Z][A-Z_]{2,}|tap|click|batch|scroll)\b""", RegexOption.IGNORE_CASE),
         Regex("""\b(system prompt|chain of thought|scratchpad)\b""", RegexOption.IGNORE_CASE),
         Regex("""\bcat-[a-z0-9]+(-[a-z0-9]+)*\b"""),
@@ -101,6 +105,11 @@ object ChatSurface1960 {
      * lines collapse to a pointer.
      */
     fun shape(message: String): Shaped {
+        // 2.0.1: pura message process narration hai to pura
+        // background — line-by-line me dusri line bach jati thi.
+        if (ResumeGate2010.isProcessNarration(message)) {
+            return Shaped(null, message.trim(), null)
+        }
         val rawLines = message.lines().map { it.trim() }.filter { it.isNotBlank() }
         if (rawLines.isEmpty()) return Shaped(null, "", null)
         val chatLines = ArrayList<String>()

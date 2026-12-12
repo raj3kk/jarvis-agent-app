@@ -98,7 +98,13 @@ object ChatLoopGuard {
     private val NO_SCREEN_PATTERNS = listOf(
         "torch", "flashlight", "टॉर्च", "time bata", "samay", "waqt",
         "kitne baje", "aaj ki date", "tarikh", "volume", "battery",
-        "charge kitna", "gaana band", "music band", "pause karo"
+        "charge kitna", "gaana band", "music band", "pause karo",
+        // 2.0.1: website/browser/research kaam apne browser se hota
+        // hai — Accessibility lecture is par kabhi nahi (export:
+        // deep research + login + chai website par lecture repeat).
+        "website", "browser", "login", "deep research", "research karo",
+        "search karo", "google", "flow99", ".in", ".com", "http",
+        "jaankari nikalo", "details nikalo", "bhav", "price bata"
     )
 
     /**
@@ -182,6 +188,17 @@ object ChatLoopGuard {
         if (trimmed.isBlank()) return null
         val norm = normalize(trimmed)
         if (norm in ACK_ONLY) return null
+        // 2.0.1 (vc166): resume/process narration chat me kabhi
+        // nahi — "Resume kar raha", generic Plan, "Pehla kaam rok
+        // diya", "Browsing ruk gaya", adhure card khud-se. Result
+        // hi dikhega. Background log me rehta hai (choke caller).
+        if (ResumeGate2010.isProcessNarration(trimmed)) return null
+        // 2.0.1: accessibility lecture ke saare variant ek hi
+        // chhoti line — dedupe exact-match se kaam kare, lecture
+        // baar-baar nahi (export me har resume par repeat tha).
+        if (ResumeGate2010.isAccessibilityLecture(trimmed)) {
+            return ResumeGate2010.ACCESSIBILITY_LINE
+        }
         // Credential safety first (SL-15): never ask, never claim.
         if (CREDENTIAL_ASK.containsMatchIn(trimmed) ||
             CREDENTIAL_CLAIM.containsMatchIn(trimmed)
@@ -199,7 +216,10 @@ object ChatLoopGuard {
         }
         // Internal mechanics never user-visible.
         if (INTERNAL_PATTERNS.any { it.containsMatchIn(trimmed) }) {
-            return "Bhai, wo step pura nahi ho paya — main doosre tareeke se koshish kar raha hoon."
+            // 2.0.1: pehle ye "wo step pura nahi ho paya" line
+            // ban jati thi jo har retry par repeat hoti thi.
+            // Ab chup — asal fail final ho to result line aayegi.
+            return null
         }
         // 1.91.0 claim-gate: a page-open / page-shown claim with
         // NO evidence in the line itself (no URL) is exactly the
@@ -221,11 +241,26 @@ object ChatLoopGuard {
      */
     fun duplicateWindowMs(message: String): Long = when {
         message.startsWith("Adhure kaam") -> 24L * 60L * 60L * 1000L
-        message.contains("follow-up queue me daal diya") -> 10L * 60L * 1000L
-        message.contains("Accessibility service band hai") -> 6L * 60L * 60L * 1000L
-        message.contains("Queued follow-up bhi kar raha hoon") -> 10L * 60L * 1000L
-        message.contains("Pichla kaam dobara shuru") -> 10L * 60L * 1000L
+        message.contains("follow-up queue me daal diya") -> 24L * 60L * 60L * 1000L
+        ResumeGate2010.isAccessibilityLecture(message) -> 24L * 60L * 60L * 1000L
+        message.contains("Queued follow-up bhi kar raha hoon") -> 24L * 60L * 60L * 1000L
+        message.contains("Pichla kaam dobara shuru") -> 24L * 60L * 60L * 1000L
+        message.contains("wo step pura nahi ho paya") -> 24L * 60L * 60L * 1000L
+        message.contains("Browsing ruk gaya") -> 24L * 60L * 60L * 1000L
+        message.contains("Screen off hai") -> 24L * 60L * 60L * 1000L
+        message.contains("Pehla kaam rok diya") -> 24L * 60L * 60L * 1000L
+        message.contains("Kaam khatm hua par result nahi mila") -> 60L * 60L * 1000L
         else -> 60L * 1000L
+    }
+
+    /** 2.0.1: category key - variant lines bhi ek hi baat ginni jayein. */
+    fun duplicateKey(message: String): String = when {
+        ResumeGate2010.isAccessibilityLecture(message) -> "cat:accessibility"
+        message.contains("wo step pura nahi ho paya") -> "cat:step-fail"
+        message.contains("Browsing ruk gaya") -> "cat:browsing-ruk"
+        message.contains("Screen off hai") -> "cat:screen-off"
+        message.contains("Pehla kaam rok diya") -> "cat:preempt"
+        else -> message
     }
 
     fun isDuplicate(
@@ -233,7 +268,7 @@ object ChatLoopGuard {
         lastPostedAtMs: Map<String, Long>,
         nowMs: Long
     ): Boolean {
-        val last = lastPostedAtMs[message] ?: return false
+        val last = lastPostedAtMs[duplicateKey(message)] ?: lastPostedAtMs[message] ?: return false
         return nowMs - last < duplicateWindowMs(message)
     }
 }

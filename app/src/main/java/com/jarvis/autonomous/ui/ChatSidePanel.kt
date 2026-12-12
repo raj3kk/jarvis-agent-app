@@ -45,6 +45,7 @@ import com.jarvis.autonomous.data.ChatExportText
 import com.jarvis.autonomous.data.ChatSection
 import com.jarvis.autonomous.data.ChatSectionOps
 import com.jarvis.autonomous.data.ChatSectionStore
+import com.jarvis.autonomous.agent.ResumeGate2010
 
 /**
  * 1.68.0 — the chat side panel (U6): all chats, separate and
@@ -224,7 +225,7 @@ fun ChatSidePanel(
                                         horizontalArrangement = Arrangement.SpaceBetween
                                     ) {
                                         Text(
-                                            text = section.title,
+                                            text = ResumeGate2010.displayTitle(section.title),
                                             fontSize = 13.sp,
                                             fontWeight = if (isCurrent) FontWeight.Bold
                                             else FontWeight.Normal,
@@ -283,7 +284,7 @@ fun ChatSidePanel(
         val isMigration = section.title == ChatSectionStore.MIGRATION_TITLE
         AlertDialog(
             onDismissRequest = { actionSection = null },
-            title = { Text("Chat: ${section.title}") },
+            title = { Text("Chat: ${ResumeGate2010.displayTitle(section.title)}", maxLines = 1, overflow = TextOverflow.Ellipsis) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(

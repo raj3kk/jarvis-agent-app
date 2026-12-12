@@ -954,7 +954,7 @@ object JarvisStateRepository {
             val shaped = surface.chatText ?: return
             synchronized(lastJarvisLineAtMs) {
                 if (ChatLoopGuard.isDuplicate(shaped, lastJarvisLineAtMs, now)) return
-                lastJarvisLineAtMs[shaped] = now
+                lastJarvisLineAtMs[ChatLoopGuard.duplicateKey(shaped)] = now
                 if (lastJarvisLineAtMs.size > 200) {
                     val cutoff = now - 24L * 60L * 60L * 1000L
                     lastJarvisLineAtMs.entries.removeAll { it.value < cutoff }
@@ -1046,6 +1046,16 @@ object JarvisStateRepository {
 
     fun restoreChatHistory(entries: List<ChatEntry>) {
         if (entries.isEmpty()) return
+        // 2.0.1: dedupe process-death ke paar bhi zinda — restored
+        // Jarvis lines ke timestamp se seed, warna har FGS restart
+        // par accessibility/process line phir aa jati thi.
+        synchronized(lastJarvisLineAtMs) {
+            entries.filter { it.sender != "You" && it.tsMs > 0L }.forEach {
+                val k = ChatLoopGuard.duplicateKey(it.message)
+                val prev = lastJarvisLineAtMs[k] ?: 0L
+                if (it.tsMs > prev) lastJarvisLineAtMs[k] = it.tsMs
+            }
+        }
         if (!chatRestored.compareAndSet(false, true)) return
         val saved = entries.takeLast(80)
         val current = _chatHistory.value
@@ -1112,7 +1122,7 @@ object JarvisStateRepository {
     // 1.35.0 (§1.4): manual section control — always beats
     // auto-detection. Callers persist (history + sections) after.
     fun renameSection(sectionId: String, newTitle: String) {
-        val title = newTitle.trim().take(80)
+        val title = newTitle.trim().replace(Regex("\\s+"), " ").take(40)
         if (sectionId.isBlank() || title.isBlank()) return
         _chatSections.value = _chatSections.value.map {
             if (it.id == sectionId) it.copy(title = title) else it

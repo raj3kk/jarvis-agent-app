@@ -175,6 +175,9 @@ object JarvisStore {
     // 1.79.0 (vc144): adhure-kaam card notice-once hash —
     // JSONObject {hash, postedAtMs}. Same task set never re-posts.
     const val SEC_RESUME_CARD_NOTICE = "resume_card_notice"
+    // 2.0.1: website plan pending — JSONObject {goal, askedAtMs}.
+    // Plan dikhaya, user ke jawab ka intezaar; jawab aaye tab code.
+    const val SEC_WEBSITE_PLAN = "website_plan"
 
     private val lock = Any()
     private var filesDir: File? = null
