@@ -83,6 +83,7 @@ import java.util.Locale
 import java.util.TimeZone
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
+import com.jarvis.autonomous.agent.BrowserRecovery1910
 import com.jarvis.autonomous.agent.BrowserSearchAnswer
 import com.jarvis.autonomous.browser.BrowserFlowTrace
 import com.jarvis.autonomous.browser.BrowserFlowTracer
@@ -924,6 +925,13 @@ object JarvisBackgroundBrowser {
     /** Bumped on every tab add/close/switch so the tab strip recomposes. */
     var tabsVersion by mutableStateOf(0)
         private set
+
+    // 1.91.0: bumped when a crashed tab's WebView is recreated,
+    // so the AndroidView re-keys and hosts the NEW WebView
+    // instead of the dead one.
+    var recoveryGeneration by mutableStateOf(0)
+        private set
+    private val recoveryTimesByTab = mutableMapOf<String, MutableList<Long>>()
 
     /** The ACTIVE tab's current URL (null when no tab). */
     fun activeTabUrl(): String? =
@@ -2105,6 +2113,56 @@ object JarvisBackgroundBrowser {
         return created
     }
 
+    /**
+     * 1.91.0 renderer-crash recovery: after onRenderProcessGone
+     * the WebView is DEAD — loadUrl on it does nothing (the old
+     * recovery left a blank page forever). Destroy it, create a
+     * fresh WebView in the same tab slot (kind/task/purpose
+     * kept), restore the crashed URL once. Loop-bound by
+     * [BrowserRecovery1910]: max 2 recoveries/tab/5min.
+     * Returns true when recovered.
+     */
+    fun recreateTabWebView(tabId: String, crashedUrl: String): Boolean {
+        val idx = tabs.indexOfFirst { it.id == tabId }
+        if (idx < 0) return false
+        val now = System.currentTimeMillis()
+        val times = recoveryTimesByTab.getOrPut(tabId) { mutableListOf() }
+        if (!BrowserRecovery1910.shouldRecover(times, now)) return false
+        times.add(now)
+        val old = tabs[idx]
+        val ctx = old.webView.context
+        runCatching { (old.webView.parent as? ViewGroup)?.removeView(old.webView) }
+        runCatching { old.webView.stopLoading() }
+        runCatching { old.webView.destroy() }
+        val fresh = createTabWebView(ctx.applicationContext, tabId)
+        tabs[idx] = old.copy(webView = fresh, lastUsedMs = now)
+        recoveryGeneration++
+        tabsVersion++
+        if (crashedUrl.isNotBlank()) {
+            runCatching { fresh.loadUrl(crashedUrl) }
+        }
+        persistTabsSoon(ctx)
+        return true
+    }
+
+    /**
+     * 1.91.0 memory trim: on system pressure, pause + cache-trim
+     * every non-active tab (the active page the user is reading
+     * is untouched). Renderer memory is the crash fuel on a
+     * low-RAM phone; idle tabs holding it helps nobody.
+     */
+    fun onTrimMemory(level: Int) {
+        if (level < android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) return
+        for (tab in tabs) {
+            if (tab.id == activeTabId) continue
+            runCatching { tab.webView.onPause() }
+            runCatching { tab.webView.clearCache(false) }
+            if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) {
+                runCatching { tab.webView.stopLoading() }
+            }
+        }
+    }
+
     /** App-shutdown only. NEVER call from tab dispose / onRelease. */
     fun destroy() {
         for (tab in tabs.toList()) {
@@ -2973,25 +3031,28 @@ object JarvisBackgroundBrowser {
             view: WebView?,
             detail: RenderProcessGoneDetail?
         ): Boolean {
-            // 1.36.18: a dead renderer is a KNOWN blank-page cause
-            // (the vc 99 sign-in blank is one candidate) — the old
-            // code only reported it and left the blank page until
-            // the user reloaded manually. Reload the tab ONCE per
-            // URL (rendererReloadedUrl guards a crash loop) and
-            // record both the crash and the recovery in the flow
-            // trace. The session stays open — the reload is part
-            // of the same flow, and its render check finishes it.
+            // 1.91.0: the renderer is dead and so is this
+            // WebView — the old code loadUrl'd the corpse and
+            // left a blank page. Recreate the tab's WebView and
+            // restore the crashed URL (loop-bound), for ANY tab,
+            // not only the active one.
             val crashedUrl = view?.url ?: mainFrameUrl ?: ""
-            val message = "Browser ka renderer crash ho gaya — page dobara load ho raha hai."
+            val recovered = JarvisBackgroundBrowser.recreateTabWebView(tabId, crashedUrl)
+            val message = BrowserRecovery1910.crashLine(recovered, crashedUrl)
             foregroundCallbacks?.onError(message)
             failPending(pendingExtractions[tabId], message)
             if (tabId == JarvisBackgroundBrowser.activeTabId()) {
-                BrowserFlowTracer.addStep("Renderer crash", "Renderer ${if (detail?.didCrash() == true) "crash ho gaya" else "kill ho gaya"} — $crashedUrl", FlowStepStatus.FAIL)
-                if (crashedUrl.isNotBlank() && rendererReloadedUrl != crashedUrl) {
-                    rendererReloadedUrl = crashedUrl
-                    BrowserFlowTracer.addStep("Auto-reload", "Renderer crash ke baad tab dobara load ho raha hai — $crashedUrl", FlowStepStatus.INFO)
-                    view?.loadUrl(crashedUrl)
-                }
+                BrowserFlowTracer.addStep(
+                    "Renderer crash",
+                    "Renderer ${if (detail?.didCrash() == true) "crash ho gaya" else "kill ho gaya"} — $crashedUrl",
+                    FlowStepStatus.FAIL
+                )
+                BrowserFlowTracer.addStep(
+                    "Auto-recovery",
+                    if (recovered) "Naya WebView bana ke page restore kiya — $crashedUrl"
+                    else "Recovery limit hit — crash loop rok diya",
+                    FlowStepStatus.INFO
+                )
             }
             return true
         }
@@ -4826,7 +4887,7 @@ private fun WebViewBrowserScreen(
             // Browser", and for tab returns.
             JarvisWebView(
                 targetUrl = currentUrl,
-                tabKey = activeTabId ?: "",
+                tabKey = (activeTabId ?: "") + "#" + JarvisBackgroundBrowser.recoveryGeneration,
                 onTitle = { pageTitle = it },
                 onProgress = onWebProgress,
                 onUrlChanged = onWebUrlChanged,

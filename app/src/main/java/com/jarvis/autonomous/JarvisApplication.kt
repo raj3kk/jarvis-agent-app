@@ -64,6 +64,15 @@ class JarvisApplication : Application() {
         }
     }
 
+    // 1.91.0: system memory pressure trims idle browser tabs
+    // (pause + cache) before the renderer dies of it.
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        runCatching {
+            com.jarvis.autonomous.ui.JarvisBackgroundBrowser.onTrimMemory(level)
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         JarvisDiagnosticsFile.init(filesDir)

@@ -561,11 +561,29 @@ object ClaudeStyleLoop {
             )
             "reminder" -> listOf("Reminder set karo", "Confirm karke batao")
             "call" -> listOf("Contact pehchano", "Call lagao")
-            else -> listOf(
-                "Kaam ko chhote steps me todo",
-                "Har step ka result verify karo",
-                "Obstacle aaye to route badal ke aage badho"
-            )
+            // 1.91.0: login gets the REAL plan (site, page first,
+            // evidence, method) — the export's generic skeleton
+            // (generic skeleton steps) on a flow99 login
+            // told the user nothing. Any other intent with no
+            // specific steps gets NO plan card at all instead of
+            // the template: work first, ceremony never.
+            else -> {
+                val site = SearchQueryPolicy.knownSiteIn(goal)
+                if (site != null && goal.lowercase().contains("login")) {
+                    val host = site.second.removePrefix("https://")
+                        .removePrefix("www.").substringBefore("/")
+                    ActiveTask1910.planSteps(
+                        ActiveTask1910.ActiveTask(
+                            site = site.first, host = host,
+                            startUrl = site.second, action = "login",
+                            step = "open-page",
+                            method = if (goal.lowercase().contains("otp")) "otp" else ""
+                        )
+                    )
+                } else {
+                    return null
+                }
+            }
         }
         val doneBar = listOf(
             "asal kaam ka evidence mila",

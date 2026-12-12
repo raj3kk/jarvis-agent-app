@@ -213,79 +213,22 @@ class SectionDetector {
             mergeKeywords(text)
             return Decision(newSection = false, title = "", reason = "retitle", retitleTitle = title)
         }
-        // 1. Task signal (strongest, 1.34.0-dependent, optional).
-        if (taskId != null) {
-            if (taskId != currentTaskId) {
-                currentTaskId = taskId
-                resetKeywordState(text)
-                updateClock(tsMs)
-                val title = if (!taskTitle.isNullOrBlank()) {
-                    ChatSectionTitles.titleFor(taskTitle, tsMs)
-                } else {
-                    ChatSectionTitles.titleFor(text, tsMs)
-                }
-                return Decision(newSection = true, title = title, reason = "task")
-            }
-            // Same task continues: keyword split is suppressed (the
-            // task's turns stay one section), but day/gap still split.
-            val daySplit = dayKey(tsMs) != lastDayKey && lastDayKey != null
-            val gapSplit = lastTurnMs > 0 && tsMs - lastTurnMs > GAP_MS
-            if (daySplit || gapSplit) {
-                resetKeywordState(text)
-                updateClock(tsMs)
-                val title = if (!taskTitle.isNullOrBlank()) {
-                    ChatSectionTitles.titleFor(taskTitle, tsMs)
-                } else {
-                    ChatSectionTitles.titleFor(text, tsMs)
-                }
-                return Decision(newSection = true, title = title, reason = if (daySplit) "day" else "gap")
-            }
-            updateClock(tsMs)
-            mergeKeywords(text)
-            return Decision(newSection = false, title = "", reason = "task-continue")
-        }
-        currentTaskId = null
-        // 5. Explicit user command — new section now, title from the
-        //    NEXT user turn (the command itself is a poor title).
+        // 1.91.0 (user order 2026-12-12): a new section is created
+        // ONLY when the user asks for one ("naya section" / the
+        // Naya chat button). The old detector auto-created on task
+        // change, day change, 4h gap and topic shift — one morning
+        // produced 8 sections incl. duplicate titles ("flow99 p Kro
+        // login" x2) and the user lost his place. Topic/task/day
+        // signals now only update the clock; the running section
+        // continues until the user starts a new one.
         if (isNewSectionCommand(text)) {
             retitlePending = true
             resetKeywordState(text)
             updateClock(tsMs)
             return Decision(newSection = true, title = COMMAND_TITLE, reason = "command", retitleFromNextTurn = true)
         }
-        // 4. Day change — always a new section.
-        if (lastDayKey != null && dayKey(tsMs) != lastDayKey) {
-            resetKeywordState(text)
-            updateClock(tsMs)
-            return Decision(newSection = true, title = ChatSectionTitles.titleFor(text, tsMs), reason = "day")
-        }
-        // 3. Idle gap > 4h — a new sitting.
-        if (lastTurnMs > 0 && tsMs - lastTurnMs > GAP_MS) {
-            resetKeywordState(text)
-            updateClock(tsMs)
-            return Decision(newSection = true, title = ChatSectionTitles.titleFor(text, tsMs), reason = "gap")
-        }
-        // 2. Topic shift — zero significant-keyword overlap across 3
-        //    consecutive user turns. A turn with no significant
-        //    keywords ("ok", "haan") is no signal either way.
-        val keywords = MemoryKeywords.extract(text).toSet()
-        if (keywords.isNotEmpty()) {
-            val sectionKeywords = keywordQueue.flatMap { it }.toSet()
-            if (sectionKeywords.isNotEmpty() && keywords.intersect(sectionKeywords).isEmpty()) {
-                zeroOverlapStreak++
-                if (zeroOverlapStreak >= KEYWORD_STREAK_THRESHOLD) {
-                    resetKeywordState(text)
-                    updateClock(tsMs)
-                    return Decision(newSection = true, title = ChatSectionTitles.titleFor(text, tsMs), reason = "topic")
-                }
-                // Zero-overlap turn does NOT join the section's
-                // keyword set — else the next turn would overlap it.
-                updateClock(tsMs)
-                return Decision(newSection = false, title = "", reason = "topic-drift")
-            }
-            zeroOverlapStreak = 0
-            mergeKeywords(text)
-        }
+        currentTaskId = taskId
+        mergeKeywords(text)
         updateClock(tsMs)
         return Decision(newSection = false, title = "", reason = "continue")
     }

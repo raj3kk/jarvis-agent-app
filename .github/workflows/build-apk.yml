@@ -370,6 +370,22 @@ jobs:
           grep -q "enum class Role" app/src/main/java/com/jarvis/autonomous/data/SubagentSystem.kt
           echo "Subagent team gate OK"
 
+      # 1.91.0 (vc156): continuity/login/UI/browser root-fix pins.
+      - name: Continuity login UI browser gate (1.91.0)
+        run: |
+          set -e
+          grep -q "object ActiveTask1910" app/src/main/java/com/jarvis/autonomous/agent/ActiveTask1910.kt
+          grep -q "NO_EVIDENCE_LINE" app/src/main/java/com/jarvis/autonomous/agent/ChatLoopGuard.kt
+          grep -q "recreateTabWebView" app/src/main/java/com/jarvis/autonomous/ui/BrowserScreen.kt
+          grep -q "setSelectedSection" app/src/main/java/com/jarvis/autonomous/data/JarvisStateRepository.kt
+          if grep -n "Page khol diya hai, wahan enter karo" app/src/main/java/com/jarvis/autonomous/agent/ChatLoopGuard.kt | grep -v "old VAULT_LINE"; then
+            echo "FAIL: fake page claim wapas nahi aayega"; exit 1
+          fi
+          if grep -n "Kaam ko chhote steps me todo" app/src/main/java/com/jarvis/autonomous/agent/IntentRouter1760.kt | grep -v "generic skeleton"; then
+            echo "FAIL: template plan wapas nahi aayega"; exit 1
+          fi
+          echo "Continuity gate OK"
+
       - name: Rename release APK to Jarvis2026.apk
         run: |
           set -e

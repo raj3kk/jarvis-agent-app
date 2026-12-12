@@ -41,7 +41,7 @@ class ChatSectionsTest {
     }
 
     @Test
-    fun detectorKeywordShiftSplitsAfterThree() {
+    fun detectorKeywordShiftNeverAutoCreates1910() {
         val d = SectionDetector()
         val t = noonMs()
         val first = d.onUserTurn("Flow99 WhatsApp automation kaam", t, null, null)
@@ -49,8 +49,9 @@ class ChatSectionsTest {
         assertFalse(d.onUserTurn("cricket match kal", t + 60_000, null, null).newSection)
         assertFalse(d.onUserTurn("mausam acha hai", t + 120_000, null, null).newSection)
         val third = d.onUserTurn("ghar ka khana", t + 180_000, null, null)
-        assertTrue(third.newSection)
-        assertEquals("topic", third.reason)
+        // 1.91.0 user order: topic shift par section automatic NA bane.
+        assertFalse(third.newSection)
+        assertEquals("continue", third.reason)
     }
 
     @Test
@@ -71,28 +72,25 @@ class ChatSectionsTest {
         // "the" has no significant keywords — no signal either way.
         assertFalse(d.onUserTurn("the", t + 180_000, null, null).newSection)
         val third = d.onUserTurn("ghar ka khana", t + 240_000, null, null)
-        assertTrue(third.newSection)
-        assertEquals("topic", third.reason)
+        assertFalse(third.newSection)
     }
 
     @Test
-    fun detectorGapSplits() {
+    fun detectorGapNeverAutoCreates1910() {
         val d = SectionDetector()
         val t = noonMs()
         d.onUserTurn("Flow99 WhatsApp automation kaam", t, null, null)
         val next = d.onUserTurn("Flow99 WhatsApp automation kaam", t + 5 * hourMs, null, null)
-        assertTrue(next.newSection)
-        assertEquals("gap", next.reason)
+        assertFalse(next.newSection)
     }
 
     @Test
-    fun detectorDayChangeSplits() {
+    fun detectorDayChangeNeverAutoCreates1910() {
         val d = SectionDetector()
         val t = noonMs()
         d.onUserTurn("Flow99 WhatsApp automation kaam", t, null, null)
         val next = d.onUserTurn("Flow99 WhatsApp automation kaam", t + 25 * hourMs, null, null)
-        assertTrue(next.newSection)
-        assertEquals("day", next.reason)
+        assertFalse(next.newSection)
     }
 
     @Test
@@ -112,25 +110,23 @@ class ChatSectionsTest {
 
     @Test
     fun detectorTaskSignal() {
+        // 1.91.0: browser task bhi section automatic nahi banata.
         val d = SectionDetector()
         val t = noonMs()
         val first = d.onUserTurn("kuch bhi", t, "job-1", "Flow99 WhatsApp check karo")
-        assertTrue(first.newSection)
-        assertEquals("task", first.reason)
-        assertEquals("Flow99 WhatsApp check karo", first.title)
+        assertFalse(first.newSection)
         val second = d.onUserTurn("aur batao", t + 60_000, "job-1", "Flow99 WhatsApp check karo")
         assertFalse(second.newSection)
-        assertEquals("task-continue", second.reason)
+        assertEquals("continue", second.reason)
     }
 
     @Test
-    fun detectorTaskChangeStartsNewSection() {
+    fun detectorTaskChangeNeverAutoCreates1910() {
         val d = SectionDetector()
         val t = noonMs()
         d.onUserTurn("kuch bhi", t, "job-1", "Flow99 WhatsApp check karo")
         val next = d.onUserTurn("kuch bhi", t + 60_000, "job-2", "YouTube video dhundo")
-        assertTrue(next.newSection)
-        assertEquals("task", next.reason)
+        assertFalse(next.newSection)
     }
 
     @Test

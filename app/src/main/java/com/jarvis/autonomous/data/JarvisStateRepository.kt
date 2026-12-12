@@ -179,9 +179,25 @@ object JarvisStateRepository {
     private var activeTaskSection: Pair<String, String>? = null
 
     fun setActiveTaskSection(taskId: String?, goal: String?) {
+        // 1.91.0 (user order): a browser task NEVER creates a
+        // section. Task turns land in the user's current section;
+        // only the user creates sections (Naya chat / command).
         activeTaskSection = if (taskId != null) taskId to (goal ?: "") else null
-        if (taskId != null) ensureTaskSection(taskId, goal ?: "")
     }
+
+    // 1.91.0: the section the user SELECTED in the UI. Before
+    // this, currentSectionId() was always the LAST section, so
+    // tapping a section changed only the view filter while new
+    // messages kept landing in the last section — "section
+    // select nahi hota / click khulta nahi" ka root.
+    @Volatile
+    private var selectedSectionId1910: String? = null
+
+    fun setSelectedSection(sectionId: String?) {
+        selectedSectionId1910 = sectionId
+    }
+
+    fun selectedSectionId(): String? = selectedSectionId1910
 
     fun clearActiveTaskSection(taskId: String) {
         if (activeTaskSection?.first == taskId) activeTaskSection = null
@@ -209,8 +225,16 @@ object JarvisStateRepository {
         }.getOrDefault(emptyList())
     }
 
-    /** The running section's id ("" when no section exists yet). */
-    fun currentSectionId(): String = _chatSections.value.lastOrNull()?.id ?: ""
+    /** The running section's id: the user's selected section
+     *  when it still exists, else the last section ("" when no
+     *  section exists yet). */
+    fun currentSectionId(): String {
+        val selected = selectedSectionId1910
+        if (selected != null && _chatSections.value.any { it.id == selected }) {
+            return selected
+        }
+        return _chatSections.value.lastOrNull()?.id ?: ""
+    }
 
     /**
      * 1.79.0 (vc144): recent-conversation lines for the CURRENT
@@ -223,22 +247,6 @@ object JarvisStateRepository {
         return _chatHistory.value
             .filter { com.jarvis.autonomous.agent.SectionMemoryPolicy.entryInSection(it.sectionId, sectionId) }
             .map { "${it.sender}: ${it.message}" }
-    }
-
-    /** Create the task's section now (if absent) so the queued line
-     *  and the result lines land in it even before any user turn.
-     *  The id is stable per taskId (not time-based) so a resumed
-     *  task rejoins its section instead of splintering. */
-    private fun ensureTaskSection(taskId: String, goal: String) {
-        val sectionId = "sec-task-$taskId"
-        if (_chatSections.value.any { it.id == sectionId }) return
-        val now = System.currentTimeMillis()
-        val title = ChatSectionTitles.titleFor(goal.ifBlank { taskId }, now)
-        _chatSections.value = _chatSections.value + ChatSection(
-            id = sectionId,
-            title = title,
-            createdAtMs = now
-        )
     }
 
     private val _executionLogs = MutableStateFlow<List<String>>(emptyList())
@@ -943,9 +951,9 @@ object JarvisStateRepository {
             // 1.35.0 (§1.2.1): a running browser task's turns form
             // the task's section.
             task != null -> {
-                ensureTaskSection(task.first, task.second)
+                // 1.91.0: task turns stay in the user's section.
                 sectionDetector.noteTurn(now)
-                "sec-task-${task.first}"
+                currentSectionId()
             }
             sender == "You" -> {
                 val decision = sectionDetector.onUserTurn(message, now, null, null)
@@ -1114,6 +1122,7 @@ object JarvisStateRepository {
             createdAtMs = now
         )
         sectionDetector.armRetitle()
+        selectedSectionId1910 = id
         return id
     }
 

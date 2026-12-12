@@ -216,6 +216,26 @@ object SearchQueryPolicy {
      * the user is searching ABOUT something, and the distilled
      * search serves him better than a home page.
      */
+    /**
+     * 1.91.0: the known site named anywhere in [text] as
+     * (siteWord, homeUrl), or null. ActiveTask1910 uses it so
+     * "flow99 p login kro" resolves flow99.in deterministically
+     * instead of flow99.com / a search page / "kahan login?".
+     * A bare domain of a known site ("flow99.in") also matches.
+     */
+    fun knownSiteIn(text: String): Pair<String, String>? {
+        val tokens = tokenise(text).map { normalise(it) }
+        for (token in tokens) {
+            KNOWN_SITES[token]?.let { return token to it }
+            val bare = token.removePrefix("www.")
+            for ((site, url) in KNOWN_SITES) {
+                val host = url.removePrefix("https://").removePrefix("www.")
+                if (bare == host) return site to url
+            }
+        }
+        return null
+    }
+
     private fun knownSiteShortcut(distilled: String): String? {
         if (distilled.isBlank()) return null
         val tokens = tokenise(distilled).map { normalise(it) }

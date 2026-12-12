@@ -241,6 +241,22 @@ class JarvisAgentEngine(
     @Volatile
     private var pendingRouterVerdict: StructuredIntentRouter.Verdict? = null
 
+    // 1.91.0 (vc156): enriched goal when this turn resolved
+    // against the durable active task (login continuity). Set in
+    // handleUserCommandInternal before resume/clarify; consumed
+    // as effectiveGoal; classification forced to EXECUTE_LOOP.
+    @Volatile
+    private var activeTaskGoal1910: String? = null
+
+    private fun loadActiveTask1910(): ActiveTask1910.ActiveTask? =
+        ActiveTask1910.ActiveTask.fromJson(
+            runCatching { prefs.activeTask1910Json }.getOrDefault("")
+        )
+
+    private fun saveActiveTask1910(task: ActiveTask1910.ActiveTask?) {
+        runCatching { prefs.activeTask1910Json = task?.toJson() ?: "" }
+    }
+
     // 1.76.0 (vc141 AI Mode): dedicated ai-mode tab session +
     // human-paced rate cap stamps.
     private var aiModeSession: AiModeSessionPolicy.Session? = null
@@ -3749,7 +3765,13 @@ class JarvisAgentEngine(
         }
         if (youLinePostedTurnId == currentTurnId) return
         val capture = ChatDetailCapturePolicy.detect(trimmed)
+        // 1.91.0: OTP digits typed in chat during a fresh login
+        // task are scrubbed from the record (SL-15) — the digits
+        // never persist, never echo.
+        val otpDigitsScrub = trimmed.replace(" ", "").matches(Regex("^\\d{4,8}$")) &&
+            ActiveTask1910.isFresh(loadActiveTask1910(), System.currentTimeMillis())
         val line = when {
+            otpDigitsScrub -> "OTP (chat me diya — page par daalna hai)"
             capture is ChatDetailCapturePolicy.Capture.Password ->
                 ChatDetailCapturePolicy.scrubbed(trimmed, capture.password)
             pendingBrowserAgentNeed != null && ChatDetailCapturePolicy.isPasswordAnswer(
@@ -4535,6 +4557,9 @@ class JarvisAgentEngine(
         resumedIds: Set<String> = emptySet(),
         skillResumedId: String? = null
     ) {
+        // 1.91.0: never surface adhure-kaam over a fresh active
+        // task — the card hijacked the live login in the export.
+        if (ActiveTask1910.isFresh(loadActiveTask1910(), System.currentTimeMillis())) return
         // 1.79.0 (vc144, P1): auto-archive expired FAILED/PARKED
         // (and greeting-goal) records on sight — record stays as
         // DONE-discarded, never deleted, never re-shown. Then
@@ -6425,7 +6450,7 @@ class JarvisAgentEngine(
                 JarvisStateRepository.requestShowHud()
                 onShowBrowserPage?.invoke(url)
                 JarvisStateRepository.addChatMessage("Jarvis", "Page dikha raha hoon: $url")
-                resultLine = "Page khol diya hai."
+                resultLine = "Page browser me khol diya hai, screen par dekh lo."
             } else {
                 val summary = executeBrowserLoad(url, speakSummary = true)
                 JarvisStateRepository.addLog(summary)
@@ -6483,7 +6508,15 @@ class JarvisAgentEngine(
         // router failure/timeout = verdict null = old behaviour.
         val trimmedTurn = rawCommand.trim()
         val guard = IntentRoutePolicy.infer(trimmedTurn)
+        // 1.91.0: a turn the active task resolves ("kro login",
+        // "otp wala se kro", OTP digits) never waits for the LLM
+        // router — the router saw it context-free and asked
+        // "kahan login?" / "yeh number kis cheez ka hai?".
+        val activeTaskHit = ActiveTask1910.resolve(
+            trimmedTurn, loadActiveTask1910(), System.currentTimeMillis()
+        ) !is ActiveTask1910.Resolution.None
         if (trimmedTurn.startsWith(RoutineStore.ROUTINE_RUN_MARKER) ||
+            activeTaskHit ||
             !StructuredIntentRouter.shouldConsult(trimmedTurn, guard)
         ) {
             handleUserCommandInternal(
@@ -6752,6 +6785,39 @@ class JarvisAgentEngine(
         // 1.75.0 (VOICE_FIX V7): user words in chat NOW,
         // before every intercept/branch below.
         postYouAtEntry(trimmed)
+        // 1.91.0 (vc156): active-task continuity BEFORE resume
+        // card, clarification and plan template. A resolved turn
+        // stays on its task (site/step/method remembered); a
+        // Reply (status / OTP-in-chat) answers deterministically
+        // and runs nothing; resume never hijacks either.
+        activeTaskGoal1910 = null
+        when (val resolution = ActiveTask1910.resolve(
+            trimmed, loadActiveTask1910(), System.currentTimeMillis()
+        )) {
+            is ActiveTask1910.Resolution.Reply -> {
+                saveActiveTask1910(resolution.task)
+                JarvisStateRepository.addChatMessage("Jarvis", resolution.line)
+                persistChat()
+                scope.launch {
+                    speak(resolution.line, alreadyPostedToChat = true, terminal = true)
+                }
+                return
+            }
+            is ActiveTask1910.Resolution.Continue -> {
+                saveActiveTask1910(resolution.task)
+                activeTaskGoal1910 = resolution.goal
+                JarvisStateRepository.addDiagnostic(
+                    "active_task", "CONTINUE",
+                    "site=${resolution.task.site} step=${resolution.task.step} " +
+                        "method=${resolution.task.method}"
+                )
+            }
+            ActiveTask1910.Resolution.None -> {
+                if (lower in setOf("chhod do", "chhodo", "login chhod do", "cancel login")) {
+                    saveActiveTask1910(null)
+                }
+            }
+        }
         // 1.36.7 (Work tab §1.3): "[Kaam: <goal>] <instruction>" —
         // the Work tab's per-task instruction. The named unfinished
         // task is resumed, then the instruction runs as a normal
@@ -6778,7 +6844,10 @@ class JarvisAgentEngine(
         // Checked before the loop/planner so a resume never becomes
         // a fresh plan.
         val unfinishedTasks = BrowserTaskStore.unfinishedForResumeCard(loadBrowserTaskRecords())
-        val resumeAction = ResumeCardCommand.parse(lower, unfinishedTasks)
+        // 1.91.0: resume commands never preempt a resolved
+        // active-task turn.
+        val resumeAction = if (activeTaskGoal1910 != null) null
+            else ResumeCardCommand.parse(lower, unfinishedTasks)
         if (resumeAction != null) {
             when (resumeAction) {
                 is ResumeCardAction.Resume -> resumeBrowserTask(resumeAction.taskId)
@@ -6866,7 +6935,7 @@ class JarvisAgentEngine(
                         JarvisStateRepository.requestShowHud()
                         onShowBrowserPage?.invoke(pendingUrl)
                         JarvisStateRepository.addChatMessage("Jarvis", "Page dikha raha hoon: $pendingUrl")
-                        resultLine = "Page khol diya hai."
+                        resultLine = "Page browser me khol diya hai, screen par dekh lo."
                     } else {
                         val summary = executeBrowserLoad(pendingUrl, speakSummary = true)
                         JarvisStateRepository.addLog(summary)
@@ -6956,7 +7025,10 @@ class JarvisAgentEngine(
             JarvisStateRepository.addLog("Matched Custom Routine '${matchedRoutine.triggerPhrase}'")
             matchedRoutine.actionPrompt
         } else {
-            trimmed
+            // 1.91.0: active-task turns run the enriched goal
+            // (page first, evidence, method) — never the bare
+            // fragment ("kro login") the planner used to see.
+            activeTaskGoal1910 ?: trimmed
         }
 
         // I1 (1.7.1): on-device document recall — local search, no
@@ -7059,8 +7131,12 @@ class JarvisAgentEngine(
         // executes; chat with a verb still talks. A bare
         // ambiguous fragment gets ONE clarifying question
         // (spoken) instead of a silent misroute.
+        if (activeTaskGoal1910 != null) {
+            // Resolved active-task turn: execute, never clarify.
+            talkerDecision = TalkerDispatcher.TalkerDecision.EXECUTE_LOOP
+        }
         if (matchedRoutine == null && parkedQuestion == null &&
-            pendingBrowserAgentNeed == null &&
+            pendingBrowserAgentNeed == null && activeTaskGoal1910 == null &&
             talkerDecision != TalkerDispatcher.TalkerDecision.CANCEL_TASK &&
             talkerDecision != TalkerDispatcher.TalkerDecision.STATUS_QUERY
         ) {

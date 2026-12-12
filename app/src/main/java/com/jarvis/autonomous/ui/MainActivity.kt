@@ -1491,6 +1491,9 @@ fun CommandCenterScreen(
         if (userScrolledUp) autoScrollArmed = false
     }
     LaunchedEffect(selectedSectionId) {
+        // 1.91.0: selection is real — new messages land in the
+        // section the user selected, not always the last one.
+        JarvisStateRepository.setSelectedSection(selectedSectionId)
         autoScrollArmed = true
         snapshotFlow { commandScrollState.maxValue }.first { it > 0 }
         commandScrollState.scrollTo(commandScrollState.maxValue)
@@ -2062,12 +2065,17 @@ fun CommandCenterScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
+            // 1.91.0: the section name IS the selector — tapping
+            // it opens the chats panel (before, it was plain text
+            // and "select nahi hota" was literally true).
             Text(
-                text = selectedSectionId?.let { sectionById[it]?.title } ?: "Sabhi chats",
+                text = (selectedSectionId?.let { sectionById[it]?.title } ?: "Sabhi chats") + "  ▾",
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Bold,
                 color = JarvisTheme.Primary,
                 modifier = Modifier.weight(1f)
+                    .clickable { showChatPanel = true }
+                    .padding(vertical = 8.dp)
             )
             Row(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -2088,6 +2096,15 @@ fun CommandCenterScreen(
                     colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
                 ) {
                     Text("Naya chat", color = JarvisTheme.OnDark, fontSize = 12.sp)
+                }
+                // 1.91.0: Export lives in the FIXED top bar — it
+                // used to sit inside the scrolling transcript and
+                // scrolled away (user: "export option upar fix rahe").
+                Button(
+                    onClick = { showExportSheet = true },
+                    colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
+                ) {
+                    Text("Export", color = JarvisTheme.OnDark, fontSize = 12.sp)
                 }
             }
         }
@@ -2122,38 +2139,6 @@ fun CommandCenterScreen(
         val filteredHistory = if (selectedSectionId == null) chatHistory
             else chatHistory.filter { effectiveSectionId(it) == selectedSectionId }
         val selectedSection = selectedSectionId?.let { sectionById[it] }
-
-        // Header row: transcript title + Chats + Export buttons.
-        // 1.68.0 (§5.3): "Chats" opens the chat side panel (all
-        // chats, separate and switchable, like Muse's sidebar).
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                // 1.75.0 (VOICE_FIX C1): slim header names the
-                // current chat — a filtered view is never an
-                // invisible trap.
-                text = selectedSection?.title ?: "Sabhi chats",
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Bold,
-                color = JarvisTheme.Primary
-            )
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Button(
-                    onClick = { showExportSheet = true },
-                    colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
-                ) {
-                    Text("Export karo", color = JarvisTheme.OnDark, fontSize = 12.sp)
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(6.dp))
 
         // Export sheet (§4.1): format + scope + options → generate
         // on Dispatchers.IO with a progress line → Share / Save.
