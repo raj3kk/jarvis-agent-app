@@ -192,6 +192,7 @@ import com.jarvis.autonomous.data.ChatSectionStore
 import com.jarvis.autonomous.data.ExportTurn
 import com.jarvis.autonomous.data.JarvisPreferences
 import com.jarvis.autonomous.data.OnboardingPolicy
+import com.jarvis.autonomous.data.PageState1980
 import com.jarvis.autonomous.data.MemoryClient
 import com.jarvis.autonomous.data.MemoryIndex
 import com.jarvis.autonomous.data.TrainedIngestion
@@ -883,7 +884,44 @@ fun JarvisMainApp(
 ) {
     val context = LocalContext.current
     val prefs = remember { JarvisPreferences(context) }
-    var selectedTab by remember { mutableIntStateOf(0) }
+    // 1.98.0-PRO (vc163): page/state recovery — restart/process
+    // death ke baad wahi section, back dabane par pichhla page.
+    // Explicit intent + pending preview restore se upar hain.
+    val validTabs1980 = remember { APP_SECTIONS.map { it.index }.toSet() }
+    val pageSnapshot1980 = remember { PageState1980.decode(prefs.pageState1980) }
+    var selectedTab by remember {
+        mutableIntStateOf(
+            PageState1980.restoreTab(
+                pageSnapshot1980, validTabs1980, System.currentTimeMillis(),
+                pendingPreview = com.jarvis.autonomous.data.ProjectStore.pendingPreviewProject != null
+            )
+        )
+    }
+    var backStack1980 by remember {
+        mutableStateOf(
+            PageState1980.sanitizeStack(
+                pageSnapshot1980?.backStack ?: emptyList(), validTabs1980, selectedTab
+            )
+        )
+    }
+    var prevTab1980 by remember { mutableIntStateOf(selectedTab) }
+    var backNav1980 by remember { mutableStateOf(false) }
+    LaunchedEffect(selectedTab, backStack1980) {
+        if (selectedTab != prevTab1980) {
+            if (!backNav1980) {
+                backStack1980 = PageState1980.push(backStack1980, prevTab1980, selectedTab, validTabs1980)
+            }
+            backNav1980 = false
+            prevTab1980 = selectedTab
+        }
+        val old = PageState1980.decode(prefs.pageState1980)
+        prefs.pageState1980 = PageState1980.encode(
+            (old ?: PageState1980.Snapshot()).copy(
+                tab = selectedTab, backStack = backStack1980,
+                updatedAtMs = System.currentTimeMillis()
+            )
+        )
+    }
     // 1.80.0: website build verified -> Projects tab (preview auto-opens there).
     LaunchedEffect(Unit) {
         while (true) {
@@ -921,6 +959,19 @@ fun JarvisMainApp(
     // activation done in the Licence screen is never stale here.
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val drawerScope = rememberCoroutineScope()
+    // 1.98.0: Back = drawer band, phir pichhla page, phir home;
+    // home par Back normal app-band (handler disabled).
+    BackHandler(enabled = drawerState.isOpen || backStack1980.isNotEmpty() || selectedTab != 0) {
+        if (drawerState.isOpen) {
+            drawerScope.launch { drawerState.close() }
+        } else {
+            PageState1980.back(backStack1980, selectedTab, validTabs1980)?.let { (tab, rest) ->
+                backNav1980 = true
+                backStack1980 = rest
+                selectedTab = tab
+            }
+        }
+    }
     var browserFullscreen by remember { mutableStateOf(false) }
     val hideTopBar = selectedTab == 5 && browserFullscreen
     var drawerGoogleEmail by remember { mutableStateOf<String?>(null) }
@@ -1324,6 +1375,10 @@ fun JarvisMainApp(
                 28 -> SubagentTeamScreen(
                     onSendTextCommand = onSendTextCommand
                 )
+
+                // 1.98.0-PRO (vc163): Logs alag section 29 — har log
+                // details, kab-se-kab-tak range, PDF export/share.
+                29 -> LogsScreen()
             }
         }
         }
@@ -1407,7 +1462,14 @@ fun CommandCenterScreen(
     // SHOW_SCREEN result — rendered under that OCR text line.
     val screenFrame by JarvisStateRepository.screenFrame.collectAsState()
 
-    var textInput by remember { mutableStateOf("") }
+    // 1.98.0: aadha likha draft restart ke baad wapas (sensitive
+    // draft kabhi save nahi hota — PageState1980.safeDraft).
+    val draftContext1980 = LocalContext.current
+    var textInput by remember {
+        mutableStateOf(
+            PageState1980.decode(JarvisPreferences(draftContext1980).pageState1980)?.draft ?: ""
+        )
+    }
     val whiteboardContext = LocalContext.current
 
     // 1.35.0 (chat sections §3 + export §4): section state, chip
@@ -1423,7 +1485,25 @@ fun CommandCenterScreen(
     // persistChatNow's lambda captures whiteboardContext, and a
     // capture must be declared before the lambda.
     val chatSections by JarvisStateRepository.chatSections.collectAsState()
-    var selectedSectionId by remember { mutableStateOf<String?>(null) }
+    var selectedSectionId by remember {
+        mutableStateOf<String?>(
+            PageState1980.decode(JarvisPreferences(whiteboardContext).pageState1980)
+                ?.chatSectionId?.ifBlank { null }
+        )
+    }
+    // 1.98.0: chuna section + draft persist (debounced merge).
+    LaunchedEffect(textInput, selectedSectionId) {
+        kotlinx.coroutines.delay(400)
+        val p = JarvisPreferences(whiteboardContext)
+        val old = PageState1980.decode(p.pageState1980) ?: PageState1980.Snapshot()
+        p.pageState1980 = PageState1980.encode(
+            old.copy(
+                chatSectionId = selectedSectionId ?: "",
+                draft = PageState1980.safeDraft(textInput),
+                updatedAtMs = System.currentTimeMillis()
+            )
+        )
+    }
     // 1.79.0 (vc144): har section alag — default view is the
     // CURRENT section only, never the mixed "Sabhi chats".
     // (Panel se "Sabhi" ab bhi chun sakte hain, par shuruaat
@@ -1432,7 +1512,7 @@ fun CommandCenterScreen(
     LaunchedEffect(chatSections) {
         if (!sectionDefaultApplied && chatSections.isNotEmpty()) {
             sectionDefaultApplied = true
-            if (selectedSectionId == null) {
+            if (selectedSectionId == null || chatSections.none { it.id == selectedSectionId }) {
                 selectedSectionId = chatSections.last().id
             }
         }

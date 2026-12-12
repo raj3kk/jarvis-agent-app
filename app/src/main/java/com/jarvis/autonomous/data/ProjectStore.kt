@@ -618,6 +618,11 @@ object ProjectStore {
             val fileMap = allProjectFiles.associateWith { readFile(context, name, it) }
                 .filterValues { it.isNotBlank() }
             WebsiteQuality.qualityIssues(fileMap).forEach { invalid.add("quality: $it") }
+            // 1.98.0-PRO (vc163): completeness + preview proof —
+            // duplicate id, unclosed tag, dead control, unbalanced
+            // JS/CSS, bundle me bacha local ref = "done" nahi.
+            val q1980 = ProjectQuality1980.check(fileMap)
+            q1980.issues.forEach { invalid.add("quality1980: $it") }
         }
         return ProjectValidation(
             ok = missing.isEmpty() && empty.isEmpty() && invalid.isEmpty(),

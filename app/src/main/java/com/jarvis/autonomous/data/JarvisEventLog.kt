@@ -155,6 +155,9 @@ object JarvisEventLog {
         }.getOrDefault(emptyList())
     }
 
+    /** 1.98.0: every stored event (Logs section merge). */
+    fun all(): List<JarvisEvent> = recent(MAX_EVENTS).reversed()
+
     fun count(): Int {
         val d = synchronized(lock) { dir } ?: return 0
         return runCatching {

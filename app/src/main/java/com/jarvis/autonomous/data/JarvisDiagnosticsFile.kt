@@ -40,7 +40,7 @@ object JarvisDiagnosticsFile {
     private const val FILE_NAME = "diagnostics.jsonl"
     private const val LOCK_NAME = "diagnostics.lock"
     private const val TMP_SUFFIX = ".rotatetmp"
-    private const val MAX_BYTES = 200L * 1024L
+    private const val MAX_BYTES = 1024L * 1024L // 1.98.0: range/PDF export ke liye lamba itihaas
 
     @Volatile
     private var dir: File? = null
@@ -214,6 +214,14 @@ object JarvisDiagnosticsFile {
      *  No lock needed: rotation replaces the file by atomic rename,
      *  so a concurrent reader sees the old OR the new complete
      *  file, never a torn half-rewrite. */
+    /** 1.98.0: every persisted line (Logs section range/PDF). */
+    fun readAll(): List<String> {
+        return runCatching {
+            val f = file() ?: return emptyList()
+            if (!f.exists()) emptyList() else f.readLines().filter { it.isNotBlank() }
+        }.getOrDefault(emptyList())
+    }
+
     fun readLast(n: Int): List<String> {
         return runCatching {
             val f = file() ?: return emptyList()
