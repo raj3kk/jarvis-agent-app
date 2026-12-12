@@ -346,6 +346,20 @@ jobs:
           fi
           echo "Spaces connectors gate OK"
 
+      # 1.90.0 (vc155): Gmail/Drive imaandaar gate, WS terminal
+      # policy, billing gated pin (grep gate).
+      - name: Gmail Drive Activity gate (1.90.0)
+        run: |
+          set -e
+          grep -q "isTerminalClose" app/src/main/java/com/jarvis/autonomous/data/GmailDriveActivity.kt
+          grep -q "isHalfOpen" app/src/main/java/com/jarvis/autonomous/data/HubWsClient.kt
+          grep -q "canActivate" app/src/main/java/com/jarvis/autonomous/data/GmailDriveActivity.kt
+          grep -q "driveList" app/src/main/java/com/jarvis/autonomous/data/GoogleClient.kt
+          if grep -n "hello_timeout.*markTerminalStop\|markTerminalStop.*hello_timeout" app/src/main/java/com/jarvis/autonomous/data/HubWsClient.kt; then
+            echo "FAIL: hello_timeout terminal nahi hoga"; exit 1
+          fi
+          echo "Gmail Drive Activity gate OK"
+
       - name: Rename release APK to Jarvis2026.apk
         run: |
           set -e

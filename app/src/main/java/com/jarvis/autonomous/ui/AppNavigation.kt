@@ -93,7 +93,7 @@ data class AppSection(
  */
 val APP_SECTION_GROUPS: List<Pair<String, List<Int>>> = listOf(
     "Baat" to listOf(0, 17),
-    "Kaam" to listOf(13, 15, 4, 18, 19, 21, 22, 23, 24, 25, 26),
+    "Kaam" to listOf(13, 15, 4, 18, 19, 21, 22, 23, 24, 25, 26, 27),
     "Browser & Live" to listOf(5, 14),
     "Seekhna & Yaad" to listOf(3, 9, 10, 20),
     "Phone" to listOf(12, 16, 11),
@@ -162,7 +162,10 @@ val APP_SECTIONS: List<AppSection> = listOf(
     AppSection(25, Icons.Default.Videocam, "Creator & MCP", "Kaam"),
     // 1.89.0 (vc154): Spaces & Connectors — template gallery,
     // describe-to-space, connector generator, code sandbox.
-    AppSection(26, Icons.Default.Dashboard, "Spaces & Connectors", "Kaam")
+    AppSection(26, Icons.Default.Dashboard, "Spaces & Connectors", "Kaam"),
+    // 1.90.0 (vc155): Gmail, Drive & Activity — search user
+    // session se, unified activity, background/billing haalat.
+    AppSection(27, Icons.Default.Search, "Gmail, Drive & Activity", "Kaam")
 )
 
 /** The TopAppBar title for a tab index; "Jarvis" for an unknown index. */

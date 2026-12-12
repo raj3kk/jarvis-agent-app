@@ -1314,6 +1314,11 @@ fun JarvisMainApp(
                 26 -> SpacesConnectorsScreen(
                     onSendTextCommand = onSendTextCommand
                 )
+
+                // 1.90.0 (vc155): Gmail, Drive & Activity section 27.
+                27 -> GmailDriveActivityScreen(
+                    onSendTextCommand = onSendTextCommand
+                )
             }
         }
         }
