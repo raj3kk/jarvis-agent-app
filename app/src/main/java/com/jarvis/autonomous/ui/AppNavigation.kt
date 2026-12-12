@@ -165,7 +165,10 @@ val APP_SECTIONS: List<AppSection> = listOf(
     AppSection(26, Icons.Default.Dashboard, "Spaces & Connectors", "Kaam"),
     // 1.90.0 (vc155): Gmail, Drive & Activity — search user
     // session se, unified activity, background/billing haalat.
-    AppSection(27, Icons.Default.Search, "Gmail, Drive & Activity", "Kaam")
+    AppSection(27, Icons.Default.Search, "Gmail, Drive & Activity", "Kaam"),
+    // 1.92.0 (vc157): Subagent Team — Planner/Browser/Research/
+    // Builder/Automation/Cafe/Content/Triage/Memory/Checker.
+    AppSection(28, Icons.Default.List, "Subagent Team", "Kaam")
 )
 
 /** The TopAppBar title for a tab index; "Jarvis" for an unknown index. */
