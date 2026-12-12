@@ -337,6 +337,31 @@ object ServicePatternRegistry {
             watchable = false,
             prepareOnly = false,
             skillId = "cat-translation"
+        ),
+        // Slice 3 (1.97.0): shopping + daily-money, prepareOnly.
+        ServicePattern(
+            id = "shopping-compare",
+            title = "Shopping tulna / checkout taiyaari",
+            sourceKind = SourceKind.BROWSER_SEARCH,
+            sourceName = "Amazon/Flipkart/Meesho aadi tulna (kul landed price)",
+            sourceUrl = null,
+            loginWall = LoginWall.SESSION_OR_PARK,
+            extractFields = listOf("product", "landed price", "delivery", "return policy", "seller"),
+            watchable = true,
+            prepareOnly = true,
+            skillId = "cat-shopping-compare"
+        ),
+        ServicePattern(
+            id = "daily-money",
+            title = "Roz ka paisa (UPI / kharcha)",
+            sourceKind = SourceKind.ON_DEVICE,
+            sourceName = "User ka UPI app / bank SMS (phone par hi)",
+            sourceUrl = null,
+            loginWall = LoginWall.SESSION_OR_PARK,
+            extractFields = listOf("vpa", "amount", "kharcha total"),
+            watchable = false,
+            prepareOnly = true,
+            skillId = "cat-daily-money"
         )
     )
 
@@ -431,6 +456,7 @@ object ServicePatternRegistry {
             "train-booking" -> "PNR $entityKey ka status check karke batao"
             "flight-booking", "bus-booking", "hotel-booking" ->
                 "Meri booking $entityKey ka status check karke batao"
+            "shopping-compare" -> "Mera order $entityKey kahan hai, delivery status batao"
             else -> "$label check karke batao"
         }
 

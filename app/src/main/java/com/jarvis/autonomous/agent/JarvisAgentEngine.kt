@@ -12824,6 +12824,19 @@ class JarvisAgentEngine(
         status: String,
         lastResult: String
     ) {
+        // 1.97.0 evidence write-back (1.93 caveat): every browser
+        // record carries the verified currentUrl — write it back
+        // into the active task through the host-match gate, so
+        // "kya hua"/OTP/claim-gate finally have saboot. Another
+        // site's page never becomes this task's evidence.
+        runCatching {
+            val task = loadActiveTask1910()
+            if (task != null) {
+                EvidenceWriteBack1970.withEvidence(
+                    task, currentUrl, "", System.currentTimeMillis()
+                )?.let { saveActiveTask1910(it) }
+            }
+        }
         saveBrowserTaskRecord(
             BrowserTaskRecord(
                 taskId = taskId, goal = goal.take(80), kind = "browser_agent",

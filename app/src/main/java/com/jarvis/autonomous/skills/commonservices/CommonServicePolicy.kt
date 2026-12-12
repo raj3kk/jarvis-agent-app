@@ -37,6 +37,8 @@ object CommonServicePolicy {
         val currencyTo: String? = null,
         val dateMs: Long? = null,
         val booking: BookingPrepare1940.BookingEntities? = null,
+        val shop: ShopDaily1970.ShopEntities? = null,
+        val money: ShopDaily1970.MoneyEntities? = null,
         val wantsWatch: Boolean = false,
         val wantsList: Boolean = false
     )
@@ -346,9 +348,53 @@ object CommonServicePolicy {
             }
         }
 
+        // Slice 3 daily-money (before bill: "upi se bhejo" /
+        // "kharcha kitna" must never fall into bill/search).
+        // Paisa user ka step hai — link/summary hi banta hai.
+        if (ShopDaily1970.isSpendingIntent(lower)) {
+            val money = ShopDaily1970.MoneyEntities(
+                kind = ShopDaily1970.MoneyKind.SPENDING,
+                period = ShopDaily1970.spendingPeriod(lower)
+            )
+            return Classification("daily-money", base.copy(money = money))
+        }
+        if (ShopDaily1970.isUpiPayIntent(lower)) {
+            val money = ShopDaily1970.MoneyEntities(
+                kind = ShopDaily1970.MoneyKind.UPI_PAY,
+                vpa = ShopDaily1970.extractVpa(text),
+                amountRupees = base.amountRupees
+            )
+            val missing = when {
+                money.vpa == null ->
+                    "Kis UPI id par bhejna hai? Naam se UPI id guess nahi karunga — sahi id batao, link bana dunga, PIN aap daaloge."
+                money.amountRupees == null -> "Kitne rupaye bhejne hain?"
+                else -> null
+            }
+            return Classification("daily-money", base.copy(money = money), missing)
+        }
+
         // Bills / recharge (money-adjacent: never a generic search).
         if (base.biller != null || has(lower, "bill", "recharge", "due date", "validity khatam")) {
             return Classification("bill-recharge", base)
+        }
+
+        // Slice 3 shopping (after booking/bill so "ticket
+        // kharidna"/"recharge" never land here; before prices so
+        // "amazon par phone price" is shopping, not a rate lookup).
+        // Checkout park hai — paisa/PIN/OTP user ka (SL-1/3/4).
+        if (ShopDaily1970.isShoppingIntent(lower)) {
+            val shop = ShopDaily1970.ShopEntities(
+                product = ShopDaily1970.extractProduct(text),
+                budgetRupees = ShopDaily1970.extractBudget(text)
+                    ?: base.amountRupees,
+                platform = ShopDaily1970.extractPlatform(text),
+                wantsCod = has(lower, "cod", "cash on delivery"),
+                orderId = ShopDaily1970.extractOrderId(text)
+            )
+            return Classification(
+                "shopping-compare", base.copy(shop = shop),
+                if (shop.orderId == null) ShopDaily1970.missingQuestion(shop) else null
+            )
         }
 
         // Prices.
@@ -411,7 +457,7 @@ object CommonServicePolicy {
 
         return Classification(
             null, base,
-            "Ye common-service me samajh nahi aaya — train/PNR, parcel, gaadi number, bill/recharge, sona-petrol-mandi bhav, cricket score, currency ya hisaab me se kya check karna hai?"
+            "Ye common-service me samajh nahi aaya — train/PNR, parcel, gaadi number, bill/recharge, shopping, UPI/kharcha, sona-petrol-mandi bhav, cricket score, currency ya hisaab me se kya check karna hai?"
         )
     }
 
@@ -452,6 +498,7 @@ object CommonServicePolicy {
         "bill-recharge" -> entities.biller?.let { "$it recharge plans India price validity" }
         "train-booking", "flight-booking", "bus-booking", "hotel-booking" ->
             entities.booking?.let { BookingPrepare1940.searchQuery(it) }
+        "shopping-compare" -> entities.shop?.let { ShopDaily1970.searchQuery(it) }
         else -> null
     }
 }
