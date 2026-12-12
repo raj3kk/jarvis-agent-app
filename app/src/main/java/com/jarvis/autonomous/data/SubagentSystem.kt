@@ -216,6 +216,8 @@ object SubagentSystem {
         Role.MEMORY -> "Phone par save/dhoondha note saboot mile, hub par kuch na jaye: $goal"
         Role.PLANNER -> "Hisse + order + parallel hissa saaf plan me mile: $goal"
         Role.CHECKER -> "Har result done-bar+saboot par jaancha verdict mile: $goal"
+        Role.CONTEXT_KEEPER -> "Sahi scope context pack mile, leak na ho: $goal"
+        Role.SUPERVISOR -> "Ping report + atke par route-change saboot mile: $goal"
     }
 
     /**

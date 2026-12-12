@@ -105,9 +105,9 @@ fun SubagentTeamScreen(onSendTextCommand: (String) -> Unit) {
                         rs.joinToString { it.role.label + "=" + it.status },
                         SubagentSystem.FactScope.SECTION, "default", "team-history")
                 })
-            val out = SubagentSystem.runTeam(plan, executor, keeper = keeper) { line ->
+            val out = SubagentSystem.runTeam(plan, executor, keeper = keeper, onProgress = { line ->
                 scope.launch(Dispatchers.Main) { progress = progress + line }
-            }
+            })
             SubagentSystem.saveRun(context, g, out)
             val merged = SubagentSystem.mergeFinal(g, out)
             withContext(Dispatchers.Main) {
