@@ -1292,6 +1292,13 @@ fun JarvisMainApp(
                 22 -> ShareSurfaceScreen(
                     onSendTextCommand = onSendTextCommand
                 )
+
+                // 1.86.0 (vc151): Voice & Research section 23.
+                // Tap interrupt = stop task/speech service action.
+                23 -> VoiceResearchScreen(
+                    onSendTextCommand = onSendTextCommand,
+                    onStopSpeaking = onStopTask
+                )
             }
         }
         }

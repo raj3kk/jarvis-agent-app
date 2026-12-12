@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Terminal
@@ -148,7 +149,10 @@ val APP_SECTIONS: List<AppSection> = listOf(
     AppSection(21, Icons.Default.CheckCircle, "Triage & Trust", "Kaam"),
     // 1.85.0 (vc150): Share & Surface — share/webhook triggers,
     // import/export, permission health, Library, native cards.
-    AppSection(22, Icons.Default.Send, "Share & Surface", "Kaam")
+    AppSection(22, Icons.Default.Send, "Share & Surface", "Kaam"),
+    // 1.86.0 (vc151): Voice & Research — latency/barge-in,
+    // Bengali/Marathi, cited deep research, compare, file links.
+    AppSection(23, Icons.Default.Search, "Voice & Research", "Kaam")
 )
 
 /** The TopAppBar title for a tab index; "Jarvis" for an unknown index. */
