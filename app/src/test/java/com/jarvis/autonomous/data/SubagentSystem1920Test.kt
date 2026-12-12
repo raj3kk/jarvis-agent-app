@@ -67,7 +67,7 @@ class SubagentSystem1920Test {
         val plan = SubagentSystem.plan(
             "train status dekho aur caption likho reel ke liye", 2000L)
         val results = SubagentSystem.runTeam(plan, exec, idleMs = 5_000)
-        assertEquals(plan.briefs.size, results.size)
+        assertEquals(plan.briefs.size + 1, results.size) // + Supervisor report
         assertTrue(results.all { it.status == SubagentSystem.Status.DONE })
         assertTrue(results.all { it.evidence.isNotEmpty() })
         val final = SubagentSystem.mergeFinal(plan.parentGoal, results)
@@ -188,6 +188,47 @@ class SubagentSystem1920Test {
         val merged = SubagentSystem.mergeFinal("goal", results)
         assertTrue(merged.contains("1/2"))
         assertTrue(merged.contains("Tumse chahiye"))
+    }
+
+    @Test
+    fun keeperJawabParUserSeNahiPoochha() = runBlocking {
+        val keeper = SubagentSystem.Keeper(listOf(
+            SubagentSystem.Fact("mera naam", "Priyadarshi",
+                SubagentSystem.FactScope.GLOBAL, source = "memory"),
+            SubagentSystem.Fact("section secret", "sirf section A ki baat",
+                SubagentSystem.FactScope.SECTION, sectionId = "A")
+        ))
+        // Section isolation: B ko A ki baat nahi dikhegi.
+        assertNull(keeper.answer("section secret kya hai", "B"))
+        assertNotNull(keeper.answer("section secret kya hai", "A"))
+        val exec = SubagentSystem.Executor { _, _, _, heartbeat ->
+            heartbeat()
+            SubagentSystem.RawResult("", needsUser = "mera naam kya hai")
+        }
+        val r = SubagentSystem.runOne(
+            brief(SubagentSystem.Role.RESEARCH), exec, 5_000, keeper = keeper)
+        assertEquals(SubagentSystem.Status.DONE, r.status)
+        assertTrue(r.summary.contains("Priyadarshi"))
+    }
+
+    @Test
+    fun supervisorAtkeKoRouteChangeKarkePura() = runBlocking {
+        val exec = SubagentSystem.Executor { b, _, _, heartbeat ->
+            heartbeat()
+            if (b.role == SubagentSystem.Role.CONTENT)
+                SubagentSystem.RawResult("", transientFail = "content atka")
+            else SubagentSystem.RawResult("ho gaya ${b.role.label} se",
+                listOf(SubagentSystem.Evidence(
+                    b.role.evidenceKinds.first(), "r1", "saboot")))
+        }
+        val plan = SubagentSystem.plan(
+            "train status dekho aur caption likho reel ke liye", 4000L)
+        val results = SubagentSystem.runTeam(plan, exec, idleMs = 5_000)
+        val content = results.first { it.role == SubagentSystem.Role.CONTENT }
+        assertEquals(SubagentSystem.Status.DONE, content.status)
+        val sup = results.first { it.role == SubagentSystem.Role.SUPERVISOR }
+        assertTrue(sup.summary.contains("Route-change"))
+        assertEquals(12, SubagentSystem.Role.values().size)
     }
 
     @Test

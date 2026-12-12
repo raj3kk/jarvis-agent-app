@@ -99,7 +99,13 @@ fun SubagentTeamScreen(onSendTextCommand: (String) -> Unit) {
                         )
                 }
             }
-            val out = SubagentSystem.runTeam(plan, executor) { line ->
+            val keeper = SubagentSystem.Keeper(
+                SubagentSystem.loadRuns(context).take(5).map { (g, rs) ->
+                    SubagentSystem.Fact("pichla kaam", "$g: " +
+                        rs.joinToString { it.role.label + "=" + it.status },
+                        SubagentSystem.FactScope.SECTION, "default", "team-history")
+                })
+            val out = SubagentSystem.runTeam(plan, executor, keeper = keeper) { line ->
                 scope.launch(Dispatchers.Main) { progress = progress + line }
             }
             SubagentSystem.saveRun(context, g, out)
@@ -123,7 +129,8 @@ fun SubagentTeamScreen(onSendTextCommand: (String) -> Unit) {
         Text(
             "Planner kaam todta hai, sahi subagent parallel chalte hain " +
                 "(Browser, Research, Builder, Automation, Cafe/Form, Content, " +
-                "Triage, Memory), Checker jaanchta hai, phir ek final jawab. " +
+                "Triage, Memory), Context Keeper peeche se details deta hai, " +
+                "Supervisor nazar rakhta hai, Checker jaanchta hai, phir ek final jawab. " +
                 "Bina saboot done nahi, atke to dusra tareeka, safety line kabhi nahi tootti."
         )
         Text(status)

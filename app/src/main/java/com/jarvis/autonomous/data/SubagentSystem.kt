@@ -102,6 +102,18 @@ object SubagentSystem {
             listOf("verify", "evidence_check"),
             listOf("verdict"),
             "Har result jaancho: done-bar pura? saboot asal? Jhootha done roko — saboot kamzor ho to PARTIAL bolo, wajah ke saath."
+        ),
+        CONTEXT_KEEPER(
+            "Context Keeper", false, 0, 10_000,
+            listOf("blackboard", "memory_pack", "section_scope"),
+            listOf("memory", "fact"),
+            "Sab subagent ko peeche se sahi details do. User se poochhne se pehle tumse poochha jayega. Global fact sab ko, section context sirf usi section ko — leak kabhi nahi, personal hub par kabhi nahi."
+        ),
+        SUPERVISOR(
+            "Supervisor", false, 0, 10_000,
+            listOf("ping", "watchdog", "route_change"),
+            listOf("ping", "route", "verdict"),
+            "Nazar rakho koi bhatke/ruke nahi. Sab ko ping karo, atke ko route-change karke pura karwao, kaam rukne mat do."
         )
     }
 
@@ -118,7 +130,8 @@ object SubagentSystem {
         val inputs: String = "",
         val constraints: String = "",
         val callBudget: Int = role.maxCalls,
-        val depth: Int = 1
+        val depth: Int = 1,
+        val sectionId: String = "default"
     )
 
     data class RawResult(
@@ -170,7 +183,7 @@ object SubagentSystem {
         b.doneBar.isBlank() -> "brief done-bar khaali hai — bina done-bar subagent andhere me chalega"
         b.parentGoal.isBlank() -> "brief parent goal khaali hai — context bhoolna mana hai"
         b.depth > 1 -> "nesting band hai — subagent subagent nahi banayega (depth=${b.depth})"
-        b.callBudget <= 0 -> "call budget zero hai"
+        b.callBudget < 0 -> "call budget negative hai"
         b.callBudget > b.role.maxCalls -> "call budget role cap se zyada hai (${b.callBudget}>${b.role.maxCalls})"
         else -> safetyBlock(b.goal)
     }
@@ -303,6 +316,58 @@ object SubagentSystem {
         .replace(Regex("(?i)\\b(otp|pin|cvv|password)\\s*[:=]?\\s*\\S+"), "$1 ****")
         .replace(Regex("\\b\\d{6}\\b(?=.*\\botp\\b)", RegexOption.IGNORE_CASE), "******")
 
+
+    // ---------- Context/Memory Keeper (blackboard, deterministic) ----------
+    enum class FactScope { GLOBAL, SECTION }
+    data class Fact(
+        val key: String, val value: String, val scope: FactScope,
+        val sectionId: String = "default", val source: String = "",
+        val tsMs: Long = System.currentTimeMillis()
+    )
+
+    /**
+     * Keeper: shared blackboard + task ledger. Subagent aapas me
+     * chat nahi karte, yahan fact likhte/padhte hain. User se
+     * poochhne se PEHLE keeper se poochha jata hai. Section
+     * isolation: SECTION fact sirf usi section ko dikhta hai.
+     * Personal phone par hi (F4) — hub sync kabhi nahi, secret mask.
+     */
+    class Keeper(initial: List<Fact> = emptyList()) {
+        private val facts = ArrayList<Fact>()
+        init { initial.forEach { put(it) } }
+        fun put(fact: Fact) {
+            val clean = fact.copy(value = maskSecrets(fact.value).take(500))
+            facts.removeAll { it.key == clean.key && it.sectionId == clean.sectionId && it.scope == clean.scope }
+            facts += clean
+            if (facts.size > 200) facts.removeAt(0)
+        }
+        fun visible(sectionId: String): List<Fact> = facts.filter {
+            it.scope == FactScope.GLOBAL || it.sectionId == sectionId
+        }
+        /** Sawal ka jawab board se — mile to (jawab, source), warna null. */
+        fun answer(question: String, sectionId: String = "default"): Pair<String, String>? {
+            val q = question.lowercase()
+            val words = q.split(Regex("[^a-z0-9]+")).filter { it.length >= 3 }
+            var best: Fact? = null; var bestScore = 0
+            for (f in visible(sectionId)) {
+                val hay = (f.key + " " + f.value).lowercase()
+                val score = words.count { hay.contains(it) } +
+                    if (q.contains(f.key.lowercase()) && f.key.length >= 3) 3 else 0
+                if (score > bestScore) { bestScore = score; best = f }
+            }
+            val b = best ?: return null
+            if (bestScore == 0) return null
+            return b.value to (b.source.ifBlank { "keeper:${b.key}" })
+        }
+        /** Brief ke liye context pack — sahi scope, leak nahi. */
+        fun contextPack(sectionId: String, goal: String): String {
+            val rel = visible(sectionId).takeLast(12)
+            if (rel.isEmpty()) return ""
+            return "Keeper context: " + rel.joinToString("; ") { "${it.key}=${it.value}" }.take(900)
+        }
+        fun all(): List<Fact> = facts.toList()
+    }
+
     // ---------- Runner: heartbeat, idle watchdog, retry, evidence gate ----------
     fun interface Executor {
         suspend fun execute(brief: Brief, attempt: Int, failureNote: String, heartbeat: () -> Unit): RawResult
@@ -318,7 +383,8 @@ object SubagentSystem {
         brief: Brief,
         executor: Executor,
         idleMs: Long = DEFAULT_IDLE_MS,
-        onProgress: (String) -> Unit = {}
+        onProgress: (String) -> Unit = {},
+        keeper: Keeper? = null
     ): Result {
         validateBrief(brief)?.let { err ->
             val st = if (err.startsWith("BLOCKED_SAFETY")) Status.BLOCKED_SAFETY else Status.FAILED
@@ -368,6 +434,17 @@ object SubagentSystem {
                     "${brief.role.label} result nahi de paya.", emptyList(), attempt, attempt, beats, lastBeat)
             }
             if (raw.needsUser.isNotBlank()) {
+                // User se poochhne se PEHLE Keeper se poochho.
+                val kept = keeper?.answer(raw.needsUser, brief.sectionId)
+                if (kept != null) {
+                    onProgress("Keeper ne jawab diya, user se nahi poochha: ${raw.needsUser.take(60)}")
+                    return Result(brief.id, brief.role, brief.goal, Status.DONE,
+                        raw.summary.ifBlank { kept.first },
+                        raw.evidence + Evidence(
+                            brief.role.evidenceKinds.firstOrNull() ?: "fact",
+                            kept.second, kept.first),
+                        attempt, attempt, beats, lastBeat)
+                }
                 return Result(brief.id, brief.role, brief.goal, Status.BLOCKED_NEEDS_USER,
                     raw.summary.ifBlank { raw.needsUser }, raw.evidence, attempt, attempt, beats, lastBeat)
             }
@@ -404,18 +481,57 @@ object SubagentSystem {
         plan: Plan,
         executor: Executor,
         idleMs: Long = DEFAULT_IDLE_MS,
-        onProgress: (String) -> Unit = {}
+        onProgress: (String) -> Unit = {},
+        keeper: Keeper = Keeper()
     ): List<Result> = coroutineScope {
-        val workers = plan.briefs.filter { it.role != Role.CHECKER }
+        val workers = plan.briefs.filter { it.role != Role.CHECKER }.map { b ->
+            val pack = keeper.contextPack(b.sectionId, b.goal)
+            if (pack.isBlank()) b else b.copy(inputs = (b.inputs + "\n" + pack).trim())
+        }
         val checker = plan.briefs.firstOrNull { it.role == Role.CHECKER }
         val exclusive = workers.filter { it.role.phoneExclusive }
         val parallel = workers.filter { !it.role.phoneExclusive }
         val results = ArrayList<Result>()
         // Parallel-safe saath chalao.
-        val parJobs = parallel.map { async { runOne(it, executor, idleMs, onProgress) } }
+        val parJobs = parallel.map { async { runOne(it, executor, idleMs, onProgress, keeper) } }
         // Phone-exclusive ek-ek karke (phone seat ek hi hai).
-        for (b in exclusive) results += runOne(b, executor, idleMs, onProgress)
+        for (b in exclusive) results += runOne(b, executor, idleMs, onProgress, keeper)
         parJobs.forEach { results += it.await() }
+        // Supervisor/Watchdog: sab ko ping, atke ko route-change.
+        val pingLines = results.map { "${it.role.label}:${it.status}" }
+        onProgress("Supervisor ping — " + pingLines.joinToString(", "))
+        val stuck = results.filter {
+            (it.status == Status.FAILED || it.status == Status.FAILED_IDLE ||
+                it.status == Status.FAILED_TIMEOUT) && !it.dispatched
+        }
+        var routeNotes = emptyList<String>()
+        for (st in stuck) {
+            val orig = workers.first { it.id == st.briefId }
+            val fallbackRole = if (orig.role == Role.RESEARCH) Role.PLANNER else Role.RESEARCH
+            onProgress("Supervisor route-change: ${orig.role.label} atka, ${fallbackRole.label} se karwa raha hai.")
+            val rerouted = runOne(
+                orig.copy(role = fallbackRole, callBudget = fallbackRole.maxCalls,
+                    goal = orig.goal + " (route-change: dusre tareeke se pura karo)"),
+                executor, idleMs, onProgress, keeper)
+            routeNotes = routeNotes + "${orig.role.label}->${fallbackRole.label}:${rerouted.status}"
+            if (rerouted.status == Status.DONE) {
+                val idx = results.indexOfFirst { it.briefId == st.briefId }
+                if (idx >= 0) results[idx] = rerouted.copy(
+                    briefId = st.briefId, role = orig.role, goal = orig.goal)
+            }
+        }
+        // Ledger: har result Keeper board par (agle kaam ka context).
+        results.forEach { r ->
+            keeper.put(Fact("result-${r.role.name.lowercase()}", "${r.status}: ${r.summary.take(200)}",
+                FactScope.SECTION, workers.firstOrNull()?.sectionId ?: "default", "team-ledger"))
+        }
+        val supervisorResult = Result(
+            "sa-supervisor", Role.SUPERVISOR, plan.parentGoal,
+            if (stuck.isEmpty() || routeNotes.any { it.endsWith("DONE") }) Status.DONE else Status.PARTIAL,
+            "Supervisor nazar: ping " + pingLines.joinToString(", ") +
+                if (routeNotes.isEmpty()) ". Koi atka nahi." else ". Route-change: " + routeNotes.joinToString(", "),
+            listOf(Evidence("ping", "supervisor", pingLines.joinToString(","))),
+            1, 0, results.size, System.currentTimeMillis())
         if (checker != null) {
             val weak = results.filter { (it.status == Status.PARTIAL || it.status == Status.FAILED) && !it.dispatched }
             val checkBrief = checker.copy(
@@ -423,13 +539,13 @@ object SubagentSystem {
                     "${it.role.label}: ${it.status} — ${it.summary.take(160)} saboot=${it.evidence.size}"
                 }
             )
-            var checkResult = runOne(checkBrief, executor, idleMs, onProgress)
+            var checkResult = runOne(checkBrief, executor, idleMs, onProgress, keeper)
             if (weak.isNotEmpty() && checkResult.status != Status.DONE) {
                 // Ek fix round: kamzor worker dusre tareeke se phir.
                 onProgress("Checker ne kamzori pakdi — ek fix round chal raha hai.")
                 for (w in weak) {
                     val b = workers.first { it.id == w.briefId }
-                    val fixed = runOne(b, executor, idleMs, onProgress)
+                    val fixed = runOne(b, executor, idleMs, onProgress, keeper)
                     val idx = results.indexOfFirst { it.briefId == w.briefId }
                     if (idx >= 0 && fixed.status == Status.DONE) results[idx] = fixed
                 }
@@ -437,18 +553,18 @@ object SubagentSystem {
                     inputs = results.joinToString("\n") {
                         "${it.role.label}: ${it.status} — ${it.summary.take(160)} saboot=${it.evidence.size}"
                     }
-                ), executor, idleMs, onProgress)
+                ), executor, idleMs, onProgress, keeper)
             }
             results += checkResult
         }
-        // Plan order me wapas do.
-        plan.briefs.mapNotNull { b -> results.firstOrNull { it.briefId == b.id } }
+        // Plan order me wapas do, Supervisor report aakhir me.
+        plan.briefs.mapNotNull { b -> results.firstOrNull { it.briefId == b.id } } + supervisorResult
     }
 
     /** Parent merge: ek hi final jawab, process filler nahi. */
     fun mergeFinal(parentGoal: String, results: List<Result>): String {
         if (results.isEmpty()) return "Bhai, team bani hi nahi — kaam shuru nahi hua."
-        val workers = results.filter { it.role != Role.CHECKER }
+        val workers = results.filter { it.role != Role.CHECKER && it.role != Role.SUPERVISOR && it.role != Role.CONTEXT_KEEPER }
         val done = workers.filter { it.status == Status.DONE }
         val blocked = workers.filter {
             it.status == Status.BLOCKED_NEEDS_USER || it.status == Status.BLOCKED_SAFETY
