@@ -2246,6 +2246,10 @@ class JarvisAgentEngine(
             "COMMON_SERVICE" -> if (d.skillArgs.isBlank() && d.text.isBlank()) {
                 return GateOutcome.BLOCK_STEP to "COMMON_SERVICE skillArgs/text blank"
             }
+            "SCRAPE" -> if (d.skillArgs.isBlank() && d.text.isBlank() &&
+                d.browserUrl.isBlank()) {
+                return GateOutcome.BLOCK_STEP to "SCRAPE skillArgs/text/url blank"
+            }
         }
         // 1.65.0 (§4.1): origin capabilities — an unattended run
         // may not pay, send to a new recipient, delete, change
@@ -3475,6 +3479,7 @@ class JarvisAgentEngine(
         "PACKAGE_TRACKING" -> "Parcel track karna"
         "PODCAST_PLAY" -> "Podcast chalana"
         "COMMON_SERVICE" -> "Common service check karna"
+        "SCRAPE" -> "Website se data nikaalna"
         // 1.52.0 (Automation + Flow→post).
         "AUTOMATION" -> "Automation chalana"
         "FLOW_VIDEO" -> "Flow se video banana"
@@ -15113,6 +15118,24 @@ class JarvisAgentEngine(
                     }
                 )
                 val outcome = executor.run(d.skillArgs.ifBlank { d.text })
+                ActionResult(outcome.ok, outcome.detail)
+            }
+
+            // 1.95.0 (vc160): SCRAPE deterministic engine.
+            "SCRAPE" -> {
+                val executor = ScrapeExecutor1950(
+                    context = context,
+                    postChat = { line ->
+                        JarvisStateRepository.addChatMessage("Jarvis", line)
+                        persistChat()
+                    }
+                )
+                val words = d.skillArgs.ifBlank { d.text }
+                val outcome = executor.run(
+                    if (d.browserUrl.isNotBlank() &&
+                        !words.contains(d.browserUrl))
+                        "$words ${d.browserUrl}" else words
+                )
                 ActionResult(outcome.ok, outcome.detail)
             }
 
