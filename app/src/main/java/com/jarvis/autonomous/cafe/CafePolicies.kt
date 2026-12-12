@@ -106,7 +106,10 @@ object CafePortalPolicy {
         "edistrict.hp.gov.in", "goaonline.gov.in",
         "eunnat.jk.gov.in", "scholarship.up.gov.in",
         "mahadbt.maharashtra.gov.in", "ssp.karnataka.gov.in",
-        "egrantz.kerala.gov.in", "oasis.wb.gov.in"
+        "egrantz.kerala.gov.in", "oasis.wb.gov.in",
+        // Cafe 2 verified additions (research 2026-12-11).
+        "eservice.arunachal.gov.in", "eservicesmanipur.gov.in",
+        "sso.sikkim.gov.in", "services.mp.gov.in"
     )
 
     /** Hosts Jarvis must never use for a citizen case. */

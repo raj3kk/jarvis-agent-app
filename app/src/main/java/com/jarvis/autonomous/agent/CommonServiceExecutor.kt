@@ -9,6 +9,7 @@ import com.jarvis.autonomous.data.LocalScheduler
 import com.jarvis.autonomous.data.PackageStore
 import com.jarvis.autonomous.data.UpiPaymentPolicy
 import com.jarvis.autonomous.data.WeatherClient
+import com.jarvis.autonomous.skills.commonservices.BookingPrepare1940
 import com.jarvis.autonomous.skills.commonservices.CommonServiceClient
 import com.jarvis.autonomous.skills.commonservices.CommonServicePolicy
 import com.jarvis.autonomous.skills.commonservices.EverydayTools
@@ -75,6 +76,8 @@ class CommonServiceExecutor(
             "currency" -> currency(pattern, entities, rawText, now)
             "aqi" -> aqi(pattern, entities, now)
             "everyday-tools" -> everydayTools(pattern, rawText, now)
+            "train-booking", "flight-booking", "bus-booking", "hotel-booking" ->
+                bookingPrepare(pattern, entities, now)
             "bill-recharge" -> bill(pattern, entities, rawText, now)
             "weather-hook" -> weather(pattern, entities, now)
             "translate-hook" -> {
@@ -144,6 +147,57 @@ class CommonServiceExecutor(
         val url = pattern.sourceUrl ?: return Outcome(true, "COMMON_SERVICE(${pattern.id}) -> card only")
         val result = browserLoad(url, true, pattern.title)
         return Outcome(true, "COMMON_SERVICE(${pattern.id}) -> official page: ${result.take(80)}")
+    }
+
+    /**
+     * Slice 2 book-to-payment-gate: compare card + source site in
+     * the user's session, then PARK. Payment/PIN/OTP/captcha are
+     * the user's step (SL-1/3/4). A stated booking id/PNR is
+     * captured on-device with a tracking watch.
+     */
+    private suspend fun bookingPrepare(
+        pattern: ServicePatternRegistry.ServicePattern,
+        entities: CommonServicePolicy.Entities,
+        now: Long
+    ): Outcome {
+        val booking = entities.booking
+            ?: return Outcome(false, "COMMON_SERVICE(${pattern.id}) -> no booking entities")
+        val bid = booking.bookingId
+        if (bid != null) {
+            val label = "${pattern.title} ${ServicePatternRegistry.maskTail(bid)}"
+            val next = saveAndMaybeWatch(
+                pattern, bid, label, "Booking id note ho gaya", entities, now
+            )
+            val card = ServicePatternRegistry.ResultCard(
+                patternId = pattern.id, title = pattern.title,
+                status = ServicePatternRegistry.CardStatus.OK,
+                lines = listOf(
+                    "Booking id note kar liya (phone par hi hai, masked dikhega).",
+                    "Status poochhne par official page par check karke bataunga."
+                ),
+                source = pattern.sourceName, checkedAtMs = now, nextStep = next
+            )
+            postChat(card.format())
+            return Outcome(true, "COMMON_SERVICE(${pattern.id}) -> booking id captured")
+        }
+        val lines = BookingPrepare1940.prepareCardLines(booking)
+        val key = booking.route?.let { "${it.from}-${it.to}" }
+            ?: booking.city ?: pattern.id
+        val next = saveAndMaybeWatch(
+            pattern, key, pattern.title, lines.firstOrNull().orEmpty(), entities, now
+        )
+        val card = ServicePatternRegistry.ResultCard(
+            patternId = pattern.id, title = pattern.title,
+            status = ServicePatternRegistry.CardStatus.PARKED,
+            lines = lines, source = pattern.sourceName,
+            checkedAtMs = now, nextStep = next
+        )
+        postChat(card.format())
+        val url = pattern.sourceUrl
+            ?: return Outcome(true, "COMMON_SERVICE(${pattern.id}) -> card only")
+        val query = CommonServicePolicy.searchQuery(pattern.id, entities) ?: pattern.title
+        val result = browserLoad(url, true, query)
+        return Outcome(true, "COMMON_SERVICE(${pattern.id}) -> compare page: ${result.take(80)}")
     }
 
     /** Entity-built search answered from extracted result cards. */

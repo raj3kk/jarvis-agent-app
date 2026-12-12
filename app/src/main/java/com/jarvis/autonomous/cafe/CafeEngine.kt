@@ -58,6 +58,7 @@ object CafeEngine {
             "park" -> park(context, a["case"].orEmpty(), a, nowMs)
             "resume" -> resume(context, a["case"].orEmpty(), nowMs)
             "ack" -> captureAck(context, a["case"].orEmpty(), a["ack"].orEmpty(), nowMs)
+            "fill-plan" -> fillPlan(context, a["case"].orEmpty(), personName, nowMs)
             "delete-person" -> deletePerson(context, a["person"].orEmpty(), personName)
             else -> Result(false, "Cafe op samajh nahi aaya: $op")
         }
@@ -161,10 +162,51 @@ object CafeEngine {
             "$name ke liye ${def.titleHinglish} ka case ban gaya " +
                 "(${pattern.titleHinglish} pattern). Documents chahiye: " +
                 def.requiredDocuments.joinToString("; ") + ". $feeLine " +
-                def.notesHinglish,
+                def.notesHinglish +
+                (if (def.serviceId == "nsp-scholarship") {
+                    " " + CafeCentral1940.nspLine(nowMs)
+                } else "") +
+                (CafeCentral1940.byService(def.serviceId)?.let {
+                    " " + it.feeTruthHinglish
+                } ?: ""),
             caseId = cafeCase.caseId,
             openUrl = url
         )
+    }
+
+    /**
+     * Cafe 2 fill plan for a consented case: central-family
+     * readiness (missing detail + human-only identifier steps).
+     * Consent re-checked; values never leave the case.
+     */
+    private fun fillPlan(
+        context: Context, caseId: String, personName: String, nowMs: Long
+    ): Result {
+        val cases = CafeCaseStore.list(context)
+        val c = cases.firstOrNull { it.caseId == caseId }
+            ?: cases.lastOrNull {
+                personName.isNotBlank() &&
+                    it.personDisplayName.equals(personName.trim(), ignoreCase = true)
+            }
+            ?: return Result(false, "Aisa koi case nahi mila — pehle anumati ke saath case banao.")
+        when (val v = CafeConsentPolicy.check(c.consent, c.personId, c.serviceId, nowMs)) {
+            is CafeConsentPolicy.Verdict.Refused -> return Result(false, v.reasonHinglish)
+            CafeConsentPolicy.Verdict.Allowed -> Unit
+        }
+        val map = CafeCentral1940.byService(c.serviceId)
+            ?: return Result(
+                true,
+                "Is service ka fill plan pattern se chalega — document checklist " +
+                    "case me hai, OTP/captcha/submit vyakti khud karega.",
+                caseId = c.caseId
+            )
+        val readiness = CafeCentral1940.readiness(map, c.fields)
+        var line = "${c.personDisplayName} ke liye " +
+            CafeCentral1940.readinessLine(map, readiness)
+        if (c.serviceId == "nsp-scholarship") {
+            line += " " + CafeCentral1940.nspLine(nowMs)
+        }
+        return Result(true, line, caseId = c.caseId)
     }
 
     private fun listCases(context: Context): Result {

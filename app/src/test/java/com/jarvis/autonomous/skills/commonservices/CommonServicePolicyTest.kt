@@ -51,9 +51,11 @@ class CommonServicePolicyTest {
 
     @Test
     fun trainBookingIsEnquiryPrepare() {
+        // Slice 2 (1.94.0): booking intent is its own
+        // book-to-payment-gate pattern, still prepare-only.
         val c = CommonServicePolicy.classify("Patna se Delhi train ticket book karna hai")
-        assertEquals("train-enquiry", c.patternId)
-        val pattern = ServicePatternRegistry.byId("train-enquiry")!!
+        assertEquals("train-booking", c.patternId)
+        val pattern = ServicePatternRegistry.byId("train-booking")!!
         assertTrue(pattern.prepareOnly)
     }
 

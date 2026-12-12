@@ -263,7 +263,27 @@ object CafeStatePortals {
         CafeStatePortal("Goa", "goaonline.gov.in",
             "https://goaonline.gov.in/", "Goa Online", true),
         CafeStatePortal("Jammu and Kashmir", "eunnat.jk.gov.in",
-            "https://eunnat.jk.gov.in/", "e-UNNAT", true)
+            "https://eunnat.jk.gov.in/", "e-UNNAT", true),
+        // Cafe 2 additions (DARPG census + corroboration research
+        // 2026-12-11; host re-verified live before detail entry).
+        CafeStatePortal("Arunachal Pradesh", "eservice.arunachal.gov.in",
+            "https://eservice.arunachal.gov.in/", "ServicePlus", true),
+        CafeStatePortal("Manipur", "eservicesmanipur.gov.in",
+            "https://eservicesmanipur.gov.in/", "ServicePlus", true),
+        CafeStatePortal("Sikkim", "sso.sikkim.gov.in",
+            "https://sso.sikkim.gov.in/", "Sikkim SSO", true),
+        CafeStatePortal("Madhya Pradesh", "services.mp.gov.in",
+            "https://services.mp.gov.in/", "MP services", true),
+        CafeStatePortal("Karnataka", "nadakacheri.karnataka.gov.in",
+            "https://nadakacheri.karnataka.gov.in/", "Nadakacheri revenue", true),
+        CafeStatePortal("Tamil Nadu", "tnedistrict.tn.gov.in",
+            "https://tnedistrict.tn.gov.in/", "e-District TN", true),
+        CafeStatePortal("Kerala", "edistrict.kerala.gov.in",
+            "https://edistrict.kerala.gov.in/", "e-District Kerala", true),
+        CafeStatePortal("Odisha", "edistrict.odisha.gov.in",
+            "https://edistrict.odisha.gov.in/", "e-District Odisha", true),
+        CafeStatePortal("Assam", "edistrict.assam.gov.in",
+            "https://edistrict.assam.gov.in/", "e-District Assam", true)
     )
 
     fun verifiedFor(state: String): CafeStatePortal? =

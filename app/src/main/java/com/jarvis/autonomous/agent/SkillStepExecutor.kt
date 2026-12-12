@@ -152,7 +152,10 @@ object SkillStepExecutor {
         "cat-device-control" to listOf("OPEN_APP"),
         "cat-cafe-intake" to listOf("CAFE"),
         "cat-certificates-edistrict" to listOf("CAFE"),
-        "cat-scholarship-apply" to listOf("CAFE")
+        "cat-scholarship-apply" to listOf("CAFE"),
+        // 1.94.0 Cafe 2 + common slice2.
+        "cat-cafe-central" to listOf("CAFE"),
+        "cat-booking-prepare" to listOf("COMMON_SERVICE")
     )
 
     /** The manifest steps for [skillId], or its deterministic
