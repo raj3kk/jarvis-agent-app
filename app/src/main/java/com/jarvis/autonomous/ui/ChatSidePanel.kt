@@ -181,16 +181,24 @@ fun ChatSidePanel(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable {
-                                        onSelectSection(section.id)
-                                        onClose()
-                                    }
+                                    // 1.91.0: ONE gesture detector.
+                                    // clickable + detectTapGestures
+                                    // stacked fought over the tap —
+                                    // the long-press detector ate it
+                                    // and the section never opened
+                                    // ("section click khulta nahi").
                                     .pointerInput(section.id) {
-                                        detectTapGestures(onLongPress = {
-                                            actionSection = section
-                                            renameText = section.title
-                                            confirmDelete = false
-                                        })
+                                        detectTapGestures(
+                                            onTap = {
+                                                onSelectSection(section.id)
+                                                onClose()
+                                            },
+                                            onLongPress = {
+                                                actionSection = section
+                                                renameText = section.title
+                                                confirmDelete = false
+                                            }
+                                        )
                                     }
                             ) {
                                 // Current chat: maroon (Accent) left border + bold title.

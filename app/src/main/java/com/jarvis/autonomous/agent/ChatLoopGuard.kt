@@ -120,10 +120,17 @@ object ChatLoopGuard {
 
     // ---- P6/P7/P9/P10: surface shaping at the chat choke ----
 
+    // 1.91.0: the old VAULT_LINE ended "Page khol diya hai, wahan
+    // enter karo" — a hard-coded fake claim: every credential-ask
+    // replacement lied that a page was open (2026-12-12 export,
+    // x2, page never opened). The line now claims nothing about
+    // any page; page-open claims pass the evidence gate below.
     const val VAULT_LINE =
         "Bhai, password/OTP chat me kabhi mat do — login page par khud daal do, " +
-            "ya Jarvis ke vault me save kar do, main wahin se bhar dunga. " +
-            "Page khol diya hai, wahan enter karo, phir main aage badha dunga."
+            "ya Jarvis ke vault me save kar do, main wahin se bhar dunga."
+    const val NO_EVIDENCE_LINE =
+        "Bhai, page khulna abhi confirm nahi hua hai — main dobara koshish karke " +
+            "evidence (page ka naam/URL) ke saath bataunga."
     const val BUSY_LINE =
         "Bhai, model abhi busy hai — thodi der me main khud dobara koshish karunga, " +
             "tumhe dobara bolne ki zaroorat nahi."
@@ -148,6 +155,13 @@ object ChatLoopGuard {
         Regex("Bahari actions: \\d+"),
         Regex("^Step \\d+: (link click|page khola|batch)"),
         Regex("click_link not found|tap_element failed|js timeout", RegexOption.IGNORE_CASE)
+    )
+    private val PAGE_CLAIM_PATTERNS = listOf(
+        Regex("page khol diya|page khul gaya|page khula hai", RegexOption.IGNORE_CASE),
+        Regex("login page screen par|page screen par hai", RegexOption.IGNORE_CASE),
+        Regex("cookie banner accept kar diya", RegexOption.IGNORE_CASE),
+        Regex("form dikha diya|page open karke .* dikha diya", RegexOption.IGNORE_CASE),
+        Regex("otp wala option khol rahi|otp wala option khol raha", RegexOption.IGNORE_CASE)
     )
     private val ACK_ONLY = setOf(
         "ho raha hai bhai", "haan bhai ho raha hai", "ho raha hai",
@@ -187,6 +201,15 @@ object ChatLoopGuard {
         if (INTERNAL_PATTERNS.any { it.containsMatchIn(trimmed) }) {
             return "Bhai, wo step pura nahi ho paya — main doosre tareeke se koshish kar raha hoon."
         }
+        // 1.91.0 claim-gate: a page-open / page-shown claim with
+        // NO evidence in the line itself (no URL) is exactly the
+        // export's fake "Page khol diya hai" / "login page screen
+        // par hai" / "cookie banner accept kar diya hai". Lines
+        // carrying the URL they claim ("Page dikha raha hoon:
+        // https://…") pass untouched.
+        if (!trimmed.contains("http://") && !trimmed.contains("https://") &&
+            PAGE_CLAIM_PATTERNS.any { it.containsMatchIn(trimmed) }
+        ) return NO_EVIDENCE_LINE
         return trimmed
     }
 

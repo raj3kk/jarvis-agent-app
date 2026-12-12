@@ -234,6 +234,16 @@ class JarvisPreferences(context: Context) {
     // 1.49.0 (P3, N12 podcasts-audiobooks): the last podcast /
     // audiobook the user played by name, so "continue my podcast"
     // resumes it without a fresh search. Plain prefs, not a secret.
+    // 1.91.0 (vc156): durable active-task state (site/action/
+    // step/method/awaiting) so short follow-ups ("kro login",
+    // "otp wala se kro", digits) stay on the same task across
+    // turns and process death. JSON via ActiveTask1910; the
+    // email inside is the user's own, for that site's form only.
+    // OTP/password are NEVER stored here.
+    var activeTask1910Json: String
+        get() = prefs.getString("active_task_1910_json", "") ?: ""
+        set(value) = prefs.edit().putString("active_task_1910_json", value).apply()
+
     var lastPodcastQuery: String
         get() = prefs.getString("last_podcast_query", "") ?: ""
         set(value) = prefs.edit().putString("last_podcast_query", value.trim()).apply()
