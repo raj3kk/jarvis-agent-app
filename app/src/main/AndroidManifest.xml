@@ -200,6 +200,14 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="jarvis" />
             </intent-filter>
+            <!-- 1.85.0 (vc150, B5): share-to-Jarvis — dusri app se
+                 text/link share ho to pending card (section 22),
+                 khud kuch run nahi hota. -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
         </activity>
 
         <!-- Autonomous Accessibility Service (Tap, Scroll, Type, Read Screen, Navigate) -->

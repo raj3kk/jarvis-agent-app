@@ -92,7 +92,7 @@ data class AppSection(
  */
 val APP_SECTION_GROUPS: List<Pair<String, List<Int>>> = listOf(
     "Baat" to listOf(0, 17),
-    "Kaam" to listOf(13, 15, 4, 18, 19),
+    "Kaam" to listOf(13, 15, 4, 18, 19, 21, 22),
     "Browser & Live" to listOf(5, 14),
     "Seekhna & Yaad" to listOf(3, 9, 10, 20),
     "Phone" to listOf(12, 16, 11),
@@ -145,7 +145,10 @@ val APP_SECTIONS: List<AppSection> = listOf(
     AppSection(20, Icons.Default.List, "Meri Yaad", "Seekhna & Yaad"),
     // 1.84.0 (vc149): Triage & Trust — notification triage,
     // approval modes, Feed/Ideas, proactivity, hooks, log.
-    AppSection(21, Icons.Default.CheckCircle, "Triage & Trust", "Kaam")
+    AppSection(21, Icons.Default.CheckCircle, "Triage & Trust", "Kaam"),
+    // 1.85.0 (vc150): Share & Surface — share/webhook triggers,
+    // import/export, permission health, Library, native cards.
+    AppSection(22, Icons.Default.Send, "Share & Surface", "Kaam")
 )
 
 /** The TopAppBar title for a tab index; "Jarvis" for an unknown index. */
