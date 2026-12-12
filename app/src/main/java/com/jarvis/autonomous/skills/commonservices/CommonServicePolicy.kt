@@ -39,6 +39,7 @@ object CommonServicePolicy {
         val booking: BookingPrepare1940.BookingEntities? = null,
         val shop: ShopDaily1970.ShopEntities? = null,
         val money: ShopDaily1970.MoneyEntities? = null,
+        val slice4: ResultsJobsNearby1990.Entities? = null,
         val wantsWatch: Boolean = false,
         val wantsList: Boolean = false
     )
@@ -128,7 +129,8 @@ object CommonServicePolicy {
     private val CITY_STOPWORDS = setOf(
         "aaj", "kal", "abhi", "mera", "meri", "mujhe", "kya", "kitna", "kitne",
         "sona", "sone", "chandi", "petrol", "diesel", "mandi", "bhav", "rate",
-        "price", "hawa", "weather", "mausam", "train", "flight", "bill"
+        "price", "hawa", "weather", "mausam", "train", "flight", "bill",
+        "paas", "aas", "nazdeek", "najdeek", "sabse", "nearby"
     )
 
     /** "Purnea me petrol" / "Patna ka AQI" -> city token, else null. */
@@ -378,6 +380,28 @@ object CommonServicePolicy {
             return Classification("bill-recharge", base)
         }
 
+        // Slice 4 result/job/nearby (after booking/bill/money so
+        // ticket/recharge/UPI never land here; before shopping so
+        // "paas me dukaan" is nearby, not a purchase). Identifier
+        // human-only, exact location kabhi search me nahi.
+        val slice4Kind = when {
+            ResultsJobsNearby1990.isResultIntent(lower) ->
+                ResultsJobsNearby1990.Kind.EXAM_RESULT
+            ResultsJobsNearby1990.isJobIntent(lower) ->
+                ResultsJobsNearby1990.Kind.JOB
+            ResultsJobsNearby1990.isNearbyIntent(lower) ->
+                ResultsJobsNearby1990.Kind.NEARBY
+            else -> null
+        }
+        if (slice4Kind != null) {
+            val e4 = ResultsJobsNearby1990.entities(slice4Kind, text)
+                .copy(city = ResultsJobsNearby1990.entities(slice4Kind, text).city ?: base.city)
+            return Classification(
+                slice4Kind.patternId, base.copy(slice4 = e4),
+                ResultsJobsNearby1990.missingQuestion(e4)
+            )
+        }
+
         // Slice 3 shopping (after booking/bill so "ticket
         // kharidna"/"recharge" never land here; before prices so
         // "amazon par phone price" is shopping, not a rate lookup).
@@ -457,7 +481,7 @@ object CommonServicePolicy {
 
         return Classification(
             null, base,
-            "Ye common-service me samajh nahi aaya — train/PNR, parcel, gaadi number, bill/recharge, shopping, UPI/kharcha, sona-petrol-mandi bhav, cricket score, currency ya hisaab me se kya check karna hai?"
+            "Ye common-service me samajh nahi aaya — train/PNR, parcel, gaadi number, bill/recharge, shopping, UPI/kharcha, exam result, naukri, paas ki jagah, sona-petrol-mandi bhav, cricket score, currency ya hisaab me se kya check karna hai?"
         )
     }
 
@@ -499,6 +523,8 @@ object CommonServicePolicy {
         "train-booking", "flight-booking", "bus-booking", "hotel-booking" ->
             entities.booking?.let { BookingPrepare1940.searchQuery(it) }
         "shopping-compare" -> entities.shop?.let { ShopDaily1970.searchQuery(it) }
+        "exam-result", "job-search", "nearby-places" ->
+            entities.slice4?.let { ResultsJobsNearby1990.searchQuery(it) }
         else -> null
     }
 }

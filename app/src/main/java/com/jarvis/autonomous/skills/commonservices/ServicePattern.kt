@@ -362,6 +362,43 @@ object ServicePatternRegistry {
             watchable = false,
             prepareOnly = true,
             skillId = "cat-daily-money"
+        ),
+        // Slice 4 (1.99.0): result/job/nearby, prepareOnly.
+        ServicePattern(
+            id = "exam-result",
+            title = "Exam result taiyaari",
+            sourceKind = SourceKind.BROWSER_SEARCH,
+            sourceName = "Board/exam ki official site (.gov.in/.nic.in)",
+            sourceUrl = null,
+            loginWall = LoginWall.HUMAN_STEP_ALWAYS,
+            extractFields = listOf("board/exam", "class", "year", "official result link"),
+            watchable = true,
+            prepareOnly = true,
+            skillId = "cat-exam-result"
+        ),
+        ServicePattern(
+            id = "job-search",
+            title = "Naukri / job khoj taiyaari",
+            sourceKind = SourceKind.BROWSER_SEARCH,
+            sourceName = "Official notification (sarkari) / job suchna",
+            sourceUrl = null,
+            loginWall = LoginWall.SESSION_OR_PARK,
+            extractFields = listOf("role", "qualification", "eligibility", "last date"),
+            watchable = true,
+            prepareOnly = true,
+            skillId = "cat-job-search"
+        ),
+        ServicePattern(
+            id = "nearby-places",
+            title = "Paas me jagah khoj",
+            sourceKind = SourceKind.BROWSER_SEARCH,
+            sourceName = "Sheher/area se jagah suchna (exact location nahi)",
+            sourceUrl = null,
+            loginWall = LoginWall.NONE,
+            extractFields = listOf("category", "city/area", "address", "phone", "timing"),
+            watchable = false,
+            prepareOnly = true,
+            skillId = "cat-nearby-places"
         )
     )
 
@@ -457,6 +494,8 @@ object ServicePatternRegistry {
             "flight-booking", "bus-booking", "hotel-booking" ->
                 "Meri booking $entityKey ka status check karke batao"
             "shopping-compare" -> "Mera order $entityKey kahan hai, delivery status batao"
+            "exam-result" -> "$label ka result official site par check karke batao"
+            "job-search" -> "$label naukri ki taza suchna aur aakhri tareekh batao"
             else -> "$label check karke batao"
         }
 

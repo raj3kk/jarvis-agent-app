@@ -15,6 +15,7 @@ import com.jarvis.autonomous.skills.commonservices.CommonServicePolicy
 import com.jarvis.autonomous.data.UpiSmsPolicy
 import com.jarvis.autonomous.data.UpiSmsReader
 import com.jarvis.autonomous.skills.commonservices.EverydayTools
+import com.jarvis.autonomous.skills.commonservices.ResultsJobsNearby1990
 import com.jarvis.autonomous.skills.commonservices.ShopDaily1970
 import com.jarvis.autonomous.skills.commonservices.ServicePatternRegistry
 import com.jarvis.autonomous.skills.tracking.PackageTrackingPolicy
@@ -84,6 +85,8 @@ class CommonServiceExecutor(
             "bill-recharge" -> bill(pattern, entities, rawText, now)
             "shopping-compare" -> shopping(pattern, entities, now)
             "daily-money" -> dailyMoney(pattern, entities, now)
+            "exam-result", "job-search", "nearby-places" ->
+                slice4Prepare(pattern, entities, now)
             "weather-hook" -> weather(pattern, entities, now)
             "translate-hook" -> {
                 postChat(
@@ -693,6 +696,41 @@ class CommonServiceExecutor(
             ShopDaily1970.MoneyKind.BILL_RECHARGE ->
                 Outcome(false, "COMMON_SERVICE(daily-money) -> bill kind routed elsewhere")
         }
+    }
+
+
+    /**
+     * Slice 4 result/job/nearby: prepare card + entity-built
+     * search, then PARK. Roll/DOB/identifier, apply/submit,
+     * OTP/captcha/payment are the user's step (SL-1/3/4);
+     * exact location never enters the query.
+     */
+    private suspend fun slice4Prepare(
+        pattern: ServicePatternRegistry.ServicePattern,
+        entities: CommonServicePolicy.Entities,
+        now: Long
+    ): Outcome {
+        val e4 = entities.slice4
+            ?: return Outcome(false, "COMMON_SERVICE(${pattern.id}) -> no slice4 entities")
+        val lines = ResultsJobsNearby1990.prepareCardLines(e4)
+        val key = listOfNotNull(
+            e4.board, e4.examClass, e4.role, e4.category, e4.city
+        ).joinToString(" ").ifBlank { pattern.id }
+        val next = saveAndMaybeWatch(
+            pattern, key, pattern.title, lines.firstOrNull().orEmpty(), entities, now
+        )
+        val card = ServicePatternRegistry.ResultCard(
+            patternId = pattern.id, title = pattern.title,
+            status = ServicePatternRegistry.CardStatus.PARKED,
+            lines = lines, source = pattern.sourceName,
+            checkedAtMs = now, nextStep = next
+        )
+        postChat(card.format())
+        val query = CommonServicePolicy.searchQuery(pattern.id, entities)
+            ?: return Outcome(true, "COMMON_SERVICE(${pattern.id}) -> card only")
+        val url = "https://www.google.com/search?q=" + URLEncoder.encode(query, "UTF-8")
+        val result = browserLoad(url, true, query)
+        return Outcome(true, "COMMON_SERVICE(${pattern.id}) -> prepare search: ${result.take(80)}")
     }
 
     private suspend fun weather(

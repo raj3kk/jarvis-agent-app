@@ -168,6 +168,11 @@ object CafeEngine {
                 } else "") +
                 (CafeCentral1940.byService(def.serviceId)?.let {
                     " " + it.feeTruthHinglish
+                } ?: "") +
+                (CafePassportLicence1990.byService(def.serviceId)?.let {
+                    " " + CafePassportLicence1990.checklistLine(
+                        def.serviceId, a["variant"].orEmpty()
+                    )
                 } ?: ""),
             caseId = cafeCase.caseId,
             openUrl = url
@@ -194,6 +199,7 @@ object CafeEngine {
             CafeConsentPolicy.Verdict.Allowed -> Unit
         }
         val map = CafeCentral1940.byService(c.serviceId)
+            ?: CafePassportLicence1990.byService(c.serviceId)
             ?: return Result(
                 true,
                 "Is service ka fill plan pattern se chalega — document checklist " +
@@ -205,6 +211,9 @@ object CafeEngine {
             CafeCentral1940.readinessLine(map, readiness)
         if (c.serviceId == "nsp-scholarship") {
             line += " " + CafeCentral1940.nspLine(nowMs)
+        }
+        CafePassportLicence1990.byService(c.serviceId)?.let {
+            line += " " + CafePassportLicence1990.checklistLine(c.serviceId, c.variant)
         }
         return Result(true, line, caseId = c.caseId)
     }
