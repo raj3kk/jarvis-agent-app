@@ -173,6 +173,7 @@ import com.jarvis.autonomous.data.DocConfirmStatus
 import com.jarvis.autonomous.data.DocumentMemoryStore
 import com.jarvis.autonomous.data.FileDocumentStorage
 import com.jarvis.autonomous.data.HubWsClient
+import com.jarvis.autonomous.data.ShareSurface
 import com.jarvis.autonomous.data.JarvisDiagnosticsFile
 import com.jarvis.autonomous.data.JarvisEventLog
 import com.jarvis.autonomous.data.JarvisStore
@@ -452,6 +453,20 @@ class MainActivity : ComponentActivity() {
      */
     private fun handleLaunchIntent(intent: Intent?) {
         if (intent == null) return
+        // 1.85.0 (vc150, B5): share-to-Jarvis — shared text/link
+        // pending card banta hai (section 22); khud kuch run nahi
+        // hota, user tap kare tabhi command banta hai.
+        if (intent.action == Intent.ACTION_SEND && intent.type == "text/plain") {
+            val item = ShareSurface.parseSharedText(
+                intent.getStringExtra(Intent.EXTRA_SUBJECT),
+                intent.getStringExtra(Intent.EXTRA_TEXT),
+                System.currentTimeMillis()
+            )
+            if (item != null) {
+                ShareSurface.savePendingShare(this, item)
+                JarvisStateRepository.requestOpenTab(22)
+            }
+        }
         when (intent.getStringExtra(EXTRA_OVERLAY_ACTION)) {
             "add_doc" -> {
                 JarvisStateRepository.setOverlayAction(JarvisStateRepository.OverlayAction.ADD_DOC)
@@ -1270,6 +1285,11 @@ fun JarvisMainApp(
 
                 // 1.84.0 (vc149): Triage & Trust section 21.
                 21 -> TriageTrustScreen(
+                    onSendTextCommand = onSendTextCommand
+                )
+
+                // 1.85.0 (vc150): Share & Surface section 22.
+                22 -> ShareSurfaceScreen(
                     onSendTextCommand = onSendTextCommand
                 )
             }
