@@ -1,6 +1,7 @@
 package com.jarvis.autonomous.data
 
 import com.jarvis.autonomous.agent.ChatLoopGuard
+import com.jarvis.autonomous.agent.ChatSurface1960
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -898,7 +899,9 @@ object JarvisStateRepository {
     fun setAgentState(state: AgentRunState, stepDescription: String? = null) {
         _agentState.value = state
         if (stepDescription != null) {
-            _currentStepInfo.value = stepDescription
+            // 1.96.0: progress/HUD shows only a clean summary —
+            // internal step text stays in the background log.
+            _currentStepInfo.value = ChatSurface1960.progressSummary(stepDescription)
         }
     }
 
@@ -906,7 +909,7 @@ object JarvisStateRepository {
     // line WITHOUT touching AgentRunState (Live is not an agent
     // task, so setAgentState would misreport task state).
     fun setCurrentStepInfo(text: String) {
-        _currentStepInfo.value = text
+        _currentStepInfo.value = ChatSurface1960.progressSummary(text)
     }
 
     fun setCurrentGoal(goal: String) {
@@ -933,8 +936,22 @@ object JarvisStateRepository {
         // credential asks, internal leakage and bare ack/process
         // lines never reach the user; duplicates inside their
         // window are suppressed (164x follow-up spam root fix).
-        val message = if (sender == "Jarvis") {
-            val shaped = ChatLoopGuard.shapeChatLine(rawMessage) ?: return
+        // 1.96.0 (vc161, U1-U6): EVERY non-You sender passes the
+        // same surface rule — the old sender=="Jarvis" gate let
+        // System/other lines into chat unshaped. ChatLoopGuard
+        // first (credential/error/claim), then ChatSurface1960:
+        // user/detail lines to chat, internal/system/subagent
+        // lines to the background log (Diagnostics), never lost.
+        val message = if (sender != "You") {
+            val guarded = ChatLoopGuard.shapeChatLine(rawMessage) ?: run {
+                addLog("background: " + rawMessage.take(300))
+                return
+            }
+            val surface = ChatSurface1960.shape(guarded)
+            if (surface.backgroundText.isNotBlank()) {
+                addLog("background: " + surface.backgroundText.take(500))
+            }
+            val shaped = surface.chatText ?: return
             synchronized(lastJarvisLineAtMs) {
                 if (ChatLoopGuard.isDuplicate(shaped, lastJarvisLineAtMs, now)) return
                 lastJarvisLineAtMs[shaped] = now

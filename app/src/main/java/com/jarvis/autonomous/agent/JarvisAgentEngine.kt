@@ -1764,7 +1764,14 @@ class JarvisAgentEngine(
         // real content speaks the content only (stripAckPrefix);
         // an all-filler line stays silent and the fallback below
         // posts it to chat when the caller has not already.
-        var speakable = TalkerReplyPolicy.stripAckPrefix(sanitized)
+        // 1.96.0 (U1/U3): spoken == shown. The same ChatSurface1960
+        // shape feeds chat (addChatMessage choke) and speech here;
+        // internal lines go background, detail/link lines speak as
+        // summary + pointer. Ack stripped on both surfaces.
+        val surface = ChatSurface1960.shape(
+            TalkerReplyPolicy.stripAckPrefix(sanitized)
+        )
+        var speakable = surface.spokenText ?: ""
         // 1.75.0 (VOICE_FIX S1): all-filler terminal reply ->
         // result-shaped fallback spoken (NOT a start-ack).
         if (speakable.isBlank() && terminal) {
@@ -1796,8 +1803,8 @@ class JarvisAgentEngine(
         // before calling speak() must not get a duplicate line on
         // TTS failure — the failure re-post exists only for callers
         // that did NOT pre-post (greeting / askUserVoice paths).
-        if (!spoken && !alreadyPostedToChat) {
-            JarvisStateRepository.addChatMessage("Jarvis", sanitized)
+        if (!spoken && !alreadyPostedToChat && surface.chatText != null) {
+            JarvisStateRepository.addChatMessage("Jarvis", surface.chatText)
         }
         return spoken
     }
