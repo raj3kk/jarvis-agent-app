@@ -309,6 +309,8 @@ object TalkerReplyPolicy {
             ExecutorResultStatus.FAILED ->
                 prefix + if (summary.isBlank()) {
                     "Kaam poora nahi ho paya — dobara bolo to phir se koshish karungi."
+                } else if (summary.contains("Dobara bolo", ignoreCase = true)) {
+                    summary
                 } else {
                     "$summary Dobara bolo to phir se koshish karungi."
                 }

@@ -83,11 +83,10 @@ class ChatLoopGuardTest {
             "Bhai, flow99 par login ke liye password ya OTP chahiye — vo batao"))
         assertEquals(ChatLoopGuard.VAULT_LINE, ChatLoopGuard.shapeChatLine(
             "password aapne pehle hi de diya tha to ab bas OTP bhej do"))
-        assertTrue(ChatLoopGuard.shapeChatLine(
-            "Ruk gaya — kiya: Step 1: BROWSER_AGENT('x') -> y. Dekha: com.jarvis.autonomous. Bahari actions: 0.")
-            ?.contains("com.jarvis") == false)
-        assertTrue(ChatLoopGuard.shapeChatLine("Kaam ruk gaya — question not spoken")
-            ?.contains("question not spoken") == false)
+        // 2.0.1: internal line chup — "wo step pura nahi" repeat band.
+        assertNull(ChatLoopGuard.shapeChatLine(
+            "Ruk gaya — kiya: Step 1: BROWSER_AGENT('x') -> y. Dekha: com.jarvis.autonomous. Bahari actions: 0."))
+        assertNull(ChatLoopGuard.shapeChatLine("Kaam ruk gaya — question not spoken"))
         assertNull(ChatLoopGuard.shapeChatLine("Ho raha hai bhai."))
         assertNull(ChatLoopGuard.shapeChatLine("Pehla model busy hai — doosra try kar raha hoon."))
         assertEquals("Bhai, ho gaya.", ChatLoopGuard.shapeChatLine("Bhai, ho gaya."))
@@ -98,7 +97,7 @@ class ChatLoopGuardTest {
         val now = 5_000_000L
         val notice = "Pehle wale kaam ka jawab chahiye ('x') — ye follow-up queue me daal diya, jawab aate hi karunga."
         assertTrue(ChatLoopGuard.isDuplicate(notice, mapOf(notice to now - 60_000), now))
-        assertFalse(ChatLoopGuard.isDuplicate(notice, mapOf(notice to now - 11L * 60 * 1000), now))
+        assertTrue(ChatLoopGuard.isDuplicate(notice, mapOf(notice to now - 11L * 60 * 1000), now)) // 2.0.1: 24h window
         val card = "Adhure kaam (Force Stop / kill ke baad):\n1. flow99 — FAILED"
         assertTrue(ChatLoopGuard.isDuplicate(card, mapOf(card to now - 3600_000), now))
         val save = "1000236567.jpg — Memory me save ho gaya"

@@ -2116,7 +2116,7 @@ class JarvisForegroundService : Service() {
 
             ACTION_WORK_RESTART -> {
                 val goal = intent.getStringExtra(EXTRA_TASK_GOAL) ?: ""
-                if (goal.isNotBlank()) agentEngine.handleUserCommand(goal)
+                if (goal.isNotBlank()) agentEngine.handleUserCommand(goal, suppressYouLine = true)
             }
 
             ACTION_ANNOUNCE_NOTIFICATION -> {

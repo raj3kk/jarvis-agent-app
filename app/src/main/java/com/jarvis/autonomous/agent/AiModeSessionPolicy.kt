@@ -47,7 +47,10 @@ object AiModeSessionPolicy {
             "aaj", "abhi", "latest", "taaza", "taza", "current",
             "live", "news", "khabar", "score", "bhav", "price",
             "rate", "mausam", "weather", "status", "kab aayegi",
-            "kitna hai", "kitne ka"
+            "kitna hai", "kitne ka",
+            // 2.0.1: "X ke baare me" bhi live-info hai.
+            "ke baare me", "ke bare me", "jaankari nikalo",
+            "details nikalo", "deep research", "research karo"
         )
         val nonLive = listOf(
             "joke", "kahani", "kaise ho", "tum kaun", "yaad hai",

@@ -42,6 +42,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -167,6 +168,7 @@ import com.jarvis.autonomous.data.CaptchaStatus
 import com.jarvis.autonomous.data.CrashUploadClient
 import com.jarvis.autonomous.agent.FailureKind
 import com.jarvis.autonomous.agent.NeverSilent1780
+import com.jarvis.autonomous.agent.ResumeGate2010
 import com.jarvis.autonomous.data.DocConfirmClient
 import com.jarvis.autonomous.data.DocConfirmState
 import com.jarvis.autonomous.data.DocConfirmStatus
@@ -2139,33 +2141,38 @@ fun CommandCenterScreen(
 
         // 1.79.0 (vc144): FIXED top chat-section bar — hamesha
         // visible, scroll ke saath gayab nahi. Current section
-        // naam + Chats (sections panel) + Naya chat (blank).
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            // 1.91.0: the section name IS the selector — tapping
-            // it opens the chats panel (before, it was plain text
-            // and "select nahi hota" was literally true).
+        // 2.0.1 (UI bug 20:00 IST): chat ka naam pura screen cover
+        // karta tha — jad: title par maxLines/ellipsis nahi, lamba
+        // naam wrap hokar bar ko pura screen bana deta tha. Ab do
+        // bounded row: upar title ek line ellipsis, neeche teen
+        // button barabar width. Kul height fix, chat saaf dikhega.
+        Column(modifier = Modifier.fillMaxWidth()) {
             Text(
-                text = (selectedSectionId?.let { sectionById[it]?.title } ?: "Sabhi chats") + "  ▾",
-                fontSize = 14.sp,
+                text = ResumeGate2010.displayTitle(
+                    selectedSectionId?.let { sectionById[it]?.title } ?: "Sabhi chats"
+                ) + "  \u25BE",
+                fontSize = 15.sp,
+                lineHeight = 18.sp,
                 fontWeight = FontWeight.Bold,
                 color = JarvisTheme.Primary,
-                modifier = Modifier.weight(1f)
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth()
                     .clickable { showChatPanel = true }
-                    .padding(vertical = 8.dp)
+                    .padding(vertical = 6.dp, horizontal = 2.dp)
             )
             Row(
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Button(
                     onClick = { showChatPanel = true },
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
                 ) {
-                    Text("Chats", color = JarvisTheme.OnDark, fontSize = 12.sp)
+                    Text("Chats", color = JarvisTheme.OnDark, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 Button(
                     onClick = {
@@ -2173,18 +2180,19 @@ fun CommandCenterScreen(
                         persistChatNow()
                         selectedSectionId = newId
                     },
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
                 ) {
-                    Text("Naya chat", color = JarvisTheme.OnDark, fontSize = 12.sp)
+                    Text("Naya chat", color = JarvisTheme.OnDark, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                // 1.91.0: Export lives in the FIXED top bar — it
-                // used to sit inside the scrolling transcript and
-                // scrolled away (user: "export option upar fix rahe").
                 Button(
                     onClick = { showExportSheet = true },
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
                 ) {
-                    Text("Export", color = JarvisTheme.OnDark, fontSize = 12.sp)
+                    Text("Export", color = JarvisTheme.OnDark, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
@@ -2291,7 +2299,7 @@ fun CommandCenterScreen(
                                 FilterChip(
                                     selected = selectedSectionId == section.id,
                                     onClick = { selectedSectionId = section.id },
-                                    label = { Text("${section.title} • $count", fontSize = 11.sp) }
+                                    label = { Text("${ResumeGate2010.displayTitle(section.title)} • $count", fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                                 )
                             }
                         }
@@ -2470,7 +2478,7 @@ fun CommandCenterScreen(
                                 JarvisStateRepository.moveMessageToSection(entry.id, section.id)
                                 persistChatNow()
                                 moveMessage = null
-                            }) { Text(section.title, fontSize = 13.sp) }
+                            }) { Text(ResumeGate2010.displayTitle(section.title), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                         }
                         TextButton(onClick = {
                             val id = JarvisStateRepository.createEmptySection()

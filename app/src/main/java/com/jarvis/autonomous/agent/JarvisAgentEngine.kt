@@ -852,6 +852,11 @@ class JarvisAgentEngine(
     // chat — posted at handleUserCommand entry, deduped here.
     private var youLinePostedTurnId: String = ""
     private var entryPostedThisTurn = false
+    // 2.0.1 (vc166): internal/resume/automation turn user ke naam
+    // se chat me KABHI nahi aayega. True = is turn ki koi "You:"
+    // line nahi (jad: resumeBrowserTask goal ko handleUserCommand
+    // se bhejta tha, entry post use You bana deta tha, har 15 min).
+    private var suppressYouThisTurn = false
 
     // 1.28.3 (B-F1): one-deep parked TALK turn — a turn refused
     // with the busy line is parked here instead of dropped, and
@@ -863,6 +868,8 @@ class JarvisAgentEngine(
     // process run — the first loop turn that finds no
     // Accessibility service says so in chat, then stays quiet.
     private var blindAgentLinePosted = false
+    // 2.0.1: accessibility lecture ek process me ek hi baar boli jayegi.
+    private var accessibilitySpokenThisProcess = false
 
     // 1.36.12 (B3): a persisted loop task older than this is stale
     // and is never auto-relaunched (loop watchdog is 15 min).
@@ -1739,6 +1746,19 @@ class JarvisAgentEngine(
         // question / final reply) — never total silence.
         terminal: Boolean = false
     ): Boolean {
+        // 2.0.1: process/resume narration kabhi boli nahi jayegi;
+        // accessibility lecture ek baar, canonical chhoti line me.
+        if (ResumeGate2010.isProcessNarration(text)) return false
+        if (ResumeGate2010.isAccessibilityLecture(text)) {
+            if (accessibilitySpokenThisProcess) return false
+            if (text.trim() != ResumeGate2010.ACCESSIBILITY_LINE) {
+                return speak(
+                    ResumeGate2010.ACCESSIBILITY_LINE,
+                    origin, alreadyPostedToChat, priority, terminal
+                )
+            }
+            accessibilitySpokenThisProcess = true
+        }
         if (TalkerReplyPolicy.isInternalLine(text)) {
             if (terminal) {
                 return speak(
@@ -3590,6 +3610,12 @@ class JarvisAgentEngine(
      * a job that just started has no stall to report.
      */
     internal suspend fun checkStalledJobs(nowMs: Long = System.currentTimeMillis()) {
+        // 2.0.1 (vc166, user order): stall tick CHUP. Pehle ye
+        // "ruk gaya" bolta tha aur >=5 min par resumePersistedPlan
+        // chalakar purana kaam khud resume kar deta tha — export
+        // ka har-15-min jaal yahi tha. Ab sirf diagnostic; progress
+        // HUD/card par dikhta hai, bolna/chat khud-se band. Purana
+        // kaam sirf user ke explicit "resume karo" par aage badhega.
         val pending = talkerBus.pendingCommands()
         stalledWarnedCommandIds.retainAll(pending.map { it.id }.toSet())
         for (cmd in pending) {
@@ -3600,35 +3626,10 @@ class JarvisAgentEngine(
                 )
             ) continue
             stalledWarnedCommandIds.add(cmd.id)
-            val line = TalkerProgressPolicy.stallWarningLine(progress.stepLabel)
-            JarvisStateRepository.addChatMessage("Jarvis", line)
-            persistChat()
-            runCatching {
-                JarvisStateRepository.addDiagnostic(
-                    "talker", "STALLED_WARN",
-                    "No progress for ${cmd.id} in 5 min — stall warning spoken."
-                )
-            }
-            speak(line, alreadyPostedToChat = true)
-        }
-        // 1.36.19 (L7): stall RESUME — the FGS is alive (this
-        // check runs on its 60s tick) but the engine is idle-stuck:
-        // a checkpointed task exists (a non-completed plan, a loop
-        // record / auto-resumable journal entry, or an unfinished
-        // browser task) but no job is running. Resume it (the same
-        // resumePersistedPlanIfAny the FGS start runs). Guarded by
-        // lastStallResumeMs (≥5 min between stall resumes) so a
-        // resume that immediately stalls again never spins.
-        if (!isTaskRunning() && nowMs - lastStallResumeMs >= STALL_RESUME_MIN_INTERVAL_MS) {
-            val hasCheckpoint = runCatching { hasCheckpointedTask() }.getOrDefault(false)
-            if (hasCheckpoint) {
-                lastStallResumeMs = nowMs
-                JarvisStateRepository.addDiagnostic(
-                    "stall", "STALL_RESUME",
-                    "FGS alive but engine idle with a checkpointed task — resuming."
-                )
-                resumePersistedPlanIfAny()
-            }
+            JarvisStateRepository.addDiagnostic(
+                "talker", "STALLED_SILENT",
+                "No progress for ${cmd.id} in 5 min — chup, auto-resume band (2.0.1)."
+            )
         }
     }
 
@@ -3756,6 +3757,7 @@ class JarvisAgentEngine(
     /** Post the user's turn once: the Talker posts it with the ack, so
      *  the Executor path must skip its own post (consumed exactly once). */
     private fun postYouLineOnce(goal: String) {
+        if (suppressYouThisTurn) return
         // 1.75.0 (VOICE_FIX V7): entry-posted turns dedupe by
         // turn id; the legacy flag is consumed, never left
         // stale to swallow the NEXT turn's You line.
@@ -3771,6 +3773,7 @@ class JarvisAgentEngine(
      * shows what the user said. Password turns are scrubbed.
      */
     private fun postYouAtEntry(trimmed: String) {
+        if (suppressYouThisTurn) return
         ensureChatRestored()
         if (currentTurnId.isBlank()) {
             currentTurnId = "turn-${System.currentTimeMillis()}-${(0..9999).random()}"
@@ -3856,9 +3859,8 @@ class JarvisAgentEngine(
             (JarvisStore.getSection(JarvisStore.SEC_LOOP_TASK) as? JSONObject)?.optString("goal", "")
         }.getOrDefault("") ?: ""
         if (loopRecordGoal == runningGoal.take(300)) clearLoopTaskRecord()
-        JarvisStateRepository.addChatMessage(
-            "Jarvis",
-            "Pehla kaam '${runningGoal.take(80)}' ruk gaya hai — Work tab se dobara shuru kar sakte ho."
+        JarvisStateRepository.addDiagnostic(
+            "preemption", "PARKED_SILENT", "pehla kaam park, announcement band (2.0.1)"
         )
         JarvisStateRepository.addDiagnostic(
             "preemption", "TASK_PARKED",
@@ -3888,10 +3890,14 @@ class JarvisAgentEngine(
         // new launch and the park consumed). Cleared at the end
         // of [launchExecutorCommand], once the new job runs.
         supersedeInFlight = true
+        // 2.0.1: preempt chup-chaap — "Pehla kaam rok diya" har
+        // baar bolna/chat band. Naye kaam ka result hi jawab hai.
         reportExecutorOutcome(
             ExecutorResultStatus.CANCELLED,
             TalkerReplyPolicy.supersededLine(),
-            "superseded by new command"
+            "superseded by new command",
+            speakResult = false,
+            chatResult = false
         )
     }
 
@@ -4422,66 +4428,31 @@ class JarvisAgentEngine(
      *  A separate loop-resume call would race the plan resume's
      *  planLaunch and cancel it, so none exists. */
     fun resumePersistedPlanIfAny() {
+        // 2.0.1 (vc166, user order word-by-word): app/FGS khule to
+        // Jarvis CHUP. Pehle ye plan/loop/skill/browser khud resume
+        // karta, adhure card ghusata aur goal ko user ke naam se
+        // bhejta tha — export ka jaal. Ab sirf silent housekeeping:
+        // purane FAILED/PARKED auto-archive + diagnostic + backstop
+        // marker. Koi chat, koi speak, koi resume. Purana kaam sirf
+        // explicitResumePersisted() se, user bole tab.
         scope.launch {
-            val planResumed = runCatching { planExecutor.resumePersistedPlan() }.onFailure { e ->
-                JarvisStateRepository.addDiagnostic(
-                    "plan", "RESUME_ERROR",
-                    "Plan resume fail hua: ${e.javaClass.simpleName}: ${(e.message ?: "").take(120)}"
-                )
-            }.getOrDefault(false)
-            val loopResumed = runCatching { resumeLoopTaskIfAny() }.onFailure { e ->
-                JarvisStateRepository.addDiagnostic(
-                    "loop", "LOOP_RESUME_FAIL",
-                    "resumeLoopTaskIfAny fail: ${e.javaClass.simpleName}: ${(e.message ?: "").take(100)}"
-                )
-            }.getOrDefault(false)
-            // 1.67.0 (S6e): skill resume — after the loop resume,
-            // before the browser auto-resume (same single
-            // coroutine, same order: plan → loop → skill → parked
-            // re-ask → browser auto-resume → card).
-            val skillResumedId = runCatching { resumeSkillJournalIfAny() }.onFailure { e ->
-                JarvisStateRepository.addDiagnostic(
-                    "skill", "SKILL_RESUME_FAIL",
-                    "resumeSkillJournalIfAny fail: ${e.javaClass.simpleName}: ${(e.message ?: "").take(100)}"
-                )
-            }.getOrNull()
-            runCatching { reaskSurvivingParkedQuestion() }.onFailure { e ->
-                JarvisStateRepository.addDiagnostic(
-                    "plan", "PARKED_REASK_FAIL",
-                    "reaskSurvivingParkedQuestion fail: ${e.javaClass.simpleName}"
-                )
-            }
-            // 1.34.0 (multitask §3.2): Force-Stop resume card —
-            // unfinished browser tasks are listed as "adhure kaam"
-            // with Resume/Discard per task. Silent when none.
-            // 1.36.14 (F3): auto-resume runs FIRST — tasks it
-            // resumed are excluded from the card (they are running
-            // again, not waiting for the user).
-            val autoResumed = runCatching { autoResumeBrowserTasksIfAny() }.onFailure { e ->
-                JarvisStateRepository.addDiagnostic(
-                    "browser_tasks", "AUTO_RESUME_FAIL",
-                    "autoResumeBrowserTasksIfAny fail: ${e.javaClass.simpleName}"
-                )
-            }.getOrDefault(emptySet())
-            runCatching { postBrowserTasksResumeCard(autoResumed, skillResumedId) }.onFailure { e ->
-                JarvisStateRepository.addDiagnostic(
-                    "browser_tasks", "RESUME_CARD_FAIL",
-                    "postBrowserTasksResumeCard fail: ${e.javaClass.simpleName}"
-                )
-            }
-            // 1.36.19 (L3/B1): the FGS proves the resume ran — the
-            // backstop reads the marker on each tick and records
-            // BACKSTOP_RESUME_OK (a resume ran since the last tick)
-            // or BACKSTOP_RESUME_MISS (pending work exists but no
-            // resume ran). The diagnostic carries the count; the
-            // SharedPreferences timestamp is what the worker reads
-            // (the worker cannot read the diagnostics log).
-            val resumedCount = (if (planResumed) 1 else 0) + (if (loopResumed) 1 else 0) +
-                (if (skillResumedId != null) 1 else 0) + autoResumed.size
             val now = System.currentTimeMillis()
+            var archived = 0
+            runCatching {
+                loadBrowserTaskRecords().filter { rec ->
+                    !rec.discarded && (
+                        ResumeGate2010.shouldAutoArchive(rec.status, rec.updatedAtMs, now) ||
+                            (rec.status in setOf("FAILED", "PARKED") &&
+                                ChatLoopGuard.isNonResumableGoal(rec.goal))
+                        )
+                }.forEach { rec ->
+                    saveBrowserTaskRecord(BrowserTaskStore.markDiscarded(rec))
+                    archived++
+                }
+            }
             JarvisStateRepository.addDiagnostic(
-                "backstop", "FGS_RESUME_RAN",
-                "resumePersistedPlanIfAny ran — plan=$planResumed loop=$loopResumed skill=${skillResumedId != null} browser=${autoResumed.size} resumedCount=$resumedCount"
+                "backstop", "FGS_START_SILENT",
+                "app start chup (2.0.1) — auto-resume band, archived=$archived"
             )
             runCatching {
                 context.getSharedPreferences(BackstopResumeMarkers.PREFS, Context.MODE_PRIVATE)
@@ -4491,157 +4462,66 @@ class JarvisAgentEngine(
     }
 
     /**
-     * 1.36.14 (F3): auto-resume unfinished browser tasks on FGS
-     * start — the "kaam ko chalu rakhe" fix. A RUNNING/QUEUED task
-     * that died with the process (Force Stop / kill) is resumed
-     * here by itself, without waiting for the user to tap Resume
-     * or say "resume karo". The policy (BrowserTaskAutoResumePolicy)
-     * bounds it: PARKED tasks (they need the user's answer) and
-     * stale tasks (older than 24 h) are NOT auto-resumed — they
-     * stay on the resume card. Returns the resumed task ids, so
-     * the card can exclude them. Each resume posts its own chat
-     * line ("Resume kar raha hoon: …"), so the user SEES the work
-     * continuing.
+     * 2.0.1: purana kaam aage badhana SIRF user ke explicit
+     * "resume karo / aage badhao / adhure kaam resume karo" par.
+     * Browser tasks caller pehle resume karta hai; yahan plan ->
+     * loop -> skill -> parked sawal, bina process narration ke.
+     * Returns true jab kuch asal me aage badha / sawal phir poochha.
      */
-    private fun autoResumeBrowserTasksIfAny(): Set<String> {
-        val now = System.currentTimeMillis()
-        // 1.36.19 (L4/A2): the continuation marker comes from the
-        // journal — a BROWSER entry for this task with chunkIndex
-        // > 0 means it continued past a ceiling (72h window).
-        val journalEntries = runCatching { TaskJournalStore.load() }.getOrDefault(emptyList())
-        val toResume = BrowserTaskStore.unfinishedForResumeCard(loadBrowserTaskRecords())
-            .filter { record ->
-                val hasContinuation = journalEntries.any {
-                    it.kind == TaskKind.BROWSER && it.browserTaskId == record.taskId && it.chunkIndex > 0
-                }
-                BrowserTaskAutoResumePolicy.shouldAutoResume(
-                    status = record.status,
-                    discarded = record.discarded,
-                    goal = record.goal,
-                    updatedAtMs = record.updatedAtMs,
-                    nowMs = now,
-                    hasContinuation = hasContinuation
-                )
+    internal fun explicitResumePersisted(): Boolean {
+        // Sach-check pehle: kuch hai hi nahi to jhoothi haan nahi.
+        val hasPlan = runCatching {
+            val plan = AgentPlanStore.load(context)
+            plan != null && !plan.completed && plan.steps.any {
+                it.state == PlanState.PENDING || it.state == PlanState.RUNNING ||
+                    it.state == PlanState.BLOCKED || it.state == PlanState.AWAITING_USER
             }
-        if (toResume.isEmpty()) return emptySet()
-        val resumed = mutableSetOf<String>()
-        for (record in toResume) {
-            runCatching { resumeBrowserTask(record.taskId) }.onFailure { e ->
-                JarvisStateRepository.addDiagnostic(
-                    "browser_tasks", "AUTO_RESUME_ONE_FAIL",
-                    "auto-resume fail for ${record.taskId}: ${e.javaClass.simpleName}"
-                )
-            }.onSuccess { resumed.add(record.taskId) }
+        }.getOrDefault(false)
+        val loopGoal = (JarvisStore.getSection(JarvisStore.SEC_LOOP_TASK) as? JSONObject)
+            ?.optString("goal", "") ?: ""
+        val hasLoop = loopGoal.isNotBlank() && !ChatLoopGuard.isNonResumableGoal(loopGoal)
+        val hasJournal = runCatching {
+            TaskJournal.resumableForAutoResume(
+                TaskJournalStore.load(), System.currentTimeMillis()
+            ).isNotEmpty()
+        }.getOrDefault(false)
+        val hasParked = runCatching {
+            AgentPlanStore.loadParkedQuestion(context) != null
+        }.getOrDefault(false)
+        if (!hasPlan && !hasLoop && !hasJournal && !hasParked) return false
+        scope.launch {
+            val planResumed = runCatching { planExecutor.resumePersistedPlan() }
+                .getOrDefault(false)
+            val loopResumed = if (!planResumed) {
+                runCatching { resumeLoopTaskIfAny() }.getOrDefault(false)
+            } else false
+            val skillResumed = if (!planResumed && !loopResumed) {
+                runCatching { resumeSkillJournalIfAny() }.getOrNull() != null
+            } else false
+            if (!planResumed && !loopResumed && !skillResumed) {
+                runCatching { reaskSurvivingParkedQuestion() }
+            }
+            JarvisStateRepository.addDiagnostic(
+                "resume", "EXPLICIT_RESUME",
+                "user bola tab resume — plan=$planResumed loop=$loopResumed skill=$skillResumed"
+            )
         }
-        return resumed
+        return true
     }
 
-    /**
-     * 1.34.0 (multitask §3.2, M9): the Force-Stop resume card.
-     * Lists every unfinished browser task ("adhure kaam") with a
-     * Resume/Discard line per task. The card is chat-only (no
-     * auto-resume — the user picks); a discarded task stays as
-     * DONE-discarded, never silently deleted. 1.36.14 (F3): tasks
-     * already auto-resumed (resumedIds) are excluded — they are
-     * running again, not waiting for the user.
-     *
-     * 1.67.0 (S5.2): the card carries one honest line about the
-     * death itself — "Jarvis band ho gaya tha (Force Stop ya
-     * system kill)". The card only ever posts after a death, so
-     * the line is true in context, and it never claims to know
-     * which of the two killed it (no marker can distinguish
-     * them). The Force-Stop-terminal case is a LIMIT: nothing
-     * in the app can run to prompt until the user reopens it —
-     * this card IS the prompt, at reopen.
-     *
-     * 1.67.0 (S6e): the card also lists resumable SKILL journal
-     * entries (`resumableForCard` — RUNNING/QUEUED/CONTINUED
-     * plus FAILED-with-progress), excluding the skill that just
-     * auto-resumed ([skillResumedId]). The resume commands
-     * below are browser-task commands only — the skill lines
-     * promise no voice command for them (ResumeCardCommand is
-     * browser-only; that gap is recorded in BUILD_NOTES, not
-     * faked here): a RUNNING/QUEUED skill auto-resumes on the
-     * next app start, a FAILED one re-runs when its skill is
-     * named again.
-     */
-    private fun postBrowserTasksResumeCard(
-        resumedIds: Set<String> = emptySet(),
-        skillResumedId: String? = null
-    ) {
-        // 1.91.0: never surface adhure-kaam over a fresh active
-        // task — the card hijacked the live login in the export.
-        if (ActiveTask1910.isFresh(loadActiveTask1910(), System.currentTimeMillis())) return
-        // 1.79.0 (vc144, P1): auto-archive expired FAILED/PARKED
-        // (and greeting-goal) records on sight — record stays as
-        // DONE-discarded, never deleted, never re-shown. Then
-        // notice-once: the same unchanged set never re-posts.
-        val now0 = System.currentTimeMillis()
-        loadBrowserTaskRecords().filter { rec ->
-            !rec.discarded && (
-                ChatLoopGuard.isCardEntryExpired(rec.status, rec.updatedAtMs, now0) ||
-                    (rec.status in setOf("FAILED", "PARKED") &&
-                        ChatLoopGuard.isNonResumableGoal(rec.goal))
-                )
-        }.forEach { rec ->
-            runCatching { saveBrowserTaskRecord(BrowserTaskStore.markDiscarded(rec)) }
-            JarvisStateRepository.addDiagnostic(
-                "browser_tasks", "CARD_AUTO_ARCHIVE",
-                "expired adhura kaam auto-archived (notice-once lifecycle)"
-            )
-        }
-        val currentSection = JarvisStateRepository.currentSectionId()
-        val unfinished = BrowserTaskStore.unfinishedForResumeCard(loadBrowserTaskRecords())
-            .filter { it.taskId !in resumedIds }
-            // 1.79.0 (vc144): adhure-kaam notice sirf apne section
-            // me. Legacy blank-section tasks map to the current
-            // section at migration (stamped below, shown once).
-            .filter { SectionMemoryPolicy.taskInSection(it.sectionId, currentSection) }
-        unfinished.filter { it.sectionId.isBlank() && currentSection.isNotBlank() }
-            .forEach { rec ->
-                runCatching { saveBrowserTaskRecord(rec.copy(sectionId = currentSection)) }
-            }
+    /** 2.0.1: adhure kaam ki list sirf user puche tab (jawab). */
+    internal fun adhureKaamAnswer(): String {
         val now = System.currentTimeMillis()
-        val skillEntries = TaskJournal.resumableForCard(
-            TaskJournalStore.load().filter { it.kind == TaskKind.SKILL },
-            now
-        ).filter { it.id != skillResumedId }
-        if (unfinished.isEmpty() && skillEntries.isEmpty()) return
-        // Notice-once per unchanged set (persisted hash).
-        val cardHash = ChatLoopGuard.cardSetHash(
-            unfinished.map { it.taskId } + skillEntries.map { it.id }
-        )
-        val prevHash = (JarvisStore.getSection(JarvisStore.SEC_RESUME_CARD_NOTICE) as? JSONObject)
-            ?.optString("hash", "")
-        if (!ChatLoopGuard.shouldPostCard(prevHash?.takeIf { it.isNotBlank() }, cardHash)) return
-        runCatching {
-            JarvisStore.setSection(
-                JarvisStore.SEC_RESUME_CARD_NOTICE,
-                JSONObject().put("hash", cardHash).put("postedAtMs", now)
-            )
+        val unfinished = BrowserTaskStore.unfinishedForResumeCard(loadBrowserTaskRecords())
+            .filter { !ResumeGate2010.shouldAutoArchive(it.status, it.updatedAtMs, now) }
+        if (unfinished.isEmpty()) {
+            return "Koi adhura kaam nahi hai bhai."
         }
-        val body = StringBuilder("Adhure kaam (Force Stop / kill ke baad):\n")
-        body.append("Jarvis band ho gaya tha (Force Stop ya system kill) — dobara kholo to kaam wapas shuru hoga.\n")
-        if (unfinished.isNotEmpty()) {
-            val lines = unfinished.mapIndexed { i, t ->
-                "${i + 1}. ${t.goal.take(60)} — ${t.displayStatus()} (step ${t.stepIndex + 1})"
-            }
-            body.append(lines.joinToString("\n"))
-            body.append("\n\"<kaam> dobara shuru karo\" ya \"<kaam> chhod do\" bolo — ya \"adhure kaam resume karo\" / \"adhure kaam discard karo\".")
+        val lines = unfinished.mapIndexed { i, task ->
+            "${i + 1}. ${task.goal.take(60)} — ${task.displayStatus()}"
         }
-        if (skillEntries.isNotEmpty()) {
-            body.append("\nSkills:\n")
-            val skillLines = skillEntries.map { e ->
-                val stateWord = when (e.status) {
-                    JournalStatus.FAILED -> "step fail hua — skill ka naam bolo to dobara chalega"
-                    else -> "dobara shuru hoga"
-                }
-                "• ${e.goal.take(60)} — skill step ${e.stepIndex + 1} par ruka (${e.remainingSkillSteps.size} steps bache, $stateWord)"
-            }
-            body.append(skillLines.joinToString("\n"))
-        }
-        JarvisStateRepository.addChatMessage("Jarvis", body.toString())
-        persistChat()
+        return "Adhure kaam ye hain:\n" + lines.joinToString("\n") +
+            "\nAage badhana ho to bolo: \"adhure kaam resume karo\". Chhodna ho to \"adhure kaam discard karo\"."
     }
 
     /**
@@ -4668,11 +4548,10 @@ class JarvisAgentEngine(
                         skipFrom++
                     }
                     if (skipFrom > from) {
-                        JarvisStateRepository.addChatMessage(
-                            "Jarvis",
-                            "Resume: '${record.goal.take(60)}' — ${skipFrom - from} step(s) live page par pehle se ho chuke hain (SKIPPED), step ${skipFrom + 1} se aage badh raha hoon."
+                        JarvisStateRepository.addDiagnostic(
+                            "resume", "STEPS_SKIPPED",
+                            "${skipFrom - from} step live page par pehle se ho chuke, step ${skipFrom + 1} se aage"
                         )
-                        persistChat()
                     }
                 }
             }
@@ -4687,16 +4566,9 @@ class JarvisAgentEngine(
             when (decision) {
                 NextStepDecision.RUN_PERSISTED_STEP -> {
                     val step = record.steps.getOrNull(skipFrom) ?: record.goal
-                    JarvisStateRepository.addChatMessage(
-                        "Jarvis",
-                        "Resume kar raha hoon: '${record.goal.take(60)}' (step ${skipFrom + 1} se, extracts kept)."
-                    )
-                    persistChat()
-                    // Re-enter through the single user-command choke
-                    // point — the step runs as a fresh command with
-                    // the full Talker/Executor path (no private
-                    // launcher overload exists for a bare goal).
-                    handleUserCommand(step)
+                    // 2.0.1: internal resume — user ke naam se
+                    // message kabhi nahi, process line kabhi nahi.
+                    handleUserCommand(step, suppressYouLine = true)
                 }
                 NextStepDecision.RUN_PLAN_VERSION_STEP,
                 NextStepDecision.REPLAY_PATTERN,
@@ -4704,19 +4576,14 @@ class JarvisAgentEngine(
                     // No persisted step left — the loop re-plans
                     // from the task goal (one model call, then park
                     // with NeedInfo if it cannot proceed).
-                    JarvisStateRepository.addChatMessage(
-                        "Jarvis",
-                        "Resume kar raha hoon: '${record.goal.take(60)}' — aage ka step dobara plan kar raha hoon."
-                    )
-                    persistChat()
-                    handleUserCommand(record.goal)
+                    handleUserCommand(record.goal, suppressYouLine = true)
                 }
                 NextStepDecision.SKIP_ALREADY_DONE -> {
                     saveBrowserTaskRecord(record.copy(status = "DONE"))
                     // 1.36.14 (F2''): a finished task must REPORT
                     // itself — this DONE is spoken, not chat-only,
                     // so a resumed check's result is heard.
-                    val doneLine = "Resume: '${record.goal.take(60)}' — live page par kaam pehle se pura hai."
+                    val doneLine = "'${record.goal.take(60)}' — live page par kaam pehle se pura hai bhai."
                     JarvisStateRepository.addChatMessage("Jarvis", doneLine)
                     persistChat()
                     speak(doneLine, alreadyPostedToChat = true)
@@ -4726,7 +4593,7 @@ class JarvisAgentEngine(
                     // 1.36.14 (F2''): a parked task is a BLOCKER —
                     // it is spoken (the user must answer), not
                     // left as a chat-only line.
-                    val parkLine = "Resume: '${record.goal.take(60)}' — aage ka step guess nahi kar raha (parked). Batao kya karna hai."
+                    val parkLine = "'${record.goal.take(60)}' aage badhane ke liye ek jaankari chahiye bhai — batao kya karna hai."
                     JarvisStateRepository.addChatMessage("Jarvis", parkLine)
                     persistChat()
                     speak(parkLine, alreadyPostedToChat = true)
@@ -5269,12 +5136,9 @@ class JarvisAgentEngine(
             return false
         }
         val parkedQ = AgentPlanStore.loadParkedQuestion(context)?.takeIf { it.kind == "loop" }?.question
-        JarvisStateRepository.addChatMessage(
-            "Jarvis",
-            "Pichla kaam dobara shuru kar raha hoon — '${goal.take(80)}'." +
-                if (lastSummary.isNotBlank()) " (${lastSummary.take(100)})" else ""
+        JarvisStateRepository.addDiagnostic(
+            "loop", "EXPLICIT_LOOP_RESUME", "user bola tab loop aage badha"
         )
-        planPersistChat()
         val seeded = ArrayList<String>(traj)
         if (parkedQ != null) {
             seeded.add("Pichli baar sawal poochha tha (jawab nahi mila): $parkedQ")
@@ -5371,11 +5235,9 @@ class JarvisAgentEngine(
         ).firstOrNull() ?: return null
         if (entry.skillId.isBlank() || entry.remainingSkillSteps.isEmpty()) return null
         runCatching { TaskJournalStore.markStatus(entry.id, JournalStatus.CONTINUED) }
-        JarvisStateRepository.addChatMessage(
-            "Jarvis",
-            "Skill dobara shuru kar raha hoon — '${entry.goal.take(60)}' (step ${entry.stepIndex + 1} se, ${entry.remainingSkillSteps.size} steps bache)."
+        JarvisStateRepository.addDiagnostic(
+            "skill", "EXPLICIT_SKILL_RESUME", "user bola tab skill aage badha"
         )
-        planPersistChat()
         // Same executor as the loop's EXECUTE_SKILL step, launched
         // as the engine's activeTaskJob (so a concurrent turn sees
         // "task running" instead of racing it). The resume entry
@@ -5988,7 +5850,9 @@ class JarvisAgentEngine(
         // non-matching turns are byte-for-byte unchanged.
         // Gemini-provider only: other providers fall through to
         // today's behaviour (LLM loop / OPEN_BROWSER browse).
-        if (prefs.provider == AiProvider.GEMINI && isCurrentInfoQuestion(lower)) {
+        if (prefs.provider == AiProvider.GEMINI &&
+            (isCurrentInfoQuestion(lower) || LiveInfo2010.isAboutRequest(trimmed))
+        ) {
             scope.launch {
                 try {
                     // 1.76.0 (vc141 AI Mode): Google AI Mode is
@@ -6491,8 +6355,13 @@ class JarvisAgentEngine(
         rawCommand: String,
         origin: RunOrigin.Origin = RunOrigin.Origin.UI,
         attendance: RunOrigin.Attendance = RunOrigin.Attendance.PRESENT,
-        executionSurface: String = "foreground"
+        executionSurface: String = "foreground",
+        // 2.0.1: internal turn (resume/routine/automation/Work
+        // restart) ki "You:" line kabhi nahi. Default: TRIGGER
+        // origin = user ne abhi nahi bola = suppress.
+        suppressYouLine: Boolean = origin != RunOrigin.Origin.UI
     ) {
+        suppressYouThisTurn = suppressYouLine
         // 1.79.0 (vc144, P0 user-line): post the user's words
         // SYNCHRONOUSLY at entry with a FRESH turn id, before the
         // async intent router. Root cause of "mera message chat me
@@ -6503,7 +6372,7 @@ class JarvisAgentEngine(
         // before the reset. The router delay (up to 9 s) also let
         // a stall-resume notice land before the user's own line.
         val entryTrimmed = rawCommand.trim()
-        if (entryTrimmed.isNotEmpty() &&
+        if (!suppressYouLine && entryTrimmed.isNotEmpty() &&
             !entryTrimmed.startsWith(RoutineStore.ROUTINE_RUN_MARKER) &&
             !entryTrimmed.startsWith(AutomationStore.AUTOMATION_RUN_MARKER) &&
             !entryTrimmed.startsWith(AutomationStore.AUTOMATION_APPROVE_POST_MARKER) &&
@@ -6532,7 +6401,7 @@ class JarvisAgentEngine(
             !StructuredIntentRouter.shouldConsult(trimmedTurn, guard)
         ) {
             handleUserCommandInternal(
-                rawCommand, origin, attendance, executionSurface
+                rawCommand, origin, attendance, executionSurface, suppressYouLine
             )
             return
         }
@@ -6543,7 +6412,7 @@ class JarvisAgentEngine(
                 }
             }.getOrNull()
             handleUserCommandInternal(
-                rawCommand, origin, attendance, executionSurface
+                rawCommand, origin, attendance, executionSurface, suppressYouLine
             )
         }
     }
@@ -6552,8 +6421,10 @@ class JarvisAgentEngine(
         rawCommand: String,
         origin: RunOrigin.Origin = RunOrigin.Origin.UI,
         attendance: RunOrigin.Attendance = RunOrigin.Attendance.PRESENT,
-        executionSurface: String = "foreground"
+        executionSurface: String = "foreground",
+        suppressYouLine: Boolean = origin != RunOrigin.Origin.UI
     ) {
+        suppressYouThisTurn = suppressYouLine
         val trimmed = rawCommand.trim()
         if (trimmed.isEmpty()) return
         setRunContext(origin, attendance, executionSurface)
@@ -6593,25 +6464,18 @@ class JarvisAgentEngine(
                 false
             } else true
         }
-        if (waitingRun != null && trimmed.split(Regex("\\s+")).size > 3) {
-            val beforeQueue = loadTaskCenterQueue()
-            val (queue, _) = TaskCenterQueue.enqueue(
-                beforeQueue,
-                SectionMemoryPolicy.queueKey(JarvisStateRepository.currentSectionId()),
-                rawCommand, origin.name, System.currentTimeMillis()
+        if (waitingRun != null && trimmed.split(Regex("\\s+")).size > 3 &&
+            !ResumeGate2010.explicitResumeRequested(trimmed)
+        ) {
+            // 2.0.1 (user rule 8): jo user bole wahi kare — naya
+            // command purane waiting run ke peeche queue me nahi
+            // fasega (export: follow-up notice repeat + kaam atka).
+            // Waiting run chup-chaap band, naya command seedha chale.
+            saveInbox(RunInbox.markTerminal(loadInbox(), waitingRun.id, done = false, System.currentTimeMillis()))
+            JarvisStateRepository.addDiagnostic(
+                "inbox", "WAITING_SUPERSEDED_SILENT",
+                "naya command aaya — waiting run band, queue hijack nahi (2.0.1)"
             )
-            saveTaskCenterQueue(queue)
-            postYouAtEntry(trimmed)
-            // Notice only when the item was actually added —
-            // a deduped re-queue stays silent (loop-breaker).
-            if (queue.items.size > beforeQueue.items.size) {
-                JarvisStateRepository.addChatMessage(
-                    "Jarvis",
-                    "Pehle wale kaam ka jawab chahiye ('${waitingRun.goal.take(60)}') — ye follow-up queue me daal diya, jawab aate hi karunga."
-                )
-            }
-            runCatching { persistChat() }
-            return
         }
         // 1.36.12 (C1): a fresh user command ends the stop window —
         // parked-turn replay is allowed again from here on.
@@ -6847,7 +6711,7 @@ class JarvisAgentEngine(
             if (target != null && target.status in setOf("RUNNING", "QUEUED", "PARKED") && !target.discarded) {
                 resumeBrowserTask(target.taskId)
             }
-            return handleUserCommand(instruction)
+            return handleUserCommand(instruction, suppressYouLine = true)
         }
 
         // 1.34.0 (multitask §3.2): the Force-Stop resume card is
@@ -6865,7 +6729,12 @@ class JarvisAgentEngine(
                 is ResumeCardAction.Resume -> resumeBrowserTask(resumeAction.taskId)
                 is ResumeCardAction.Discard -> discardBrowserTask(resumeAction.taskId)
                 ResumeCardAction.ResumeAll -> {
-                    unfinishedTasks.forEach { resumeBrowserTask(it.taskId) }
+                    // 2.0.1: ek baar me EK kaam — saare ek saath
+                    // resume karne se har ek pichle ko kaat deta tha
+                    // ("Pehla kaam rok diya" jaal). Baaki adhure rehte
+                    // hain, user phir bole to agla.
+                    unfinishedTasks.maxByOrNull { it.updatedAtMs }
+                        ?.let { resumeBrowserTask(it.taskId) }
                 }
                 ResumeCardAction.DiscardAll -> {
                     unfinishedTasks.forEach { discardBrowserTask(it.taskId) }
@@ -6874,32 +6743,101 @@ class JarvisAgentEngine(
             return
         }
 
+        // 2.0.1 (vc166): adhure kaam sirf puche tab; purana kaam
+        // sirf explicit resume par. Greeting/naya kaam yahan kabhi
+        // nahi rukta — gate sirf saaf resume/query shabdon par.
+        if (activeTaskGoal1910 == null && ResumeGate2010.adhureQueryRequested(trimmed)) {
+            val answer = adhureKaamAnswer()
+            JarvisStateRepository.addChatMessage("Jarvis", answer)
+            persistChat()
+            scope.launch { speak(answer, alreadyPostedToChat = true, terminal = true) }
+            return
+        }
+        if (activeTaskGoal1910 == null && ResumeGate2010.explicitResumeRequested(trimmed)) {
+            val latest = unfinishedTasks.maxByOrNull { it.updatedAtMs }
+            val resumed = if (latest != null) {
+                resumeBrowserTask(latest.taskId); true
+            } else {
+                explicitResumePersisted()
+            }
+            val line = if (resumed) {
+                "Theek hai bhai, adhura kaam aage badha raha hoon."
+            } else {
+                "Koi adhura kaam nahi hai bhai — naya kaam bolo, wahi karunga."
+            }
+            JarvisStateRepository.addChatMessage("Jarvis", line)
+            persistChat()
+            scope.launch { speak(line, alreadyPostedToChat = true, terminal = true) }
+            return
+        }
+
+        // 2.0.1 (website workflow): pehle plan + sawal, code baad
+        // me. Pending plan ka jawab aaye to usi hisaab se build.
+        val pendingSiteGoal = (JarvisStore.getSection(JarvisStore.SEC_WEBSITE_PLAN) as? JSONObject)
+            ?.optString("goal", "")?.takeIf { it.isNotBlank() }
+        if (pendingSiteGoal != null && activeTaskGoal1910 == null) {
+            val low = trimmed.lowercase()
+            if (low in setOf("chhod do", "cancel", "rehne do", "mat banao")) {
+                runCatching { JarvisStore.setSection(JarvisStore.SEC_WEBSITE_PLAN, null) }
+                val line = "Theek hai bhai, website wala plan chhod diya."
+                JarvisStateRepository.addChatMessage("Jarvis", line)
+                persistChat()
+                scope.launch { speak(line, alreadyPostedToChat = true, terminal = true) }
+                return
+            }
+            if (!com.jarvis.autonomous.data.WebsitePlan2010.isWebsiteBuildRequest(trimmed)) {
+                runCatching { JarvisStore.setSection(JarvisStore.SEC_WEBSITE_PLAN, null) }
+                val goal = com.jarvis.autonomous.data.WebsitePlan2010.buildGoal(
+                    pendingSiteGoal, trimmed
+                )
+                JarvisStateRepository.addDiagnostic(
+                    "website", "PLAN_APPROVED_BUILD", "plan ke jawab ke baad build shuru"
+                )
+                return handleUserCommand(goal, suppressYouLine = true)
+            }
+            // Nayi website request purane pending ko badal degi (neeche).
+        }
+        if (activeTaskGoal1910 == null &&
+            com.jarvis.autonomous.data.WebsitePlan2010.isWebsiteBuildRequest(trimmed) &&
+            !com.jarvis.autonomous.data.WebsitePlan2010.planAlreadyApproved(trimmed)
+        ) {
+            runCatching {
+                JarvisStore.setSection(
+                    JarvisStore.SEC_WEBSITE_PLAN,
+                    JSONObject().put("goal", trimmed)
+                        .put("askedAtMs", System.currentTimeMillis())
+                )
+            }
+            val plan = com.jarvis.autonomous.data.WebsitePlan2010.planText(trimmed)
+            JarvisStateRepository.addChatMessage("Jarvis", plan)
+            persistChat()
+            scope.launch {
+                speak(
+                    "Plan bana diya hai bhai, chat me dekho aur sawalon ke jawab de do — phir website banaunga.",
+                    terminal = true
+                )
+            }
+            return
+        }
+
         // Interrupted background browse (checked once per process):
         // ask to retry, never auto-load and never invent content.
         // The prompt is for the NEXT command, so this same call
         // must not consume the pending approval as its own answer.
+        // 2.0.1: interrupted browse khud-se nahi bolega — pehle
+        // agle user command par "Browsing ruk gaya" ghus jata tha.
+        // Sirf diagnostic; user phir bole to naya kaam chalega.
         var justSetInterrupted = false
         if (!interruptedBrowseChecked) {
             interruptedBrowseChecked = true
             val interruptedUrl = JarvisBackgroundBrowser.takeInterruptedBrowse(context)
             if (interruptedUrl != null) {
-                pendingBrowserApprovalUrl = interruptedUrl
-                pendingBrowserShowPage = false
-                justSetInterrupted = true
-                // R3.10: the interrupted-browse question gets a card
-                // (the tap answer retries it, like the voice answer).
-                JarvisStateRepository.setTalkerCard(
-                    TalkerCard(
-                        kind = TalkerCardKind.APPROVAL,
-                        title = "Browsing ruk gaya — dobara koshish karun?",
-                        body = interruptedUrl,
-                        approvalUrl = interruptedUrl
-                    )
+                JarvisStateRepository.addDiagnostic(
+                    "browser", "INTERRUPTED_SILENT",
+                    "interrupted browse chup-chaap chhoda (2.0.1)"
                 )
-                scope.launch { speak("Browsing ruk gaya, dobara koshish karun?") }
             }
         }
-
         // Pending browser approval: the immediately following
         // command is the answer. Affirmative -> load it; a bare
         // negation ("nahi") declines and stops (A-C5) instead of
@@ -7232,10 +7170,8 @@ class JarvisAgentEngine(
                         // before non-trivial work executes.
                         ClaudeStyleLoop.planFor(effectiveGoal, verdict)
                             ?.let { plan ->
-                                JarvisStateRepository.addChatMessage(
-                                    "Jarvis", plan.chatCard()
-                                )
-                                persistChat()
+                                // 2.0.1: generic template plan chat
+                                // me nahi — internal diagnostic hi.
                                 JarvisStateRepository.addDiagnostic(
                                     "plan", "PLAN_ARTEFACT",
                                     "intent=${plan.intent} steps=${plan.steps.size} rev=${plan.revision}"
@@ -9046,11 +8982,9 @@ class JarvisAgentEngine(
             previousActions.add(
                 "Follow-up (queued while a run was waiting): ${queuedFollowUp.goal}"
             )
-            JarvisStateRepository.addChatMessage(
-                "Jarvis",
-                "Queued follow-up bhi kar raha hoon: '${queuedFollowUp.goal.take(80)}'"
+            JarvisStateRepository.addDiagnostic(
+                "inbox", "QUEUED_FOLLOWUP_INTERNAL", "purana queued follow-up context me liya"
             )
-            runCatching { persistChat() }
         }
         // R1 (N3): the loop is budget-gated, not step-counted. The
         // budget is per-run and in-memory (a LOOP task has no
@@ -13836,7 +13770,7 @@ class JarvisAgentEngine(
         }
         JarvisStateRepository.addChatMessage("Jarvis", "Routine '${routine.name}' chali — ${routine.command}")
         persistChat()
-        handleUserCommand(routine.command)
+        handleUserCommand(routine.command, suppressYouLine = true)
     }
 
     /** Find a routine by name (exact case-insensitive first, then a unique contains-match). Null when none / ambiguous. */
