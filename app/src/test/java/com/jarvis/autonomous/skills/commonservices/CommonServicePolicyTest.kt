@@ -170,7 +170,12 @@ class CommonServicePolicyTest {
                     pattern.id,
                     CommonServicePolicy.Entities(
                         flightNumber = "6E123", crop = "makka", city = "Purnea",
-                        shop = ShopDaily1970.ShopEntities(product = "phone")
+                        shop = ShopDaily1970.ShopEntities(product = "phone"),
+                        slice4 = ResultsJobsNearby1990.Entities(
+                            ResultsJobsNearby1990.Kind.NEARBY,
+                            board = "CBSE", role = "Teacher",
+                            category = "Hospital", city = "Purnea"
+                        )
                     )
                 )
                 assertNotNull("${pattern.id} needs a query builder", query)
