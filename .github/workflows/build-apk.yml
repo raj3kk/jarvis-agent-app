@@ -333,6 +333,19 @@ jobs:
           fi
           echo "Creator MCP gate OK"
 
+      # 1.89.0 (vc154) C17/C18: unreviewed write band + personal
+      # data gate pin (grep gate).
+      - name: Spaces connectors gate (1.89.0)
+        run: |
+          set -e
+          grep -q "BLOCKED_UNREVIEWED" app/src/main/java/com/jarvis/autonomous/data/SpacesConnectors.kt
+          grep -q "BLOCKED_PERSONAL_DATA" app/src/main/java/com/jarvis/autonomous/data/SpacesConnectors.kt
+          grep -q "domainAllowed" app/src/main/java/com/jarvis/autonomous/data/SpacesConnectors.kt
+          if grep -nE "eval\\(|ScriptEngine|Rhino" app/src/main/java/com/jarvis/autonomous/data/SpacesConnectors.kt; then
+            echo "FAIL: sandbox me eval engine nahi aayega"; exit 1
+          fi
+          echo "Spaces connectors gate OK"
+
       - name: Rename release APK to Jarvis2026.apk
         run: |
           set -e

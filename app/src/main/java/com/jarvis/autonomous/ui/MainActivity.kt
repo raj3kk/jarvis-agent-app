@@ -1309,6 +1309,11 @@ fun JarvisMainApp(
                 25 -> CreatorMcpScreen(
                     onSendTextCommand = onSendTextCommand
                 )
+
+                // 1.89.0 (vc154): Spaces & Connectors section 26.
+                26 -> SpacesConnectorsScreen(
+                    onSendTextCommand = onSendTextCommand
+                )
             }
         }
         }
