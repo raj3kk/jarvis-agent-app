@@ -268,9 +268,9 @@ class CafePolicyTest {
             "edistrict.up.gov.in",
             CafeStatePortals.verifiedFor("Uttar Pradesh")?.host
         )
-        assertNull(CafeStatePortals.verifiedFor("Sikkim"))
+        assertEquals("sso.sikkim.gov.in", CafeStatePortals.verifiedFor("Sikkim")?.host) // Cafe 2 verified
         // Candidate by pattern is GOV_UNLISTED, never OFFICIAL.
-        val candidate = CafeStatePortals.candidateHostFor("Sikkim")
+        val candidate = CafeStatePortals.candidateHostFor("Tripura")
         assertEquals(
             CafePortalPolicy.HostVerdict.GOV_UNLISTED,
             CafePortalPolicy.verdictForHost(candidate)

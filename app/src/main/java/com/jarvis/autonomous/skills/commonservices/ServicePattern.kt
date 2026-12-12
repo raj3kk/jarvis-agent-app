@@ -130,6 +130,55 @@ object ServicePatternRegistry {
             prepareOnly = true,
             skillId = "cat-train-enquiry"
         ),
+        // Slice 2 (1.94.0): book-to-payment-gate, prepareOnly.
+        ServicePattern(
+            id = "train-booking",
+            title = "Train ticket booking taiyaari",
+            sourceKind = SourceKind.OFFICIAL_PAGE,
+            sourceName = "IRCTC train search (official) + tulna",
+            sourceUrl = "https://www.irctc.co.in/nget/train-search",
+            loginWall = LoginWall.SESSION_OR_PARK,
+            extractFields = listOf("trains", "class availability", "fare + convenience fee", "WL/RAC"),
+            watchable = true,
+            prepareOnly = true,
+            skillId = "cat-booking-prepare"
+        ),
+        ServicePattern(
+            id = "flight-booking",
+            title = "Flight booking taiyaari",
+            sourceKind = SourceKind.OFFICIAL_PAGE,
+            sourceName = "Google Flights tulna + airline site",
+            sourceUrl = "https://www.google.com/travel/flights",
+            loginWall = LoginWall.SESSION_OR_PARK,
+            extractFields = listOf("flights", "landed price", "baggage", "cancellation"),
+            watchable = true,
+            prepareOnly = true,
+            skillId = "cat-booking-prepare"
+        ),
+        ServicePattern(
+            id = "bus-booking",
+            title = "Bus ticket booking taiyaari",
+            sourceKind = SourceKind.OFFICIAL_PAGE,
+            sourceName = "redBus tulna + state RTC official site",
+            sourceUrl = "https://www.redbus.in/",
+            loginWall = LoginWall.SESSION_OR_PARK,
+            extractFields = listOf("buses", "fare + fee", "seat", "boarding point"),
+            watchable = true,
+            prepareOnly = true,
+            skillId = "cat-booking-prepare"
+        ),
+        ServicePattern(
+            id = "hotel-booking",
+            title = "Hotel booking taiyaari",
+            sourceKind = SourceKind.OFFICIAL_PAGE,
+            sourceName = "MMT/Goibibo/Booking tulna (kul price + cancellation)",
+            sourceUrl = "https://www.makemytrip.com/hotels/",
+            loginWall = LoginWall.SESSION_OR_PARK,
+            extractFields = listOf("hotels", "total price + tax", "cancellation", "pay-at-hotel"),
+            watchable = true,
+            prepareOnly = true,
+            skillId = "cat-booking-prepare"
+        ),
         ServicePattern(
             id = "flight-status",
             title = "Flight status",
@@ -379,6 +428,9 @@ object ServicePatternRegistry {
             "fuel-price" -> "Aaj petrol diesel ka rate batao"
             "mandi-price" -> "$label ka mandi bhav batao"
             "cricket-score" -> "Cricket score batao"
+            "train-booking" -> "PNR $entityKey ka status check karke batao"
+            "flight-booking", "bus-booking", "hotel-booking" ->
+                "Meri booking $entityKey ka status check karke batao"
             else -> "$label check karke batao"
         }
 

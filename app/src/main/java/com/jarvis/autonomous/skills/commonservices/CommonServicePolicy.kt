@@ -36,6 +36,7 @@ object CommonServicePolicy {
         val currencyFrom: String? = null,
         val currencyTo: String? = null,
         val dateMs: Long? = null,
+        val booking: BookingPrepare1940.BookingEntities? = null,
         val wantsWatch: Boolean = false,
         val wantsList: Boolean = false
     )
@@ -230,6 +231,15 @@ object CommonServicePolicy {
             wantsList = wantsList
         )
 
+        // Booking-id capture after the user booked ("booking ho gaya PNR ...").
+        BookingPrepare1940.extractBookingId(text)?.let { bid ->
+            val kind = if (bid.length == 10 && bid.all { it.isDigit() }) {
+                BookingPrepare1940.Kind.TRAIN
+            } else BookingPrepare1940.Kind.FLIGHT
+            val booking = BookingPrepare1940.BookingEntities(kind = kind, bookingId = bid)
+            return Classification(kind.patternId, base.copy(booking = booking))
+        }
+
         // Vehicle: plate shape, or vehicle words (plate may be missing -> ask).
         if (plate != null || has(
                 lower, "gaadi", "gadi", "vehicle", "number plate", "rc details",
@@ -267,6 +277,43 @@ object CommonServicePolicy {
             }
         }
 
+        // Slice 2 booking-prepare (before status: "ticket book"
+        // must never fall into a status/search pattern). Payment
+        // gate park is in BookingPrepare1940 — SL-1/3/4 untouched.
+        val bookingKind = when {
+            has(lower, "hotel", "kamra book", "room book", "stay book") ->
+                BookingPrepare1940.Kind.HOTEL
+            has(lower, "bus ticket", "bus book", "bus ki ticket") ->
+                BookingPrepare1940.Kind.BUS
+            has(lower, "flight") && has(
+                lower, "book", "ticket", "chahiye", "sasti", "fare", "price"
+            ) && base.flightNumber == null -> BookingPrepare1940.Kind.FLIGHT
+            has(lower, "train", "rail") && has(
+                lower, "book", "ticket", "tatkal", "seat", "reservation"
+            ) && !has(lower, "pnr", "kahan hai", "running") ->
+                BookingPrepare1940.Kind.TRAIN
+            has(lower, "ticket book", "booking kar", "book kar do", "book karo") ->
+                BookingPrepare1940.Kind.TRAIN
+            else -> null
+        }
+        if (bookingKind != null) {
+            val booking = BookingPrepare1940.BookingEntities(
+                kind = bookingKind,
+                route = BookingPrepare1940.extractRoute(text),
+                city = base.city ?: BookingPrepare1940.extractRoute(text)?.to,
+                dateMs = base.dateMs,
+                travelClass = BookingPrepare1940.extractClass(text),
+                quota = BookingPrepare1940.extractQuota(text),
+                passengers = BookingPrepare1940.extractPassengers(text),
+                tatkal = lower.contains("tatkal"),
+                bookingId = BookingPrepare1940.extractBookingId(text)
+            )
+            return Classification(
+                bookingKind.patternId,
+                base.copy(booking = booking),
+                BookingPrepare1940.missingQuestion(booking)
+            )
+        }
         // Flight status (before train: "flight" is unambiguous).
         if (has(lower, "flight", "hawai jahaz", "plane")) {
             return if (base.flightNumber != null) {
@@ -403,6 +450,8 @@ object CommonServicePolicy {
         ).joinToString(" ")
         "cricket-score" -> "cricket live score today India match"
         "bill-recharge" -> entities.biller?.let { "$it recharge plans India price validity" }
+        "train-booking", "flight-booking", "bus-booking", "hotel-booking" ->
+            entities.booking?.let { BookingPrepare1940.searchQuery(it) }
         else -> null
     }
 }
