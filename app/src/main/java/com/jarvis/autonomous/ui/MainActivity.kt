@@ -1299,6 +1299,11 @@ fun JarvisMainApp(
                     onSendTextCommand = onSendTextCommand,
                     onStopSpeaking = onStopTask
                 )
+
+                // 1.87.0 (vc152): Lite & People section 24.
+                24 -> LitePeopleScreen(
+                    onSendTextCommand = onSendTextCommand
+                )
             }
         }
         }
