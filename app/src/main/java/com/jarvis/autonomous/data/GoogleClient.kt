@@ -315,6 +315,88 @@ object GoogleClient {
         )
     }
 
+    // ---- 1.90.0 (vc155) — Drive list/search + billing ready ----
+
+    data class DriveFileSummary(
+        val id: String, val name: String, val mimeType: String,
+        val modifiedTime: String, val size: Long?
+    )
+
+    sealed interface DriveListResult {
+        data class Ok(val files: List<DriveFileSummary>) : DriveListResult
+        data class Err(val message: String) : DriveListResult
+    }
+
+    /**
+     * GET /api/google/drive/files — user ke apne OAuth token se
+     * list/search (hub v63). Google juda na ho to imaandaar
+     * error; fake connected/list kabhi nahi.
+     */
+    suspend fun driveList(context: Context, q: String?, maxResults: Int): DriveListResult {
+        val deviceId = deviceIdOrNull(context)
+            ?: return DriveListResult.Err("Device paired nahi hai — pehle pairing karo.")
+        val clean = GmailDriveActivity.cleanQuery(q ?: "")
+        val query = buildString {
+            append("/api/google/drive/files?device_id=$deviceId")
+            if (clean.isNotBlank()) append("&q=${java.net.URLEncoder.encode(clean, "UTF-8")}")
+            append("&max_results=${GmailDriveActivity.clampDriveResults(maxResults)}")
+        }
+        val json = getSigned(context, query)
+            ?: return DriveListResult.Err("Hub se jawab nahi mila — pairing ya network check karo.")
+        if (!json.optBoolean("ok", false)) return DriveListResult.Err(hubError(json))
+        val files = mutableListOf<DriveFileSummary>()
+        val arr = json.optJSONArray("files") ?: return DriveListResult.Ok(files)
+        for (i in 0 until arr.length()) {
+            val f = arr.optJSONObject(i) ?: continue
+            files.add(
+                DriveFileSummary(
+                    id = f.optString("id", ""),
+                    name = f.optString("name", ""),
+                    mimeType = f.optString("mimeType", ""),
+                    modifiedTime = f.optString("modifiedTime", ""),
+                    size = if (f.has("size") && !f.isNull("size")) f.optLong("size") else null
+                )
+            )
+        }
+        return DriveListResult.Ok(files.filter { it.id.isNotBlank() })
+    }
+
+    sealed interface BillingReadyResult {
+        data class Ok(val ready: GmailDriveActivity.BillingReady) : BillingReadyResult
+        data class Err(val message: String) : BillingReadyResult
+    }
+
+    /**
+     * GET /api/billing/ready-state — VPA value kabhi nahi aati,
+     * sirf configured hai ya nahi; activation gated imaandaar.
+     */
+    suspend fun billingReadyState(context: Context): BillingReadyResult {
+        val deviceId = deviceIdOrNull(context)
+            ?: return BillingReadyResult.Err("Device paired nahi hai — pehle pairing karo.")
+        val json = getSigned(context, "/api/billing/ready-state?device_id=$deviceId")
+            ?: return BillingReadyResult.Err("Hub se jawab nahi mila — pairing ya network check karo.")
+        if (!json.optBoolean("ok", false)) {
+            return BillingReadyResult.Err(json.optString("detail", "Billing haalat nahi mili."))
+        }
+        val gates = mutableListOf<Pair<String, String>>()
+        val arr = json.optJSONArray("gates")
+        if (arr != null) {
+            for (i in 0 until arr.length()) {
+                val g = arr.optJSONObject(i) ?: continue
+                gates.add(g.optString("gate", "") to g.optString("status", ""))
+            }
+        }
+        return BillingReadyResult.Ok(
+            GmailDriveActivity.BillingReady(
+                vpaConfigured = json.optBoolean("vpa_configured", false),
+                activation = json.optString("activation", "gated"),
+                launch = json.optString("launch", "GATED"),
+                note = json.optString("note", ""),
+                gates = gates.filter { it.first.isNotBlank() }
+            )
+        )
+    }
+
     // ---- R4.8 (U27) — Drive write + Calendar (device-signed) ----
 
     /**

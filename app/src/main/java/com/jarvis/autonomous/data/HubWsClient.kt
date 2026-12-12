@@ -131,7 +131,8 @@ class HubWsClient(
          * once per hour (backstop tick) — never a tight loop.
          */
         private const val TERMINAL_RETRY_MIN_MS = 3_600_000L
-        private const val APP_VERSION = "1.36.1"
+        // vc155: asal version bhejo (pehle 1.36.1 atka tha).
+        private val APP_VERSION: String get() = com.jarvis.autonomous.BuildConfig.VERSION_NAME
         private const val CAPTCHA_NOTIFICATION_ID = 9101
     }
 
@@ -162,6 +163,11 @@ class HubWsClient(
     private var helloWatchdogJob: Job? = null
     private var stepJob: Job? = null
     private var attempt = 0
+    // vc155 root-cause: har socket ki pehchan (generation).
+    // Purane socket ka onClosed/onMessage naye socket ki
+    // haalat nahi bigaadega.
+    @Volatile private var generation = 0
+    @Volatile private var lastPongOrMessageMs = 0L
 
     @Volatile
     private var started = false
@@ -215,11 +221,15 @@ class HubWsClient(
         stopRequested = false
         terminalStop = false
         if (!prefs.pairingPaired) {
+            // vc155: started atka nahi rahega — pairing ke baad
+            // start() dobara chal sakega.
+            started = false
             setStatus(WsState.NOT_PAIRED, detail = "Paired nahi hai")
             return
         }
         deviceId = runCatching { PairingManager.deviceId(context) }.getOrDefault("")
         if (deviceId.isBlank()) {
+            started = false
             setStatus(WsState.NOT_PAIRED, detail = "Device id nahi mila")
             return
         }
@@ -294,7 +304,7 @@ class HubWsClient(
             diag("WS_CONNECT", "Hub WS connect try #${attempt + 1}")
             val terminal = connectOnce()
             if (stopRequested || terminalStop || terminal) return
-            val delayMs = BACKOFF_MS[minOf(attempt, BACKOFF_MS.lastIndex)]
+            val delayMs = GmailDriveActivity.backoffMs(attempt, Math.random())
             attempt++
             diag("WS_RECONNECT", "Dobara ${delayMs}ms me (try #${attempt + 1})")
             delay(delayMs)
@@ -306,27 +316,33 @@ class HubWsClient(
      * Returns true when the failure is TERMINAL (do not reconnect).
      */
     private suspend fun connectOnce(): Boolean {
+        val gen = ++generation
         val closed = kotlinx.coroutines.CompletableDeferred<Boolean>()
         val wsUrl = "wss://${PairingManager.HUB_URL.removePrefix("https://")}/ws/$deviceId"
         val request = Request.Builder().url(wsUrl).build()
         val listener = object : WebSocketListener() {
             override fun onOpen(ws: WebSocket, response: Response) {
+                if (gen != generation) { runCatching { ws.close(1000, "stale") }; return }
                 webSocket = ws
+                lastPongOrMessageMs = System.currentTimeMillis()
                 startPingLoop()
                 startHelloWatchdog()
                 sendHello()
             }
 
             override fun onMessage(ws: WebSocket, text: String) {
+                if (gen != generation) return
+                lastPongOrMessageMs = System.currentTimeMillis()
                 scope.launch { onTextMessage(text) }
             }
 
             override fun onClosing(ws: WebSocket, code: Int, reason: String) {
                 ws.close(1000, null)
+                onSocketEnded(code, "closed", reason)
             }
 
             override fun onClosed(ws: WebSocket, code: Int, reason: String) {
-                onSocketEnded(code, "closed")
+                onSocketEnded(code, "closed", reason)
             }
 
             override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
@@ -337,20 +353,22 @@ class HubWsClient(
                     setStatus(WsState.NOT_PAIRED, detail = "Paired nahi hai (hub ne mana kiya)")
                     diag("WS_NOT_PAIRED", "Hub upgrade 403 device_not_paired")
                 }
-                onSocketEnded(code, "failed")
+                onSocketEnded(code, "failed", "")
             }
 
-            private fun onSocketEnded(code: Int, how: String) {
+            private fun onSocketEnded(code: Int, how: String, reason: String) {
+                if (gen != generation) {
+                    if (!closed.isCompleted) closed.complete(false)
+                    return
+                }
                 pingJob?.cancel()
                 helloWatchdogJob?.cancel()
-                if (webSocket != null) {
-                    webSocket = null
-                }
-                if (code == 4401) {
-                    // DO: unauthorized (bad signature / replay / wrong device / hello timeout).
+                webSocket = null
+                if (GmailDriveActivity.isTerminalClose(code, reason)) {
+                    // Asli auth bandish — terminal latch.
                     markTerminalStop()
                     setStatus(WsState.UNAUTH, detail = "Pairing dobara karo")
-                    diag("WS_UNAUTH", "Socket 4401 unauthorized ($how)")
+                    diag("WS_UNAUTH", "Socket $code unauthorized ($how, $reason)")
                 } else if (!terminalStop) {
                     setStatus(WsState.OFFLINE, detail = "Connection toota ($how, code $code)")
                     diag("WS_CLOSE", "Socket $how, code $code")
@@ -364,9 +382,19 @@ class HubWsClient(
 
     private fun startPingLoop() {
         pingJob?.cancel()
+        val gen = generation
         pingJob = scope.launch {
-            while (!stopRequested) {
+            while (!stopRequested && gen == generation) {
                 delay(PING_INTERVAL_MS)
+                // vc155: half-open socket (NAT/Vivo sleep) —
+                // PONG deadline paar to band karke reconnect.
+                // Pehle CONNECTED atka rehta tha, kabhi judta nahi.
+                if (GmailDriveActivity.isHalfOpen(
+                        lastPongOrMessageMs, System.currentTimeMillis())) {
+                    diag("WS_HALF_OPEN", "PONG deadline paar — socket band, dobara judenge")
+                    runCatching { webSocket?.close(1000, "half_open") }
+                    return@launch
+                }
                 val sent = runCatching {
                     webSocket?.send("{\"type\":\"PING\"}") ?: false
                 }.getOrDefault(false)
