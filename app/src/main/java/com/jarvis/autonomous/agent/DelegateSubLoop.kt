@@ -145,6 +145,16 @@ class DelegateSubLoop(
                 else -> "Sub-task ended ($endReason) after ${steps.size} steps."
             }
         }
+        // 1.96.0 (U5/U9/U10): subagent discussion stays background;
+        // the report to the main model carries the Survival1960
+        // next step so a stuck/dead helper never stops the work —
+        // restart, do-it-self, or resume. User hears only the
+        // final result from the main model, never this report.
+        val survival = Survival1960.forSubagentEnd(endReason)
+        if (survival != null) {
+            report += " [survival: ${survival.condition} -> ${survival.action}" +
+                (if (survival.parkReason.isNotBlank()) " park=${survival.parkReason}" else "") + "]"
+        }
         val disable = endReason in setOf("FAILURES", "MODEL_FAILED", "CANCELLED")
         return SubResult(report, steps, callsUsed, endReason, disable)
     }
