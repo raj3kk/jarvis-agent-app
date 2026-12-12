@@ -1304,6 +1304,11 @@ fun JarvisMainApp(
                 24 -> LitePeopleScreen(
                     onSendTextCommand = onSendTextCommand
                 )
+
+                // 1.88.0 (vc153): Creator & MCP section 25.
+                25 -> CreatorMcpScreen(
+                    onSendTextCommand = onSendTextCommand
+                )
             }
         }
         }
