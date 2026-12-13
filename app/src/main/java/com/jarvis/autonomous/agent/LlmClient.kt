@@ -951,7 +951,23 @@ class LlmClient(private val prefs: JarvisPreferences) {
             appendLine("=== TASK BUDGET (R1 N3 — no step count exists): ${budgetLine ?: "LLM calls max ${prefs.llmCallsPerTask}, 15-min watchdog"} ===")
             if (previousActions.isNotEmpty()) {
                 appendLine("=== PREVIOUS TURNS IN THIS TASK ===")
-                previousActions.takeLast(8).forEach { appendLine("- $it") }
+                // 2.0.3 dead-code wiring: ContextCompressor asal
+                // me chalta hai — purane turn ek line me fold,
+                // aakhri 3 pure, user ke shabd kabhi fold nahi.
+                // Pehle takeLast(8) purane turn chup-chaap gira
+                // deta tha; ab 20 tak fold hokar rehte hain.
+                val turns = previousActions.takeLast(20).map { line ->
+                    ContextCompressor.Turn(
+                        kind = if (line.startsWith("You:") ||
+                            line.startsWith("User:"))
+                            ContextCompressor.TurnKind.USER
+                        else ContextCompressor.TurnKind.MODEL,
+                        text = line
+                    )
+                }
+                ContextCompressor.compress(
+                    turns, keepFullFrom = maxOf(0, turns.size - 3)
+                ).forEach { appendLine("- ${it.line}") }
                 appendLine()
             }
             if (answeredClarifications.isNotEmpty()) {
