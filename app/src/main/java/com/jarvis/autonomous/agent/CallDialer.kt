@@ -109,6 +109,7 @@ object CallDialer {
             )
             val exact = mutableListOf<String>()
             val partial = mutableListOf<String>()
+            val allContacts = mutableListOf<Pair<String, String>>()
             context.contentResolver.query(uri, projection, null, null, null)?.use { cursor ->
                 val nameIdx = cursor.getColumnIndex(
                     ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME
@@ -119,6 +120,7 @@ object CallDialer {
                 while (cursor.moveToNext()) {
                     val name = cursor.getString(nameIdx) ?: continue
                     val number = cursor.getString(numIdx) ?: continue
+                    allContacts.add(name to number)
                     if (name.equals(query, ignoreCase = true)) {
                         exact.add(number)
                     } else if (name.contains(query, ignoreCase = true)) {
@@ -131,6 +133,16 @@ object CallDialer {
             if (distinctExact.size > 1) return null to "contact_ambiguous"
             val distinctPartial = partial.distinct()
             if (distinctPartial.size == 1) return distinctPartial[0] to null
+            // 2.0.4 fuzzy: emoji/case/partial/slash-garbage —
+            // 'Mummy 💝' ab 'Mummy/Home a' se bhi milta hai.
+            val fuzzyName = Samajh2040.matchContact(
+                query, allContacts.map { it.first })
+            if (fuzzyName != null) {
+                val nums = allContacts.filter { it.first == fuzzyName }
+                    .map { it.second }.distinct()
+                if (nums.size == 1) return nums[0] to null
+                if (nums.size > 1) return null to "contact_ambiguous"
+            }
             if (distinctPartial.size > 1) return null to "contact_ambiguous"
             null to "contact_not_found"
         } catch (se: SecurityException) {

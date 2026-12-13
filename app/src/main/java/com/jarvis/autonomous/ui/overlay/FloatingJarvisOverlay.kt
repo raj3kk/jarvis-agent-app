@@ -151,6 +151,9 @@ class FloatingJarvisOverlay(
     // mini-screen WebView as a data URL (never a live stream —
     // one JPEG per second, latest frame only).
     private var hiddenRunLineView: TextView? = null
+    // 2.0.4 HUD live status bar (HUD ke niche): current step +
+    // subagent kaun kya kar raha; khali = GONE.
+    private var liveBarView: TextView? = null
     private var hiddenRunLine: String? = null
     private var hiddenRunFrameBase64: String? = null
 
@@ -299,6 +302,24 @@ class FloatingJarvisOverlay(
 
         root.addView(circleWrap)
         root.addView(square)
+        // 2.0.4: live status bar HUD ke niche — circle ho ya
+        // square, kaam chale to dikhe, khali ho to chhupa rahe.
+        val liveBar = TextView(context).apply {
+            text = ""
+            textSize = 11f
+            maxWidth = 560
+            setTextColor(Color.parseColor("#ECD3B5"))
+            setPadding(20, 12, 20, 12)
+            visibility = View.GONE
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = 28f
+                setColor(Color.parseColor("#CC000000"))
+                setStroke(2, Color.parseColor("#ECD3B5"))
+            }
+        }
+        liveBarView = liveBar
+        root.addView(liveBar)
 
         runCatching {
             windowManager.addView(root, params)
@@ -328,6 +349,19 @@ class FloatingJarvisOverlay(
         attachDrag(pill) { resetAutoCollapseTimer() }
 
         overlayScope = CoroutineScope(SupervisorJob() + Dispatchers.Main).apply {
+            // 2.0.4: HUD live bar turant update (kaam/subagent badle to).
+            launch {
+                JarvisStateRepository.hudLiveLines.collect { lines ->
+                    val bar = liveBarView ?: return@collect
+                    if (lines.isEmpty()) {
+                        bar.visibility = View.GONE
+                        bar.text = ""
+                    } else {
+                        bar.text = lines.joinToString("\n")
+                        bar.visibility = View.VISIBLE
+                    }
+                }
+            }
             launch {
                 // 1.4.8: the HUD now also follows the LIVE mic
                 // loop state (toggle + status need it) — agent

@@ -4476,11 +4476,11 @@ fun AiBrainSettingsScreen(
 
         // B-L12: the old Voice Speech Speed slider is REMOVED —
         // it only ever tuned system TTS, which no longer exists
-        // (Swara build, prosody rate +10%, pitch +0%).
+        // (Swara build, prosody rate +22%, pitch +0%).
         // A slider that saves a dead pref is worse than no slider.
         Text(
             text = "Voice speed: Swara prosody default par bolta hai " +
-                "(rate +10%, pitch +0% — speed slider hataya gaya, wo sirf purani system " +
+                "(rate +22%, pitch +0% — speed slider hataya gaya, wo sirf purani system " +
                 "voice ko control karta tha).",
             fontSize = 13.sp
         )

@@ -162,6 +162,28 @@ object ChatLoopGuard {
         Regex("^Step \\d+: (link click|page khola|batch)"),
         Regex("click_link not found|tap_element failed|js timeout", RegexOption.IGNORE_CASE)
     )
+    // 2.0.4: bina-saboot daave (chess 'e2-e4 chal diya', Instagram
+    // 'khol diya/post kar rahi', video 'chala di') — evidence
+    // marker (screen node/package/pause button/URL) na ho to
+    // imaandaar line. Claim sirf evidence par.
+    private val ACTION_CLAIM_PATTERNS = listOf(
+        Regex("khol diya|khol di hai|khul gaya hai", RegexOption.IGNORE_CASE),
+        Regex("chala di|chala diya|chal raha hai video|video chal", RegexOption.IGNORE_CASE),
+        Regex("post kar (raha|rahi|diya|di hai)|post ho gaya", RegexOption.IGNORE_CASE),
+        Regex("chal diya|move kar diya|tap kar diya", RegexOption.IGNORE_CASE),
+        Regex("call laga di|message bhej diya", RegexOption.IGNORE_CASE)
+    )
+    private val EVIDENCE_MARKERS = listOf(
+        "http://", "https://", "screen par", "pause button",
+        "com.", "dikha raha hai", "dikh raha hai", "node",
+        "foreground", "evidence", "saboot", "confirm ho gaya",
+        "title dikh", "player"
+    )
+    const val NO_EVIDENCE_ACTION_LINE =
+        "Bhai, ye kaam hona abhi confirm nahi hua — screen par saboot " +
+            "nahi mila, isliye pakka nahi bolunga. Main dusre tareeke se " +
+            "koshish karke saboot ke saath bataunga."
+
     private val PAGE_CLAIM_PATTERNS = listOf(
         Regex("page khol diya|page khul gaya|page khula hai", RegexOption.IGNORE_CASE),
         Regex("login page screen par|page screen par hai", RegexOption.IGNORE_CASE),
@@ -188,6 +210,18 @@ object ChatLoopGuard {
         if (trimmed.isBlank()) return null
         val norm = normalize(trimmed)
         if (norm in ACK_ONLY) return null
+        // 2.0.4: mic error chat me kabhi nahi ('sun nahi paya'
+        // beech me ghusta tha) — background log me rahe.
+        if (trimmed.contains("sun nahi paya", ignoreCase = true) ||
+            trimmed.contains("sun nahi paaya", ignoreCase = true) ||
+            trimmed.contains("awaaz nahi aayi, dobara", ignoreCase = true)
+        ) return null
+        // 2.0.4: 'dobara koshish karun?' puchh kar rukna band —
+        // fail par khud dusra route (engine), chat me sawaal nahi.
+        if (trimmed.contains("dobara koshish karun", ignoreCase = true) ||
+            trimmed.contains("phir se koshish karun", ignoreCase = true) ||
+            trimmed.contains("koshish karun?", ignoreCase = true)
+        ) return null
         // 2.0.1 (vc166): resume/process narration chat me kabhi
         // nahi — "Resume kar raha", generic Plan, "Pehla kaam rok
         // diya", "Browsing ruk gaya", adhure card khud-se. Result
@@ -230,7 +264,15 @@ object ChatLoopGuard {
         if (!trimmed.contains("http://") && !trimmed.contains("https://") &&
             PAGE_CLAIM_PATTERNS.any { it.containsMatchIn(trimmed) }
         ) return NO_EVIDENCE_LINE
-        return trimmed
+        // 2.0.4 evidence gate: action-claim bina evidence marker
+        // ke imaandaar line banta hai, jhootha daava nahi.
+        val lower = trimmed.lowercase()
+        if (ACTION_CLAIM_PATTERNS.any { it.containsMatchIn(trimmed) } &&
+            EVIDENCE_MARKERS.none { lower.contains(it) } &&
+            !trimmed.contains("nahi", ignoreCase = true)
+        ) return NO_EVIDENCE_ACTION_LINE
+        // 2.0.4: ek persona/gender har line me.
+        return Samajh2040.normalizePersona(trimmed)
     }
 
     /**
@@ -250,7 +292,9 @@ object ChatLoopGuard {
         message.contains("Screen off hai") -> 24L * 60L * 60L * 1000L
         message.contains("Pehla kaam rok diya") -> 24L * 60L * 60L * 1000L
         message.contains("Kaam khatm hua par result nahi mila") -> 60L * 60L * 1000L
-        else -> 60L * 1000L
+        // 2.0.4: ek hi jawab 3-6 baar aata tha — default window
+        // 60s se 5 min. Asal naya jawab alag shabdon me aayega.
+        else -> 5L * 60L * 1000L
     }
 
     /** 2.0.1: category key - variant lines bhi ek hi baat ginni jayein. */
@@ -260,7 +304,8 @@ object ChatLoopGuard {
         message.contains("Browsing ruk gaya") -> "cat:browsing-ruk"
         message.contains("Screen off hai") -> "cat:screen-off"
         message.contains("Pehla kaam rok diya") -> "cat:preempt"
-        else -> message
+        // 2.0.4: case/punct variant bhi ek hi baat.
+        else -> "norm:" + normalize(Samajh2040.normalizePersona(message))
     }
 
     fun isDuplicate(
