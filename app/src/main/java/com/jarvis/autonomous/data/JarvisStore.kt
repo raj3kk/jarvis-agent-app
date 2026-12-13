@@ -179,6 +179,11 @@ object JarvisStore {
     // Plan dikhaya, user ke jawab ka intezaar; jawab aaye tab code.
     const val SEC_WEBSITE_PLAN = "website_plan"
     const val SEC_INTENT_SLOTS = "intent_slots" // 2.0.2 slot/context memory
+    // 2.0.4: Context Keeper per-section memory (encoded string)
+    // + ek-baar adhura-purge marker. Purge ke baad purana atka
+    // kaam store me zinda nahi rehta (resume loop jad).
+    const val SEC_CONTEXT_KEEPER = "context_keeper_2040"
+    const val SEC_PURGE_2040 = "purge_2040_done"
 
     private val lock = Any()
     private var filesDir: File? = null
@@ -215,6 +220,7 @@ object JarvisStore {
                 if (parsed != null) {
                     sections = parsed.optJSONObject("sections") ?: JSONObject()
                     migrated = true
+                    purge2040Locked()
                     if (mainParsed == null) {
                         // Rescued from the .bak — promote it back to main.
                         runCatching { saveNowLocked() }
@@ -250,6 +256,52 @@ object JarvisStore {
             filesDir = null
             dirty = false
             lastError = null
+        }
+    }
+
+    /**
+     * 2.0.4 ek-baar upgrade purge: purane adhure/resume section
+     * saaf, chat se fake-You repeat + process line saaf. Chat/
+     * memory/skills/routines/context-keeper kabhi nahi chhute.
+     * Marker ke baad dobara kabhi nahi (naya kaam surakshit).
+     */
+    private fun purge2040Locked() {
+        val secs = sections ?: return
+        if (secs.has(SEC_PURGE_2040)) return
+        runCatching {
+            for (name in com.jarvis.autonomous.agent.Samajh2040.PURGE_SECTIONS) {
+                secs.remove(name)
+            }
+            for (chatName in listOf(SEC_CHAT, SEC_CHAT_ARCHIVE)) {
+                val arr = secs.optJSONArray(chatName) ?: continue
+                val lines = mutableListOf<Pair<String, String>>()
+                val objs = mutableListOf<JSONObject>()
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    objs.add(o)
+                    lines.add(o.optString("sender", "") to o.optString("message", ""))
+                }
+                val kept = com.jarvis.autonomous.agent.Samajh2040
+                    .purgeChatLines(lines).toSet()
+                if (kept.size != lines.size) {
+                    val out = JSONArray()
+                    val seen = mutableMapOf<Pair<String, String>, Int>()
+                    for ((idx, line) in lines.withIndex()) {
+                        if (line !in kept) continue
+                        val n = (seen[line] ?: 0) + 1
+                        seen[line] = n
+                        // 3+ repeat wala You sirf pehli baar
+                        val total = lines.count { it == line }
+                        if (line.first == "You" && total >= 3 && n > 1) continue
+                        out.put(objs[idx])
+                    }
+                    secs.put(chatName, out)
+                }
+            }
+            secs.put(SEC_PURGE_2040, JSONObject()
+                .put("doneAtMs", System.currentTimeMillis()))
+            dirty = true
+            saveNowLocked()
         }
     }
 

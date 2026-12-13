@@ -1,5 +1,51 @@
 # APP_NOTES — Jarvis
 
+## 2.0.4-PRO (vc169) — samajh+speed+HUD+Context Keeper (2026-12-13)
+User order 11:43/11:46/11:47 IST; saboot chat PDF 1142 line-by-line.
+Skills (standing rule — har implement/fix me dono): superpowers
+systematic-debugging (jad trace pehle), writing-plans (checklist
+phase-wise), verification-before-completion (saboot bina daava
+nahi); gstack qa (worst-case utterance test), review (diff
+hygiene), ship (PR+CI+APK gate). Markdown-only install, degraded
+mode — code/hooks nahi chale.
+
+- **Resume purge:** vc169 par ek baar purane adhure/resume section
+  (browser_tasks/agent_plan/loop_task/run_inbox/task_journal/
+  pending need/resume notice/website plan/outbox) saaf; chat se
+  fake-You repeat (3+) + process line saaf. Resume sirf explicit
+  bolne par; greeting/status/naya kaam kabhi resume nahi; ek
+  samay ek kaam, naya purane ko haraaye.
+- **Plan/confirm loop band:** plan internal, turant execute;
+  'dobara koshish karun?' chat me nahi (khud dusra route);
+  'koi bhi/hn kro/confirm/jo bole the/tum khud se karo' = pura
+  authorization, khud chun kar karo; YouTube 'chalao' ke baad
+  'Chalau?' dobara nahi.
+- **Context Keeper asal:** har section ka goal/kyun/pending
+  sawaal/aakhri result/next step + long-term facts Store me
+  persist (restart-proof), pending-jawab usi kaam se judta hai
+  ('kis liye bole' kabhi nahi), section isolation, context pack
+  subagent team ko supply.
+- **Claim evidence gate:** 'khol diya/chala di/post kar diya'
+  bina screen evidence (node/package/pause/URL) imaandaar line
+  banta hai. Date/time/day local clock deterministic, search
+  kabhi nahi ('date kon sa hai' fix).
+- **Samajh pre-route:** screen-describe, status ('kya hua'),
+  call-cut, contact fuzzy (emoji/partial — 'Mummy 💝'), joke/
+  story seedha sunao, compound + 'phir' multi-step sequence,
+  raw utterance search kabhi nahi.
+- **Instagram post:** package se seedha (chooser bypass), create
+  (+) node, nayi photo khud, caption khud, EK confirm, Share +
+  screen evidence; atke to saaf ek line + HUD status.
+- **Duplicate/gender/mic:** dedupe window 5 min normalized key,
+  ek persona ('kar raha' hi), mic error chat me nahi,
+  accessibility ek chhoti line (24h dedupe).
+- **Speed:** Swara rate +10% -> +22%, fallback TTS 0.9 -> 1.12,
+  per-model LLM timeout 8s -> 5s, intent-router wait 9s -> 4s,
+  deterministic route LLM bypass, subagent parallel (async) +
+  HUD progress. Latency number FINAL_AUDIT_2.0.4.md me.
+- **HUD live status:** HUD ke niche bar — current step +
+  subagent kaun kya kar raha, turant update, khali = chhupa.
+
 ## 2.0.3-PRO (vc168) — jad-fix (2026-12-13)
 User order: "Kro pura sara kch fix" (kaam-test report ke baad).
 

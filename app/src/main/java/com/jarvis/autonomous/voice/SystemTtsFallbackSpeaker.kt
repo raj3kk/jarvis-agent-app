@@ -210,7 +210,7 @@ object SystemTtsFallbackSpeaker {
             // applied to Swara (different object/path; Swara's
             // normal voice is Edge SSML prosody pitch='+0%'
             // rate='+10%' in SwaraTtsClient).
-            engine.setSpeechRate(0.9f)
+            engine.setSpeechRate(1.12f)
             engine.setPitch(1.0f)
             val baseId = "jarvis-fallback-${System.currentTimeMillis()}"
             val sentenceIds = finalSentences.indices.map { "$baseId-$it" }

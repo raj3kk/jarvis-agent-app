@@ -78,7 +78,7 @@ object ModelRouter {
      * generation, so the tail is never cut by this timeout (see
      * [perModelTimeoutMs]).
      */
-    const val PER_MODEL_TIMEOUT_MS = 8_000L
+    const val PER_MODEL_TIMEOUT_MS = 5_000L
 
 
     /**

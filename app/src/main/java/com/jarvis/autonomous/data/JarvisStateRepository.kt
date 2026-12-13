@@ -2,6 +2,8 @@ package com.jarvis.autonomous.data
 
 import com.jarvis.autonomous.agent.ChatLoopGuard
 import com.jarvis.autonomous.agent.ChatSurface1960
+import com.jarvis.autonomous.agent.ContextKeeper2040
+import com.jarvis.autonomous.agent.Samajh2040
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -144,6 +146,32 @@ object JarvisStateRepository {
 
     private val _currentStepInfo = MutableStateFlow("Ready — Say 'Hey Jarvis' or tap the Core")
     val currentStepInfo: StateFlow<String> = _currentStepInfo.asStateFlow()
+
+    // 2.0.4 HUD live status: current step + subagent linein.
+    // Khali list = HUD bar chhupa. Kaam badle to turant update.
+    private val _hudLiveLines = MutableStateFlow<List<String>>(emptyList())
+    val hudLiveLines: StateFlow<List<String>> = _hudLiveLines.asStateFlow()
+    private val hudSubagentLines = mutableListOf<String>()
+
+    fun setHudSubagentLine(line: String) {
+        synchronized(hudSubagentLines) {
+            hudSubagentLines.removeAll { it.substringBefore(":") == line.substringBefore(":") }
+            if (line.isNotBlank()) hudSubagentLines.add(line.take(90))
+            while (hudSubagentLines.size > 4) hudSubagentLines.removeAt(0)
+        }
+        refreshHudLive()
+    }
+
+    fun clearHudSubagentLines() {
+        synchronized(hudSubagentLines) { hudSubagentLines.clear() }
+        refreshHudLive()
+    }
+
+    private fun refreshHudLive() {
+        val subs = synchronized(hudSubagentLines) { hudSubagentLines.toList() }
+        _hudLiveLines.value = Samajh2040.hudLines(
+            _agentState.value.name, _currentStepInfo.value, subs)
+    }
 
     private val _isAccessibilityConnected = MutableStateFlow(false)
     val isAccessibilityConnected: StateFlow<Boolean> = _isAccessibilityConnected.asStateFlow()
@@ -913,6 +941,10 @@ object JarvisStateRepository {
             // internal step text stays in the background log.
             _currentStepInfo.value = ChatSurface1960.progressSummary(stepDescription)
         }
+        if (state == AgentRunState.IDLE) {
+            synchronized(hudSubagentLines) { hudSubagentLines.clear() }
+        }
+        refreshHudLive()
     }
 
     // 1.4.17: Live mode label only — sets the overlay/pill step
@@ -920,6 +952,7 @@ object JarvisStateRepository {
     // task, so setAgentState would misreport task state).
     fun setCurrentStepInfo(text: String) {
         _currentStepInfo.value = ChatSurface1960.progressSummary(text)
+        refreshHudLive()
     }
 
     fun setCurrentGoal(goal: String) {
@@ -972,6 +1005,34 @@ object JarvisStateRepository {
             }
             shaped
         } else rawMessage
+        // 2.0.4 Context Keeper: Jarvis ka sawaal pending slot me
+        // bandho (section-wise, Store persist — restart ke baad
+        // bhi jawab usi sawaal se judega, 'kis liye' kabhi nahi).
+        if (sender != "You" && message.trim().endsWith("?") &&
+            message.length < 240) {
+            runCatching {
+                val sid = currentSectionId().ifBlank { "default" }
+                val all = ContextKeeper2040.decodeAll(
+                    (JarvisStore.getSection(JarvisStore.SEC_CONTEXT_KEEPER)
+                        as? org.json.JSONObject)?.optString("data", "") ?: "")
+                    .toMutableMap()
+                val ctx = all[sid] ?: ContextKeeper2040.SectionContext(sid)
+                all[sid] = ContextKeeper2040.onJarvisQuestion(ctx, message)
+                JarvisStore.setSection(
+                    JarvisStore.SEC_CONTEXT_KEEPER,
+                    org.json.JSONObject().put(
+                        "data", ContextKeeper2040.encodeAll(all)))
+            }
+        }
+        // 2.0.4 fake-You dedupe: wahi You line 60s ke andar
+        // dobara = injection/loop, chat me ek hi baar.
+        if (sender == "You") {
+            val lastYou = _chatHistory.value.lastOrNull { it.sender == "You" }
+            if (lastYou != null &&
+                Samajh2040.norm(lastYou.message) == Samajh2040.norm(message) &&
+                now - lastYou.tsMs < 60_000L
+            ) return
+        }
         val task = activeTaskSection
         var history = _chatHistory.value
         val sectionId: String = when {

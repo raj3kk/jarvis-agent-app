@@ -114,10 +114,10 @@ class ModelRouterTest {
 
     @Test
     fun `per-model timeout is 8s for non-final candidates`() {
-        assertEquals(8_000L, ModelRouter.PER_MODEL_TIMEOUT_MS)
+        assertEquals(5_000L, ModelRouter.PER_MODEL_TIMEOUT_MS)
         // 3 candidates, 30s chain left: candidates 0 and 1 get 8s.
-        assertEquals(8_000L, ModelRouter.perModelTimeoutMs(0, 3, 30_000L))
-        assertEquals(8_000L, ModelRouter.perModelTimeoutMs(1, 3, 30_000L))
+        assertEquals(5_000L, ModelRouter.perModelTimeoutMs(0, 3, 30_000L))
+        assertEquals(5_000L, ModelRouter.perModelTimeoutMs(1, 3, 30_000L))
     }
 
     @Test

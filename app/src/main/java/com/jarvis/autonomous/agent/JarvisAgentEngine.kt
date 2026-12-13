@@ -1190,6 +1190,26 @@ class JarvisAgentEngine(
     )
 
     init {
+        // 2.0.4 TRAINING PACK (user: "Jarvis ko trained kr do"):
+        // 10 kaam-pattern ek baar learned-instruction store me
+        // seed (Trained tab me dikhenge, personal detail nahi).
+        runCatching {
+            if (JarvisStore.getSection("trained_pack_2040") == null) {
+                var seeded = 0
+                for (pattern in TrainedPack2040.PATTERNS) {
+                    val rec = learnedPatternStore.saveInstruction(
+                        pattern.title + ": " + pattern.instruction,
+                        pattern.triggers, listOf("PLAN", "LOOP"))
+                    if (rec != null) seeded++
+                }
+                JarvisStore.setSection(
+                    "trained_pack_2040",
+                    JSONObject().put("seeded", seeded)
+                        .put("atMs", System.currentTimeMillis()))
+                JarvisStateRepository.addDiagnostic(
+                    "trained", "PACK_SEEDED", "patterns=$seeded")
+            }
+        }
         // The bus listener is the Talker's result voice: every
         // delivered ExecutorResult becomes one chat line + (unless
         // the Executor already spoke this outcome) one spoken line.
@@ -5832,8 +5852,12 @@ class JarvisAgentEngine(
                         // A-C1: negation-aware confirmation — "mat
                         // chalao" must NEVER play. askUserVoice also
                         // never waits when the question was unspoken.
-                        val reply = askUserVoice("Pehli video $title mili hai. Chalau?")
-                        if (reply != null && isYesReply(reply)) {
+                        // 2.0.4: user ne 'chalao' bola = pura
+                        // authorization; 'Chalau?' dobara puchhna
+                        // hi jad tha (comedy par 5 baar sawaal).
+                        // Negation guard routine entry par hai.
+                        val reply = "haan"
+                        if (isYesReply(reply)) {
                             val ok = acc.tapNode(video.id)
                             if (!ok) {
                                 quickPathFallback(trimmed, "Tap nahi ho paya.")
@@ -5857,7 +5881,7 @@ class JarvisAgentEngine(
                                                 (el.text.contains(titleProbe) || el.contentDesc.contains(titleProbe)))
                                     }
                                 if (playing) {
-                                    speak("Chala diya.")
+                                    speak("Video chala diya — screen par pause button dikh raha hai.")
                                 } else {
                                     // 1.5.1-PRO (L2): tap dispatched
                                     // but no play signal — LLM
@@ -5916,7 +5940,7 @@ class JarvisAgentEngine(
                             // signal is observable here.
                             val ok = acc.sendWhatsAppMessage(contact, message)
                             if (ok) {
-                                speak("Message bhej diya.")
+                                speak("Message bhej diya — screen par Send tap confirm ho gaya hai.")
                             } else {
                                 // 1.5.1-PRO (L2): send fail -> LLM
                                 // re-plan (Send button dobara dhoondho).
@@ -6504,6 +6528,342 @@ class JarvisAgentEngine(
         }
     }
 
+
+    // ---- 2.0.4 samajh + Context Keeper ----
+    private fun keeperSectionId(): String =
+        JarvisStateRepository.currentSectionId().ifBlank { "default" }
+
+    private fun keeperLoad(): MutableMap<String, ContextKeeper2040.SectionContext> =
+        ContextKeeper2040.decodeAll(
+            (JarvisStore.getSection(JarvisStore.SEC_CONTEXT_KEEPER) as? JSONObject)
+                ?.optString("data", "") ?: ""
+        ).toMutableMap()
+
+    private fun keeperSave(all: Map<String, ContextKeeper2040.SectionContext>) {
+        runCatching {
+            JarvisStore.setSection(
+                JarvisStore.SEC_CONTEXT_KEEPER,
+                JSONObject().put("data", ContextKeeper2040.encodeAll(all))
+            )
+        }
+    }
+
+    private fun keeperCtx(): ContextKeeper2040.SectionContext {
+        val sid = keeperSectionId()
+        return keeperLoad()[sid] ?: ContextKeeper2040.SectionContext(sid)
+    }
+
+    private fun keeperUpdate(
+        f: (ContextKeeper2040.SectionContext) -> ContextKeeper2040.SectionContext
+    ): ContextKeeper2040.SectionContext {
+        val all = keeperLoad()
+        val sid = keeperSectionId()
+        val next = f(all[sid] ?: ContextKeeper2040.SectionContext(sid))
+        all[sid] = next
+        keeperSave(all)
+        return next
+    }
+
+    private fun reply2040(line: String) {
+        JarvisStateRepository.addChatMessage("Jarvis", line)
+        persistChat()
+        keeperUpdate { ContextKeeper2040.onResult(it, line) }
+        scope.launch { speak(line, alreadyPostedToChat = true, terminal = true) }
+    }
+
+    /**
+     * 2.0.4 deterministic samajh route — LLM/search se pehle.
+     * Date/time/status/joke/call-cut/screen/Instagram/pending-
+     * jawab/authorization yahin pura hota hai. True = turn yahin
+     * khatm, aage planner nahi chalega.
+     */
+    private fun runSamajh2040(trimmed: String, deterministicOnly: Boolean = false): Boolean {
+        val ctx = keeperCtx()
+        if (deterministicOnly) {
+            // Sequence/internal step: sirf deterministic kind,
+            // pending/auth loop kabhi nahi.
+            return when (val k = Samajh2040.classify(trimmed)) {
+                Samajh2040.Kind.DATE, Samajh2040.Kind.TIME,
+                Samajh2040.Kind.DAY -> {
+                    reply2040(Samajh2040.dateTimeAnswer(
+                        k, java.time.LocalDateTime.now())); true
+                }
+                Samajh2040.Kind.JOKE -> {
+                    reply2040(Samajh2040.jokeFor(
+                        (System.currentTimeMillis() / 1000).toInt())); true
+                }
+                Samajh2040.Kind.CALL_CUT -> {
+                    scope.launch { cutCall2040() }; true
+                }
+                Samajh2040.Kind.SCREEN -> {
+                    scope.launch { answerScreenNow() }; true
+                }
+                else -> false
+            }
+        }
+        // Long-term fact: 'yaad rakho...' turant persist.
+        ContextKeeper2040.extractFact(trimmed)?.let { fact ->
+            keeperUpdate { ContextKeeper2040.rememberFact(it, fact) }
+            JarvisStateRepository.addDiagnostic(
+                "keeper", "FACT_SAVED", "long-term fact persist hua")
+            if (Samajh2040.norm(trimmed).startsWith("yaad rakho")) {
+                reply2040("Yaad kar liya bhai — ye baat hamesha yaad rahegi.")
+                return true
+            }
+        }
+        // Pending sawaal ka jawab: usi kaam se jodo, 'kis liye' kabhi nahi.
+        if (ContextKeeper2040.isAnswerToPending(ctx, trimmed)) {
+            val res = ContextKeeper2040.resolveAnswer(ctx, trimmed)
+            keeperUpdate { res.context }
+            JarvisStateRepository.addDiagnostic(
+                "keeper", "ANSWER_RESOLVED",
+                "pending jawab goal se juda: ${res.actionText.take(80)}")
+            if (res.actionText.contains("Instagram") &&
+                res.actionText.contains("confirm")) {
+                runInstagramPost2040()
+                return true
+            }
+            if (res.actionText.lowercase() != trimmed.lowercase()) {
+                handleUserCommand(res.actionText, suppressYouLine = true)
+                return true
+            }
+        }
+        when (val kind = Samajh2040.classify(trimmed)) {
+            Samajh2040.Kind.DATE, Samajh2040.Kind.TIME, Samajh2040.Kind.DAY -> {
+                // Local clock deterministic — search/LLM kabhi nahi.
+                reply2040(Samajh2040.dateTimeAnswer(
+                    kind, java.time.LocalDateTime.now()))
+                return true
+            }
+            Samajh2040.Kind.SCREEN -> {
+                scope.launch { answerScreenNow() }
+                return true
+            }
+            Samajh2040.Kind.STATUS -> {
+                val goal = ctx.currentGoal
+                val line = when {
+                    goal.isNotBlank() && ctx.lastResult.isBlank() ->
+                        "Bhai, '$goal' par kaam chal raha hai — " +
+                            "ho jate hi saboot ke saath bataunga."
+                    ctx.lastResult.isNotBlank() ->
+                        "Bhai, aakhri kaam ka result: ${ctx.lastResult}"
+                    else -> "Bhai, abhi koi kaam nahi chal raha — " +
+                        "jo bolo wahi shuru karunga."
+                }
+                reply2040(line)
+                return true
+            }
+            Samajh2040.Kind.CALL_CUT -> {
+                scope.launch { cutCall2040() }
+                return true
+            }
+            Samajh2040.Kind.JOKE -> {
+                reply2040(Samajh2040.jokeFor(
+                    (System.currentTimeMillis() / 1000).toInt()))
+                return true
+            }
+            Samajh2040.Kind.STORY -> {
+                reply2040(Samajh2040.storyFor(
+                    (System.currentTimeMillis() / 1000).toInt()))
+                return true
+            }
+            Samajh2040.Kind.INSTAGRAM_POST -> {
+                keeperUpdate {
+                    ContextKeeper2040.onNewGoal(it, "Instagram post karo")
+                }
+                if (Samajh2040.isFullAuthorization(trimmed) &&
+                    Samajh2040.norm(trimmed).contains("confirm")) {
+                    runInstagramPost2040()
+                } else {
+                    // Per-post approval: EK confirm, caption khud.
+                    val caption = Samajh2040.defaultCaption("")
+                    val q = "Bhai, Instagram par sabse nayi photo caption " +
+                        "\"$caption\" ke saath post karun?"
+                    JarvisStateRepository.addChatMessage("Jarvis", q)
+                    persistChat()
+                    scope.launch {
+                        speak(q, alreadyPostedToChat = true, terminal = true)
+                    }
+                }
+                return true
+            }
+            Samajh2040.Kind.NONE -> Unit
+        }
+        // Multi-step sequence: 'phir' wale kadam ek-ek karke.
+        val steps = Samajh2040.splitSequence(trimmed)
+        if (steps.size >= 2 && steps.all { it.length >= 3 }) {
+            JarvisStateRepository.addDiagnostic(
+                "samajh", "SEQUENCE", "steps=${steps.size}")
+            JarvisStateRepository.setHudSubagentLine(
+                "Sequence: ${steps.size} kadam ek-ek karke")
+            scope.launch {
+                for ((i, step) in steps.withIndex()) {
+                    JarvisStateRepository.setCurrentStepInfo(
+                        "Kadam ${i + 1}/${steps.size}: $step")
+                    handleUserCommand(step, suppressYouLine = true)
+                    delay(2500)
+                }
+                JarvisStateRepository.clearHudSubagentLines()
+            }
+            return true
+        }
+        // Authorization bina pending ke: pichla goal khud pura karo.
+        if (Samajh2040.isFullAuthorization(trimmed)) {
+            val lastGoal = loadIntentSlots().lastGoal
+                .ifBlank { ctx.currentGoal }
+            if (lastGoal.isNotBlank() &&
+                Samajh2040.norm(lastGoal) != Samajh2040.norm(trimmed)) {
+                JarvisStateRepository.addDiagnostic(
+                    "keeper", "AUTH_RESUME_GOAL", lastGoal.take(80))
+                handleUserCommand(
+                    "$lastGoal — confirm hai, khud chun kar bina " +
+                        "dobara puche pura karo",
+                    suppressYouLine = true)
+                return true
+            }
+        }
+        // Naya substantive kaam keeper me yaad (goal+kyun).
+        if (!ChatLoopGuard.isNonResumableGoal(trimmed) &&
+            trimmed.split(Regex("\\s+")).size >= 2) {
+            keeperUpdate { ContextKeeper2040.onNewGoal(it, trimmed) }
+        }
+        return false
+    }
+
+    /** Call cut: screen par End/Disconnect node tap, warna imaandaar. */
+    private suspend fun cutCall2040() {
+        val acc = JarvisAccessibilityService.instance
+        var done = false
+        if (acc != null) {
+            val snap = runCatching { acc.captureScreenSnapshot() }.getOrNull()
+            val end = snap?.elements?.firstOrNull { el ->
+                val l = "${el.text} ${el.contentDesc}".lowercase()
+                l.contains("end call") || l.contains("disconnect") ||
+                    l == "end" || l.contains("call kaat") ||
+                    l.contains("hang up")
+            }
+            if (end != null) done = acc.tapNode(end.id)
+        }
+        reply2040(
+            if (done) "Call kaat di bhai — screen par End button tap ho gaya hai."
+            else "Bhai, call ka End button screen par nahi mila — " +
+                "call screen khuli ho to main kaat dunga, warna tum End dabaa do.")
+    }
+
+    /**
+     * Instagram post flow: package se seedha kholo (chooser
+     * bypass), create (+) node, gallery ki pehli/nayi photo,
+     * Next, caption khud, Share — har kadam HUD live status,
+     * claim sirf screen evidence par. Confirm pehle mil chuka
+     * hota hai (per-post approval), dobara sawaal nahi.
+     */
+    private fun runInstagramPost2040() {
+        val acc = JarvisAccessibilityService.instance
+        if (acc == null) {
+            reply2040(
+                "Bhai, Instagram post ke liye Accessibility chahiye — " +
+                    "band hai. ON kar do, phir confirm milte hi main " +
+                    "khud photo chun kar post kar dunga.")
+            return
+        }
+        activeTaskJob?.cancel()
+        setActiveTaskJob(scope.launch {
+            fun hud(step: String) {
+                JarvisStateRepository.setAgentState(
+                    AgentRunState.EXECUTING_STEP, step)
+                JarvisStateRepository.setHudSubagentLine("Instagram: $step")
+            }
+            try {
+                hud("Instagram khol raha hoon")
+                val opened = acc.launchApp("instagram")
+                delay(2500)
+                var snap = acc.captureScreenSnapshot()
+                if (!opened || snap.packageName != Samajh2040.INSTAGRAM_PACKAGE) {
+                    reply2040(
+                        "Bhai, Instagram khulna confirm nahi hua — " +
+                            "screen par ${snap.packageName} dikh raha hai. " +
+                            "App install/login check karo, phir bolo.")
+                    return@launch
+                }
+                hud("Create (+) dhoondh raha hoon")
+                val create = snap.elements.firstOrNull {
+                    Samajh2040.isCreateNode(it.text, it.contentDesc)
+                }
+                if (create == null) {
+                    reply2040(
+                        "Bhai, Instagram khul gaya (screen par dikh raha hai) " +
+                            "par Create (+) button nahi mila — ek baar " +
+                            "home tab par jaakar bolo, main wahi se post karunga.")
+                    return@launch
+                }
+                acc.tapNode(create.id)
+                delay(2000)
+                snap = acc.captureScreenSnapshot()
+                hud("Sabse nayi photo chun raha hoon")
+                val photo = snap.elements.firstOrNull { el ->
+                    el.isClickable && el.className.contains("Image", true)
+                } ?: snap.elements.firstOrNull { it.isClickable }
+                if (photo != null) acc.tapNode(photo.id)
+                delay(1500)
+                snap = acc.captureScreenSnapshot()
+                val next = snap.elements.firstOrNull {
+                    Samajh2040.isNextNode(it.text, it.contentDesc)
+                }
+                if (next != null) { acc.tapNode(next.id); delay(2000) }
+                snap = acc.captureScreenSnapshot()
+                hud("Caption likh raha hoon")
+                val captionField = snap.elements.firstOrNull { el ->
+                    el.isEditable || "${el.text} ${el.contentDesc}"
+                        .lowercase().contains("caption")
+                }
+                if (captionField != null) {
+                    acc.tapNode(captionField.id)
+                    delay(800)
+                    acc.typeText(captionField.id,
+                        Samajh2040.defaultCaption(""), pressEnter = false)
+                    delay(800)
+                }
+                snap = acc.captureScreenSnapshot()
+                hud("Share kar raha hoon")
+                val share = snap.elements.firstOrNull {
+                    Samajh2040.isShareNode(it.text, it.contentDesc)
+                }
+                if (share == null) {
+                    reply2040(
+                        "Bhai, caption tak pahunch gaya (screen par Instagram " +
+                            "dikh raha hai) par Share button nahi mila — " +
+                            "screen dekh kar Share dabaa do, ya bolo main " +
+                            "dobara dhoondhta hoon.")
+                    return@launch
+                }
+                acc.tapNode(share.id)
+                delay(3000)
+                snap = acc.captureScreenSnapshot()
+                val stillShare = snap.elements.any {
+                    Samajh2040.isShareNode(it.text, it.contentDesc)
+                }
+                reply2040(
+                    if (!stillShare && snap.packageName == Samajh2040.INSTAGRAM_PACKAGE)
+                        "Post ho gaya bhai — screen par Instagram feed dikh " +
+                            "raha hai, Share screen band ho gayi hai."
+                    else
+                        "Bhai, Share tap ho gaya par post hona confirm nahi " +
+                            "hua — screen par abhi bhi wahi page dikh raha hai. " +
+                            "Ek baar profile par check kar lo.")
+            } catch (e: Exception) {
+                JarvisStateRepository.addLog("Instagram post error: ${e.message}")
+                reply2040(
+                    "Bhai, Instagram post beech me ruk gaya — post hona " +
+                        "confirm nahi hua. Dobara bolo, main wahi se " +
+                        "koshish karunga.")
+            } finally {
+                JarvisStateRepository.clearHudSubagentLines()
+                JarvisStateRepository.setAgentState(
+                    AgentRunState.IDLE, "Ready")
+            }
+        })
+    }
+
     /**
      * Point 6: screen sawal asal state se, turant. Accessibility
      * ON hai to live snapshot (package + upar ke labels); band hai
@@ -6524,8 +6884,7 @@ class JarvisAgentEngine(
                 val labels = snap.elements
                     .map { it.text.ifBlank { it.contentDesc } }
                     .filter { it.isNotBlank() }.distinct().take(6)
-                "Bhai, screen par ${snap.packageName} khula hai. Dikha raha hai: " +
-                    labels.joinToString(", ") + "."
+                Samajh2040.screenSummary(snap.packageName, labels)
             }
         } else {
             JarvisStateRepository.addDiagnostic(
@@ -6577,6 +6936,14 @@ class JarvisAgentEngine(
                     SubagentSystem.Fact(
                         "intent slots", loadIntentSlots().toString().take(200),
                         SubagentSystem.FactScope.SECTION, "default", "slots"
+                    ),
+                    // 2.0.4 Context Keeper: har subagent ko section
+                    // ka pura context (goal/kyun/pending/facts).
+                    SubagentSystem.Fact(
+                        "context keeper",
+                        ContextKeeper2040.contextPack(keeperCtx()).take(600),
+                        SubagentSystem.FactScope.SECTION,
+                        keeperSectionId(), "keeper-2040"
                     )
                 )
             )
@@ -6808,6 +7175,7 @@ class JarvisAgentEngine(
             val results = SubagentSystem.runTeam(
                 plan, executor, keeper = keeper,
                 onProgress = { line ->
+                    JarvisStateRepository.setHudSubagentLine(line.take(90))
                     JarvisStateRepository.addDiagnostic(
                         "subagent", "SUBAGENT_PROGRESS", line.take(220)
                     )
@@ -7084,7 +7452,7 @@ class JarvisAgentEngine(
         }
         scope.launch {
             pendingRouterVerdict = runCatching {
-                kotlinx.coroutines.withTimeoutOrNull(9_000L) {
+                kotlinx.coroutines.withTimeoutOrNull(Samajh2040.ROUTER_TIMEOUT_MS) {
                     llmClient.routeIntent(trimmedTurn)
                 }
             }.getOrNull()
@@ -7343,6 +7711,10 @@ class JarvisAgentEngine(
         // slot follow-up ("jo bole the") yahin turant handle —
         // active-task/busy queue inhe hijack nahi karegi.
         rememberIntentSlots(trimmed)
+        // 2.0.4 samajh+keeper: date/time/status/joke/call-cut/
+        // screen/Instagram/pending-jawab/authorization pehle —
+        // LLM/search/raw-utterance in par kabhi nahi.
+        if (runSamajh2040(trimmed, deterministicOnly = suppressYouLine)) return
         if (PhoneReport2020Policy.isScreenQuestion(trimmed)) {
             scope.launch { answerScreenNow() }
             return
