@@ -151,10 +151,18 @@ object Scrape1950 {
         .replace("&apos;", "'").replace("&rsquo;", "'").replace("&ldquo;", "\"")
         .replace("&rdquo;", "\"").replace("&mdash;", "—").replace("&ndash;", "–")
         .replace(Regex("""&#(\d+);""")) { m ->
-            m.groupValues[1].toIntOrNull()?.let { Character.toString(it) } ?: m.value
+            // 2.0.3 harness fix: Character.toString(Int) sirf
+            // compileSdk 36 stub me hai, android-34/JVM harness me
+            // nahi — toChars har jagah chalta hai. Galat codepoint
+            // par asal entity hi rehne do, crash nahi.
+            m.groupValues[1].toIntOrNull()
+                ?.takeIf { Character.isValidCodePoint(it) }
+                ?.let { String(Character.toChars(it)) } ?: m.value
         }
         .replace(Regex("""&#x([0-9a-fA-F]+);""")) { m ->
-            m.groupValues[1].toIntOrNull(16)?.let { Character.toString(it) } ?: m.value
+            m.groupValues[1].toIntOrNull(16)
+                ?.takeIf { Character.isValidCodePoint(it) }
+                ?.let { String(Character.toChars(it)) } ?: m.value
         }
 
     fun stripTags(html: String): String = decodeEntities(

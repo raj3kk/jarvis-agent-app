@@ -88,6 +88,8 @@ import com.jarvis.autonomous.data.PhoneControlStore
 import com.jarvis.autonomous.data.SemanticMemoryCoordinator
 import com.jarvis.autonomous.data.SemanticMemoryPolicy
 import com.jarvis.autonomous.data.WeatherClient
+import com.jarvis.autonomous.data.CreatorMcp
+import com.jarvis.autonomous.ui.UiContracts
 import com.jarvis.autonomous.skills.podcasts.PodcastPolicy
 import com.jarvis.autonomous.skills.tracking.PackageTrackingPolicy
 import com.jarvis.autonomous.data.DocumentMemoryStore
@@ -6032,7 +6034,24 @@ class JarvisAgentEngine(
                             )
                             // 2.0.2 point 7/9: wahi jawab chat +
                             // awaaz, source hamesha naam se.
-                            val spoken = shaped.trim() + " " +
+                            // 2.0.3 dead-code wiring: GroundingCheck
+                            // asal me chalta hai — shaped jawab ke
+                            // number/quote AI Mode page me hai ya
+                            // nahi. Na mile to pakka daava nahi,
+                            // saaf caveat judta hai.
+                            val grounding = GroundingCheck.check(
+                                shaped, aiText.lines())
+                            JarvisStateRepository.addDiagnostic(
+                                "search", "GROUNDING_CHECK",
+                                "checked=${grounding.checked} " +
+                                    "grounded=${grounding.grounded} " +
+                                    "ungrounded=${grounding.ungrounded.size}")
+                            val caveat = if (grounding.ungrounded.isNotEmpty())
+                                " Kuch number page par saaf nahi mile, " +
+                                    "isliye pakka mat mano — source " +
+                                    "dekh lena."
+                            else ""
+                            val spoken = shaped.trim() + caveat + " " +
                                 PhoneReport2020Policy.sourceLabel("ai_mode") + "."
                             JarvisStateRepository.addChatMessage(
                                 "Jarvis",
@@ -6530,6 +6549,13 @@ class JarvisAgentEngine(
      * agent chalata hai; Research asal live search; baaki role
      * role-prompt LLM + evidence gate.
      */
+    // 2.0.3 dead-code wiring: ResourceScheduler asal seat lock
+    // hai — phone-exclusive role (Browser/Cafe/Automation) ek
+    // samay me ek hi screen chalaye, dusra held naam ke saath
+    // rukta hai (Supervisor retry/route-change karega).
+    private var resourceState = ResourceScheduler.SchedulerState()
+    private val resourceLock = Any()
+
     private fun runSubagentTeam(goal: String) {
                 val plan = SubagentSystem.plan(goal)
         JarvisStateRepository.addDiagnostic(
@@ -6560,6 +6586,21 @@ class JarvisAgentEngine(
             )
             val executor = SubagentSystem.Executor { brief, attempt, failureNote, heartbeat ->
                 heartbeat()
+                if (brief.role.phoneExclusive) {
+                    val take = synchronized(resourceLock) {
+                        val (next, verdict) = ResourceScheduler.takeApp(
+                            resourceState, "phone-screen", brief.id)
+                        resourceState = next
+                        verdict
+                    }
+                    if (take is ResourceScheduler.AppTake.HeldByOther) {
+                        return@Executor SubagentSystem.RawResult(
+                            summary = "",
+                            transientFail = ResourceScheduler.heldMessage(
+                                "phone-screen", take.holderRunId))
+                    }
+                }
+                try {
                 JarvisStateRepository.addDiagnostic(
                     "subagent", "SUBAGENT_START",
                     "${brief.role.label} attempt=$attempt goal=${brief.goal.take(70)}"
@@ -6591,6 +6632,141 @@ class JarvisAgentEngine(
                             )
                         }
                     }
+                    // 2.0.3: Browser/Research ke alawa role bhi
+                    // jahan ho sake ASAL tool chalaye — sirf LLM
+                    // call nahi. Tool se saboot mile to wahi
+                    // result; na mile to neeche LLM fallback
+                    // (evidence model-reported, Checker gate).
+                    SubagentSystem.Role.CONTENT -> {
+                        val draft = CreatorMcp.generateDraft(brief.goal)
+                        if (draft == null) {
+                            SubagentSystem.RawResult(
+                                summary = "", transientFail = "topic khaali")
+                        } else {
+                            val cues = CreatorMcp.captionCues(
+                                draft.caption, 30_000)
+                            SubagentSystem.RawResult(
+                                summary = "Hook: ${draft.hook} Title: " +
+                                    "${draft.title} Caption: ${draft.caption} " +
+                                    draft.hashtags.joinToString(" "),
+                                evidence = listOf(
+                                    SubagentSystem.Evidence(
+                                        "draft", "creator-mcp",
+                                        "SRT cues=${cues.size} draft taiyaar, " +
+                                            "post approval-gated")))
+                        }
+                    }
+                    SubagentSystem.Role.MEMORY -> {
+                        val hits = runCatching {
+                            documentMemory.search(brief.goal)
+                        }.getOrDefault(emptyList())
+                        if (hits.isEmpty()) {
+                            SubagentSystem.RawResult(
+                                summary = "Phone memory me is par kuch " +
+                                    "save nahi mila — andaza nahi lagaunga.",
+                                evidence = listOf(
+                                    SubagentSystem.Evidence(
+                                        "memory", "document-memory",
+                                        "search chalaya, 0 hit")))
+                        } else {
+                            SubagentSystem.RawResult(
+                                summary = hits.take(3).joinToString(" | ") {
+                                    it.snippet.take(160)
+                                },
+                                evidence = hits.take(3).map {
+                                    SubagentSystem.Evidence(
+                                        "memory", it.docId,
+                                        "score=${it.score}")
+                                })
+                        }
+                    }
+                    SubagentSystem.Role.CAFE_FORM -> {
+                        val r = CafeEngine.dispatch(
+                            context, "list", "", "", "")
+                        SubagentSystem.RawResult(
+                            summary = r.lineHinglish.take(400),
+                            evidence = listOf(
+                                SubagentSystem.Evidence(
+                                    "dispatch", "cafe-engine",
+                                    "case list asal store se padhi")))
+                    }
+                    SubagentSystem.Role.AUTOMATION -> {
+                        val autos = runCatching {
+                            AutomationStore.list(context)
+                        }.getOrDefault(emptyList())
+                        SubagentSystem.RawResult(
+                            summary = if (autos.isEmpty())
+                                "Koi automation save nahi hai."
+                            else autos.take(5).joinToString(" | ") {
+                                it.name
+                            },
+                            evidence = listOf(
+                                SubagentSystem.Evidence(
+                                    "run", "automation-store",
+                                    "automations=${autos.size} asal store se")))
+                    }
+                    SubagentSystem.Role.TRIAGE -> {
+                        val entries = JarvisStateRepository
+                            .recentNotifications.value.map {
+                                TriageTrust.TriageEntry(
+                                    it.packageName, it.title, it.text,
+                                    it.timestamp)
+                            }
+                        run {
+                            SubagentSystem.RawResult(
+                                summary = TriageTrust
+                                    .composeTriageSummary(
+                                        entries,
+                                        System.currentTimeMillis() -
+                                            86_400_000L)
+                                    .take(500),
+                                evidence = listOf(
+                                    SubagentSystem.Evidence(
+                                        "summary", "triage-store",
+                                        "entries=${entries.size}")))
+                        }
+                    }
+                    SubagentSystem.Role.PLANNER -> {
+                        val sub = SubagentSystem.plan(brief.goal)
+                        SubagentSystem.RawResult(
+                            summary = sub.briefs.joinToString(" | ") {
+                                "${it.role.label}: ${it.goal.take(60)}"
+                            },
+                            evidence = listOf(
+                                SubagentSystem.Evidence(
+                                    "plan", "planner",
+                                    "briefs=${sub.briefs.size} " +
+                                        "budget=${sub.totalBudget}")))
+                    }
+                    SubagentSystem.Role.BUILDER -> {
+                        // Website build plan-first gate se jaata
+                        // hai — team ke andar seedha code nahi.
+                        // Asal dispatch: plan sawal chat me, user
+                        // jawab de to build. PARTIAL imaandaar.
+                        if (com.jarvis.autonomous.data.WebsitePlan2010
+                                .isWebsiteBuildRequest(brief.goal)) {
+                            JarvisStateRepository.addChatMessage(
+                                "Jarvis",
+                                com.jarvis.autonomous.data
+                                    .WebsitePlan2010
+                                    .planText(brief.goal))
+                            persistChat()
+                            SubagentSystem.RawResult(
+                                summary = "Website plan bana kar chat " +
+                                    "me diya — sawalon ke jawab ke baad " +
+                                    "build hoga.",
+                                evidence = listOf(
+                                    SubagentSystem.Evidence(
+                                        "preview", "website-plan",
+                                        "plan-first gate, code baad me")),
+                                dispatched = true)
+                        } else {
+                            SubagentSystem.RawResult(
+                                summary = "",
+                                transientFail = "builder tool: website " +
+                                    "request nahi pehchana")
+                        }
+                    }
                     else -> {
                         val text = try {
                             llmClient.researchCandidates(
@@ -6620,6 +6796,14 @@ class JarvisAgentEngine(
                         "fail=${raw.transientFail.take(60)}"
                 )
                 raw
+                } finally {
+                    if (brief.role.phoneExclusive) {
+                        synchronized(resourceLock) {
+                            resourceState = ResourceScheduler.releaseRun(
+                                resourceState, brief.id)
+                        }
+                    }
+                }
             }
             val results = SubagentSystem.runTeam(
                 plan, executor, keeper = keeper,
@@ -6644,6 +6828,204 @@ class JarvisAgentEngine(
             )
             JarvisStateRepository.setCurrentGoal("")
         })
+    }
+
+    /**
+     * 2.0.3 jad-fix: deterministic pre-route runner. User shabdon
+     * se seedha executor — LLM action nahi chunta. Har raasta
+     * chat+awaaz jawab deta hai; fail par PreRoute2030.fallbackLine
+     * (chuppi kabhi nahi). True = turn yahin sambhala gaya.
+     */
+    private fun runPreRoute2030(trimmed: String): Boolean {
+        if (PreRoute2030.isAppSectionsQuestion(trimmed)) {
+            val problems = UiContracts.validate()
+            JarvisStateRepository.addDiagnostic(
+                "ui", "UI_CONTRACTS",
+                "sections=${UiContracts.ALL.size} problems=${problems.size}")
+            val line = "Bhai, Jarvis app ke hisse ye hain: " +
+                UiContracts.ALL.joinToString(", ") { it.tabName } + "."
+            JarvisStateRepository.addChatMessage("Jarvis", line)
+            persistChat()
+            scope.launch { speak(line, alreadyPostedToChat = true, terminal = true) }
+            return true
+        }
+        val d = PreRoute2030.decide(trimmed)
+        if (d.route == PreRoute2030.Route.NONE) return false
+        JarvisStateRepository.addDiagnostic(
+            "preroute", "PRE_ROUTE_2030",
+            "route=${d.route} pattern=${d.patternId} reason=${d.reason}")
+        when (d.route) {
+            PreRoute2030.Route.TEAM_AUTO -> {
+                runSubagentTeam(trimmed)
+                return true
+            }
+            PreRoute2030.Route.VIDEO -> {
+                // Purani YouTube routine hi chalegi (ask-before-
+                // play + play evidence) — canonical shabdon se.
+                val canonical = "youtube par ${d.query} chalao"
+                if (tryNoAiRoutine(canonical, trimmed)) return true
+                scope.launch {
+                    val line = PreRoute2030.fallbackLine(trimmed)
+                    JarvisStateRepository.addChatMessage("Jarvis", line)
+                    persistChat()
+                    speak(line, alreadyPostedToChat = true, terminal = true)
+                }
+                return true
+            }
+            PreRoute2030.Route.CAPTION_ATTACH -> {
+                val line = "Bhai, caption video par lagane ke liye Creator " +
+                    "tab me video chuno aur caption lines likho — wahan " +
+                    "'Caption video par lagao' dabate hi caption track " +
+                    "video ke saath jud jayega aur nayi video taiyaar milegi."
+                JarvisStateRepository.addChatMessage("Jarvis", line)
+                persistChat()
+                scope.launch {
+                    speak(line, alreadyPostedToChat = true, terminal = true)
+                }
+                return true
+            }
+            else -> Unit
+        }
+        activeTaskJob?.cancel()
+        setActiveTaskJob(scope.launch {
+            val posted = ArrayList<String>()
+            try {
+                when (d.route) {
+                    PreRoute2030.Route.COMMON_SERVICE -> {
+                        val executor = CommonServiceExecutor(
+                            context = context,
+                            browserLoad = { url, speakSummary, question ->
+                                executeBrowserLoad(url, speakSummary, question)
+                            },
+                            postChat = { line ->
+                                posted += line
+                                JarvisStateRepository.addChatMessage("Jarvis", line)
+                                persistChat()
+                            }
+                        )
+                        val outcome = executor.run(trimmed)
+                        JarvisStateRepository.addDiagnostic(
+                            "preroute", "PRE_ROUTE_DONE",
+                            "common ok=${outcome.ok} ${outcome.detail.take(90)}")
+                        val spoken = posted.firstOrNull()
+                            ?.lineSequence()?.firstOrNull { it.isNotBlank() }
+                            ?.take(280)
+                        if (!spoken.isNullOrBlank()) {
+                            speak(spoken, alreadyPostedToChat = true,
+                                terminal = true)
+                        } else {
+                            val line = PreRoute2030.fallbackLine(trimmed)
+                            JarvisStateRepository.addChatMessage("Jarvis", line)
+                            persistChat()
+                            speak(line, alreadyPostedToChat = true,
+                                terminal = true)
+                        }
+                    }
+                    PreRoute2030.Route.WEATHER -> {
+                        val city = d.city.ifBlank { prefs.weatherCity.trim() }
+                        if (city.isBlank()) {
+                            val line = "Kis sheher ka mausam bataun bhai? " +
+                                "Sheher ka naam bolo."
+                            JarvisStateRepository.addChatMessage("Jarvis", line)
+                            persistChat()
+                            speak(line, alreadyPostedToChat = true,
+                                terminal = true)
+                        } else {
+                            val geo = kotlinx.coroutines.withContext(
+                                kotlinx.coroutines.Dispatchers.IO) {
+                                WeatherClient.geocode(city)
+                            }
+                            val report = geo?.let {
+                                kotlinx.coroutines.withContext(
+                                    kotlinx.coroutines.Dispatchers.IO) {
+                                    WeatherClient.fetchWeather(it)
+                                }
+                            }
+                            if (geo == null || report == null) {
+                                val line = PreRoute2030.fallbackLine(trimmed)
+                                JarvisStateRepository.addChatMessage("Jarvis", line)
+                                persistChat()
+                                speak(line, alreadyPostedToChat = true,
+                                    terminal = true)
+                            } else {
+                                val headlines = kotlinx.coroutines.withContext(
+                                    kotlinx.coroutines.Dispatchers.IO) {
+                                    WeatherClient.fetchHeadlines()
+                                }
+                                prefs.weatherCity = geo.name
+                                val line = WeatherClient.formatReport(
+                                    report, headlines)
+                                JarvisStateRepository.addChatMessage("Jarvis", line)
+                                persistChat()
+                                speak(line.lineSequence().first(),
+                                    alreadyPostedToChat = true, terminal = true)
+                            }
+                        }
+                    }
+                    PreRoute2030.Route.CAFE -> {
+                        val args = if (d.cafeOp == "intake")
+                            "relation=${d.cafeRelation}" else ""
+                        val result = CafeEngine.dispatch(
+                            context, d.cafeOp, d.cafePerson,
+                            d.cafeServiceId, args)
+                        JarvisStateRepository.addChatMessage(
+                            "Jarvis", result.lineHinglish)
+                        persistChat()
+                        if (result.ok && result.openUrl.isNotBlank()) {
+                            if (onShowBrowserPage != null) {
+                                onShowBrowserPage?.invoke(result.openUrl)
+                            } else {
+                                executeBrowserLoad(
+                                    result.openUrl, speakSummary = false)
+                            }
+                        }
+                        speak(result.lineHinglish.take(320),
+                            alreadyPostedToChat = true, terminal = true)
+                    }
+                    PreRoute2030.Route.SCRAPE -> {
+                        val executor = ScrapeExecutor1950(
+                            context = context,
+                            postChat = { line ->
+                                posted += line
+                                JarvisStateRepository.addChatMessage("Jarvis", line)
+                                persistChat()
+                            }
+                        )
+                        val outcome = executor.run(trimmed)
+                        val spoken = posted.firstOrNull()
+                            ?.lineSequence()?.firstOrNull { it.isNotBlank() }
+                            ?.take(280)
+                        if (!spoken.isNullOrBlank()) {
+                            speak(spoken, alreadyPostedToChat = true,
+                                terminal = true)
+                        } else {
+                            val line = PreRoute2030.fallbackLine(trimmed)
+                            JarvisStateRepository.addChatMessage("Jarvis", line)
+                            persistChat()
+                            speak(line, alreadyPostedToChat = true,
+                                terminal = true)
+                        }
+                        JarvisStateRepository.addDiagnostic(
+                            "preroute", "PRE_ROUTE_DONE",
+                            "scrape ok=${outcome.ok}")
+                    }
+                    else -> Unit
+                }
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                JarvisStateRepository.addDiagnostic(
+                    "preroute", "PRE_ROUTE_FAIL",
+                    "${d.route} ${e.message?.take(90)}")
+                val line = PreRoute2030.fallbackLine(trimmed)
+                JarvisStateRepository.addChatMessage("Jarvis", line)
+                persistChat()
+                speak(line, alreadyPostedToChat = true, terminal = true)
+            }
+            JarvisStateRepository.setAgentState(
+                AgentRunState.IDLE, "Ready for next command")
+            JarvisStateRepository.setCurrentGoal("")
+        })
+        return true
     }
 
     fun handleUserCommand(
@@ -7252,6 +7634,11 @@ class JarvisAgentEngine(
                 }
                 return
             }
+            // 2.0.3 jad-fix: deterministic pre-route — train/
+            // booking/cafe/video/mausam/scrape/multi-step team
+            // user shabdon se seedha executor, LLM decision ke
+            // bina. Macros + memory meta-turn upar jeet chuke.
+            if (runPreRoute2030(trimmed)) return
             // Memory-first (1.4.0): a learned routine replays
             // before any no-AI routine or LLM planning. On ANY
             // mismatch the replay aborts into the LLM loop inside
@@ -10110,12 +10497,14 @@ class JarvisAgentEngine(
                         // carries no raw API body any more — the
                         // catch builds code + message only, and
                         // the JSON guard above strips any object.
-                        JarvisStateRepository.addChatMessage("Jarvis", decision.reply)
+                        // 2.0.3: LLM fail par bhi chup nahi —
+                        // route ke hisaab se saaf jawab + agla
+                        // kadam, chat ki pehli line == awaaz.
+                        val failLine = PreRoute2030.fallbackLine(currentGoal)
+                        JarvisStateRepository.addChatMessage(
+                            "Jarvis", failLine + "\n" + decision.reply)
                         persistChat()
-                        speak(
-                            "Bhai, jawab me error aa gaya — dobara bolo to phir se koshish karunga.",
-                            alreadyPostedToChat = true
-                        )
+                        speak(failLine, alreadyPostedToChat = true)
                         // 1.8.0: FAILED, chat-only — the reply above is in chat.
                         reportExecutorOutcome(
                             ExecutorResultStatus.BLOCKED,
@@ -10154,7 +10543,7 @@ class JarvisAgentEngine(
                             delay(500L)
                             continue
                         }
-                        speak("Jawab baar-baar adhoora aaya, isliye kaam rok diya hai.")
+                        speak(PreRoute2030.fallbackLine(currentGoal))
                         // 1.8.0: FAILED, chat-only — the line above was spoken.
                         reportExecutorOutcome(
                             ExecutorResultStatus.FAILED,
@@ -10180,7 +10569,7 @@ class JarvisAgentEngine(
                             delay(1000L)
                             continue
                         }
-                        speak("Rate limit baar-baar lag raha hai, isliye kaam rok diya hai.")
+                        speak(PreRoute2030.fallbackLine(currentGoal))
                         // 1.8.0: FAILED, chat-only — the line above was spoken.
                         reportExecutorOutcome(
                             ExecutorResultStatus.FAILED,

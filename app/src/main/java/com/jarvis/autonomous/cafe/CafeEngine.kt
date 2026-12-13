@@ -410,6 +410,12 @@ object CafeEngine {
             updated.nextCheckAtMs,
             "Cafe status: ${c.personDisplayName} ${c.serviceId}"
         )
+        // 2.0.3 dead-code wiring: CafeReceiptPdf asal me
+        // chalta hai — ack milte hi print-ready slip PDF banti
+        // hai (identifier nahi, CafeRedaction scrub andar hai).
+        val receiptFile = java.io.File(
+            context.filesDir, "cafe-receipts/${c.caseId}.pdf")
+        val receiptOk = CafeReceiptPdf.write(updated, receiptFile)
         val appeal = if (sla > 0) {
             " Status na badle to appeal ki aakhri tareekh lagbhag " +
                 "${java.util.Date(CafeServices.appealByMs(nowMs, sla))} hai."
@@ -417,7 +423,9 @@ object CafeEngine {
         return Result(
             true,
             "${c.personDisplayName} ka form jama ho gaya, ack number ${ack.trim()} " +
-                "note kar liya. Status jaanch ka reminder laga diya.$appeal",
+                "note kar liya. Status jaanch ka reminder laga diya.$appeal" +
+                if (receiptOk) " Receipt slip PDF ban gayi hai " +
+                    "(cafe-receipts/${c.caseId}.pdf)." else "",
             caseId = c.caseId
         )
     }

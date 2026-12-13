@@ -32,7 +32,14 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.jarvis.autonomous.data.CaptionAttach2030
 import com.jarvis.autonomous.data.CreatorMcp
+import android.content.Intent
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -70,6 +77,34 @@ fun CreatorMcpScreen(onSendTextCommand: (String) -> Unit) {
         )
     }
     var timeline by remember { mutableStateOf<List<CreatorMcp.TimelineEvent>>(emptyList()) }
+    // 2.0.3: caption asal video par attach (SAF picker, koi
+    // storage permission nahi).
+    var captionVideoUri by remember { mutableStateOf<Uri?>(null) }
+    var captionVideoName by remember { mutableStateOf("") }
+    var captionBusy by remember { mutableStateOf(false) }
+    var captionOutput by remember { mutableStateOf<java.io.File?>(null) }
+    val captionVideoLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri ->
+        captionVideoUri = uri
+        captionOutput = null
+        captionVideoName = if (uri == null) "" else {
+            var name = "video.mp4"
+            runCatching {
+                context.contentResolver.query(
+                    uri, arrayOf(OpenableColumns.DISPLAY_NAME),
+                    null, null, null
+                )?.use { c ->
+                    if (c.moveToFirst()) {
+                        c.getString(0)?.let { name = it }
+                    }
+                }
+            }
+            name
+        }
+        status = if (uri == null) "Video chuna nahi gaya."
+            else "Video chuni: $captionVideoName — caption lines likhkar lagao."
+    }
 
     fun refresh() {
         scope.launch(Dispatchers.IO) {
@@ -260,6 +295,66 @@ fun CreatorMcpScreen(onSendTextCommand: (String) -> Unit) {
                             "hook tez rakho: ${d.hook} | ${d.title} | ${d.caption}"
                     )
                 }) { Text("Jarvis se polish karao") }
+            }
+        }
+
+        SectionCard("Caption video par lagao (asal attach)") {
+            Text(
+                "Video chuno, upar caption lines likho (har line ek " +
+                    "caption), phir lagao — caption subtitle track " +
+                    "video ke saath jud jayega, nayi video taiyaar " +
+                    "milegi. Upload phir bhi approval se hi hoga.",
+                color = JarvisTheme.Muted, fontSize = 13.sp
+            )
+            OutlinedButton(onClick = {
+                captionVideoLauncher.launch("video/*")
+            }) {
+                Text(if (captionVideoName.isBlank()) "Video chuno"
+                    else "Video: $captionVideoName")
+            }
+            Button(
+                enabled = !captionBusy,
+                onClick = {
+                    val uri = captionVideoUri
+                    if (uri == null) {
+                        status = "Pehle video chuno bhai."
+                    } else if (script.isBlank()) {
+                        status = "Caption lines likho pehle — har line ek caption."
+                    } else {
+                        captionBusy = true
+                        status = "Caption video par laga raha hoon…"
+                        scope.launch(Dispatchers.IO) {
+                            val result = CaptionAttach2030.attach(
+                                context, uri, captionVideoName, script)
+                            withContext(Dispatchers.Main) {
+                                captionBusy = false
+                                captionOutput = result.outputFile
+                                status = result.lineHinglish
+                            }
+                            noteTimeline(
+                                if (result.ok) "Caption video par laga"
+                                else "Caption attach atka")
+                        }
+                    }
+                }
+            ) { Text("Caption video par lagao") }
+            captionOutput?.let { file ->
+                OutlinedButton(onClick = {
+                    runCatching {
+                        val shareUri = FileProvider.getUriForFile(
+                            context,
+                            context.packageName + ".fileprovider", file)
+                        val intent = Intent(Intent.ACTION_SEND).apply {
+                            type = "video/mp4"
+                            putExtra(Intent.EXTRA_STREAM, shareUri)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        context.startActivity(
+                            Intent.createChooser(intent, "Caption wali video bhejo"))
+                    }.onFailure {
+                        status = "Share nahi khula — video Movies/JarvisCaption me hai."
+                    }
+                }) { Text("Caption wali video share karo") }
             }
         }
 

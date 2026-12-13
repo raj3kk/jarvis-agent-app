@@ -49,17 +49,10 @@ android {
         applicationId = "com.jarvis.autonomous"
         minSdk = 26
         targetSdk = 34
-        versionCode = 167
-        versionName = "2.0.2-PRO"
+        versionCode = 168
+        versionName = "2.0.3-PRO"
 
-        // 1.19.0 (R4.4 AppAuth plumbing): AppAuth's
-        // RedirectUriReceiverActivity needs a redirect scheme at
-        // manifest-merge time — without this placeholder the build
-        // fails (manifest merger error). The scheme is a local app
-        // scheme only; no provider is configured yet (provider #2
-        // DEFER — user provider name de tabhi), so no OAuth flow
-        // can start from it today.
-        manifestPlaceholders["appAuthRedirectScheme"] = "com.jarvis.autonomous.oauth"
+        // 2.0.3: AppAuth hataya — redirect scheme placeholder bhi gaya.
 
         // 1.20.0 (Gemma REMOVED, user order 2026-11-23): the on-device
         // Gemma model is gone entirely — no LiteRT-LM dep, no model
@@ -398,7 +391,9 @@ dependencies {
     // tabhi); the Google flow stays hub-mediated (GoogleClient).
     // AppAuth's manifest declares RedirectUriReceiverActivity with
     // the ${appAuthRedirectScheme} placeholder (defaultConfig above).
-    implementation("net.openid:appauth:0.11.1")
+    // 2.0.3: AppAuthClient hataya (koi OAuth provider
+    // kabhi configure nahi hua, Google hub-mediated
+    // hai) — appauth dependency bhi gayi.
 
     // 1.12.0 FCM: kotlinx-coroutines-play-services provides the
     // `Task.await()` extension used by FcmTokenClient (Firebase token
