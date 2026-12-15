@@ -96,6 +96,9 @@ class BrainAdapter(
     private val health: BrainHealth = BrainHealth(),
     private val onHealthChanged: (BrainHealth) -> Unit = {},
     private val loggedIn: () -> Boolean = { false },
+    // 2.0.7: login chahiye tab HUD popup khud khule (gate wiring
+    // BrainSdk me; test me gin sakte hain). Ek kaam me ek baar.
+    private val onLoginNeeded: () -> Unit = {},
     private val nowMs: () -> Long = { System.currentTimeMillis() },
     private val sleeper: suspend (Long) -> Unit = { delay(it) }
 ) {
@@ -210,6 +213,15 @@ class BrainAdapter(
             health, nowMs()
         )
         if (remaining.isEmpty()) {
+            val isAuto = choice() == BrainLaneProvider.AUTO && mode() == BrainMode.AUTO
+            if (isAuto && !runCatching { loggedIn() }.getOrDefault(false)) {
+                // 2.0.7: login-only kaam, session nahi — login lane
+                // chalakar HUMAN_SIGNIN mat bulao; HUD popup kholo.
+                runCatching { onLoginNeeded() }
+                return BrainOutcome.Failure(
+                    "human_required",
+                    BrainAuto.finalLine(work, "human_required", ""), 0)
+            }
             // Strict choice chal hi nahi sakta — bina bole dusra nahi (G-8/G-9).
             return BrainOutcome.Failure(
                 "strict_unavailable",
@@ -266,6 +278,11 @@ class BrainAdapter(
                     )
                     // Guide R1/R6: human/kill/bad_request par wahi ruko —
                     // dusra login try aur captcha bulana band (G-11).
+                    if (outcome.code in setOf(
+                            "human_required", "login_chahiye", "login_required")) {
+                        // 2.0.7: purana SDK message nahi — HUD popup khule.
+                        runCatching { onLoginNeeded() }
+                    }
                     if (BrainAuto.stopAfter(outcome.code)) break
                     remaining = BrainAuto.reorderAfter(remaining, attempt, outcome.code)
                 }

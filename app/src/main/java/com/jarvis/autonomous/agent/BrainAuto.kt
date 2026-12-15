@@ -161,7 +161,13 @@ object BrainAuto {
             val altModes = providers.flatMap { p ->
                 autoModes(p).drop(1).map { BrainAttempt(p, it) }
             }
+            // 2.0.7 J3: session hai hi nahi to login lane pakka
+            // HUMAN_SIGNIN ("password sirf tum daloge") dekar rukta
+            // hai — auto me login attempt rakho hi mat. Login-only
+            // kaam (video) par plan khaali -> adapter HUD popup
+            // wala human_required dega. Explicit strict alag hai.
             (firstModes + altModes).distinct()
+                .filter { loggedIn || it.mode != "login" }
         }
         var result = attempts
         if (work == BrainWork.VIDEO && result.isNotEmpty()) {
@@ -215,8 +221,11 @@ object BrainAuto {
 
     /** Kul samay budget — saare attempt milakar isse zyada nahi. */
     fun totalBudgetMs(work: BrainWork): Long = when (work) {
-        BrainWork.CHAT, BrainWork.DECIDE, BrainWork.EXECUTOR -> 120_000L
-        BrainWork.RESEARCH, BrainWork.DETAILS, BrainWork.LIVE_INFO -> 180_000L
+        // 2.0.7 J6: thandi guest lane dheemi hai (emulator guest
+        // 97s saboot) — chat/research ko zyada samay do.
+        BrainWork.CHAT, BrainWork.EXECUTOR -> 180_000L
+        BrainWork.DECIDE -> 120_000L
+        BrainWork.RESEARCH, BrainWork.DETAILS, BrainWork.LIVE_INFO -> 240_000L
         BrainWork.LONGTERM, BrainWork.WEBSITE, BrainWork.CODE -> 300_000L
         BrainWork.IMAGE, BrainWork.FILE -> 360_000L
         BrainWork.VIDEO -> 600_000L
@@ -230,8 +239,9 @@ object BrainAuto {
     fun attemptTimeoutMs(work: BrainWork, remainingMs: Long, lastAttempt: Boolean = false): Long {
         if (lastAttempt) return remainingMs
         val cap = when (work) {
-            BrainWork.CHAT, BrainWork.DECIDE, BrainWork.EXECUTOR -> 50_000L
-            BrainWork.RESEARCH, BrainWork.DETAILS -> 70_000L
+            BrainWork.CHAT, BrainWork.EXECUTOR -> 90_000L
+            BrainWork.DECIDE -> 50_000L
+            BrainWork.RESEARCH, BrainWork.DETAILS -> 110_000L
             BrainWork.LIVE_INFO -> 60_000L
             BrainWork.LONGTERM, BrainWork.WEBSITE, BrainWork.CODE -> 150_000L
             BrainWork.IMAGE -> 180_000L
@@ -253,13 +263,13 @@ object BrainAuto {
         val base = when (code.trim().lowercase()) {
             "human_required", "login_chahiye", "login_required" ->
                 if (work == BrainWork.VIDEO) {
-                    "Video ke liye login chahiye bhai — Settings me Brain login " +
-                        "dabakar khud sign in karo (password/OTP/captcha tum khud " +
-                        "doge), login hote hi video khud bana dunga."
+                    "Video ke liye login chahiye bhai — HUD popup me ek baar " +
+                        "email-password dalo (save nahi hoga), ek signin se teeno " +
+                        "automatic jud jayenge aur video khud bana dunga."
                 } else {
-                    "Is kaam ke liye login chahiye bhai — Settings me Brain login " +
-                        "dabakar khud sign in karo (ek signin se teeno jud jayenge), " +
-                        "login hote hi kaam khud pura kar dunga."
+                    "Is kaam ke liye login chahiye bhai — HUD popup me ek baar " +
+                        "email-password dalo (save nahi hoga), ek signin se teeno " +
+                        "automatic jud jayenge, phir kaam khud pura kar dunga."
                 }
             "quota_exceeded", "quota" ->
                 "Abhi muft seema (quota) khatm ho gayi hai bhai — kuch der baad " +

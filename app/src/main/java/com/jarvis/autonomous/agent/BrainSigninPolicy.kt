@@ -57,6 +57,20 @@ object BrainSigninPolicy {
         "Signin aadha hua bhai (${done.joinToString(", ")} jud gaya) — " +
             "visible login screen se pura karo, phir sab automatic chalega."
 
+    /** HUD popup khud khulne ke beech kam-se-kam antar (tang nahi). */
+    const val AUTO_POPUP_COOLDOWN_MS = 10 * 60_000L
+
+    /**
+     * 2.0.7: login chahiye tab HUD popup KHUD khule (pehle sirf
+     * Settings button tha, popup kabhi aaya hi nahi). Band karne
+     * ke baad cooldown tak dobara nahi; login ho ya popup chal
+     * raha ho to kabhi nahi.
+     */
+    fun shouldAutoPopup(
+        lastShownMs: Long, nowMs: Long, loggedIn: Boolean, alreadyRunning: Boolean
+    ): Boolean = !loggedIn && !alreadyRunning &&
+        (lastShownMs <= 0L || nowMs - lastShownMs >= AUTO_POPUP_COOLDOWN_MS)
+
     /** CharArray mitao — String jahan ho sake banao hi mat. */
     fun wipe(chars: CharArray?) { chars?.fill('\u0000') }
 }

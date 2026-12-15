@@ -159,6 +159,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import com.jarvis.autonomous.BuildConfig
 import com.jarvis.autonomous.R
 import com.jarvis.autonomous.agent.BrainSdk
+import com.jarvis.autonomous.agent.BrainSigninGate
 import com.jarvis.autonomous.agent.LlmClient
 import com.jarvis.autonomous.agent.SeeAskPolicy
 import com.jarvis.autonomous.data.AgentPlanStore
@@ -530,6 +531,8 @@ class MainActivity : ComponentActivity() {
         )
         // 2.0.5: Brain SDK Jarvis ke andar init (alag app nahi).
         BrainSdk.init(this)
+        // 2.0.7: login chahiye tab HUD popup khud khule.
+        BrainSigninGate.register(this)
         // 1.4.4 per-launch guard window: reset HOME/BACK blocking
         // for THIS launch (see LaunchSession.onActivityLaunch).
         LaunchSession.onActivityLaunch()
@@ -835,6 +838,7 @@ class MainActivity : ComponentActivity() {
         if (JarvisBrowserFileHost.fileChooserHost != null) {
             JarvisBrowserFileHost.fileChooserHost = null
         }
+        BrainSigninGate.clear(this)
         pendingFileChooserCallback?.onReceiveValue(null)
         pendingFileChooserCallback = null
         pendingFileChooserParams = null
