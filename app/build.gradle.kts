@@ -451,7 +451,9 @@ dependencies {
     // 1.8.0 (I2): same JUnit4 covers the Talker/Executor protocol,
     // bus, dispatcher and reply policy (pure-Kotlin modules).
     // 2.0.5-PRO (vc170): Brain hybrid — embedded Automation Brain
-    // SDK AAR (v0.4.6, SHA256 1b711271...10dc4) Jarvis ke ANDAR,
+    // SDK AAR (v0.4.6, asal SHA256 1b711271...10dc4; andar bandha
+    // webkit-1.12.1.jar hataya gaya kyunki app me wahi version pehle
+    // se hai — duplicate class; repack SHA256 b1f17789...d655)
     // koi alag app nahi. ChatGPT/Flow/Gemini/AI Mode login+guest
     // lane phone ke background WebView se; executor BYOK rehta hai.
     // Manifest merge se BrainLoginActivity + BrainService +
