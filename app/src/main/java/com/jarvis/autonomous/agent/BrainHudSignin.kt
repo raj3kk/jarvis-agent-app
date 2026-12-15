@@ -281,7 +281,6 @@ class BrainHudSignin(
             })()
         """.trimIndent()
     }
-    }
 
     // ---------- Background signin (hidden WebView, session cookies) ----------
 
