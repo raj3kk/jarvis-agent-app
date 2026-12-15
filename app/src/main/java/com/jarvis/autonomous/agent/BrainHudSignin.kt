@@ -52,7 +52,7 @@ class BrainHudSignin(
 
     suspend fun run(activity: Activity?): Result {
         if (BrainSdk.loggedIn()) {
-            val pending = PendingBrainTask.runAfterLogin(prefs)
+            val pending = PendingBrainTask.runAfterLogin(prefs, context)
             return Result.Success(BrainSigninPolicy.successLine(pending))
         }
         val creds = showCredentials(activity) ?: return Result.Cancelled
@@ -377,7 +377,7 @@ class BrainHudSignin(
             val done = verifyTeeno(webView)
             CookieManager.getInstance().flush()
             return if (BrainSdk.loggedIn() || done.size >= 2) {
-                val pending = PendingBrainTask.runAfterLogin(prefs)
+                val pending = PendingBrainTask.runAfterLogin(prefs, context)
                 Result.Success(BrainSigninPolicy.successLine(pending))
             } else if (done.isNotEmpty()) {
                 Result.NeedVisible(BrainSigninPolicy.partialLine(done))

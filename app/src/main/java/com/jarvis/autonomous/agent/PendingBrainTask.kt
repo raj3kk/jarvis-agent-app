@@ -1,5 +1,6 @@
 package com.jarvis.autonomous.agent
 
+import android.content.Context
 import com.jarvis.autonomous.data.JarvisPreferences
 import com.jarvis.autonomous.data.JarvisStateRepository
 import com.jarvis.autonomous.data.JarvisStore
@@ -46,18 +47,30 @@ object PendingBrainTask {
      * true = pending tha aur pura hua. Login pushti caller karega
      * (BrainSdk.loggedIn sach ho tabhi bulao).
      */
-    suspend fun runAfterLogin(prefs: JarvisPreferences): Boolean {
+    suspend fun runAfterLogin(prefs: JarvisPreferences, context: Context? = null): Boolean {
         val task = load() ?: return false
         clear()
-        val outcome = BrainSdk.adapter(prefs).run(task.work, task.prompt)
+        val outcome = BrainSdk.adapter(prefs).run(
+            task.work, task.prompt,
+            onProgress = { line ->
+                JarvisStateRepository.setHudSubagentLine(line.take(90))
+            })
+        JarvisStateRepository.setHudSubagentLine("")
         val line = when (outcome) {
             is BrainOutcome.Success -> {
-                val files = outcome.files.joinToString { it.fileName.ifBlank { it.localPath } }
+                val files = outcome.files.map { it.fileName.ifBlank { it.localPath } }
                 when {
-                    outcome.files.isNotEmpty() ->
-                        "Login ho gaya aur ruka hua kaam pura bhai — file: $files" +
-                            (if (outcome.countMismatch.isNotBlank())
-                                " (${outcome.countMismatch})" else "")
+                    outcome.files.isNotEmpty() -> {
+                        // Workflow audit 2.0.7: pending media bhi
+                        // gallery save/show, sirf file naam nahi.
+                        val gallery = context?.let {
+                            BrainMediaSaver.saveAll(it, outcome.files)
+                        } ?: emptyList()
+                        "Login ho gaya aur ruka hua kaam pura bhai — " +
+                            BrainMediaPolicy.mediaLine(
+                                task.work, files, gallery,
+                                outcome.countMismatch)
+                    }
                     outcome.text.isNotBlank() -> outcome.text
                     else -> "Login ho gaya bhai, par ruke hue kaam ka jawab khaali aaya."
                 }

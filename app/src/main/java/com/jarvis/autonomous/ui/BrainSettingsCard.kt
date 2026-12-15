@@ -294,7 +294,7 @@ fun BrainSettingsCard(prefs: JarvisPreferences) {
                                 scope.launch {
                                     loggedIn = BrainSdk.loggedIn()
                                     val pending = if (loggedIn)
-                                        PendingBrainTask.runAfterLogin(prefs) else false
+                                        PendingBrainTask.runAfterLogin(prefs, context) else false
                                     withContext(Dispatchers.Main) {
                                         status = if (loggedIn) {
                                             "Teeno login ho gaya ✅" +

@@ -16663,7 +16663,10 @@ class JarvisAgentEngine(
                         prefs.provider == AiProvider.BRAIN,
                         prefs.apiKey.isNotBlank()
                     ) == BrainLane.BRAIN
-                ) BrainSdk.adapter(prefs).run(BrainWork.VIDEO, d.videoPrompt) else null
+                ) BrainSdk.adapter(prefs).run(BrainWork.VIDEO, d.videoPrompt,
+                        onProgress = { line ->
+                            JarvisStateRepository.setHudSubagentLine(line.take(90))
+                        }) else null
                 if (brainVideo is BrainOutcome.Success && brainVideo.files.isNotEmpty()) {
                     // Asal file aaye tabhi "ban gayi" (G-7); sab media batao.
                     // 2.0.7: gallery save+show bhi (Movies/Jarvis).
@@ -17075,7 +17078,10 @@ class JarvisAgentEngine(
                         prefs.provider == AiProvider.BRAIN,
                         prefs.apiKey.isNotBlank()
                     ) == BrainLane.BRAIN
-                ) BrainSdk.adapter(prefs).run(BrainWork.IMAGE, prompt) else null
+                ) BrainSdk.adapter(prefs).run(BrainWork.IMAGE, prompt,
+                        onProgress = { line ->
+                            JarvisStateRepository.setHudSubagentLine(line.take(90))
+                        }) else null
                 if (brainImage is BrainOutcome.Success && brainImage.files.isNotEmpty()) {
                     // 2.0.7: gallery save+show (Pictures/Jarvis).
                     val names = brainImage.files.map {

@@ -1682,7 +1682,15 @@ fun CommandCenterScreen(
     // AI Mode guest pehle (Brain file lane, bina login bhi).
     fun runChatAnalysis(uri: Uri, name: String, mime: String) {
         val prefsNow = JarvisPreferences(whiteboardContext)
-        if (!prefsNow.brainEnabled) return
+        if (!prefsNow.brainEnabled) {
+            // Workflow audit: chup skip nahi, saaf wajah.
+            JarvisStateRepository.addChatMessage(
+                "Jarvis",
+                "$name mil gayi bhai, par Brain OFF hai — analysis ke " +
+                    "liye Settings me Brain ON karo, phir dobara bhejo.")
+            persistChatNow()
+            return
+        }
         uploadScope.launch {
             val bytes = runCatching {
                 whiteboardContext.contentResolver.openInputStream(uri)?.use {
