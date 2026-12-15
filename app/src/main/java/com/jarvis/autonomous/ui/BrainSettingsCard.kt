@@ -32,6 +32,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jarvis.autonomous.agent.AiStudioKeyFetcher
 import com.jarvis.autonomous.agent.BrainCallback
+import com.jarvis.autonomous.agent.BrainHudSignin
+import com.jarvis.autonomous.agent.BrainSdkTestRunner
+import com.jarvis.autonomous.agent.PendingBrainTask
 import com.jarvis.autonomous.agent.BrainLaneProvider
 import com.jarvis.autonomous.agent.BrainMode
 import com.jarvis.autonomous.agent.BrainOutcome
@@ -63,14 +66,25 @@ fun BrainSettingsCard(prefs: JarvisPreferences) {
     var status by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var commandText by remember { mutableStateOf("") }
+    var pendingConfirm by remember { mutableStateOf<String?>(null) }
     var loggedIn by remember { mutableStateOf(BrainSdk.loggedIn()) }
 
     fun showOutcome(outcome: BrainOutcome) {
         status = when (outcome) {
-            is BrainOutcome.Success -> outcome.text.ifBlank {
-                if (outcome.files.isNotEmpty()) {
-                    "Taiyaar: " + outcome.files.joinToString { it.fileName }
-                } else "Brain se khaali jawab aaya bhai."
+            is BrainOutcome.Success -> {
+                val filesLine = if (outcome.files.isNotEmpty()) {
+                    "Taiyaar file: " + outcome.files.joinToString {
+                        it.fileName.ifBlank { it.localPath }
+                    } + if (outcome.files.any { it.fileUri.isNotBlank() })
+                        " (Downloads me hai, wahan se kholo/share karo)" else ""
+                } else ""
+                listOf(outcome.text, filesLine,
+                    if (outcome.countMismatch.isNotBlank())
+                        "Note: ${outcome.countMismatch}" else "",
+                    if (outcome.settingsReport.isNotBlank())
+                        "Setting report: ${outcome.settingsReport}" else ""
+                ).filter { it.isNotBlank() }.joinToString("\n")
+                    .ifBlank { "Brain se khaali jawab aaya bhai." }
             }
             is BrainOutcome.Failure -> outcome.line
         }
@@ -96,9 +110,17 @@ fun BrainSettingsCard(prefs: JarvisPreferences) {
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
         busy = true
         status = "File Brain ko bheji ja rahi hai…"
-        val provider = BrainRouting.sdkProvider(BrainWork.FILE, laneProvider)
+        // Strict choice (G-9): LOGIN chuna to file login lane se hi,
+        // bina bole guest upload kabhi nahi. Auto+login session ho to login.
+        val useLogin = brainMode == BrainMode.LOGIN ||
+            (brainMode == BrainMode.AUTO && BrainSdk.loggedIn())
+        val provider = if (useLogin) {
+            BrainRouting.sdkProvider(BrainWork.FILE, laneProvider)
+                .takeIf { it != "aimode" } ?: "gemini"
+        } else "aimode"
         BrainSdk.chatWithUris(
-            context, provider, brainMode.sdkName,
+            context, provider,
+            if (useLogin) "login" else "guest",
             "Is file ka saar batao, mukhya baatein saaf Hinglish me.",
             uris,
             object : BrainCallback {
@@ -135,8 +157,15 @@ fun BrainSettingsCard(prefs: JarvisPreferences) {
             } ?: return@runBrain BrainOutcome.Failure(
                 "bad_request", "File padhi nahi gayi bhai — dusri file chuno."
             )
+            val name = runCatching {
+                context.contentResolver.query(uri,
+                    arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+                    null, null, null)?.use { c ->
+                    if (c.moveToFirst()) c.getString(0) else null
+                }
+            }.getOrNull()?.takeIf { it.isNotBlank() } ?: "file.bin"
             BrainSdk.adapter(prefs).analyze(
-                "file", bytes, "Is file ka saar aur mukhya baatein batao."
+                name, bytes, "Is file ka saar aur mukhya baatein batao."
             )
         }
     }
@@ -167,6 +196,7 @@ fun BrainSettingsCard(prefs: JarvisPreferences) {
                     onCheckedChange = {
                         brainOn = it
                         prefs.brainEnabled = it
+                        BrainSdk.setEnabled(it)
                         status = if (it) "Brain ON — chat/research/image/video Brain se chalega."
                         else "Brain OFF — sab kaam API key se chalega."
                     }
@@ -188,7 +218,7 @@ fun BrainSettingsCard(prefs: JarvisPreferences) {
                 fontSize = 12.sp
             )
 
-            Text("Brain provider chuno:", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Text("Provider (Auto = sifarish, kuch chunna zaroori nahi):", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
             Row(
                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -204,7 +234,7 @@ fun BrainSettingsCard(prefs: JarvisPreferences) {
                     )
                 }
             }
-            Text("Brain mode chuno:", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Text("Mode (Auto = sifarish):", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 BrainMode.entries.forEach { m ->
                     FilterChip(
@@ -218,10 +248,37 @@ fun BrainSettingsCard(prefs: JarvisPreferences) {
                 }
             }
             Text(
-                "Sahi jagah: ChatGPT/Gemini chat/research/code (login+guest), " +
-                    "Flow video/image (login), AI Mode live-info/file (guest).",
+                "Auto me Jarvis kaam dekh kar khud sahi rasta chunta hai aur ek " +
+                    "rasta atke to khud dusra chalata hai — aapko kuch chunna ya " +
+                    "dekhna nahi padega, sirf jawab milega. Yahan khud choice " +
+                    "chunoge to wahi strict chalegi, bina bole dusra rasta nahi.",
                 fontSize = 12.sp
             )
+
+            Button(
+                enabled = !busy,
+                onClick = {
+                    val activity = context as? Activity
+                    busy = true
+                    status = "HUD popup khul raha hai — ek baar signin, teeno automatic."
+                    scope.launch {
+                        val result = BrainHudSignin(context, prefs).run(activity)
+                        withContext(Dispatchers.Main) {
+                            busy = false
+                            loggedIn = BrainSdk.loggedIn()
+                            status = when (result) {
+                                is BrainHudSignin.Result.Success -> result.line
+                                is BrainHudSignin.Result.Failed -> result.line
+                                is BrainHudSignin.Result.NeedVisible -> result.line +
+                                    " Neeche wale button se visible login pura karo."
+                                BrainHudSignin.Result.Cancelled ->
+                                    "Signin band kar diya bhai — password save nahi hua."
+                            }
+                        }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("HUD popup signin — ek baar, teeno automatic (password save nahi)") }
 
             Button(
                 enabled = !busy,
@@ -230,13 +287,20 @@ fun BrainSettingsCard(prefs: JarvisPreferences) {
                     if (activity == null) {
                         status = "Login screen nahi khul payi bhai — Jarvis dobara kholo."
                     } else {
-                        status = "Brain login screen khul rahi hai — signin khud karo."
+                        status = "Teeno login screen khul rahi hai — ek Google signin se " +
+                            "teeno jud jayenge, password Google page par khud dalo."
                         BrainSdk.login(activity, object : BrainCallback {
                             override fun onResult(result: Map<String, Any?>) {
-                                scope.launch(Dispatchers.Main) {
+                                scope.launch {
                                     loggedIn = BrainSdk.loggedIn()
-                                    status = if (loggedIn) "Brain login ho gaya ✅"
-                                    else "Login pura nahi hua bhai — dobara try karo."
+                                    val pending = if (loggedIn)
+                                        PendingBrainTask.runAfterLogin(prefs) else false
+                                    withContext(Dispatchers.Main) {
+                                        status = if (loggedIn) {
+                                            "Teeno login ho gaya ✅" +
+                                                if (pending) " Ruka hua kaam bhi pura kar diya." else ""
+                                        } else "Login pura nahi hua bhai — dobara try karo."
+                                    }
                                 }
                             }
                             override fun onError(code: String, wajah: String) {
@@ -253,7 +317,7 @@ fun BrainSettingsCard(prefs: JarvisPreferences) {
                     }
                 },
                 modifier = Modifier.fillMaxWidth()
-            ) { Text("Brain login karo (khud signin)") }
+            ) { Text("Teeno login (ek Google signin) — Google page par khud") }
 
             Button(
                 enabled = !busy,
@@ -288,14 +352,34 @@ fun BrainSettingsCard(prefs: JarvisPreferences) {
             OutlinedButton(
                 enabled = !busy,
                 onClick = {
-                    runBrain {
-                        BrainSdk.adapter(prefs).run(
-                            BrainWork.CHAT, "Namaste, ek line me apna parichay do."
-                        )
+                    busy = true
+                    status = "SDK pura test chal raha hai — guest, auto, image, decide…"
+                    scope.launch(Dispatchers.IO) {
+                        val steps = BrainSdkTestRunner.runBasic(prefs)
+                        withContext(Dispatchers.Main) {
+                            status = BrainSdkTestRunner.report(steps)
+                            busy = false
+                            loggedIn = BrainSdk.loggedIn()
+                        }
                     }
                 },
                 modifier = Modifier.fillMaxWidth()
-            ) { Text("Brain test — chat jawab lao") }
+            ) { Text("SDK pura test — guest/auto/image/reply") }
+            OutlinedButton(
+                enabled = !busy,
+                onClick = {
+                    busy = true
+                    status = "Video test chal raha hai — Flow credit kharch hoga…"
+                    scope.launch(Dispatchers.IO) {
+                        val step = BrainSdkTestRunner.runVideo(prefs)
+                        withContext(Dispatchers.Main) {
+                            status = BrainSdkTestRunner.report(listOf(step))
+                            busy = false
+                        }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("Video test (credit lagega, login chahiye)") }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
@@ -357,7 +441,14 @@ fun BrainSettingsCard(prefs: JarvisPreferences) {
                     enabled = !busy && commandText.isNotBlank(),
                     onClick = {
                         val cmd = commandText
-                        runBrain { BrainSdk.adapter(prefs).command(cmd) }
+                        runBrain {
+                            val out = BrainSdk.adapter(prefs).command(cmd)
+                            if (out is BrainOutcome.Success &&
+                                out.state == "confirmation_chahiye") {
+                                withContext(Dispatchers.Main) { pendingConfirm = cmd }
+                            }
+                            out
+                        }
                     },
                     modifier = Modifier.weight(1f)
                 ) { Text("Command chalao", fontSize = 12.sp) }
@@ -370,6 +461,17 @@ fun BrainSettingsCard(prefs: JarvisPreferences) {
                     },
                     modifier = Modifier.weight(1f)
                 ) { Text("Command plan", fontSize = 12.sp) }
+            }
+            if (pendingConfirm != null) {
+                Button(
+                    enabled = !busy,
+                    onClick = {
+                        val cmd = pendingConfirm!!
+                        pendingConfirm = null
+                        runBrain { BrainSdk.adapter(prefs).command(cmd, confirmed = true) }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("Haan, ye command karo") }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
@@ -386,26 +488,43 @@ fun BrainSettingsCard(prefs: JarvisPreferences) {
                 OutlinedButton(
                     enabled = !busy,
                     onClick = {
-                        status = "Brain haalat: " + BrainSdk.state().toString().take(300)
+                        status = BrainSdk.stateLine()
                         loggedIn = BrainSdk.loggedIn()
                     },
                     modifier = Modifier.weight(1f)
                 ) { Text("Brain haalat", fontSize = 12.sp) }
                 OutlinedButton(
                     enabled = !busy,
-                    onClick = { status = BrainSdk.gadbadiReport().take(600) },
+                    onClick = {
+                        val report = BrainSdk.gadbadiReport()
+                        val clipboard = context.getSystemService(
+                            android.content.Context.CLIPBOARD_SERVICE)
+                            as android.content.ClipboardManager
+                        clipboard.setPrimaryClip(
+                            android.content.ClipData.newPlainText("gadbadi", report))
+                        status = "Gadbadi report copy ho gayi bhai — jahan bhejna hai paste kar do.\n" +
+                            report.take(600)
+                    },
                     modifier = Modifier.weight(1f)
-                ) { Text("Gadbadi report", fontSize = 12.sp) }
+                ) { Text("Gadbadi copy", fontSize = 12.sp) }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
                     enabled = !busy,
                     onClick = {
                         runBrain {
+                            // Guide S6 profile dhacha (G-2 fix).
                             BrainSdk.adapter(prefs).saveSettingProfile(
-                                mapOf("name" to "jarvis-default",
-                                    "provider" to laneProvider.sdkName,
-                                    "mode" to brainMode.sdkName)
+                                mapOf(
+                                    "name" to "jarvis-default",
+                                    "model_id" to laneProvider.sdkName,
+                                    "profile" to "jarvis-default",
+                                    "requested_model" to laneProvider.sdkName,
+                                    "strict" to (laneProvider != BrainLaneProvider.AUTO),
+                                    "flow_settings" to mapOf(
+                                        "ratio" to "9:16", "count" to "x1",
+                                        "model" to "Veo 3.1 Lite")
+                                )
                             )
                         }
                     },
@@ -426,6 +545,16 @@ fun BrainSettingsCard(prefs: JarvisPreferences) {
                     modifier = Modifier.weight(1f)
                 ) { Text("Profile lagao", fontSize = 12.sp) }
             }
+            OutlinedButton(
+                enabled = !busy,
+                onClick = {
+                    runBrain {
+                        BrainSdk.adapter(prefs).chatWithSettingProfile(
+                            "jarvis-default", "Namaste, ek line me jawab do.")
+                    }
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("Profile se jawab lao") }
             OutlinedButton(
                 enabled = !busy,
                 onClick = {

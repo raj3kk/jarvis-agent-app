@@ -107,7 +107,8 @@ object TrainedPack2040 {
         val all = PATTERNS.joinToString(" ") {
             it.title + " " + it.instruction
         }
-        return Regex("\\d{10}|@|password|otp", RegexOption.IGNORE_CASE)
+        // Value-pattern hi detail hai; "password/OTP" shabd bolna nahi.
+        return Regex("\\d{10}|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}|AIza[0-9A-Za-z_\\-]{20,}")
             .containsMatchIn(all)
     }
 }

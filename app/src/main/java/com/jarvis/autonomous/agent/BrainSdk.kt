@@ -21,13 +21,19 @@ import com.raj.alagbrain.Brain
 object BrainSdk : BrainTransport {
 
     @Volatile private var inited = false
+    @Volatile private var activityInited = false
 
     fun init(context: Context) {
-        if (inited) return
+        // Guide S11: Brain.init(activity) — host screen chahiye,
+        // warna SDK "koi screen khuli nahi" fail deta hai (emulator
+        // test 2026-12-15 saboot). Activity mile to dobara init.
+        val activity = context as? Activity
+        if (inited && (activity == null || activityInited)) return
         runCatching {
-            Brain.init(context.applicationContext)
+            Brain.init(activity ?: context.applicationContext)
             Brain.keepAlive(true)
             inited = true
+            if (activity != null) activityInited = true
         }
     }
 
@@ -38,6 +44,23 @@ object BrainSdk : BrainTransport {
     fun gadbadiReport(): String =
         runCatching { Brain.gadbadiReport() }.getOrDefault("Report nahi mili bhai.")
     fun killAll() { runCatching { Brain.killAll() } }
+
+    /** Brain OFF = keepAlive band + killAll (guide S1 optional, battery). */
+    fun setEnabled(enabled: Boolean) {
+        runCatching { Brain.keepAlive(enabled) }
+        if (!enabled) killAll()
+    }
+
+    /** State kaccha dump nahi — saaf Hinglish haalat (M-8). */
+    fun stateLine(): String {
+        val st = state()
+        val login = loggedIn()
+        val lanes = (st["lanes"] as? Map<*, *>)?.keys?.joinToString(", ") ?: ""
+        return "Brain haalat: " + (if (login) "login hai, teeno jud sakte hain"
+            else "login nahi hai, guest chalega") +
+            (if (lanes.isNotBlank()) "; lane: $lanes" else "") +
+            "; SDK v${version()}."
+    }
     fun commandPlan(command: String): Map<String, Any?> =
         runCatching { Brain.commandPlan(command) }.getOrDefault(emptyMap())
     fun replyText(result: Map<String, Any?>): String =
@@ -173,11 +196,30 @@ object BrainSdk : BrainTransport {
         Brain.applySettingProfile(name, sdkCallback(cb))
     }
 
-    override fun chatWithSettingProfile(prompt: String, profileName: String, cb: BrainCallback) {
-        Brain.chatWithSettingProfile(prompt, profileName, sdkCallback(cb))
+    override fun chatWithSettingProfile(profileName: String, prompt: String, cb: BrainCallback) {
+        // Guide S6: profile naam PEHLE (G-1 fix).
+        Brain.chatWithSettingProfile(profileName, prompt, sdkCallback(cb))
     }
 
-    /** Prefs se adapter — choice/mode har call par taaza padhe jate hain. */
-    fun adapter(prefs: JarvisPreferences): BrainAdapter =
-        BrainAdapter(this, { prefs.brainLaneProvider }, { prefs.brainMode })
+    /**
+     * Prefs se adapter — choice/mode har call par taaza; 2.0.6 Auto
+     * health prefs se padh kar har badlav par wapas save (cooldown
+     * restart ke baad bhi yaad), login haalat SDK se.
+     */
+    @Volatile private var sharedHealth: BrainHealth? = null
+
+    fun adapter(prefs: JarvisPreferences): BrainAdapter {
+        // Ek hi health object — parallel call cooldown overwrite nahi karega.
+        val health = sharedHealth ?: synchronized(this) {
+            sharedHealth ?: BrainHealth.parse(prefs.brainHealthRaw).also { sharedHealth = it }
+        }
+        return BrainAdapter(
+            this,
+            { prefs.brainLaneProvider },
+            { prefs.brainMode },
+            health = health,
+            onHealthChanged = { prefs.brainHealthRaw = it.serialize() },
+            loggedIn = { loggedIn() }
+        )
+    }
 }

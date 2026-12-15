@@ -23,6 +23,9 @@ enum class BrainLaneProvider(val displayName: String, val sdkName: String) {
 }
 
 enum class BrainMode(val displayName: String, val sdkName: String) {
+    // 2.0.6: default Auto — login session ho to login, warna guest;
+    // fail par dusra mode khud (BrainAuto). Choice settings me rehti hai.
+    AUTO("Auto (khud chune)", "auto"),
     LOGIN("Login", "login"),
     GUEST("Guest (bina login)", "guest")
 }
@@ -46,7 +49,10 @@ data class BrainMedia(
 data class BrainParsed(
     val text: String = "",
     val files: List<BrainMedia> = emptyList(),
-    val state: String = ""
+    val state: String = "",
+    val hostAction: BrainCommandPolicy.HostAction? = null,
+    val countMismatch: String = "",
+    val settingsReport: String = ""
 )
 
 object BrainRouting {
@@ -103,8 +109,9 @@ object BrainRouting {
     }
 
     /** SDK mode naam — live-info hamesha AI Mode guest, baaki user choice. */
-    fun sdkMode(work: BrainWork, choice: BrainLaneProvider, mode: BrainMode): String = when (work) {
-        BrainWork.LIVE_INFO -> "guest"
+    fun sdkMode(work: BrainWork, choice: BrainLaneProvider, mode: BrainMode): String = when {
+        work == BrainWork.LIVE_INFO -> "guest"
+        mode == BrainMode.AUTO -> "guest" // asal Auto kram BrainAuto.plan me hai
         else -> mode.sdkName
     }
 
@@ -114,14 +121,15 @@ object BrainRouting {
      */
     fun preCheck(work: BrainWork, choice: BrainLaneProvider, mode: BrainMode): String? {
         if (mode == BrainMode.GUEST && work == BrainWork.VIDEO) {
-            return "Flow video ke liye login chahiye bhai — guest me video nahi banta. " +
-                "Settings me Brain mode Login karo aur Brain login dabao, phir dobara bolo."
+            return "Video ke liye login chahiye bhai — guest me video nahi banta, " +
+                "aur tumne Guest chuna hai isliye bina bole login rasta nahi chalaya. " +
+                "Mode Auto/Login karke Brain login dabao, login hote hi video khud bana dunga."
         }
         if (mode == BrainMode.GUEST && work == BrainWork.IMAGE &&
             choice == BrainLaneProvider.FLOW
         ) {
-            return "Flow image ke liye login chahiye bhai — guest me Flow nahi chalta. " +
-                "Brain mode Login karo, ya provider Gemini/ChatGPT chuno."
+            return "Chuna hua provider guest me image nahi bana sakta bhai — " +
+                "bina bole dusra provider nahi chalaya. Mode Auto/Login karo ya provider Auto karo."
         }
         return null
     }
@@ -159,24 +167,24 @@ object BrainRouting {
 
     /** Har Brain galti ka saaf Hinglish jawab — kabhi chup nahi. */
     fun errorLine(code: String, wajah: String): String {
-        val w = wajah.trim()
+        val w = BrainTrainPolicy.sanitizeWajah(wajah)
         return when (code.trim().lowercase()) {
             "human_required", "login_chahiye", "login_required" ->
                 "Brain ko login chahiye bhai — Settings me Brain login dabakar khud sign in karo " +
                     "(password/OTP/captcha tum khud doge), phir dobara bolo." +
                     if (w.isNotBlank()) " Wajah: $w" else ""
             "quota_exceeded", "quota" ->
-                "Brain ki muft seema (quota) khatm ho gayi bhai — kuch der baad try karo, " +
-                    "ya dusra provider/mode chuno, ya apni API key se chalao." +
+                "Muft seema (quota) khatm ho gayi bhai — kuch der baad dobara bolo, " +
+                    "main khud phir koshish karunga, ya apni API key se chalao." +
                     if (w.isNotBlank()) " Wajah: $w" else ""
             "timeout" ->
-                "Brain ko jawab dene me bahut der lag gayi bhai — dobara bolo, " +
-                    "ya dusra provider try karo."
+                "Jawab dene me bahut der lag gayi bhai — dobara bolo, " +
+                    "main khud dusre raste se koshish karunga."
             "lane_busy" ->
                 "Brain par pehle se kaam chal raha hai bhai — thodi der ruk kar dobara bolo."
             "provider_unavailable", "unavailable" ->
-                "Brain wali site abhi jawab nahi de rahi bhai — thodi der baad try karo " +
-                    "ya dusra provider chuno." + if (w.isNotBlank()) " Wajah: $w" else ""
+                "Abhi jawab nahi aa raha bhai — thodi der baad dobara bolo, " +
+                    "main khud phir koshish karunga." + if (w.isNotBlank()) " Wajah: $w" else ""
             "kill_switch" ->
                 "Brain band kiya gaya hai bhai — Settings me Brain ON karke dobara bolo."
             "bad_request" ->
@@ -219,10 +227,31 @@ object BrainRouting {
         (result["files"] as? List<*>)?.forEach {
             (it as? Map<*, *>)?.let { m -> addMedia(m) }
         }
+        val state = (result["state"] as? String) ?: ""
+        val host = BrainCommandPolicy.hostAction(result)
+        val mismatch = when {
+            delivery?.get("mismatch") == true ->
+                (delivery["wajah"] as? String) ?: "jitni file mangi thi utni nahi aayi"
+            delivery?.get("count_mismatch") != null ->
+                delivery["count_mismatch"].toString()
+            else -> ""
+        }
+        val report = (result["settings_report"] ?: delivery?.get("settings_report"))
+            ?.toString()?.take(300) ?: ""
+        val line = when {
+            BrainCommandPolicy.isHostActionState(state) && host != null ->
+                BrainCommandPolicy.hostActionLine(host)
+            BrainCommandPolicy.isConfirmationState(state) ->
+                BrainCommandPolicy.confirmationLine(text.trim())
+            else -> text.trim()
+        }
         return BrainParsed(
-            text = text.trim(),
+            text = line,
             files = files.distinctBy { it.localPath + "|" + it.fileUri + "|" + it.fileName },
-            state = (result["state"] as? String) ?: ""
+            state = state,
+            hostAction = host,
+            countMismatch = mismatch,
+            settingsReport = report
         )
     }
 }

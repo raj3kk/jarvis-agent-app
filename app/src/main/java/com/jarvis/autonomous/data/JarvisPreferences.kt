@@ -115,7 +115,8 @@ class JarvisPreferences(context: Context) {
 
     // 2.0.5 Brain hybrid settings: lane ON/OFF (default ON = hybrid
     // faisla), provider choice (Auto/ChatGPT/Gemini/Flow/AI Mode),
-    // mode choice (Login/Guest, default Guest = bina login turant).
+    // mode choice (2.0.6 default Auto = khud switch; purani explicit
+    // Login/Guest choice bani rehti hai, sirf pehla pasandeeda hai).
     var brainEnabled: Boolean
         get() = prefs.getBoolean("brain_enabled", true)
         set(value) = prefs.edit().putBoolean("brain_enabled", value).apply()
@@ -128,9 +129,16 @@ class JarvisPreferences(context: Context) {
 
     var brainMode: BrainMode
         get() = runCatching {
-            BrainMode.valueOf(prefs.getString("brain_mode", "GUEST") ?: "GUEST")
-        }.getOrDefault(BrainMode.GUEST)
+            BrainMode.valueOf(prefs.getString("brain_mode", "AUTO") ?: "AUTO")
+        }.getOrDefault(BrainMode.AUTO)
         set(value) = prefs.edit().putString("brain_mode", value.name).apply()
+
+    // 2.0.6 Auto health/cooldown — atka provider yaad rahe, restart
+    // ke baad bhi usi par baar-baar na jaye. Sirf provider|mode|
+    // samay|code hai, koi personal jaankari nahi.
+    var brainHealthRaw: String
+        get() = prefs.getString("brain_health", "") ?: ""
+        set(value) = prefs.edit().putString("brain_health", value).apply()
 
     // 1.20.0: the Hugging Face token pref (hf_token) is deleted
     // with Gemma — no HF token is stored or used anywhere any more.

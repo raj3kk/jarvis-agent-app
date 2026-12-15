@@ -1,5 +1,64 @@
 # APP_NOTES — Jarvis
 
+## 2.0.6-PRO (vc171) — Auto provider + guide-fix + HUD signin + training (2026-12-15)
+User orders 16:37/17:06/17:09/17:10/17:15/17:18 IST. Skills dono pura:
+superpowers brainstorming/writing-plans/systematic-debugging/TDD/
+verification + gstack office-hours/autoplan/review/qa/ship
+(markdown-only). Audit: work/GUIDE_SDK_AUDIT_2.0.6.md (G-1..G-15,
+M-1..M-12), training: work/BRAIN_TRAINING_PACK_2.0.6.md.
+Guide v0.4.6 pura check + AAR javap saboot: Brain ke saare method
+(init/keepAlive/login/loggedIn/state/chat/settings/profile/decide/
+image/video/file/analyze/section/flowSettings/library/selfHelp/
+command/commandPlan/control/replyText/resultFiles/gadbadi/killAll)
+wrapper me hain; email/password API SDK me hai hi nahi.
+
+- **Auto provider:** kaam-anusar kram khud (chat/research Gemini,
+  code/website/long-term ChatGPT, live AI Mode guest, image Gemini->
+  Flow, video Flow login, file Auto me AI Mode guest pehle), fail/
+  quota/timeout/khaali par 10s ruk kar khud dusra rasta, cooldown
+  yaad persist, dedupe/idempotency (wahi kaam do baar quota nahi),
+  user ko sirf jawab + sab-fail par wajah saaf ek line.
+- **Guide-fix P0/P1:** explicit provider/mode STRICT (bina bole dusra
+  nahi, file login choice par guest upload kabhi nahi — privacy),
+  human/kill/bad_request par wahi ruko (dusra login/captcha nahi),
+  video Brain fail par purana browser nahi (dugna credit rok, x1),
+  chatWithSettingProfile argument order sahi (profile naam pehle),
+  profile keys model_id/profile/requested_model/strict/flow_settings,
+  Brain.command host_action/confirmation workflow (chat se "brain
+  command ...", haan par confirmed), decide sahi API (chat-JSON
+  backup band, human_se_pucho sach), onProgress HUD me, partial
+  live sentence + switch par reset, media sab file + count mismatch
+  wajah, text-only par "ban gayi" nahi, analyze dobara upload nahi,
+  Brain OFF = keepAlive band + killAll, gadbadi copy pura, state
+  saaf Hinglish, chatWithSettings/profile asal workflow.
+- **HUD popup signin (author ka naya niyam, guide R1 se takraav):**
+  guide R1 kehta hai password system kabhi nahi leta/bharta; SDK
+  author ne 17:09 naya design diya, user ne 17:10 confirm kiya —
+  HUD popup email-password, Jarvis background signin, ek signin se
+  teeno automatic verify, password/OTP SAVE KABHI NAHI (one-time
+  CharArray, use ke baad mitao, log/memory/disk/chat kahin nahi),
+  FLAG_SECURE, sirf accounts.google.com origin par bharna, OTP HUD
+  popup me, captcha visible screen par hi (solve kabhi nahi),
+  Brain.login (Google page par khud) fallback hamesha. Guide
+  Doc-Version badalna author ka kaam baki hai — bina uske ye
+  guide-viruddh introduction hai, sach yahi likha hai.
+- **Training pack:** BrainTrainPolicy deterministic (classify,
+  login throttle, selfHelp niyam, redact, userLineSafe) + 14 pattern
+  seed trained_pack_2060, pending kaam login ke baad khud pura
+  ("dobara bolo" nahi), guide + SDK vyavhaar dono sikhaya (partial/
+  progress, delivery files, error code, strict setting, lane/quota).
+- **SDK pura test:** Settings me "SDK pura test" button — guest
+  reply, auto research/live, image, decide sab SDK API se hi
+  (provider par khud ja kar nahi), har kadam pass/fail wajah ke
+  saath; video test alag button (credit approval, login chahiye).
+  Asal guest/signin (saved session)/image/video/reply phone par hi
+  sabit hoga — VM/mock asal proof nahi (guide S0). Password chat
+  me kabhi nahi manga jayega.
+- **Sach seema:** licence kagaz nahi, quota chhota, account restrict
+  risk, Google WebView signin rok sakta hai (secureBlock par visible
+  login fallback), ek job alag cancel nahi. Delivered != phone-
+  verified. Install OVER old, uninstall kabhi nahi.
+
 ## 2.0.5-PRO (vc170) — Brain hybrid, bina key (2026-12-15)
 User faisla: Hybrid — Brain naya provider "Brain, bina key".
 Skills dono: superpowers brainstorming/writing-plans/TDD/systematic-

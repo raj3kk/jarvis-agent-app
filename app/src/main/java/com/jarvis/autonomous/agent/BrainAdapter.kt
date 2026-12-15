@@ -1,6 +1,8 @@
 package com.jarvis.autonomous.agent
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicBoolean
@@ -25,7 +27,8 @@ interface BrainTransport {
     fun chat(provider: String, mode: String, prompt: String, cb: BrainCallback)
     fun chatSimple(prompt: String, cb: BrainCallback) = chat("auto", "guest", prompt, cb)
     fun chatWithSettings(provider: String, mode: String, prompt: String,
-        settings: Map<String, Any?>, cb: BrainCallback) = chat(provider, mode, prompt, cb)
+        settings: Map<String, Any?>, cb: BrainCallback) =
+        cb.onError("provider_unavailable", "settings wala rasta is transport me nahi hai")
     fun image(provider: String, mode: String, prompt: String, cb: BrainCallback)
     fun imageSimple(prompt: String, cb: BrainCallback) = image("gemini", "login", prompt, cb)
     fun imageWithSettings(prompt: String, settings: Map<String, Any?>, cb: BrainCallback) =
@@ -38,25 +41,28 @@ interface BrainTransport {
         files: List<Pair<String, ByteArray>>, cb: BrainCallback)
     fun chatWithFilesGuest(prompt: String, files: List<Pair<String, ByteArray>>, cb: BrainCallback)
     fun analyze(fileName: String, bytes: ByteArray, question: String, cb: BrainCallback) =
-        chat("auto", "guest", question, cb)
+        cb.onError("provider_unavailable", "analyze rasta is transport me nahi hai")
     fun section(provider: String, mode: String, section: String, cb: BrainCallback) =
-        chat(provider, mode, section, cb)
+        cb.onError("provider_unavailable", "section rasta is transport me nahi hai")
     fun flowSettings(settings: Map<String, Any?>, cb: BrainCallback) =
-        chat("flow", "login", "flow settings", cb)
+        cb.onError("provider_unavailable", "flow settings rasta is transport me nahi hai")
     fun library(provider: String, mode: String, cb: BrainCallback) =
-        chat(provider, mode, "library", cb)
-    fun selfHelp(goal: String, cb: BrainCallback) = chat("gemini", "guest", goal, cb)
+        cb.onError("provider_unavailable", "library rasta is transport me nahi hai")
+    fun selfHelp(goal: String, cb: BrainCallback) =
+        cb.onError("provider_unavailable", "helper rasta is transport me nahi hai")
     fun command(command: String, confirmed: Boolean, cb: BrainCallback) =
-        chat("auto", "guest", command, cb)
+        cb.onError("provider_unavailable", "command rasta is transport me nahi hai")
     fun control(action: String, params: Map<String, Any?>, cb: BrainCallback) =
-        chat("auto", "guest", action, cb)
+        cb.onError("provider_unavailable", "control rasta is transport me nahi hai")
     fun saveSettingProfile(profile: Map<String, Any?>, cb: BrainCallback) =
-        chat("auto", "guest", "save profile", cb)
-    fun settingProfiles(cb: BrainCallback) = chat("auto", "guest", "profiles", cb)
+        cb.onError("provider_unavailable", "profile rasta is transport me nahi hai")
+    fun settingProfiles(cb: BrainCallback) =
+        cb.onError("provider_unavailable", "profile rasta is transport me nahi hai")
     fun applySettingProfile(name: String, cb: BrainCallback) =
-        chat("auto", "guest", name, cb)
-    fun chatWithSettingProfile(prompt: String, profileName: String, cb: BrainCallback) =
-        chat("auto", "guest", prompt, cb)
+        cb.onError("provider_unavailable", "profile rasta is transport me nahi hai")
+    // Guide S6: profile naam PEHLE, prompt baad me (G-1 fix).
+    fun chatWithSettingProfile(profileName: String, prompt: String, cb: BrainCallback) =
+        cb.onError("provider_unavailable", "profile chat rasta is transport me nahi hai")
 }
 
 sealed interface BrainOutcome {
@@ -65,26 +71,44 @@ sealed interface BrainOutcome {
         val files: List<BrainMedia> = emptyList(),
         val provider: String = "",
         val mode: String = "",
-        val state: String = ""
+        val state: String = "",
+        /** Andar kitne raste try hue — diag ke liye, user ko nahi dikhta. */
+        val attempts: Int = 1,
+        val hostAction: BrainCommandPolicy.HostAction? = null,
+        val countMismatch: String = "",
+        val settingsReport: String = ""
     ) : BrainOutcome
 
-    data class Failure(val code: String, val line: String) : BrainOutcome
+    data class Failure(
+        val code: String,
+        val line: String,
+        val attempts: Int = 1,
+        val wajah: String = ""
+    ) : BrainOutcome
 }
 
 class BrainAdapter(
     private val transport: BrainTransport,
     private val choice: () -> BrainLaneProvider,
     private val mode: () -> BrainMode,
-    private val timeoutOverrideMs: Long? = null
+    private val timeoutOverrideMs: Long? = null,
+    // 2.0.6 Auto: health/cooldown yaad + login haalat + persist hook.
+    private val health: BrainHealth = BrainHealth(),
+    private val onHealthChanged: (BrainHealth) -> Unit = {},
+    private val loggedIn: () -> Boolean = { false },
+    private val nowMs: () -> Long = { System.currentTimeMillis() },
+    private val sleeper: suspend (Long) -> Unit = { delay(it) }
 ) {
     private suspend fun awaitOutcome(
         work: BrainWork,
         provider: String,
         modeName: String,
         onPartial: ((String) -> Unit)?,
+        attemptTimeoutMs: Long? = null,
+        onProgress: ((String) -> Unit)? = null,
         start: (BrainCallback) -> Unit
     ): BrainOutcome {
-        val timeout = timeoutOverrideMs ?: BrainRouting.timeoutMs(work)
+        val timeout = attemptTimeoutMs ?: timeoutOverrideMs ?: BrainRouting.timeoutMs(work)
         val outcome = withTimeoutOrNull(timeout) {
             suspendCancellableCoroutine<BrainOutcome> { cont ->
                 val done = AtomicBoolean(false)
@@ -102,13 +126,16 @@ class BrainAdapter(
                                         (result["error_code"] as? String) ?: "",
                                         (result["error"] as? String)
                                             ?: (result["wajah"] as? String) ?: parsed.text
-                                    )
+                                    ),
+                                    wajah = (result["error"] as? String)
+                                        ?: (result["wajah"] as? String) ?: parsed.text
                                 )
                             )
                             "human_required" -> finish(
                                 BrainOutcome.Failure(
                                     "human_required",
-                                    BrainRouting.errorLine("human_required", parsed.text)
+                                    BrainRouting.errorLine("human_required", parsed.text),
+                                    wajah = parsed.text
                                 )
                             )
                             else -> finish(
@@ -117,7 +144,10 @@ class BrainAdapter(
                                     files = parsed.files,
                                     provider = provider,
                                     mode = modeName,
-                                    state = parsed.state
+                                    state = parsed.state,
+                                    hostAction = parsed.hostAction,
+                                    countMismatch = parsed.countMismatch,
+                                    settingsReport = parsed.settingsReport
                                 )
                             )
                         }
@@ -125,16 +155,21 @@ class BrainAdapter(
                     override fun onPartial(text: String) {
                         runCatching { onPartial?.invoke(text) }
                     }
+                    override fun onProgress(haalat: String) {
+                        runCatching { onProgress?.invoke(haalat) }
+                    }
                     override fun onError(code: String, wajah: String) {
                         finish(BrainOutcome.Failure(
                             code.ifBlank { "failed" },
-                            BrainRouting.errorLine(code, wajah)
+                            BrainRouting.errorLine(code, wajah),
+                            wajah = wajah
                         ))
                     }
                     override fun onHumanRequired(wajah: String) {
                         finish(BrainOutcome.Failure(
                             "human_required",
-                            BrainRouting.errorLine("human_required", wajah)
+                            BrainRouting.errorLine("human_required", wajah),
+                            wajah = wajah
                         ))
                     }
                 }
@@ -145,7 +180,8 @@ class BrainAdapter(
                 } catch (e: Exception) {
                     finish(BrainOutcome.Failure(
                         "provider_unavailable",
-                        BrainRouting.errorLine("provider_unavailable", e.message ?: "")
+                        BrainRouting.errorLine("provider_unavailable", e.message ?: ""),
+                        wajah = e.message ?: ""
                     ))
                 }
             }
@@ -155,94 +191,266 @@ class BrainAdapter(
         )
     }
 
-    /** Chat/research/longterm/website/code/details/image/video/live-info ek rasta. */
-    suspend fun run(
+    /**
+     * 2.0.6 Auto loop: kaam-anusar kram (BrainAuto.plan) ek-ek karke
+     * khud try; fail/quota/timeout/human/khaali par agla rasta khud.
+     * User ko sirf jawab ya sab-fail par ek saaf line — switching
+     * kabhi nahi dikhti. Health/cooldown har attempt par yaad.
+     */
+    private suspend fun autoLoop(
         work: BrainWork,
-        prompt: String,
-        onPartial: ((String) -> Unit)? = null
+        onPartial: ((String) -> Unit)?,
+        onProgress: ((String) -> Unit)? = null,
+        startFor: (BrainAttempt, BrainCallback) -> Unit
     ): BrainOutcome {
-        val ch = choice()
-        val md = mode()
-        BrainRouting.preCheck(work, ch, md)?.let {
-            return BrainOutcome.Failure("human_required", it)
+        val budget = timeoutOverrideMs ?: BrainAuto.totalBudgetMs(work)
+        val deadline = nowMs() + budget
+        var remaining = BrainAuto.plan(
+            work, choice(), mode(), runCatching { loggedIn() }.getOrDefault(false),
+            health, nowMs()
+        )
+        if (remaining.isEmpty()) {
+            // Strict choice chal hi nahi sakta — bina bole dusra nahi (G-8/G-9).
+            return BrainOutcome.Failure(
+                "strict_unavailable",
+                BrainAuto.finalLine(work, "strict_unavailable", ""), 0)
         }
-        val provider = BrainRouting.sdkProvider(work, ch)
-        val modeName = BrainRouting.sdkMode(work, ch, md)
-        val fullPrompt = BrainRouting.promptPrefix(work) + prompt
-        return awaitOutcome(work, provider, modeName, onPartial) { cb ->
-            when (work) {
-                BrainWork.IMAGE -> transport.image(provider, modeName, fullPrompt, cb)
-                BrainWork.VIDEO -> transport.videoWithSettings(
-                    fullPrompt,
-                    mapOf("flow_settings" to mapOf(
-                        "ratio" to "9:16", "count" to "x1", "model" to "Veo 3.1 Lite"
-                    )),
-                    cb
-                )
-                BrainWork.DECIDE, BrainWork.EXECUTOR ->
-                    transport.chat(provider, modeName, fullPrompt, cb)
-                else -> transport.chat(provider, modeName, fullPrompt, cb)
+        var tried = 0
+        var lastFailure: BrainOutcome.Failure? = null
+        var previous: BrainAttempt? = null
+        while (remaining.isNotEmpty()) {
+            val attempt = remaining.first()
+            remaining = remaining.drop(1)
+            if (attempt == previous && lastFailure?.code != "lane_busy") continue
+            val remainingMs = deadline - nowMs()
+            if (tried > 0 && remainingMs <= 0) break
+            if (tried > 0) {
+                // Guide R6: retry se pehle rukho; partial reset taaki
+                // pehle provider ka aadha jawab na dikhe/bole (G-5).
+                runCatching { onPartial?.invoke("") }
+                val wait = BrainAuto.retryWaitMs(lastFailure?.code ?: "")
+                if (wait > 0 && timeoutOverrideMs == null) {
+                    val capped = minOf(wait, (deadline - nowMs()).coerceAtLeast(0L))
+                    if (capped > 0) sleeper(capped)
+                }
             }
+            val timeout = BrainAuto.attemptTimeoutMs(
+                work, (deadline - nowMs()).coerceAtLeast(1L),
+                lastAttempt = remaining.isEmpty()
+            )
+            tried++
+            previous = attempt
+            val outcome = awaitOutcome(
+                work, attempt.provider, attempt.mode, onPartial, timeout, onProgress
+            ) { cb -> startFor(attempt, cb) }
+            when (outcome) {
+                is BrainOutcome.Success -> {
+                    if (outcome.text.isNotBlank() || outcome.files.isNotEmpty()) {
+                        health.record(attempt, null, nowMs())
+                        runCatching { onHealthChanged(health) }
+                        return outcome.copy(attempts = tried)
+                    }
+                    health.record(attempt, "empty", nowMs())
+                    runCatching { onHealthChanged(health) }
+                    lastFailure = BrainOutcome.Failure(
+                        "empty", BrainAuto.finalLine(work, "empty", ""), tried
+                    )
+                    remaining = BrainAuto.reorderAfter(remaining, attempt, "empty")
+                }
+                is BrainOutcome.Failure -> {
+                    health.record(attempt, outcome.code, nowMs())
+                    runCatching { onHealthChanged(health) }
+                    lastFailure = outcome.copy(
+                        line = BrainAuto.finalLine(work, outcome.code, outcome.wajah),
+                        attempts = tried
+                    )
+                    // Guide R1/R6: human/kill/bad_request par wahi ruko —
+                    // dusra login try aur captcha bulana band (G-11).
+                    if (BrainAuto.stopAfter(outcome.code)) break
+                    remaining = BrainAuto.reorderAfter(remaining, attempt, outcome.code)
+                }
+            }
+        }
+        return lastFailure ?: BrainOutcome.Failure(
+            "provider_unavailable",
+            BrainAuto.finalLine(work, "provider_unavailable", ""), tried
+        )
+    }
+
+    companion object {
+        // Idempotency: wahi kaam chal raha ho to dusra quota nahi jalega.
+        private val inFlight = mutableMapOf<String, CompletableDeferred<BrainOutcome>>()
+    }
+
+    private suspend fun deduped(
+        work: BrainWork, prompt: String, block: suspend () -> BrainOutcome
+    ): BrainOutcome {
+        val key = BrainTrainPolicy.dedupeKey(work, prompt)
+        val (deferred, owner) = synchronized(inFlight) {
+            val existing = inFlight[key]
+            if (existing != null) existing to false
+            else {
+                val d = CompletableDeferred<BrainOutcome>()
+                inFlight[key] = d
+                d to true
+            }
+        }
+        if (!owner) return deferred.await()
+        return try {
+            val out = block()
+            deferred.complete(out)
+            out
+        } catch (ce: CancellationException) {
+            deferred.cancel(ce)
+            throw ce
+        } catch (e: Exception) {
+            val out = BrainOutcome.Failure("provider_unavailable",
+                BrainAuto.finalLine(work, "provider_unavailable", e.message ?: ""))
+            deferred.complete(out)
+            out
+        } finally {
+            synchronized(inFlight) { inFlight.remove(key) }
         }
     }
 
-    /** Brain.decide — faisla JSON dhache me text bankar aata hai. */
-    suspend fun decide(trigger: String, context: String): BrainOutcome =
-        awaitOutcome(BrainWork.DECIDE, "auto", mode().sdkName, null) { cb ->
-            transport.decide(trigger, context, cb)
+    /** Chat/research/longterm/website/code/details/image/video/live-info — Auto/strict. */
+    suspend fun run(
+        work: BrainWork,
+        prompt: String,
+        onProgress: ((String) -> Unit)? = null,
+        // onPartial AAKHRI param — trailing lambda wale purane caller na tootein.
+        onPartial: ((String) -> Unit)? = null
+    ): BrainOutcome {
+        val clean = BrainTrainPolicy.redactForBrain(prompt, work).text
+        val fullPrompt = BrainRouting.promptPrefix(work) + clean
+        return deduped(work, fullPrompt) {
+            val first = autoLoop(work, onPartial, onProgress) { attempt, cb ->
+                when (work) {
+                    BrainWork.IMAGE ->
+                        transport.image(attempt.provider, attempt.mode, fullPrompt, cb)
+                    BrainWork.VIDEO -> transport.videoWithSettings(
+                        fullPrompt,
+                        mapOf("flow_settings" to mapOf(
+                            "ratio" to "9:16", "count" to "x1", "model" to "Veo 3.1 Lite"
+                        )),
+                        cb
+                    )
+                    else -> transport.chat(attempt.provider, attempt.mode, fullPrompt, cb)
+                }
+            }
+            // bad_request: prompt saaf karke EK baar, saare provider nahi ghumana.
+            if (first is BrainOutcome.Failure && first.code == "bad_request" &&
+                clean.length > 120) {
+                val simple = clean.take(500)
+                autoLoop(work, onPartial, onProgress) { attempt, cb ->
+                    transport.chat(attempt.provider, attempt.mode, simple, cb)
+                }
+            } else first
         }
+    }
 
-    /** File sawal: guest = AI Mode guest, login = chuna provider login. */
+    /**
+     * Brain.decide sahi API (guide S7/G-4): JSON na aaye to
+     * human_se_pucho sach — chat-JSON backup se dusra quota nahi.
+     */
+    suspend fun decide(trigger: String, context: String): BrainOutcome {
+        val cleanContext = BrainTrainPolicy.redactForBrain(context).text
+        val first = awaitOutcome(BrainWork.DECIDE, "auto", "guest", null,
+            BrainAuto.attemptTimeoutMs(BrainWork.DECIDE,
+                timeoutOverrideMs ?: BrainAuto.totalBudgetMs(BrainWork.DECIDE))) { cb ->
+            transport.decide(trigger, cleanContext, cb)
+        }
+        return when (first) {
+            is BrainOutcome.Success -> {
+                val d = BrainCommandPolicy.parseDecision(first.text)
+                first.copy(text = BrainCommandPolicy.decisionLine(d),
+                    state = if (d.needsHuman) "human_se_pucho" else "decided")
+            }
+            is BrainOutcome.Failure -> first.copy(
+                line = BrainAuto.finalLine(BrainWork.DECIDE, first.code, first.wajah))
+        }
+    }
+
+    /** File sawal Auto: AI Mode guest pehle, fail par login raste khud. */
     suspend fun fileChat(
         prompt: String,
         files: List<Pair<String, ByteArray>>,
         onPartial: ((String) -> Unit)? = null
     ): BrainOutcome {
-        val ch = choice()
-        val md = mode()
-        return if (md == BrainMode.GUEST) {
-            awaitOutcome(BrainWork.FILE, "aimode", "guest", onPartial) { cb ->
-                transport.chatWithFilesGuest(prompt, files, cb)
-            }
-        } else {
-            val provider = BrainRouting.sdkProvider(BrainWork.FILE, ch)
-            awaitOutcome(BrainWork.FILE, provider, "login", onPartial) { cb ->
-                transport.chatWithFiles(provider, "login", prompt, files, cb)
+        val clean = BrainTrainPolicy.redactForBrain(prompt, BrainWork.FILE).text
+        return autoLoop(BrainWork.FILE, onPartial) { attempt, cb ->
+            if (attempt.provider == "aimode" && attempt.mode == "guest") {
+                transport.chatWithFilesGuest(clean, files, cb)
+            } else {
+                transport.chatWithFiles(attempt.provider, attempt.mode, clean, files, cb)
             }
         }
     }
 
-    suspend fun analyze(fileName: String, bytes: ByteArray, question: String): BrainOutcome =
-        awaitOutcome(BrainWork.FILE, "auto", mode().sdkName, null) { cb ->
+    /**
+     * Analyze ek hi baar — fail par wahi file dusre provider ko
+     * dobara upload nahi (privacy G-9). File naam asal extension ke saath.
+     */
+    suspend fun analyze(fileName: String, bytes: ByteArray, question: String): BrainOutcome {
+        val first = awaitOutcome(BrainWork.FILE, "auto", "guest", null,
+            BrainAuto.attemptTimeoutMs(BrainWork.FILE,
+                timeoutOverrideMs ?: BrainAuto.totalBudgetMs(BrainWork.FILE))) { cb ->
             transport.analyze(fileName, bytes, question, cb)
         }
+        return when (first) {
+            is BrainOutcome.Success ->
+                if (first.text.isNotBlank() || first.files.isNotEmpty()) first
+                else BrainOutcome.Failure("empty",
+                    BrainAuto.finalLine(BrainWork.FILE, "empty", ""))
+            is BrainOutcome.Failure -> first.copy(
+                line = BrainAuto.finalLine(BrainWork.FILE, first.code, first.wajah))
+        }
+    }
 
     /** Guest helper salah (selfHelp) — atke hue kaam ke liye. */
-    suspend fun selfHelp(goal: String): BrainOutcome =
-        awaitOutcome(BrainWork.CHAT, "gemini", "guest", null) { cb ->
-            transport.selfHelp(goal, cb)
+    /** AUTO -> session ho to login, warna guest (seedhe SDK kaamo ke liye). */
+    private fun resolvedModeName(): String = when (mode()) {
+        BrainMode.LOGIN -> "login"
+        BrainMode.GUEST -> "guest"
+        BrainMode.AUTO ->
+            if (runCatching { loggedIn() }.getOrDefault(false)) "login" else "guest"
+    }
+
+    suspend fun selfHelp(
+        goal: String,
+        kind: BrainTrainPolicy.SelfHelpKind = BrainTrainPolicy.SelfHelpKind.BROWSER_STUCK,
+        alreadyTried: Boolean = false
+    ): BrainOutcome {
+        if (!BrainTrainPolicy.selfHelpAllowed(kind, alreadyTried)) {
+            return BrainOutcome.Failure("provider_unavailable",
+                "Helper salah is haalat me nahi chalegi bhai — dusra rasta chalao.")
         }
+        val cleanGoal = BrainTrainPolicy.redactForBrain(goal).text
+        return awaitOutcome(BrainWork.CHAT, "gemini", "guest", null) { cb ->
+            transport.selfHelp(cleanGoal, cb)
+        }
+    }
 
     suspend fun library(): BrainOutcome {
         val provider = when (choice()) {
-            BrainLaneProvider.CHATGPT -> "ChatGPT"
-            BrainLaneProvider.FLOW -> "Flow"
-            else -> "Gemini"
+            BrainLaneProvider.CHATGPT -> "chatgpt"
+            BrainLaneProvider.FLOW -> "flow"
+            else -> "gemini"
         }
-        return awaitOutcome(BrainWork.CHAT, provider, mode().sdkName, null) { cb ->
-            transport.library(provider, mode().sdkName, cb)
+        return awaitOutcome(BrainWork.CHAT, provider, resolvedModeName(), null) { cb ->
+            transport.library(provider, resolvedModeName(), cb)
         }
     }
 
     suspend fun section(section: String): BrainOutcome {
         val provider = when (choice()) {
-            BrainLaneProvider.CHATGPT -> "ChatGPT"
-            BrainLaneProvider.FLOW -> "Flow"
-            BrainLaneProvider.AI_MODE -> "AI Mode"
-            else -> "Gemini"
+            BrainLaneProvider.CHATGPT -> "chatgpt"
+            BrainLaneProvider.FLOW -> "flow"
+            BrainLaneProvider.AI_MODE -> "aimode"
+            else -> "gemini"
         }
-        return awaitOutcome(BrainWork.CHAT, provider, mode().sdkName, null) { cb ->
-            transport.section(provider, mode().sdkName, section, cb)
+        return awaitOutcome(BrainWork.CHAT, provider, resolvedModeName(), null) { cb ->
+            transport.section(provider, resolvedModeName(), section, cb)
         }
     }
 
@@ -252,32 +460,50 @@ class BrainAdapter(
         }
 
     suspend fun command(command: String, confirmed: Boolean = false): BrainOutcome =
-        awaitOutcome(BrainWork.CHAT, "auto", mode().sdkName, null) { cb ->
+        awaitOutcome(BrainWork.CHAT, "auto", resolvedModeName(), null) { cb ->
             transport.command(command, confirmed, cb)
         }
 
     suspend fun control(action: String, params: Map<String, Any?>): BrainOutcome =
-        awaitOutcome(BrainWork.CHAT, "auto", mode().sdkName, null) { cb ->
+        awaitOutcome(BrainWork.CHAT, "auto", resolvedModeName(), null) { cb ->
             transport.control(action, params, cb)
         }
 
     suspend fun saveSettingProfile(profile: Map<String, Any?>): BrainOutcome =
-        awaitOutcome(BrainWork.CHAT, "auto", mode().sdkName, null) { cb ->
+        awaitOutcome(BrainWork.CHAT, "auto", resolvedModeName(), null) { cb ->
             transport.saveSettingProfile(profile, cb)
         }
 
     suspend fun settingProfiles(): BrainOutcome =
-        awaitOutcome(BrainWork.CHAT, "auto", mode().sdkName, null) { cb ->
+        awaitOutcome(BrainWork.CHAT, "auto", resolvedModeName(), null) { cb ->
             transport.settingProfiles(cb)
         }
 
     suspend fun applySettingProfile(name: String): BrainOutcome =
-        awaitOutcome(BrainWork.CHAT, "auto", mode().sdkName, null) { cb ->
+        awaitOutcome(BrainWork.CHAT, "auto", resolvedModeName(), null) { cb ->
             transport.applySettingProfile(name, cb)
         }
 
-    suspend fun chatWithSettingProfile(prompt: String, profileName: String): BrainOutcome =
-        awaitOutcome(BrainWork.CHAT, "auto", mode().sdkName, null) { cb ->
-            transport.chatWithSettingProfile(prompt, profileName, cb)
+    /** Guide S6/G-1: profile naam pehle, prompt baad me. */
+    suspend fun chatWithSettingProfile(profileName: String, prompt: String): BrainOutcome =
+        awaitOutcome(BrainWork.CHAT, "auto", resolvedModeName(), null) { cb ->
+            transport.chatWithSettingProfile(profileName,
+                BrainTrainPolicy.redactForBrain(prompt).text, cb)
         }
+
+    /** Guide S5/M-1: specific model/settings, strict unavailable sach. */
+    suspend fun chatWithSettings(
+        prompt: String, settings: Map<String, Any?>
+    ): BrainOutcome {
+        val provider = when (choice()) {
+            BrainLaneProvider.CHATGPT -> "chatgpt"
+            BrainLaneProvider.FLOW -> "flow"
+            BrainLaneProvider.AI_MODE -> "aimode"
+            else -> "gemini"
+        }
+        return awaitOutcome(BrainWork.CHAT, provider, resolvedModeName(), null) { cb ->
+            transport.chatWithSettings(provider, resolvedModeName(),
+                BrainTrainPolicy.redactForBrain(prompt).text, settings, cb)
+        }
+    }
 }

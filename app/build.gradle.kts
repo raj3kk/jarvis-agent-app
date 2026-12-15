@@ -49,8 +49,8 @@ android {
         applicationId = "com.jarvis.autonomous"
         minSdk = 26
         targetSdk = 34
-        versionCode = 170
-        versionName = "2.0.5-PRO"
+        versionCode = 171
+        versionName = "2.0.6-PRO"
 
         // 2.0.3: AppAuth hataya — redirect scheme placeholder bhi gaya.
 
@@ -73,8 +73,10 @@ android {
         // this block first (keep both ABIs) before touching
         // anything else.
         ndk {
-            abiFilters += "arm64-v8a"
+            // Release arm64 hi; emulator test ke liye -Pjarvis.abi=x86_64
+            abiFilters += (project.findProperty("jarvis.abi") as String?) ?: "arm64-v8a"
         }
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
     }
 
@@ -463,6 +465,8 @@ dependencies {
     implementation(files("libs/alag-brain-sdk.aar"))
 
     testImplementation("junit:junit:4.13.2")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation("androidx.test:runner:1.6.2")
     testImplementation("org.robolectric:robolectric:4.11.1")
     // 1.14.0 (M-I-30): real org.json on the TEST classpath only.
     // android.jar's org.json is a stub that throws RuntimeException

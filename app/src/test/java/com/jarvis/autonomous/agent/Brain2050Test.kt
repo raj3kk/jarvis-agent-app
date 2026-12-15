@@ -160,6 +160,38 @@ class Brain2050Test {
             files: List<Pair<String, ByteArray>>, cb: BrainCallback) = chat("aimode", "guest", prompt, cb)
         override fun selfHelp(goal: String, cb: BrainCallback) =
             cb.onResult(mapOf("reply" to "CLICK: Create API key"))
+        // Asal SDK dhacha record karo — nakli default success nahi (G-6).
+        var lastProfileName = ""
+        var lastProfilePrompt = ""
+        var lastProfileKeys: Set<String> = emptySet()
+        override fun analyze(fileName: String, bytes: ByteArray, question: String,
+            cb: BrainCallback) = chat("analyze", fileName, question, cb)
+        override fun section(provider: String, mode: String, section: String,
+            cb: BrainCallback) = chat(provider, mode, section, cb)
+        override fun flowSettings(settings: Map<String, Any?>, cb: BrainCallback) =
+            chat("flow", "login", "settings", cb)
+        override fun library(provider: String, mode: String, cb: BrainCallback) =
+            chat(provider, mode, "library", cb)
+        override fun command(command: String, confirmed: Boolean, cb: BrainCallback) =
+            chat("command", confirmed.toString(), command, cb)
+        override fun control(action: String, params: Map<String, Any?>,
+            cb: BrainCallback) = chat("control", "guest", action, cb)
+        override fun saveSettingProfile(profile: Map<String, Any?>, cb: BrainCallback) {
+            lastProfileKeys = profile.keys
+            chat("profile", "save", "save", cb)
+        }
+        override fun settingProfiles(cb: BrainCallback) =
+            chat("profile", "list", "list", cb)
+        override fun applySettingProfile(name: String, cb: BrainCallback) =
+            chat("profile", "apply", name, cb)
+        override fun chatWithSettingProfile(profileName: String, prompt: String,
+            cb: BrainCallback) {
+            lastProfileName = profileName; lastProfilePrompt = prompt
+            chat("profile", "chat", prompt, cb)
+        }
+        override fun chatWithSettings(provider: String, mode: String, prompt: String,
+            settings: Map<String, Any?>, cb: BrainCallback) =
+            chat(provider, mode, prompt, cb)
     }
 
     @Test fun mockLaneSuccessPartial() = runBlocking {
@@ -179,7 +211,8 @@ class Brain2050Test {
             .run(BrainWork.CHAT, "hi")
         assertTrue(human is BrainOutcome.Failure)
         assertEquals("human_required", (human as BrainOutcome.Failure).code)
-        val quota = BrainAdapter(FakeTransport("quota"), { BrainLaneProvider.AUTO }, { BrainMode.GUEST })
+        val quota = BrainAdapter(FakeTransport("quota"), { BrainLaneProvider.AUTO },
+            { BrainMode.GUEST }, timeoutOverrideMs = 5000)
             .run(BrainWork.RESEARCH, "hi")
         assertTrue(quota is BrainOutcome.Failure)
         assertTrue((quota as BrainOutcome.Failure).line.contains("seema", ignoreCase = true))
@@ -193,7 +226,8 @@ class Brain2050Test {
         assertEquals("timeout", (out as BrainOutcome.Failure).code)
     }
 
-    @Test fun mockLaneFlowGuestVideoCallHiNahi() = runBlocking {
+    @Test fun mockLaneFlowGuestVideoStrictUnavailable() = runBlocking {
+        // Guide-fix G-8: explicit Flow+Guest strict — bina bole login nahi.
         val fake = FakeTransport("ok")
         val out = BrainAdapter(fake, { BrainLaneProvider.FLOW }, { BrainMode.GUEST })
             .run(BrainWork.VIDEO, "baarish")
@@ -210,16 +244,17 @@ class Brain2050Test {
                 .run(w, "kaam karo")
             assertTrue("$w", out is BrainOutcome.Success)
         }
-        // Live-info hamesha AI Mode guest, image Auto par Gemini
+        // Live explicit strict: chuna provider/mode hi chalega
         val live = FakeTransport("ok")
         BrainAdapter(live, { BrainLaneProvider.GEMINI }, { BrainMode.LOGIN })
             .run(BrainWork.LIVE_INFO, "mausam")
-        assertEquals("aimode", live.lastProvider)
-        assertEquals("guest", live.lastMode)
+        assertEquals("gemini", live.lastProvider)
+        assertEquals("login", live.lastMode)
     }
 
     @Test fun mockWorkflowSdkSaareKaam() = runBlocking {
-        val adapter = BrainAdapter(FakeTransport("ok"),
+        val fake = FakeTransport("ok")
+        val adapter = BrainAdapter(fake,
             { BrainLaneProvider.GEMINI }, { BrainMode.LOGIN })
         assertTrue(adapter.decide("lead", "ctx") is BrainOutcome.Success)
         assertTrue(adapter.library() is BrainOutcome.Success)
@@ -228,19 +263,33 @@ class Brain2050Test {
         assertTrue(adapter.selfHelp("atka hai") is BrainOutcome.Success)
         assertTrue(adapter.command("Gemini par mausam batao") is BrainOutcome.Success)
         assertTrue(adapter.control("library.list", emptyMap()) is BrainOutcome.Success)
-        assertTrue(adapter.saveSettingProfile(mapOf("name" to "x")) is BrainOutcome.Success)
+        assertTrue(adapter.saveSettingProfile(mapOf(
+            "name" to "x", "model_id" to "gemini", "profile" to "x",
+            "requested_model" to "gemini", "strict" to true,
+            "flow_settings" to mapOf("ratio" to "9:16"))) is BrainOutcome.Success)
+        assertTrue(fake.lastProfileKeys.containsAll(
+            setOf("name", "model_id", "profile", "requested_model", "strict", "flow_settings")))
         assertTrue(adapter.settingProfiles() is BrainOutcome.Success)
         assertTrue(adapter.applySettingProfile("x") is BrainOutcome.Success)
-        assertTrue(adapter.chatWithSettingProfile("hi", "x") is BrainOutcome.Success)
+        // G-1: profile naam pehle, prompt baad me
+        assertTrue(adapter.chatWithSettingProfile("x", "hi") is BrainOutcome.Success)
+        assertEquals("x", fake.lastProfileName)
+        assertEquals("hi", fake.lastProfilePrompt)
         assertTrue(adapter.analyze("a.pdf", byteArrayOf(1), "saar") is BrainOutcome.Success)
     }
 
-    @Test fun mockLaneFileGuestAiMode() = runBlocking {
+    @Test fun mockLaneFileGuestExplicitStrict() = runBlocking {
+        // Gemini+Guest file chal nahi sakta — bina bole guest upload nahi (G-9)
         val fake = FakeTransport("ok")
         val out = BrainAdapter(fake, { BrainLaneProvider.GEMINI }, { BrainMode.GUEST })
             .fileChat("saar batao", listOf("a.pdf" to byteArrayOf(1, 2)))
-        assertTrue(out is BrainOutcome.Success)
-        assertEquals("aimode", fake.lastProvider)
-        assertEquals("guest", fake.lastMode)
+        assertTrue(out is BrainOutcome.Failure)
+        assertEquals(0, fake.calls)
+        // Auto file guest AI Mode pehle
+        val fake2 = FakeTransport("ok")
+        val out2 = BrainAdapter(fake2, { BrainLaneProvider.AUTO }, { BrainMode.AUTO })
+            .fileChat("saar batao", listOf("a.pdf" to byteArrayOf(1, 2)))
+        assertTrue(out2 is BrainOutcome.Success)
+        assertEquals("aimode", fake2.lastProvider)
     }
 }

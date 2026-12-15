@@ -785,14 +785,18 @@ class LlmClient(private val prefs: JarvisPreferences) {
 
     private fun brainAdapter(): BrainAdapter = BrainSdk.adapter(prefs)
 
+    /** Guide S7 decide sahi API — automation faisla, human_se_pucho sach. */
+    suspend fun brainDecide(trigger: String, context: String): BrainOutcome =
+        brainAdapter().decide(trigger, context)
+
     private fun brainDiag(work: BrainWork, outcome: BrainOutcome) {
         runCatching {
             JarvisStateRepository.addDiagnostic(
                 "brain", "BRAIN_${work.name}",
                 when (outcome) {
                     is BrainOutcome.Success ->
-                        "ok provider=${outcome.provider} mode=${outcome.mode} chars=${outcome.text.length} files=${outcome.files.size}"
-                    is BrainOutcome.Failure -> "fail code=${outcome.code}"
+                        "ok provider=${outcome.provider} mode=${outcome.mode} attempts=${outcome.attempts} chars=${outcome.text.length} files=${outcome.files.size}"
+                    is BrainOutcome.Failure -> "fail code=${outcome.code} attempts=${outcome.attempts}"
                 }
             )
         }
@@ -2075,12 +2079,15 @@ class LlmClient(private val prefs: JarvisPreferences) {
      */
     suspend fun researchCandidates(
         prompt: String,
-        work: BrainWork = BrainWork.RESEARCH
+        work: BrainWork = BrainWork.RESEARCH,
+        skipBrain: Boolean = false
     ): String = withContext(Dispatchers.IO) {
         val apiKey = prefs.apiKey
         // 2.0.5: research/code/details/long-term Brain lane pehle;
         // fail par key ho to BYOK fallback, warna saaf wajah throw.
-        if (brainLane(work) == BrainLane.BRAIN) {
+        // 2.0.6: Auto loop andar hi saare raste try kar chuka ho to
+        // skipBrain se seedha BYOK (dobara wahi der nahi).
+        if (!skipBrain && brainLane(work) == BrainLane.BRAIN) {
             val outcome = brainAdapter().run(work, prompt)
             brainDiag(work, outcome)
             when (outcome) {
@@ -2133,13 +2140,39 @@ class LlmClient(private val prefs: JarvisPreferences) {
         prompt: String,
         files: List<Pair<String, ByteArray>>
     ): String {
-        val outcome = brainAdapter().fileChat(prompt, files)
-        brainDiag(BrainWork.FILE, outcome)
-        return when (outcome) {
-            is BrainOutcome.Success -> outcome.text.ifBlank {
-                "Brain se file ka khaali jawab aaya bhai — dobara poochho."
+        // 2.0.6 Auto: file ke saare raste khud; phir bhi fail aur
+        // key ho to BYOK fallback (text file ka content seedha),
+        // warna ek saaf line — kabhi chup nahi.
+        if (brainLane(BrainWork.FILE) == BrainLane.BRAIN) {
+            val outcome = brainAdapter().fileChat(prompt, files)
+            brainDiag(BrainWork.FILE, outcome)
+            if (outcome is BrainOutcome.Success && outcome.text.isNotBlank()) {
+                return outcome.text
             }
-            is BrainOutcome.Failure -> outcome.line
+            if (prefs.apiKey.isBlank()) {
+                return (outcome as? BrainOutcome.Failure)?.line
+                    ?: "File ka jawab nahi aaya bhai — dobara poochho."
+            }
+        }
+        if (prefs.apiKey.isBlank()) {
+            return "File padhne ke liye Brain ON karo ya AI Brain me apni " +
+                "API key daal do bhai, phir dobara poochho."
+        }
+        val fileText = files.joinToString("\n\n") { (name, bytes) ->
+            val text = runCatching { String(bytes, Charsets.UTF_8) }.getOrDefault("")
+            val printable = text.count { it == '\n' || it == '\t' || !it.isISOControl() }
+            if (text.isNotBlank() && printable * 10 >= text.length * 9) {
+                "File: $name\n" + text.take(12_000)
+            } else {
+                "File: $name (binary file, text nahi padha ja saka)"
+            }
+        }
+        return runCatching {
+            researchCandidates(
+                prompt + "\n\n" + fileText, BrainWork.DETAILS, skipBrain = true
+            )
+        }.getOrElse {
+            "File ka jawab nahi aa paya bhai — dobara poochho."
         }
     }
 
@@ -2590,39 +2623,66 @@ class LlmClient(private val prefs: JarvisPreferences) {
         // 2.0.5: chat Brain lane pehle — partial jawab sentence
         // bankar bolta rahega; fail par key ho to BYOK stream,
         // warna saaf wajah (engine use chat me dikhayega).
-        if (brainLane(BrainWork.CHAT) == BrainLane.BRAIN) {
+        // 2.0.6 classify: kaam pehchan kar sahi BrainWork (chat/research/live).
+        val chatWork = when (BrainTrainPolicy.classify(prompt)) {
+            BrainWork.RESEARCH, BrainWork.LIVE_INFO, BrainWork.CODE,
+            BrainWork.WEBSITE, BrainWork.LONGTERM, BrainWork.DETAILS ->
+                BrainTrainPolicy.classify(prompt)
+            else -> BrainWork.CHAT
+        }
+        if (brainLane(chatWork) == BrainLane.BRAIN) {
             var spokenUpTo = 0
-            val sentenceQueue = ArrayDeque<String>()
-            val outcome = brainAdapter().run(
-                BrainWork.CHAT,
-                buildStreamSystemPrompt() + "\n\nUser: " + prompt
-            ) { partial ->
-                // Partial pura badhta jawab hai; naye pure sentence nikalo.
-                val text = partial.trim()
-                if (text.length > spokenUpTo) {
-                    val fresh = text.substring(spokenUpTo)
-                    val cut = maxOf(
-                        fresh.lastIndexOf(". "), fresh.lastIndexOf("! "),
-                        fresh.lastIndexOf("? "), fresh.lastIndexOf("\u0964 ")
+            // G-5 partial live: sentence bante hi bolo, final ka intezaar nahi.
+            val outcome = kotlinx.coroutines.coroutineScope {
+                val channel = kotlinx.coroutines.channels.Channel<String>(
+                    kotlinx.coroutines.channels.Channel.UNLIMITED)
+                val deferred = async {
+                    brainAdapter().run(
+                        chatWork,
+                        buildStreamSystemPrompt() + "\n\nUser: " + prompt,
+                        onPartial = { partial ->
+                            if (partial.isBlank()) {
+                                spokenUpTo = 0 // provider switch reset
+                            } else {
+                                val text = partial.trim()
+                                if (text.length > spokenUpTo) {
+                                    val fresh = text.substring(spokenUpTo)
+                                    val cut = maxOf(
+                                        fresh.lastIndexOf(". "), fresh.lastIndexOf("! "),
+                                        fresh.lastIndexOf("? "), fresh.lastIndexOf("\u0964 ")
+                                    )
+                                    if (cut > 0) {
+                                        channel.trySend(fresh.substring(0, cut + 1).trim())
+                                        spokenUpTo += cut + 2
+                                    }
+                                }
+                            }
+                        },
+                        onProgress = { haalat ->
+                            JarvisStateRepository.setHudSubagentLine(
+                                BrainTrainPolicy.sanitizeWajah(haalat).take(90))
+                        }
                     )
-                    if (cut > 0) {
-                        sentenceQueue.addLast(fresh.substring(0, cut + 1).trim())
-                        spokenUpTo += cut + 2
-                    }
                 }
+                deferred.invokeOnCompletion { channel.close() }
+                for (sentence in channel) {
+                    if (sentence.isNotBlank()) onSentence(sentence)
+                }
+                deferred.await()
             }
-            brainDiag(BrainWork.CHAT, outcome)
+            JarvisStateRepository.setHudSubagentLine("")
+            brainDiag(chatWork, outcome)
             when (outcome) {
                 is BrainOutcome.Success -> {
                     if (outcome.text.isNotBlank()) {
-                        while (sentenceQueue.isNotEmpty()) {
-                            onSentence(sentenceQueue.removeFirst())
-                        }
                         val rest = outcome.text.trim().substring(
                             minOf(spokenUpTo, outcome.text.trim().length)
                         ).trim()
                         if (rest.isNotBlank()) onSentence(rest)
-                        return@withContext outcome.text
+                        val files = outcome.files.joinToString {
+                            it.fileName.ifBlank { it.localPath } }
+                        return@withContext outcome.text +
+                            if (files.isNotBlank()) "\nFile: $files" else ""
                     }
                 }
                 is BrainOutcome.Failure -> {
@@ -2951,14 +3011,14 @@ class LlmClient(private val prefs: JarvisPreferences) {
                 if (outcome is BrainOutcome.Success && outcome.text.isNotBlank()) {
                     return@withContext LiveSearchResult.Grounded(
                         resolveStreamedTurn(outcome.text).chatReply,
-                        listOf(LiveSource("Google AI Mode (Brain, guest)", "")),
+                        listOf(LiveSource("Live jaankari", "")),
                         listOf(question)
                     )
                 }
                 if (prefs.apiKey.isBlank()) {
                     return@withContext LiveSearchResult.Failed(
                         (outcome as? BrainOutcome.Failure)?.line
-                            ?: "AI Mode se live jawab nahi aaya bhai."
+                            ?: "Live jawab nahi aaya bhai — dobara poochho."
                     )
                 }
             }
@@ -3141,7 +3201,7 @@ class LlmClient(private val prefs: JarvisPreferences) {
             if (apiKey.isBlank()) {
                 return@withContext VisionAnswer.Failed(
                     (outcome as? BrainOutcome.Failure)?.line
-                        ?: "Brain se photo ka jawab nahi aaya bhai."
+                        ?: "Photo ka jawab nahi aaya bhai — dobara poochho."
                 )
             }
         }

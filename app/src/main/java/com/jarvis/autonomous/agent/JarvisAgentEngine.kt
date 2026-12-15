@@ -617,6 +617,8 @@ class JarvisAgentEngine(
         return result
     }
     private var activeTaskJob: Job? = null
+    // 2.0.6 Brain.command confirmation_chahiye ka pending command.
+    @Volatile private var pendingBrainCommand: String? = null
 
     /**
      * 1.32.0 (BUSY-2): the ONE choke point for assigning a running
@@ -1208,6 +1210,21 @@ class JarvisAgentEngine(
                         .put("atMs", System.currentTimeMillis()))
                 JarvisStateRepository.addDiagnostic(
                     "trained", "PACK_SEEDED", "patterns=$seeded")
+            }
+            if (JarvisStore.getSection("trained_pack_2060") == null) {
+                var seeded2060 = 0
+                for (pattern in BrainTrainingPack2060.PATTERNS) {
+                    val rec = learnedPatternStore.saveInstruction(
+                        pattern.title + ": " + pattern.instruction,
+                        pattern.triggers, listOf("PLAN", "LOOP"))
+                    if (rec != null) seeded2060++
+                }
+                JarvisStore.setSection(
+                    "trained_pack_2060",
+                    JSONObject().put("seeded", seeded2060)
+                        .put("atMs", System.currentTimeMillis()))
+                JarvisStateRepository.addDiagnostic(
+                    "trained", "PACK2060_SEEDED", "patterns=$seeded2060")
             }
         }
         // The bus listener is the Talker's result voice: every
@@ -7205,6 +7222,69 @@ class JarvisAgentEngine(
      * (chuppi kabhi nahi). True = turn yahin sambhala gaya.
      */
     private fun runPreRoute2030(trimmed: String): Boolean {
+        // 2.0.6 Brain.command/decide asal workflow (guide S18/S7).
+        val lower = trimmed.lowercase()
+        val pendingCmd = pendingBrainCommand
+        if (pendingCmd != null &&
+            (lower in setOf("haan karo", "han karo", "haan", "confirm", "kar do"))) {
+            pendingBrainCommand = null
+            scope.launch {
+                val out = BrainSdk.adapter(prefs).command(pendingCmd, confirmed = true)
+                val line = when (out) {
+                    is BrainOutcome.Success -> out.text.ifBlank { "Command ho gaya bhai." }
+                    is BrainOutcome.Failure -> out.line
+                }
+                JarvisStateRepository.addChatMessage("Jarvis", line)
+                persistChat()
+                speak(line, alreadyPostedToChat = true, terminal = true)
+            }
+            return true
+        }
+        if (pendingCmd != null && lower in setOf("mat karo", "nahi", "cancel")) {
+            pendingBrainCommand = null
+            val line = "Theek hai bhai, wo command nahi kiya."
+            JarvisStateRepository.addChatMessage("Jarvis", line)
+            persistChat()
+            scope.launch { speak(line, alreadyPostedToChat = true, terminal = true) }
+            return true
+        }
+        if (lower.startsWith("brain command ") || lower.startsWith("brain decide ")) {
+            val isDecide = lower.startsWith("brain decide ")
+            val cmd = trimmed.substringAfter(" ", "").substringAfter(" ", "").trim()
+            if (cmd.isNotBlank()) {
+                scope.launch {
+                    JarvisStateRepository.setHudSubagentLine(
+                        if (isDecide) "Brain faisla le raha hai" else "Brain command chal raha hai")
+                    val out = if (isDecide) {
+                        BrainSdk.adapter(prefs).decide(cmd, "user command: $cmd")
+                    } else {
+                        BrainSdk.adapter(prefs).command(cmd)
+                    }
+                    if (out is BrainOutcome.Success &&
+                        out.state == "confirmation_chahiye") {
+                        pendingBrainCommand = cmd
+                    }
+                    val line = when (out) {
+                        is BrainOutcome.Success -> {
+                            val files = out.files.joinToString {
+                                it.fileName.ifBlank { it.localPath } }
+                            listOf(out.text,
+                                if (files.isNotBlank()) "File: $files" else "",
+                                if (out.countMismatch.isNotBlank())
+                                    "Note: ${out.countMismatch}" else ""
+                            ).filter { it.isNotBlank() }.joinToString("\n")
+                                .ifBlank { "Command ka jawab khaali aaya bhai." }
+                        }
+                        is BrainOutcome.Failure -> out.line
+                    }
+                    JarvisStateRepository.setHudSubagentLine("")
+                    JarvisStateRepository.addChatMessage("Jarvis", line)
+                    persistChat()
+                    speak(line, alreadyPostedToChat = true, terminal = true)
+                }
+                return true
+            }
+        }
         if (PreRoute2030.isAppSectionsQuestion(trimmed)) {
             val problems = UiContracts.validate()
             JarvisStateRepository.addDiagnostic(
@@ -16517,25 +16597,39 @@ class JarvisAgentEngine(
                         prefs.apiKey.isNotBlank()
                     ) == BrainLane.BRAIN
                 ) BrainSdk.adapter(prefs).run(BrainWork.VIDEO, d.videoPrompt) else null
-                if (brainVideo is BrainOutcome.Success &&
-                    (brainVideo.files.isNotEmpty() || brainVideo.text.isNotBlank())
-                ) {
-                    val f = brainVideo.files.firstOrNull()
-                    val line = if (f != null) {
-                        "Video ban gayi Brain Flow se — file: " +
-                            "${f.fileName.ifBlank { f.localPath }}. " +
-                            FlowVideoPolicy.creditsLine()
-                    } else brainVideo.text
+                if (brainVideo is BrainOutcome.Success && brainVideo.files.isNotEmpty()) {
+                    // Asal file aaye tabhi "ban gayi" (G-7); sab media batao.
+                    val names = brainVideo.files.joinToString {
+                        it.fileName.ifBlank { it.localPath } }
+                    val line = "Video ban gayi bhai — file: $names. " +
+                        FlowVideoPolicy.creditsLine() +
+                        (if (brainVideo.countMismatch.isNotBlank())
+                            " Note: ${brainVideo.countMismatch}" else "")
                     JarvisStateRepository.addChatMessage("Jarvis", line)
                     persistChat()
-                    ActionResult(true, "FLOW_VIDEO -> brain ${f?.fileName ?: "text"}")
-                } else if (brainVideo is BrainOutcome.Failure &&
-                    brainVideo.code == "human_required"
-                ) {
-                    JarvisStateRepository.addChatMessage("Jarvis", brainVideo.line)
+                    ActionResult(true, "FLOW_VIDEO -> brain $names")
+                } else if (brainVideo != null) {
+                    // G-10 dugna credit rok: Brain lane chala to purana
+                    // browser video NAHI banega (timeout/human/kill/quota
+                    // kuch bhi — generation chal raha ho sakta hai).
+                    val line = when (brainVideo) {
+                        is BrainOutcome.Failure -> {
+                            if (brainVideo.code in setOf(
+                                    "human_required", "login_chahiye", "login_required")) {
+                                PendingBrainTask.save(BrainWork.VIDEO, d.videoPrompt)
+                            }
+                            brainVideo.line
+                        }
+                        is BrainOutcome.Success ->
+                            brainVideo.text.ifBlank {
+                                "Video ki file nahi aayi bhai — ban gayi ka daava nahi karunga."
+                            }
+                    }
+                    JarvisStateRepository.addChatMessage("Jarvis", line)
                     persistChat()
-                    ActionResult(false, "FLOW_VIDEO -> brain human_required")
+                    ActionResult(false, "FLOW_VIDEO -> brain fail, browser fallback band (dugna credit rok)")
                 } else {
+                // Brain lane OFF hai tabhi purana browser rasta.
                 val flowSession = ensureAutomationSession(
                     FlowVideoPolicy.FLOW_HOST_URL, "Flow video banana"
                 )
@@ -16913,18 +17007,24 @@ class JarvisAgentEngine(
                         prefs.apiKey.isNotBlank()
                     ) == BrainLane.BRAIN
                 ) BrainSdk.adapter(prefs).run(BrainWork.IMAGE, prompt) else null
-                if (brainImage is BrainOutcome.Success &&
-                    (brainImage.files.isNotEmpty() || brainImage.text.isNotBlank())
-                ) {
-                    val f = brainImage.files.firstOrNull()
-                    val line = if (f != null) {
-                        "Image ban gayi Brain se (${brainImage.provider}/${brainImage.mode}) — " +
-                            "file: ${f.fileName.ifBlank { f.localPath }} " +
-                            (if (f.fileUri.isNotBlank()) "(Downloads me hai)" else "")
-                    } else brainImage.text
+                if (brainImage is BrainOutcome.Success && brainImage.files.isNotEmpty()) {
+                    val names = brainImage.files.joinToString {
+                        it.fileName.ifBlank { it.localPath } }
+                    val line = "Image ban gayi bhai — file: $names " +
+                        (if (brainImage.files.any { it.fileUri.isNotBlank() })
+                            "(Downloads me hai, wahan se kholo/share karo)" else "") +
+                        (if (brainImage.countMismatch.isNotBlank())
+                            " Note: ${brainImage.countMismatch}" else "")
                     JarvisStateRepository.addChatMessage("Jarvis", line)
                     persistChat()
-                    ActionResult(true, "GENERATE_IMAGE -> brain ${f?.fileName ?: "text"}")
+                    ActionResult(true, "GENERATE_IMAGE -> brain $names")
+                } else if (brainImage is BrainOutcome.Failure &&
+                    brainImage.code in setOf("human_required", "kill_switch")) {
+                    // Human/kill par rukho — BYOK dusra try nahi, pending rakho.
+                    PendingBrainTask.save(BrainWork.IMAGE, prompt)
+                    JarvisStateRepository.addChatMessage("Jarvis", brainImage.line)
+                    persistChat()
+                    ActionResult(false, "GENERATE_IMAGE -> brain ${brainImage.code}")
                 } else if (brainImage is BrainOutcome.Failure && prefs.apiKey.isBlank()) {
                     JarvisStateRepository.addChatMessage("Jarvis", brainImage.line)
                     persistChat()
