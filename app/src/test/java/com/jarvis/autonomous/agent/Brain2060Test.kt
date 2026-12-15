@@ -40,23 +40,27 @@ class Brain2060Test {
     @Test fun modeAutoLoginHaalatDekhKar() {
         assertEquals("guest", plan(BrainWork.CHAT, loggedIn = false).first().mode)
         assertEquals("login", plan(BrainWork.CHAT, loggedIn = true).first().mode)
-        // Explicit choice pehle, dusra mode backup me maujood
+        // Guide-fix G-8: explicit mode STRICT, dusra mode backup nahi
         val guestFirst = plan(BrainWork.CHAT, mode = BrainMode.GUEST, loggedIn = true)
-        assertEquals("guest", guestFirst.first().mode)
-        assertTrue(guestFirst.any { it.mode == "login" })
+        assertTrue(guestFirst.all { it.mode == "guest" })
         val loginFirst = plan(BrainWork.CHAT, mode = BrainMode.LOGIN, loggedIn = false)
-        assertEquals("login", loginFirst.first().mode)
-        assertTrue(loginFirst.any { it.mode == "guest" })
+        assertTrue(loginFirst.all { it.mode == "login" })
     }
 
-    @Test fun explicitProviderPehleBackupKhud() {
+    @Test fun explicitProviderStrict() {
         val p = plan(BrainWork.CHAT, choice = BrainLaneProvider.CHATGPT)
-        assertEquals("chatgpt", p.first().provider)
-        assertTrue(p.any { it.provider == "gemini" })
+        assertTrue(p.all { it.provider == "chatgpt" })
+        // Flow+Guest explicit combo chal nahi sakta — khaali plan, chup switch nahi
         val img = plan(BrainWork.IMAGE, choice = BrainLaneProvider.FLOW, mode = BrainMode.GUEST)
-        // Flow guest image nahi ban sakta — pehle chalne wala rasta, Flow login backup
-        assertEquals("gemini", img.first().provider)
-        assertTrue(img.any { it.provider == "flow" && it.mode == "login" })
+        assertTrue(img.isEmpty())
+        // File LOGIN strict: guest upload kabhi nahi (G-9 privacy)
+        val file = plan(BrainWork.FILE, mode = BrainMode.LOGIN)
+        assertTrue(file.isNotEmpty() && file.all { it.mode == "login" })
+        assertFalse(file.any { it.provider == "aimode" })
+        // Live explicit bhi strict
+        val live = plan(BrainWork.LIVE_INFO, choice = BrainLaneProvider.GEMINI,
+            mode = BrainMode.LOGIN)
+        assertEquals(listOf(BrainAttempt("gemini", "login")), live)
     }
 
     @Test fun cooldownWalaPeecheAurYaadPersist() {
@@ -145,7 +149,7 @@ class Brain2060Test {
 
     @Test fun failParKhudDusraProvider() = runBlocking {
         val fake = ScriptTransport { p, _ -> if (p == "gemini") "provider_unavailable" else "ok" }
-        val out = BrainAdapter(fake, { BrainLaneProvider.AUTO }, { BrainMode.AUTO })
+        val out = BrainAdapter(fake, { BrainLaneProvider.AUTO }, { BrainMode.AUTO }, timeoutOverrideMs = 5000)
             .run(BrainWork.CHAT, "namaste")
         assertTrue(out is BrainOutcome.Success)
         assertEquals("jawab chatgpt", (out as BrainOutcome.Success).text)
@@ -157,6 +161,7 @@ class Brain2060Test {
         var saved = ""
         val fake = ScriptTransport { p, _ -> if (p == "gemini") "quota_exceeded" else "ok" }
         val adapter = BrainAdapter(fake, { BrainLaneProvider.AUTO }, { BrainMode.AUTO },
+            timeoutOverrideMs = 5000,
             health = health, onHealthChanged = { saved = it.serialize() })
         assertTrue(adapter.run(BrainWork.CHAT, "hi") is BrainOutcome.Success)
         assertTrue(health.cooldownUntil(BrainAttempt("gemini", "guest")) >
@@ -165,22 +170,40 @@ class Brain2060Test {
         // Agli baar atka provider pehle try hi nahi hoga
         val fake2 = ScriptTransport { _, _ -> "ok" }
         val out2 = BrainAdapter(fake2, { BrainLaneProvider.AUTO }, { BrainMode.AUTO },
-            health = health).run(BrainWork.CHAT, "hi")
+            timeoutOverrideMs = 5000, health = health).run(BrainWork.CHAT, "hi")
         assertTrue(out2 is BrainOutcome.Success)
         assertFalse(fake2.calls.first() == "gemini/guest")
     }
 
-    @Test fun humanParGuestBackup() = runBlocking {
-        val fake = ScriptTransport { _, m -> if (m == "login") "human" else "ok" }
-        val out = BrainAdapter(fake, { BrainLaneProvider.AUTO }, { BrainMode.LOGIN })
-            .run(BrainWork.CHAT, "hi")
-        assertTrue(out is BrainOutcome.Success)
-        assertTrue(fake.calls.any { it.endsWith("/guest") })
+    @Test fun humanParRukoDusraLoginTryNahi() = runBlocking {
+        // Guide R1/R6 G-11: human par wahi ruko, captcha dobara mat bulao
+        val fake = ScriptTransport { _, _ -> "human" }
+        val out = BrainAdapter(fake, { BrainLaneProvider.AUTO }, { BrainMode.AUTO },
+            timeoutOverrideMs = 1000).run(BrainWork.CHAT, "hi")
+        assertTrue(out is BrainOutcome.Failure)
+        assertEquals(1, fake.calls.size)
+        assertTrue((out as BrainOutcome.Failure).line.contains("login", true))
+    }
+
+    @Test fun badRequestParSaareProviderNahiGhume() = runBlocking {
+        val fake = ScriptTransport { _, _ -> "bad_request" }
+        val out = BrainAdapter(fake, { BrainLaneProvider.AUTO }, { BrainMode.AUTO },
+            timeoutOverrideMs = 1000).run(BrainWork.CHAT, "hi")
+        assertTrue(out is BrainOutcome.Failure)
+        assertEquals(1, fake.calls.size)
+    }
+
+    @Test fun killSwitchParTurantRuko() = runBlocking {
+        val fake = ScriptTransport { _, _ -> "kill_switch" }
+        val out = BrainAdapter(fake, { BrainLaneProvider.AUTO }, { BrainMode.AUTO },
+            timeoutOverrideMs = 1000).run(BrainWork.CHAT, "hi")
+        assertTrue(out is BrainOutcome.Failure)
+        assertEquals(1, fake.calls.size)
     }
 
     @Test fun khaaliJawabParSwitch() = runBlocking {
         val fake = ScriptTransport { p, _ -> if (p == "gemini") "empty" else "ok" }
-        val out = BrainAdapter(fake, { BrainLaneProvider.AUTO }, { BrainMode.AUTO })
+        val out = BrainAdapter(fake, { BrainLaneProvider.AUTO }, { BrainMode.AUTO }, timeoutOverrideMs = 5000)
             .run(BrainWork.RESEARCH, "hi")
         assertTrue(out is BrainOutcome.Success)
         assertEquals("jawab chatgpt", (out as BrainOutcome.Success).text)
@@ -196,8 +219,8 @@ class Brain2060Test {
 
     @Test fun sabFailEkSaafLine() = runBlocking {
         val fake = ScriptTransport { _, _ -> "quota_exceeded" }
-        val out = BrainAdapter(fake, { BrainLaneProvider.AUTO }, { BrainMode.AUTO })
-            .run(BrainWork.CHAT, "hi")
+        val out = BrainAdapter(fake, { BrainLaneProvider.AUTO }, { BrainMode.AUTO },
+            timeoutOverrideMs = 5000).run(BrainWork.CHAT, "hi")
         assertTrue(out is BrainOutcome.Failure)
         val f = out as BrainOutcome.Failure
         assertEquals("quota_exceeded", f.code)
@@ -205,17 +228,18 @@ class Brain2060Test {
         assertTrue(fake.calls.size >= 2) // khud saare raste try kiye
     }
 
-    @Test fun videoGuestModeParBhiLoginTry() = runBlocking {
+    @Test fun videoGuestExplicitStrictUnavailable() = runBlocking {
         val fake = ScriptTransport { _, _ -> "ok" }
         val out = BrainAdapter(fake, { BrainLaneProvider.AUTO }, { BrainMode.GUEST })
             .run(BrainWork.VIDEO, "baarish")
-        assertTrue(out is BrainOutcome.Success)
-        assertEquals(listOf("flow/login"), fake.calls)
+        assertTrue(out is BrainOutcome.Failure)
+        assertEquals("strict_unavailable", (out as BrainOutcome.Failure).code)
+        assertTrue(fake.calls.isEmpty())
     }
 
     @Test fun videoLoginNaHoToEkSaafLine() = runBlocking {
         val fake = ScriptTransport { _, _ -> "human" }
-        val out = BrainAdapter(fake, { BrainLaneProvider.AUTO }, { BrainMode.AUTO })
+        val out = BrainAdapter(fake, { BrainLaneProvider.AUTO }, { BrainMode.AUTO }, timeoutOverrideMs = 5000)
             .run(BrainWork.VIDEO, "baarish")
         assertTrue(out is BrainOutcome.Failure)
         assertTrue((out as BrainOutcome.Failure).line.contains("login", ignoreCase = true))
@@ -223,17 +247,19 @@ class Brain2060Test {
 
     @Test fun fileFailParDusraRasta() = runBlocking {
         val fake = ScriptTransport { p, _ -> if (p == "aimode") "provider_unavailable" else "ok" }
-        val out = BrainAdapter(fake, { BrainLaneProvider.AUTO }, { BrainMode.AUTO })
+        val out = BrainAdapter(fake, { BrainLaneProvider.AUTO }, { BrainMode.AUTO }, timeoutOverrideMs = 5000)
             .fileChat("saar", listOf("a.pdf" to byteArrayOf(1)))
         assertTrue(out is BrainOutcome.Success)
         assertEquals("aimode/guest", fake.calls.first())
         assertTrue(fake.calls.size >= 2)
     }
 
-    @Test fun decideFailParChatBackup() = runBlocking {
+    @Test fun decideFailParChatBackupNahi() = runBlocking {
+        // Guide S7: decide fail = saaf fail, chat-JSON dusra quota nahi
         val fake = ScriptTransport { p, _ -> if (p == "decide") "provider_unavailable" else "ok" }
-        val out = BrainAdapter(fake, { BrainLaneProvider.AUTO }, { BrainMode.AUTO })
+        val out = BrainAdapter(fake, { BrainLaneProvider.AUTO }, { BrainMode.AUTO }, timeoutOverrideMs = 5000)
             .decide("lead", "ctx")
-        assertTrue(out is BrainOutcome.Success)
+        assertTrue(out is BrainOutcome.Failure)
+        assertEquals(listOf("decide/guest"), fake.calls)
     }
 }

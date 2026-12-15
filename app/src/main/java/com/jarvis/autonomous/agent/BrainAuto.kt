@@ -83,36 +83,28 @@ object BrainAuto {
             BrainLaneProvider.AUTO -> null
             BrainLaneProvider.CHATGPT -> "chatgpt"
             BrainLaneProvider.GEMINI -> "gemini"
-            BrainLaneProvider.FLOW ->
-                if (work == BrainWork.IMAGE || work == BrainWork.VIDEO) "flow" else "gemini"
+            BrainLaneProvider.FLOW -> "flow" // strict: chat par chup-chaap Gemini nahi
             BrainLaneProvider.AI_MODE -> "aimode"
         }
 
-    /** Ek provider ke mode kram — jo mode us provider par chal hi nahi sakta wo nahi. */
-    private fun modesFor(
-        work: BrainWork,
-        provider: String,
-        mode: BrainMode,
-        loggedIn: Boolean
-    ): List<String> = when (provider) {
-        "aimode" -> listOf("guest") // AI Mode guest hi sahi jagah hai
-        "flow" -> listOf("login") // Flow guest me chalta hi nahi
+    /** Provider par chal sakne wala mode — jo chal hi nahi sakta wo nahi. */
+    private fun capableModes(work: BrainWork, provider: String): List<String> = when (provider) {
+        "aimode" -> listOf("guest")
+        "flow" -> listOf("login")
         else -> when {
-            work == BrainWork.FILE -> listOf("login") // file guest sirf AI Mode
+            work == BrainWork.FILE -> listOf("login")
             work == BrainWork.IMAGE && provider == "chatgpt" -> listOf("login")
-            work == BrainWork.LIVE_INFO -> listOf("guest")
-            mode == BrainMode.LOGIN -> listOf("login", "guest")
-            mode == BrainMode.GUEST -> listOf("guest", "login")
-            loggedIn -> listOf("login", "guest") // AUTO + session hai
-            else -> listOf("guest", "login") // AUTO + session nahi
+            else -> listOf("login", "guest")
         }
     }
 
     /**
-     * Pura attempt kram: pehle har provider ka pasandeeda mode
-     * (provider switch pehle), phir dusre mode backup. Cooldown
-     * wala peeche; sab cooldown ho to sabse pehle khulne wala
-     * pehle — rasta kabhi khaali nahi.
+     * Pura attempt kram. 2.0.6 guide-fix (G-8/G-9): user ne provider
+     * ya mode khud chuna hai to wahi STRICT — bina bole dusra
+     * provider/mode kabhi nahi, file bina bole guest par kabhi nahi.
+     * Explicit combo chal hi na sake (Flow guest, Gemini guest file)
+     * to khaali plan = adapter saaf unavailable wajah dega.
+     * Auto (dono Auto) me hi khud switch + backup chalega.
      */
     fun plan(
         work: BrainWork,
@@ -122,36 +114,74 @@ object BrainAuto {
         health: BrainHealth,
         nowMs: Long
     ): List<BrainAttempt> {
-        var providers = providersFor(work)
-        // Live-info/file ki sahi jagah AI Mode guest hi hai — wahan
-        // explicit choice bhi kram nahi badalti (2.0.5 niyam waisa hi).
-        val choiceApplies = work != BrainWork.LIVE_INFO && work != BrainWork.FILE
-        (if (choiceApplies) choiceProvider(work, choice) else null)?.let { preferred ->
-            if (preferred in providers) {
-                // Flow-image guest: pehle chalne wala rasta, Flow login backup
-                val flowGuestImage = work == BrainWork.IMAGE &&
-                    preferred == "flow" && mode == BrainMode.GUEST && !loggedIn
-                if (!flowGuestImage) {
-                    providers = listOf(preferred) + providers.filter { it != preferred }
+        val explicitProvider = choiceProvider(work, choice)
+        val explicitMode = when (mode) {
+            BrainMode.LOGIN -> "login"
+            BrainMode.GUEST -> "guest"
+            BrainMode.AUTO -> null
+        }
+        val attempts: List<BrainAttempt> = if (explicitProvider != null || explicitMode != null) {
+            // Strict: sirf chuna provider (ya kaam ke provider) + chuna mode.
+            val providers = if (explicitProvider != null) listOf(explicitProvider)
+                else providersFor(work).filter { p ->
+                    // Mode strict + provider Auto: file login me aimode guest
+                    // kabhi nahi (privacy G-9); live guest me login provider nahi.
+                    explicitMode == null || explicitMode in capableModes(work, p)
+                }
+            providers.flatMap { p ->
+                val modes = capableModes(work, p).filter { m ->
+                    explicitMode == null || m == explicitMode
+                }
+                // Provider strict + mode Auto: session hisaab se pehla mode,
+                // dusra mode backup NAHI (strict ka matlab ek hi rasta,
+                // video lane_busy retry chhod kar).
+                val chosen = when {
+                    explicitProvider != null && explicitMode == null ->
+                        listOf(if (loggedIn && "login" in modes) "login" else modes.firstOrNull())
+                            .filterNotNull()
+                    else -> modes.take(1)
+                }
+                chosen.map { BrainAttempt(p, it) }
+            }.distinct()
+        } else {
+            // Pura Auto: kaam-anusar kram, pehle pasandeeda mode, phir backup.
+            val providers = providersFor(work)
+            fun autoModes(p: String): List<String> {
+                val capable = capableModes(work, p)
+                return when {
+                    capable.size == 1 -> capable
+                    work == BrainWork.LIVE_INFO -> listOf("guest")
+                    loggedIn -> listOf("login", "guest")
+                    else -> listOf("guest", "login")
                 }
             }
+            val firstModes = providers.mapNotNull { p ->
+                autoModes(p).firstOrNull()?.let { BrainAttempt(p, it) }
+            }
+            val altModes = providers.flatMap { p ->
+                autoModes(p).drop(1).map { BrainAttempt(p, it) }
+            }
+            (firstModes + altModes).distinct()
         }
-        val firstModes = providers.mapNotNull { p ->
-            modesFor(work, p, mode, loggedIn).firstOrNull()?.let { BrainAttempt(p, it) }
+        var result = attempts
+        if (work == BrainWork.VIDEO && result.isNotEmpty()) {
+            result = result + result // lane_busy par ek retry, dusra provider hai hi nahi
         }
-        val altModes = providers.flatMap { p ->
-            modesFor(work, p, mode, loggedIn).drop(1).map { BrainAttempt(p, it) }
-        }
-        var attempts = (firstModes + altModes).distinct()
-        if (work == BrainWork.VIDEO) {
-            // Video ka dusra provider hai hi nahi — lane_busy par ek retry
-            attempts = attempts + attempts
-        }
-        val available = attempts.filter { health.cooldownUntil(it) <= nowMs }
-        val cooling = attempts.filter { health.cooldownUntil(it) > nowMs }
+        val available = result.filter { health.cooldownUntil(it) <= nowMs }
+        val cooling = result.filter { health.cooldownUntil(it) > nowMs }
             .sortedBy { health.cooldownUntil(it) }
         return available + cooling
     }
+
+    /** Guide R6: in code par retry band — human/kill/bad_request par ruko. */
+    fun stopAfter(code: String): Boolean =
+        code.trim().lowercase() in setOf(
+            "human_required", "login_chahiye", "login_required",
+            "kill_switch", "bad_request")
+
+    /** Guide R6: retry se pehle 10s ruko (idempotency dedupe adapter me). */
+    fun retryWaitMs(code: String): Long =
+        if (stopAfter(code)) 0L else 10_000L
 
     /**
      * Fail ke baad bache raste ka kram badlo: login/human atke to
@@ -219,17 +249,17 @@ object BrainAuto {
      * "dusra chuno" nahi; sirf jo user sach me kar sakta hai wahi.
      */
     fun finalLine(work: BrainWork, code: String, wajah: String): String {
-        val w = wajah.trim()
-        return when (code.trim().lowercase()) {
+        val w = BrainTrainPolicy.sanitizeWajah(wajah)
+        val base = when (code.trim().lowercase()) {
             "human_required", "login_chahiye", "login_required" ->
                 if (work == BrainWork.VIDEO) {
                     "Video ke liye login chahiye bhai — Settings me Brain login " +
                         "dabakar khud sign in karo (password/OTP/captcha tum khud " +
-                        "doge), phir dobara bolo, video ban jayegi."
+                        "doge), login hote hi video khud bana dunga."
                 } else {
                     "Is kaam ke liye login chahiye bhai — Settings me Brain login " +
-                        "dabakar khud sign in karo (password/OTP/captcha tum khud " +
-                        "doge), phir dobara bolo."
+                        "dabakar khud sign in karo (ek signin se teeno jud jayenge), " +
+                        "login hote hi kaam khud pura kar dunga."
                 }
             "quota_exceeded", "quota" ->
                 "Abhi muft seema (quota) khatm ho gayi hai bhai — kuch der baad " +
@@ -246,10 +276,15 @@ object BrainAuto {
                 "Kaam samajh nahi aaya bhai — simple shabdon me dobara bolo."
             "empty" ->
                 "Jawab khaali aaya bhai — dobara bolo, main phir koshish karunga."
+            "unavailable", "strict_unavailable" ->
+                "Tumne jo provider/mode chuna hai wo is kaam par chal nahi sakta bhai — " +
+                    "bina bole dusra rasta nahi chalaya. Settings me Auto kar do ya " +
+                    "dusri choice chuno."
             else ->
                 "Abhi jawab nahi aa paya bhai — thodi der baad dobara bolo, " +
-                    "main khud phir koshish karunga." +
-                    if (w.isNotBlank() && w.length <= 120) " ($w)" else ""
+                    "main khud phir koshish karunga."
         }
+        // Guide S25: wajah saaf, chhupao mat (provider naam hata kar).
+        return if (w.isNotBlank() && !base.contains(w)) "$base Wajah: $w" else base
     }
 }

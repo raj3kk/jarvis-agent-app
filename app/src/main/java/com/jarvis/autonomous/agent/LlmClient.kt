@@ -785,6 +785,10 @@ class LlmClient(private val prefs: JarvisPreferences) {
 
     private fun brainAdapter(): BrainAdapter = BrainSdk.adapter(prefs)
 
+    /** Guide S7 decide sahi API — automation faisla, human_se_pucho sach. */
+    suspend fun brainDecide(trigger: String, context: String): BrainOutcome =
+        brainAdapter().decide(trigger, context)
+
     private fun brainDiag(work: BrainWork, outcome: BrainOutcome) {
         runCatching {
             JarvisStateRepository.addDiagnostic(
@@ -2619,39 +2623,66 @@ class LlmClient(private val prefs: JarvisPreferences) {
         // 2.0.5: chat Brain lane pehle — partial jawab sentence
         // bankar bolta rahega; fail par key ho to BYOK stream,
         // warna saaf wajah (engine use chat me dikhayega).
-        if (brainLane(BrainWork.CHAT) == BrainLane.BRAIN) {
+        // 2.0.6 classify: kaam pehchan kar sahi BrainWork (chat/research/live).
+        val chatWork = when (BrainTrainPolicy.classify(prompt)) {
+            BrainWork.RESEARCH, BrainWork.LIVE_INFO, BrainWork.CODE,
+            BrainWork.WEBSITE, BrainWork.LONGTERM, BrainWork.DETAILS ->
+                BrainTrainPolicy.classify(prompt)
+            else -> BrainWork.CHAT
+        }
+        if (brainLane(chatWork) == BrainLane.BRAIN) {
             var spokenUpTo = 0
-            val sentenceQueue = ArrayDeque<String>()
-            val outcome = brainAdapter().run(
-                BrainWork.CHAT,
-                buildStreamSystemPrompt() + "\n\nUser: " + prompt
-            ) { partial ->
-                // Partial pura badhta jawab hai; naye pure sentence nikalo.
-                val text = partial.trim()
-                if (text.length > spokenUpTo) {
-                    val fresh = text.substring(spokenUpTo)
-                    val cut = maxOf(
-                        fresh.lastIndexOf(". "), fresh.lastIndexOf("! "),
-                        fresh.lastIndexOf("? "), fresh.lastIndexOf("\u0964 ")
+            // G-5 partial live: sentence bante hi bolo, final ka intezaar nahi.
+            val outcome = kotlinx.coroutines.coroutineScope {
+                val channel = kotlinx.coroutines.channels.Channel<String>(
+                    kotlinx.coroutines.channels.Channel.UNLIMITED)
+                val deferred = kotlinx.coroutines.async {
+                    brainAdapter().run(
+                        chatWork,
+                        buildStreamSystemPrompt() + "\n\nUser: " + prompt,
+                        onPartial = { partial ->
+                            if (partial.isBlank()) {
+                                spokenUpTo = 0 // provider switch reset
+                            } else {
+                                val text = partial.trim()
+                                if (text.length > spokenUpTo) {
+                                    val fresh = text.substring(spokenUpTo)
+                                    val cut = maxOf(
+                                        fresh.lastIndexOf(". "), fresh.lastIndexOf("! "),
+                                        fresh.lastIndexOf("? "), fresh.lastIndexOf("\u0964 ")
+                                    )
+                                    if (cut > 0) {
+                                        channel.trySend(fresh.substring(0, cut + 1).trim())
+                                        spokenUpTo += cut + 2
+                                    }
+                                }
+                            }
+                        },
+                        onProgress = { haalat ->
+                            JarvisStateRepository.setHudSubagentLine(
+                                BrainTrainPolicy.sanitizeWajah(haalat).take(90))
+                        }
                     )
-                    if (cut > 0) {
-                        sentenceQueue.addLast(fresh.substring(0, cut + 1).trim())
-                        spokenUpTo += cut + 2
-                    }
                 }
+                deferred.invokeOnCompletion { channel.close() }
+                for (sentence in channel) {
+                    if (sentence.isNotBlank()) onSentence(sentence)
+                }
+                deferred.await()
             }
-            brainDiag(BrainWork.CHAT, outcome)
+            JarvisStateRepository.setHudSubagentLine("")
+            brainDiag(chatWork, outcome)
             when (outcome) {
                 is BrainOutcome.Success -> {
                     if (outcome.text.isNotBlank()) {
-                        while (sentenceQueue.isNotEmpty()) {
-                            onSentence(sentenceQueue.removeFirst())
-                        }
                         val rest = outcome.text.trim().substring(
                             minOf(spokenUpTo, outcome.text.trim().length)
                         ).trim()
                         if (rest.isNotBlank()) onSentence(rest)
-                        return@withContext outcome.text
+                        val files = outcome.files.joinToString {
+                            it.fileName.ifBlank { it.localPath } }
+                        return@withContext outcome.text +
+                            if (files.isNotBlank()) "\nFile: $files" else ""
                     }
                 }
                 is BrainOutcome.Failure -> {

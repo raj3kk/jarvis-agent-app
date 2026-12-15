@@ -1,37 +1,62 @@
 # APP_NOTES — Jarvis
 
-## 2.0.6-PRO (vc171) — Auto provider, khud switch (2026-12-15)
-User order: "auto provider or kaam ke anusar khud se switch ho user ko
-kch ptaa na chle... koi Kami h to pura kr do".
-Skills dono: superpowers brainstorming/writing-plans/systematic-
-debugging/TDD/verification + gstack office-hours/autoplan/review/qa/
-ship (markdown-only). Plan: workspace work/CHECKLIST_2.0.6.md.
+## 2.0.6-PRO (vc171) — Auto provider + guide-fix + HUD signin + training (2026-12-15)
+User orders 16:37/17:06/17:09/17:10/17:15/17:18 IST. Skills dono pura:
+superpowers brainstorming/writing-plans/systematic-debugging/TDD/
+verification + gstack office-hours/autoplan/review/qa/ship
+(markdown-only). Audit: work/GUIDE_SDK_AUDIT_2.0.6.md (G-1..G-15,
+M-1..M-12), training: work/BRAIN_TRAINING_PACK_2.0.6.md.
+Guide v0.4.6 pura check + AAR javap saboot: Brain ke saare method
+(init/keepAlive/login/loggedIn/state/chat/settings/profile/decide/
+image/video/file/analyze/section/flowSettings/library/selfHelp/
+command/commandPlan/control/replyText/resultFiles/gadbadi/killAll)
+wrapper me hain; email/password API SDK me hai hi nahi.
 
-- **Auto engine (BrainAuto):** kaam dekh kar provider+mode kram khud —
-  chat/decide/executor Gemini->ChatGPT; research/details Gemini->
-  ChatGPT->AI Mode guest; code/website/long-term ChatGPT->Gemini;
-  live-info AI Mode guest pehle; image Gemini->Flow login->ChatGPT
-  login; video Flow login (ekmatra, lane_busy retry); file AI Mode
-  guest->login raste. Settings choice sirf pehla pasandeeda, default
-  provider Auto + mode Auto (naya); purani explicit choice bani rehti.
-- **Khud switch:** fail/quota/timeout/human/khaali jawab par agla
-  rasta khud, phir BYOK fallback (key ho to; file bhi ab BYOK text
-  fallback). User ko sirf jawab; provider/mode naam chat line se
-  hataye; sab fail tabhi ek saaf line, "dusra provider chuno" kabhi
-  nahi. Login sach me chahiye (video) tabhi login ki baat.
-- **Health/cooldown yaad:** quota 6h, login/human 30m, timeout/
-  unavailable/khaali 10m, lane_busy 2m peeche; prefs me persist,
-  restart ke baad bhi yaad; safalta par saaf. Sab cooldown ho to
-  sabse pehle khulne wala pehle — rasta kabhi khaali nahi.
-- **Samay budget:** kul budget + per-attempt cap, pehla atke to
-  dusre ke liye samay bache (chat kul 120s, pehla cap 50s).
-- **Kami fix:** video guest pehle-se-mana hata (login session khud
-  try), Flow-image guest par Gemini guest khud, video fail par
-  browser fallback ab rukta nahi, decide/analyze fail par Auto
-  backup, khaali success ab fail maan kar switch.
-- **Executor** BYOK tez lane waisa hi; key na ho Brain-only label.
-- **Sach seema:** asal provider/quota/login vyavhaar phone par hi
-  sabit; video ka dusra provider hai hi nahi. Delivered != phone-
+- **Auto provider:** kaam-anusar kram khud (chat/research Gemini,
+  code/website/long-term ChatGPT, live AI Mode guest, image Gemini->
+  Flow, video Flow login, file Auto me AI Mode guest pehle), fail/
+  quota/timeout/khaali par 10s ruk kar khud dusra rasta, cooldown
+  yaad persist, dedupe/idempotency (wahi kaam do baar quota nahi),
+  user ko sirf jawab + sab-fail par wajah saaf ek line.
+- **Guide-fix P0/P1:** explicit provider/mode STRICT (bina bole dusra
+  nahi, file login choice par guest upload kabhi nahi — privacy),
+  human/kill/bad_request par wahi ruko (dusra login/captcha nahi),
+  video Brain fail par purana browser nahi (dugna credit rok, x1),
+  chatWithSettingProfile argument order sahi (profile naam pehle),
+  profile keys model_id/profile/requested_model/strict/flow_settings,
+  Brain.command host_action/confirmation workflow (chat se "brain
+  command ...", haan par confirmed), decide sahi API (chat-JSON
+  backup band, human_se_pucho sach), onProgress HUD me, partial
+  live sentence + switch par reset, media sab file + count mismatch
+  wajah, text-only par "ban gayi" nahi, analyze dobara upload nahi,
+  Brain OFF = keepAlive band + killAll, gadbadi copy pura, state
+  saaf Hinglish, chatWithSettings/profile asal workflow.
+- **HUD popup signin (author ka naya niyam, guide R1 se takraav):**
+  guide R1 kehta hai password system kabhi nahi leta/bharta; SDK
+  author ne 17:09 naya design diya, user ne 17:10 confirm kiya —
+  HUD popup email-password, Jarvis background signin, ek signin se
+  teeno automatic verify, password/OTP SAVE KABHI NAHI (one-time
+  CharArray, use ke baad mitao, log/memory/disk/chat kahin nahi),
+  FLAG_SECURE, sirf accounts.google.com origin par bharna, OTP HUD
+  popup me, captcha visible screen par hi (solve kabhi nahi),
+  Brain.login (Google page par khud) fallback hamesha. Guide
+  Doc-Version badalna author ka kaam baki hai — bina uske ye
+  guide-viruddh introduction hai, sach yahi likha hai.
+- **Training pack:** BrainTrainPolicy deterministic (classify,
+  login throttle, selfHelp niyam, redact, userLineSafe) + 14 pattern
+  seed trained_pack_2060, pending kaam login ke baad khud pura
+  ("dobara bolo" nahi), guide + SDK vyavhaar dono sikhaya (partial/
+  progress, delivery files, error code, strict setting, lane/quota).
+- **SDK pura test:** Settings me "SDK pura test" button — guest
+  reply, auto research/live, image, decide sab SDK API se hi
+  (provider par khud ja kar nahi), har kadam pass/fail wajah ke
+  saath; video test alag button (credit approval, login chahiye).
+  Asal guest/signin (saved session)/image/video/reply phone par hi
+  sabit hoga — VM/mock asal proof nahi (guide S0). Password chat
+  me kabhi nahi manga jayega.
+- **Sach seema:** licence kagaz nahi, quota chhota, account restrict
+  risk, Google WebView signin rok sakta hai (secureBlock par visible
+  login fallback), ek job alag cancel nahi. Delivered != phone-
   verified. Install OVER old, uninstall kabhi nahi.
 
 ## 2.0.5-PRO (vc170) — Brain hybrid, bina key (2026-12-15)
