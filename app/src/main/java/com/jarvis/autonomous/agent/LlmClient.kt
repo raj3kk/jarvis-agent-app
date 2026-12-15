@@ -2636,7 +2636,7 @@ class LlmClient(private val prefs: JarvisPreferences) {
             val outcome = kotlinx.coroutines.coroutineScope {
                 val channel = kotlinx.coroutines.channels.Channel<String>(
                     kotlinx.coroutines.channels.Channel.UNLIMITED)
-                val deferred = kotlinx.coroutines.async {
+                val deferred = async {
                     brainAdapter().run(
                         chatWork,
                         buildStreamSystemPrompt() + "\n\nUser: " + prompt,
