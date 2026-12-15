@@ -16509,6 +16509,33 @@ class JarvisAgentEngine(
             // spends the user's Flow credits (metered, not a
             // payment) — the chat line says so.
             "FLOW_VIDEO" -> {
+                // 2.0.5: video Brain Flow lane pehle (login mode);
+                // fail par purana browser Flow fallback.
+                val brainVideo = if (BrainRouting.laneFor(
+                        BrainWork.VIDEO, prefs.brainEnabled,
+                        prefs.provider == AiProvider.BRAIN,
+                        prefs.apiKey.isNotBlank()
+                    ) == BrainLane.BRAIN
+                ) BrainSdk.adapter(prefs).run(BrainWork.VIDEO, d.videoPrompt) else null
+                if (brainVideo is BrainOutcome.Success &&
+                    (brainVideo.files.isNotEmpty() || brainVideo.text.isNotBlank())
+                ) {
+                    val f = brainVideo.files.firstOrNull()
+                    val line = if (f != null) {
+                        "Video ban gayi Brain Flow se — file: " +
+                            "${f.fileName.ifBlank { f.localPath }}. " +
+                            FlowVideoPolicy.creditsLine()
+                    } else brainVideo.text
+                    JarvisStateRepository.addChatMessage("Jarvis", line)
+                    persistChat()
+                    ActionResult(true, "FLOW_VIDEO -> brain ${f?.fileName ?: "text"}")
+                } else if (brainVideo is BrainOutcome.Failure &&
+                    brainVideo.code == "human_required"
+                ) {
+                    JarvisStateRepository.addChatMessage("Jarvis", brainVideo.line)
+                    persistChat()
+                    ActionResult(false, "FLOW_VIDEO -> brain human_required")
+                } else {
                 val flowSession = ensureAutomationSession(
                     FlowVideoPolicy.FLOW_HOST_URL, "Flow video banana"
                 )
@@ -16531,6 +16558,7 @@ class JarvisAgentEngine(
                         persistChat()
                         ActionResult(true, "FLOW_VIDEO -> ${videoFile.name}")
                     }
+                }
                 }
             }
 
@@ -16877,6 +16905,31 @@ class JarvisAgentEngine(
             // bubble in this release (BUILD_NOTES L1).
             "GENERATE_IMAGE" -> {
                 val prompt = d.imagePrompt.ifBlank { d.text }.trim()
+                // 2.0.5: image Brain lane pehle (Flow/Gemini/ChatGPT
+                // choice+mode se); fail par BYOK Gemini key fallback.
+                val brainImage = if (BrainRouting.laneFor(
+                        BrainWork.IMAGE, prefs.brainEnabled,
+                        prefs.provider == AiProvider.BRAIN,
+                        prefs.apiKey.isNotBlank()
+                    ) == BrainLane.BRAIN
+                ) BrainSdk.adapter(prefs).run(BrainWork.IMAGE, prompt) else null
+                if (brainImage is BrainOutcome.Success &&
+                    (brainImage.files.isNotEmpty() || brainImage.text.isNotBlank())
+                ) {
+                    val f = brainImage.files.firstOrNull()
+                    val line = if (f != null) {
+                        "Image ban gayi Brain se (${brainImage.provider}/${brainImage.mode}) — " +
+                            "file: ${f.fileName.ifBlank { f.localPath }} " +
+                            (if (f.fileUri.isNotBlank()) "(Downloads me hai)" else "")
+                    } else brainImage.text
+                    JarvisStateRepository.addChatMessage("Jarvis", line)
+                    persistChat()
+                    ActionResult(true, "GENERATE_IMAGE -> brain ${f?.fileName ?: "text"}")
+                } else if (brainImage is BrainOutcome.Failure && prefs.apiKey.isBlank()) {
+                    JarvisStateRepository.addChatMessage("Jarvis", brainImage.line)
+                    persistChat()
+                    ActionResult(false, "GENERATE_IMAGE -> brain ${brainImage.code}")
+                } else {
                 val result = ImageGenClient(prefs.apiKey).generate(prompt)
                 when (result) {
                     is ImageGenClient.Result.Error -> {
@@ -16900,6 +16953,7 @@ class JarvisAgentEngine(
                             "GENERATE_IMAGE -> ${saved ?: "save failed"}"
                         )
                     }
+                }
                 }
             }
 

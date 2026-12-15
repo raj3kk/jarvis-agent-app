@@ -775,6 +775,29 @@ class LlmClient(private val prefs: JarvisPreferences) {
         .writeTimeout(25, TimeUnit.SECONDS)
         .build()
 
+    // 2.0.5 Brain hybrid: lane har call par taaza prefs se.
+    private fun brainLane(work: BrainWork): BrainLane = BrainRouting.laneFor(
+        work,
+        brainEnabled = prefs.brainEnabled,
+        brainSelected = prefs.provider == AiProvider.BRAIN,
+        hasByokKey = prefs.apiKey.isNotBlank()
+    )
+
+    private fun brainAdapter(): BrainAdapter = BrainSdk.adapter(prefs)
+
+    private fun brainDiag(work: BrainWork, outcome: BrainOutcome) {
+        runCatching {
+            JarvisStateRepository.addDiagnostic(
+                "brain", "BRAIN_${work.name}",
+                when (outcome) {
+                    is BrainOutcome.Success ->
+                        "ok provider=${outcome.provider} mode=${outcome.mode} chars=${outcome.text.length} files=${outcome.files.size}"
+                    is BrainOutcome.Failure -> "fail code=${outcome.code}"
+                }
+            )
+        }
+    }
+
     /**
      * 1.36.19 (S-D/D1+D2): one decision candidate attempt — the
      * API call plus its diagnostics. Used by the sequential chain
@@ -807,7 +830,7 @@ class LlmClient(private val prefs: JarvisPreferences) {
             )
         }
         try {
-            val raw = when (prefs.provider) {
+            val raw = when (prefs.byokProvider) {
                 AiProvider.GEMINI -> callGeminiDecisionApi(
                     apiKey = apiKey,
                     model = candidate,
@@ -817,8 +840,8 @@ class LlmClient(private val prefs: JarvisPreferences) {
                     timeoutMs = timeoutMs
                 )
                 else -> callOpenAiCompatibleApi(
-                    provider = prefs.provider,
-                    baseUrl = prefs.provider.baseUrl,
+                    provider = prefs.byokProvider,
+                    baseUrl = prefs.byokProvider.baseUrl,
                     apiKey = apiKey,
                     model = candidate,
                     systemPrompt = systemPrompt,
@@ -912,12 +935,17 @@ class LlmClient(private val prefs: JarvisPreferences) {
         // no network the cloud call fails honestly and the error
         // path below reports it, never a crash.
         val apiKey = prefs.apiKey
-        if (apiKey.isBlank()) {
-            // 1.4.2: a missing key is a diagnosable state, not just
-            // a chat reply — the bug report names it.
+        // 2.0.5 Brain hybrid: pehla chat/decide kadam Brain lane,
+        // executor ke aage ke kadam BYOK; key na ho to Brain-only.
+        val brainWork = if (stepNumber <= 1 && workKind == WorkKind.CHAT) {
+            BrainWork.DECIDE
+        } else BrainWork.EXECUTOR
+        val lane = brainLane(brainWork)
+        if (apiKey.isBlank() && lane == BrainLane.BYOK) {
             JarvisStateRepository.addDiagnostic("llm", "NO_KEY", "API key missing in preferences")
             return@withContext AgentDecision(
-                reply = "Bhai, pehle AI Brain tab mein jaake apni Gemini ya OpenAI/Groq API Key daal de taaki mera dimaag full power pe chal sake!",
+                reply = "Bhai, pehle AI Brain tab mein jaake apni Gemini ya OpenAI/Groq API Key daal de, " +
+                    "ya wahi Brain (bina key) ON kar de taaki mera dimaag chal sake!",
                 thought = "API key is missing in preferences",
                 action = "NONE",
                 askUser = false,
@@ -1016,6 +1044,63 @@ class LlmClient(private val prefs: JarvisPreferences) {
             }
         }
 
+        // 2.0.5 Brain lane: chat/decide (aur key na ho to executor
+        // bhi Brain-only) pehle Brain se; fail/parse-gadbad par key
+        // ho to BYOK fallback, warna saaf Hinglish — kabhi chup nahi.
+        if (lane == BrainLane.BRAIN || lane == BrainLane.BRAIN_ONLY) {
+            val brainOutcome = brainAdapter().run(
+                brainWork,
+                systemInstruction + "\n\n" + userPayload +
+                    "\n\nSirf ek JSON object do, upar wale OUTPUT FORMAT me — " +
+                    "koi prose, koi markdown fence nahi."
+            )
+            brainDiag(brainWork, brainOutcome)
+            when (brainOutcome) {
+                is BrainOutcome.Success -> {
+                    val parsed = runCatching { parseDecisionJson(brainOutcome.text) }
+                        .getOrNull()
+                    if (parsed != null) return@withContext parsed
+                    if (apiKey.isBlank()) {
+                        // JSON nahi aaya par jawab aaya — wahi bolo,
+                        // chup kabhi nahi (Brain-only imaandaar label ke saath).
+                        val label = BrainRouting.brainOnlyLabel(
+                            false, prefs.brainEnabled, prefs.provider == AiProvider.BRAIN
+                        )
+                        return@withContext AgentDecision(
+                            reply = brainOutcome.text.ifBlank {
+                                "Brain se khaali jawab aaya bhai — dobara bolo."
+                            } + if (label != null && lane == BrainLane.BRAIN_ONLY) {
+                                "\n\n$label"
+                            } else "",
+                            thought = "Brain reply (JSON parse nahi hua)",
+                            action = "NONE",
+                            askUser = false,
+                            isCompleted = true,
+                            decisionKind = "OK"
+                        )
+                    }
+                    // Key hai: BYOK fallback neeche chalega.
+                }
+                is BrainOutcome.Failure -> {
+                    if (apiKey.isBlank()) {
+                        val label = BrainRouting.brainOnlyLabel(
+                            false, prefs.brainEnabled, prefs.provider == AiProvider.BRAIN
+                        )
+                        return@withContext AgentDecision(
+                            reply = brainOutcome.line +
+                                if (label != null) "\n\n$label" else "",
+                            thought = "Brain fail: ${brainOutcome.code}",
+                            action = "NONE",
+                            askUser = false,
+                            isCompleted = false,
+                            decisionKind = "ERROR"
+                        )
+                    }
+                    // Key hai: BYOK fallback neeche chalega.
+                }
+            }
+        }
+
         // 1.4.25 (Item 3): latency markers — diagnostics-only.
         // llmStartMs is declared OUTSIDE the try so the catch can
         // also report totalMs. Markers never branch on anything and
@@ -1033,11 +1118,11 @@ class LlmClient(private val prefs: JarvisPreferences) {
             // the saved model, then the provider fallbacks. The
             // retry loop below still walks the whole chain on
             // 429/5xx/timeout.
-            val candidates = ModelRouter.candidateChain(workKind, prefs.provider, prefs.modelName)
+            val candidates = ModelRouter.candidateChain(workKind, prefs.byokProvider, prefs.byokModelName)
             runCatching {
                 JarvisStateRepository.addDiagnostic(
                     "llm", "LLM_START",
-                    "step=$stepNumber provider=${prefs.provider.name} candidates=${candidates.size}"
+                    "step=$stepNumber provider=${prefs.byokProvider.name} candidates=${candidates.size}"
                 )
             }
             var lastError: Exception? = null
@@ -1414,7 +1499,10 @@ class LlmClient(private val prefs: JarvisPreferences) {
         tabInventory: String = ""
     ): BrowserAgentPolicy.BrowserAgentStep? = withContext(Dispatchers.IO) {
         val apiKey = prefs.apiKey
-        if (apiKey.isBlank()) {
+        // 2.0.5: executor BYOK; key na ho to Brain-only step.
+        val brainOnly = apiKey.isBlank() &&
+            brainLane(BrainWork.EXECUTOR) == BrainLane.BRAIN_ONLY
+        if (apiKey.isBlank() && !brainOnly) {
             runCatching {
                 JarvisStateRepository.addDiagnostic(
                     "llm", "NO_KEY", "API key missing — browser agent step skipped"
@@ -1493,7 +1581,18 @@ class LlmClient(private val prefs: JarvisPreferences) {
         // model goes first, the strong model is only the failure
         // fallback (via the candidate chain). The multi-step PLAN
         // itself stays BROWSER_PLAN (strong) in planNext.
-        val candidates = ModelRouter.candidateChain(WorkKind.BROWSER_STEP, prefs.provider, prefs.modelName)
+        if (brainOnly) {
+            val outcome = brainAdapter().run(
+                BrainWork.EXECUTOR,
+                systemPrompt + "\n\n" + userPrompt
+            )
+            brainDiag(BrainWork.EXECUTOR, outcome)
+            return@withContext when (outcome) {
+                is BrainOutcome.Success -> BrowserAgentPolicy.parseStep(outcome.text)
+                is BrainOutcome.Failure -> null
+            }
+        }
+        val candidates = ModelRouter.candidateChain(WorkKind.BROWSER_STEP, prefs.byokProvider, prefs.byokModelName)
         var rate429Count = 0
         // 1.36.19 (S-D/D1): the chain start, for the per-model
         // timeout's remaining-deadline computation (below).
@@ -1509,7 +1608,7 @@ class LlmClient(private val prefs: JarvisPreferences) {
                             attemptIndex, candidates.size,
                             deadlineMs - (System.currentTimeMillis() - chainStartMs)
                         )
-                        val raw = when (prefs.provider) {
+                        val raw = when (prefs.byokProvider) {
                             AiProvider.GEMINI -> callGeminiApi(
                                 apiKey = apiKey,
                                 model = candidate,
@@ -1532,8 +1631,8 @@ class LlmClient(private val prefs: JarvisPreferences) {
                                 // through to the next candidate.
                                 try {
                                     callOpenAiCompatibleApi(
-                                        provider = prefs.provider,
-                                        baseUrl = prefs.provider.baseUrl,
+                                        provider = prefs.byokProvider,
+                                        baseUrl = prefs.byokProvider.baseUrl,
                                         apiKey = apiKey,
                                         model = candidate,
                                         systemPrompt = systemPrompt,
@@ -1546,8 +1645,8 @@ class LlmClient(private val prefs: JarvisPreferences) {
                                         (e.message ?: "").trim().startsWith("HTTP 400")
                                     ) {
                                         callOpenAiCompatibleApi(
-                                            provider = prefs.provider,
-                                            baseUrl = prefs.provider.baseUrl,
+                                            provider = prefs.byokProvider,
+                                            baseUrl = prefs.byokProvider.baseUrl,
                                             apiKey = apiKey,
                                             model = candidate,
                                             systemPrompt = systemPrompt,
@@ -1908,16 +2007,16 @@ class LlmClient(private val prefs: JarvisPreferences) {
     suspend fun testApiKey(): String {
         return withContext(Dispatchers.IO) {
             try {
-                if (prefs.provider != AiProvider.GEMINI) {
+                if (prefs.byokProvider != AiProvider.GEMINI) {
                     return@withContext "Test abhi sirf Gemini provider ke liye hai " +
-                        "(current provider: ${prefs.provider.displayName}). " +
+                        "(current provider: ${prefs.byokProvider.displayName}). " +
                         "Gemini chuno, key daal kar Save karo, phir Test dabao."
                 }
                 val key = prefs.apiKey
                 if (key.isBlank()) {
                     return@withContext "Key khaali hai — pehle AI Brain me key daal kar Save karo."
                 }
-                val model = prefs.modelName
+                val model = prefs.byokModelName
                 val body = JSONObject().apply {
                     put("contents", JSONArray().apply {
                         put(JSONObject().apply {
@@ -1960,7 +2059,7 @@ class LlmClient(private val prefs: JarvisPreferences) {
      * so a hub-routed research client is NOT buildable and NOT wanted.
      * This method therefore EXTENDS the existing client: it reuses the
      * private callers `callGeminiApi` / `callOpenAiCompatibleApi` with
-     * the same `prefs.modelName` + `prefs.provider.fallbackModels`
+     * the same `prefs.byokModelName` + `prefs.byokProvider.fallbackModels`
      * chain, the same OkHttp client/timeouts, and the same
      * non-retryable-error fail-fast as `decideNextStep`. The caller
      * (SelfExtensionResearcher) supplies the fixed English research
@@ -1974,17 +2073,32 @@ class LlmClient(private val prefs: JarvisPreferences) {
      * the chain). The API key is never included in any return value
      * or diagnostic (same rule as testApiKey).
      */
-    suspend fun researchCandidates(prompt: String): String = withContext(Dispatchers.IO) {
+    suspend fun researchCandidates(
+        prompt: String,
+        work: BrainWork = BrainWork.RESEARCH
+    ): String = withContext(Dispatchers.IO) {
         val apiKey = prefs.apiKey
+        // 2.0.5: research/code/details/long-term Brain lane pehle;
+        // fail par key ho to BYOK fallback, warna saaf wajah throw.
+        if (brainLane(work) == BrainLane.BRAIN) {
+            val outcome = brainAdapter().run(work, prompt)
+            brainDiag(work, outcome)
+            when (outcome) {
+                is BrainOutcome.Success ->
+                    if (outcome.text.isNotBlank()) return@withContext outcome.text
+                is BrainOutcome.Failure ->
+                    if (apiKey.isBlank()) throw IllegalStateException(outcome.line)
+            }
+        }
         if (apiKey.isBlank()) throw IllegalStateException("API key missing in preferences")
         val systemPrompt = "You are a research assistant. Reply with JSON only, exactly in the shape the user asks for. No prose, no markdown fences."
-        val candidates = (listOf(prefs.modelName) + prefs.provider.fallbackModels)
+        val candidates = (listOf(prefs.byokModelName) + prefs.byokProvider.fallbackModels)
             .map { it.trim().removePrefix("models/") }
             .filter { it.isNotBlank() }.distinct()
         var lastError: Exception? = null
         for (candidate in candidates) {
             try {
-                return@withContext when (prefs.provider) {
+                return@withContext when (prefs.byokProvider) {
                     AiProvider.GEMINI -> callGeminiApi(
                         apiKey = apiKey,
                         model = candidate,
@@ -1992,8 +2106,8 @@ class LlmClient(private val prefs: JarvisPreferences) {
                         userPrompt = prompt
                     )
                     else -> callOpenAiCompatibleApi(
-                        provider = prefs.provider,
-                        baseUrl = prefs.provider.baseUrl,
+                        provider = prefs.byokProvider,
+                        baseUrl = prefs.byokProvider.baseUrl,
                         apiKey = apiKey,
                         model = candidate,
                         systemPrompt = systemPrompt,
@@ -2009,6 +2123,29 @@ class LlmClient(private val prefs: JarvisPreferences) {
         }
         throw (lastError ?: IllegalStateException("No model responded"))
     }
+
+    /**
+     * 2.0.5: file sawal Brain lane se — guest me AI Mode guest
+     * (chatWithFilesGuest), login me chuna provider login.
+     * Fail par saaf Hinglish line, kabhi chup nahi.
+     */
+    suspend fun brainFileChat(
+        prompt: String,
+        files: List<Pair<String, ByteArray>>
+    ): String {
+        val outcome = brainAdapter().fileChat(prompt, files)
+        brainDiag(BrainWork.FILE, outcome)
+        return when (outcome) {
+            is BrainOutcome.Success -> outcome.text.ifBlank {
+                "Brain se file ka khaali jawab aaya bhai — dobara poochho."
+            }
+            is BrainOutcome.Failure -> outcome.line
+        }
+    }
+
+    /** 2.0.5: code likhna Brain lane se, fail par BYOK research fallback. */
+    suspend fun brainCode(prompt: String): String =
+        researchCandidates(prompt, BrainWork.CODE)
 
     /**
      * 1.45.0 (M2) — LLM field extraction: free-form (name, value)
@@ -2038,7 +2175,7 @@ class LlmClient(private val prefs: JarvisPreferences) {
             Document text:
             $text
         """.trimIndent()
-        val raw = runCatching { researchCandidates(prompt) }.getOrNull()
+        val raw = runCatching { researchCandidates(prompt, BrainWork.DETAILS) }.getOrNull()
             ?: return emptyList()
         return FieldExtractor.parseLlmFieldsJson(raw, sourceDocId)
     }
@@ -2057,10 +2194,10 @@ class LlmClient(private val prefs: JarvisPreferences) {
         userText: String,
         recentContext: String = ""
     ): StructuredIntentRouter.Verdict? = withContext(Dispatchers.IO) {
-        if (prefs.provider != AiProvider.GEMINI) return@withContext null
+        if (prefs.byokProvider != AiProvider.GEMINI) return@withContext null
         val apiKey = prefs.apiKey
         if (apiKey.isBlank() || userText.isBlank()) return@withContext null
-        val model = prefs.modelName.trim().removePrefix("models/")
+        val model = prefs.byokModelName.trim().removePrefix("models/")
             .ifBlank { return@withContext null }
         val prompt = StructuredIntentRouter.prompt(userText, recentContext)
         val raw = try {
@@ -2132,10 +2269,10 @@ class LlmClient(private val prefs: JarvisPreferences) {
      */
     suspend fun transcribeAudioFallback(pcm16: ByteArray): String? =
         withContext(Dispatchers.IO) {
-            if (prefs.provider != AiProvider.GEMINI) return@withContext null
+            if (prefs.byokProvider != AiProvider.GEMINI) return@withContext null
             val apiKey = prefs.apiKey
             if (apiKey.isBlank() || pcm16.isEmpty()) return@withContext null
-            val model = prefs.modelName.trim().removePrefix("models/")
+            val model = prefs.byokModelName.trim().removePrefix("models/")
                 .ifBlank { return@withContext null }
             val wav = wavWrapPcm16(pcm16, 16000)
             val b64 = android.util.Base64.encodeToString(
@@ -2450,14 +2587,57 @@ class LlmClient(private val prefs: JarvisPreferences) {
         onSentence: suspend (String) -> Unit
     ): String = withContext(Dispatchers.IO) {
         val apiKey = prefs.apiKey
+        // 2.0.5: chat Brain lane pehle — partial jawab sentence
+        // bankar bolta rahega; fail par key ho to BYOK stream,
+        // warna saaf wajah (engine use chat me dikhayega).
+        if (brainLane(BrainWork.CHAT) == BrainLane.BRAIN) {
+            var spokenUpTo = 0
+            val sentenceQueue = ArrayDeque<String>()
+            val outcome = brainAdapter().run(
+                BrainWork.CHAT,
+                buildStreamSystemPrompt() + "\n\nUser: " + prompt
+            ) { partial ->
+                // Partial pura badhta jawab hai; naye pure sentence nikalo.
+                val text = partial.trim()
+                if (text.length > spokenUpTo) {
+                    val fresh = text.substring(spokenUpTo)
+                    val cut = maxOf(
+                        fresh.lastIndexOf(". "), fresh.lastIndexOf("! "),
+                        fresh.lastIndexOf("? "), fresh.lastIndexOf("\u0964 ")
+                    )
+                    if (cut > 0) {
+                        sentenceQueue.addLast(fresh.substring(0, cut + 1).trim())
+                        spokenUpTo += cut + 2
+                    }
+                }
+            }
+            brainDiag(BrainWork.CHAT, outcome)
+            when (outcome) {
+                is BrainOutcome.Success -> {
+                    if (outcome.text.isNotBlank()) {
+                        while (sentenceQueue.isNotEmpty()) {
+                            onSentence(sentenceQueue.removeFirst())
+                        }
+                        val rest = outcome.text.trim().substring(
+                            minOf(spokenUpTo, outcome.text.trim().length)
+                        ).trim()
+                        if (rest.isNotBlank()) onSentence(rest)
+                        return@withContext outcome.text
+                    }
+                }
+                is BrainOutcome.Failure -> {
+                    if (apiKey.isBlank()) throw IllegalStateException(outcome.line)
+                }
+            }
+        }
         if (apiKey.isBlank()) {
             throw IllegalStateException("API key missing in preferences")
         }
-        if (prefs.provider != AiProvider.GEMINI) {
+        if (prefs.byokProvider != AiProvider.GEMINI) {
             // Streaming is implemented for Gemini's SSE shape only;
             // other providers use the non-streaming loop (the
             // engine falls back on this throw).
-            throw IllegalStateException("Streaming is Gemini-only; provider=${prefs.provider.name}")
+            throw IllegalStateException("Streaming is Gemini-only; provider=${prefs.byokProvider.name}")
         }
         // 1.33.2 (J1): the streaming call uses the PROSE-ONLY
         // prompt — never the decision prompt. The streamer speaks
@@ -2465,7 +2645,7 @@ class LlmClient(private val prefs: JarvisPreferences) {
         // chat; a decision JSON there leaks verbatim (the 1.32.0
         // recording) and its action is silently dropped.
         val systemInstruction = buildStreamSystemPrompt()
-        val candidates = (listOf(prefs.modelName) + prefs.provider.fallbackModels)
+        val candidates = (listOf(prefs.byokModelName) + prefs.byokProvider.fallbackModels)
             .map { it.trim().removePrefix("models/") }
             .filter { it.isNotBlank() }.distinct()
         var lastError: Exception? = null
@@ -2722,7 +2902,7 @@ class LlmClient(private val prefs: JarvisPreferences) {
     // and NOT part of callGeminiApi: the decision parser needs strict
     // JSON and would reject grounded prose, and the decision call's
     // extractor drops groundingMetadata. This call is its own shape:
-    // model HARDCODED to gemini-3.1-flash-lite (never prefs.modelName,
+    // model HARDCODED to gemini-3.1-flash-lite (never prefs.byokModelName,
     // never the fallback chain — the primary 3.5-flash-lite budget is
     // not burned by search turns), same saved key, same
     // x-goog-api-key header, same OkHttpClient, same
@@ -2758,7 +2938,31 @@ class LlmClient(private val prefs: JarvisPreferences) {
 
     suspend fun answerWithLiveSearch(question: String): LiveSearchResult =
         withContext(Dispatchers.IO) {
-            if (prefs.provider != AiProvider.GEMINI) {
+            // 2.0.5: live-info AI Mode guest Brain lane pehle
+            // (sahi jagah); fail par BYOK grounded search fallback.
+            if (brainLane(BrainWork.LIVE_INFO) == BrainLane.BRAIN) {
+                val outcome = brainAdapter().run(
+                    BrainWork.LIVE_INFO,
+                    "Live jaankari chahiye. Sawal: $question\n" +
+                        "2-3 chhote sentence me jawab do, source ka naam saath likho. " +
+                        "Pakki jaankari na mile to saaf bolo."
+                )
+                brainDiag(BrainWork.LIVE_INFO, outcome)
+                if (outcome is BrainOutcome.Success && outcome.text.isNotBlank()) {
+                    return@withContext LiveSearchResult.Grounded(
+                        resolveStreamedTurn(outcome.text).chatReply,
+                        listOf(LiveSource("Google AI Mode (Brain, guest)", "")),
+                        listOf(question)
+                    )
+                }
+                if (prefs.apiKey.isBlank()) {
+                    return@withContext LiveSearchResult.Failed(
+                        (outcome as? BrainOutcome.Failure)?.line
+                            ?: "AI Mode se live jawab nahi aaya bhai."
+                    )
+                }
+            }
+            if (prefs.byokProvider != AiProvider.GEMINI) {
                 return@withContext LiveSearchResult.Failed(
                     "Live search sirf Gemini provider par hai."
                 )
@@ -2911,9 +3115,40 @@ class LlmClient(private val prefs: JarvisPreferences) {
         ocrText: String? = null
     ): VisionAnswer = withContext(Dispatchers.IO) {
         val apiKey = prefs.apiKey
+        // 2.0.5: photo/file details Brain analyze lane pehle
+        // (guest me AI Mode file rasta adapter ke andar hai);
+        // fail par key ho to BYOK vision fallback.
+        if (brainLane(BrainWork.DETAILS) == BrainLane.BRAIN) {
+            val outcome = if (!imageBase64.isNullOrBlank()) {
+                val bytes = runCatching {
+                    android.util.Base64.decode(imageBase64, android.util.Base64.DEFAULT)
+                }.getOrNull()
+                if (bytes != null) {
+                    brainAdapter().analyze("photo.jpg", bytes, question)
+                } else {
+                    brainAdapter().run(BrainWork.DETAILS, question)
+                }
+            } else {
+                brainAdapter().run(
+                    BrainWork.DETAILS,
+                    question + "\n\nText:\n" + (ocrText ?: "").take(4000)
+                )
+            }
+            brainDiag(BrainWork.DETAILS, outcome)
+            if (outcome is BrainOutcome.Success && outcome.text.isNotBlank()) {
+                return@withContext VisionAnswer.Answered(outcome.text)
+            }
+            if (apiKey.isBlank()) {
+                return@withContext VisionAnswer.Failed(
+                    (outcome as? BrainOutcome.Failure)?.line
+                        ?: "Brain se photo ka jawab nahi aaya bhai."
+                )
+            }
+        }
         if (apiKey.isBlank()) {
             return@withContext VisionAnswer.Failed(
-                "API key nahi hai. AI Brain tab me apni Gemini API key daalo, phir dobara poochho."
+                "API key nahi hai. AI Brain tab me apni Gemini API key daalo, " +
+                    "ya Brain (bina key) ON karo, phir dobara poochho."
             )
         }
         // OCR mode = OCR system prompt + OCR user prompt;
@@ -2928,20 +3163,20 @@ class LlmClient(private val prefs: JarvisPreferences) {
         } else {
             buildVisionUserPrompt(question)
         }
-        val candidates = (listOf(prefs.modelName) + prefs.provider.fallbackModels)
+        val candidates = (listOf(prefs.byokModelName) + prefs.byokProvider.fallbackModels)
             .map { it.trim().removePrefix("models/") }
             .filter { it.isNotBlank() }.distinct()
         runCatching {
             JarvisStateRepository.addDiagnostic(
                 "llm", "LLM_VISION_START",
-                "provider=${prefs.provider.name} candidates=${candidates.size} image=${!imageBase64.isNullOrBlank()}"
+                "provider=${prefs.byokProvider.name} candidates=${candidates.size} image=${!imageBase64.isNullOrBlank()}"
             )
         }
         var lastError: Exception? = null
         val answered = withTimeoutOrNull(SeeAskPolicy.VISION_TIMEOUT_MS) {
             for (candidate in candidates) {
                 try {
-                    val raw = when (prefs.provider) {
+                    val raw = when (prefs.byokProvider) {
                         AiProvider.GEMINI -> callGeminiApi(
                             apiKey = apiKey,
                             model = candidate,
@@ -2954,8 +3189,8 @@ class LlmClient(private val prefs: JarvisPreferences) {
                             proseResponse = true
                         )
                         else -> callOpenAiCompatibleApi(
-                            provider = prefs.provider,
-                            baseUrl = prefs.provider.baseUrl,
+                            provider = prefs.byokProvider,
+                            baseUrl = prefs.byokProvider.baseUrl,
                             apiKey = apiKey,
                             model = candidate,
                             systemPrompt = systemPrompt,
@@ -3626,19 +3861,52 @@ class LlmClient(private val prefs: JarvisPreferences) {
         offerInventory: String = ""
     ): PlanResult = withContext(Dispatchers.IO) {
         val apiKey = prefs.apiKey
-        if (apiKey.isBlank()) {
-            JarvisStateRepository.addDiagnostic("llm", "NO_KEY", "API key missing in preferences (planner)")
-            return@withContext PlanResult.Failed(
-                "API key nahi hai — AI Brain me Gemini key daal kar Save karo, phir dobara bolo."
-            )
-        }
         val prompt = buildPlanPrompt(goal, answeredClarifications, recentChat, skillsContext, contextBlock, offerInventory)
         val systemPrompt = "You are JARVIS, an Android agent planner. " +
             "Respond ONLY with the plan JSON object described in the user message — " +
             "no prose, no markdown fences, no explanation."
+        // 2.0.5: long-term/website plan Brain lane pehle; plan JSON
+        // parse ho to wahi plan, fail par key ho to BYOK planner,
+        // key na ho to saaf wajah (Brain-only).
+        val planWork = if (goal.contains("website", ignoreCase = true) ||
+            goal.contains("site", ignoreCase = true) ||
+            goal.contains("web", ignoreCase = true)
+        ) BrainWork.WEBSITE else BrainWork.LONGTERM
+        if (brainLane(planWork) == BrainLane.BRAIN) {
+            val outcome = brainAdapter().run(
+                planWork, systemPrompt + "\n\n" + prompt
+            )
+            brainDiag(planWork, outcome)
+            when (outcome) {
+                is BrainOutcome.Success -> {
+                    val parsed = runCatching { parsePlanJson(outcome.text) }.getOrNull()
+                    if (parsed != null && parsed !is PlanResult.Failed) {
+                        return@withContext parsed.withAttempts(1)
+                    }
+                    if (apiKey.isBlank()) {
+                        return@withContext PlanResult.Failed(
+                            "Brain se plan ka sahi dhacha nahi aaya bhai — goal simple " +
+                                "shabdon me dobara bolo, ya AI Brain me apni API key daal do."
+                        ).withAttempts(1)
+                    }
+                }
+                is BrainOutcome.Failure -> {
+                    if (apiKey.isBlank()) {
+                        return@withContext PlanResult.Failed(outcome.line).withAttempts(1)
+                    }
+                }
+            }
+        }
+        if (apiKey.isBlank()) {
+            JarvisStateRepository.addDiagnostic("llm", "NO_KEY", "API key missing in preferences (planner)")
+            return@withContext PlanResult.Failed(
+                "API key nahi hai — AI Brain me Gemini key daal kar Save karo, " +
+                    "ya Brain (bina key) ON karo, phir dobara bolo."
+            )
+        }
         // 1.34.0 (model router, design §4): routed model first,
         // then the saved model, then the provider fallbacks.
-        val candidates = ModelRouter.candidateChain(workKind, prefs.provider, prefs.modelName)
+        val candidates = ModelRouter.candidateChain(workKind, prefs.byokProvider, prefs.byokModelName)
         // 1.4.25 (Item 3): latency markers — diagnostics-only, same
         // shape as decideNextStep. planStartMs is declared OUTSIDE
         // the loop so every catch can report totalMs. Markers never
@@ -3648,7 +3916,7 @@ class LlmClient(private val prefs: JarvisPreferences) {
         runCatching {
             JarvisStateRepository.addDiagnostic(
                 "llm", "PLAN_LLM_START",
-                "provider=${prefs.provider.name} candidates=${candidates.size}"
+                "provider=${prefs.byokProvider.name} candidates=${candidates.size}"
             )
         }
         // PLAN retry budget (§3d): 1 re-plan on a parse error, then ask.
@@ -3696,7 +3964,7 @@ class LlmClient(private val prefs: JarvisPreferences) {
                         // provider. Same branch here: Gemini models
                         // via callGeminiApi, everything else via
                         // the OpenAI-compatible caller.
-                        rawJson = when (prefs.provider) {
+                        rawJson = when (prefs.byokProvider) {
                             AiProvider.GEMINI -> callGeminiApi(
                                 apiKey = apiKey,
                                 model = candidate,
@@ -3705,8 +3973,8 @@ class LlmClient(private val prefs: JarvisPreferences) {
                                 timeoutMs = perModelMs
                             )
                             else -> callOpenAiCompatibleApi(
-                                provider = prefs.provider,
-                                baseUrl = prefs.provider.baseUrl,
+                                provider = prefs.byokProvider,
+                                baseUrl = prefs.byokProvider.baseUrl,
                                 apiKey = apiKey,
                                 model = candidate,
                                 systemPrompt = systemPrompt,

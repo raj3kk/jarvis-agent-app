@@ -99,6 +99,7 @@ object ModelRouter {
         AiProvider.GROQ -> "openai/gpt-oss-20b"
         AiProvider.OPENAI -> "gpt-4o-mini"
         AiProvider.OPENROUTER -> "google/gemini-3.5-flash-lite"
+        AiProvider.BRAIN -> "brain-auto"
     }
 
     /** Strong model per provider (§4.2). */
@@ -107,6 +108,7 @@ object ModelRouter {
         AiProvider.GROQ -> "openai/gpt-oss-120b"
         AiProvider.OPENAI -> "gpt-4.1-mini"
         AiProvider.OPENROUTER -> "google/gemini-3.8-flash"
+        AiProvider.BRAIN -> "brain-auto"
     }
 
     /** True when [kind] needs the strong model (§4.2). */
@@ -132,7 +134,8 @@ object ModelRouter {
 
     /** True when [model] is the strong model for [provider]. */
     fun isStrongModel(model: String, provider: AiProvider): Boolean =
-        model.trim().removePrefix("models/") == strongModel(provider)
+        provider != AiProvider.BRAIN &&
+            model.trim().removePrefix("models/") == strongModel(provider)
 
     /**
      * Full first-try candidate list for a call: the routed model
@@ -151,7 +154,7 @@ object ModelRouter {
         return (listOf(first, savedModelName.trim().removePrefix("models/")) +
             provider.fallbackModels)
             .map { it.trim().removePrefix("models/") }
-            .filter { it.isNotBlank() }
+            .filter { it.isNotBlank() && (provider == AiProvider.BRAIN || it != "brain-auto") }
             .distinct()
     }
 

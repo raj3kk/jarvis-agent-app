@@ -49,8 +49,8 @@ android {
         applicationId = "com.jarvis.autonomous"
         minSdk = 26
         targetSdk = 34
-        versionCode = 169
-        versionName = "2.0.4-PRO"
+        versionCode = 170
+        versionName = "2.0.5-PRO"
 
         // 2.0.3: AppAuth hataya — redirect scheme placeholder bhi gaya.
 
@@ -450,6 +450,16 @@ dependencies {
     // Context (filesDir) on the JVM — no emulator, no device.
     // 1.8.0 (I2): same JUnit4 covers the Talker/Executor protocol,
     // bus, dispatcher and reply policy (pure-Kotlin modules).
+    // 2.0.5-PRO (vc170): Brain hybrid — embedded Automation Brain
+    // SDK AAR (v0.4.6, SHA256 1b711271...10dc4) Jarvis ke ANDAR,
+    // koi alag app nahi. ChatGPT/Flow/Gemini/AI Mode login+guest
+    // lane phone ke background WebView se; executor BYOK rehta hai.
+    // Manifest merge se BrainLoginActivity + BrainService +
+    // FOREGROUND_SERVICE_DATA_SYNC + VIBRATE judte hain (baaki
+    // permission pehle se hain). Licence kagaz abhi nahi hai —
+    // bechne se pehle likhit adhikar chahiye (APP_NOTES 2.0.5).
+    implementation(files("libs/alag-brain-sdk.aar"))
+
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.11.1")
     // 1.14.0 (M-I-30): real org.json on the TEST classpath only.

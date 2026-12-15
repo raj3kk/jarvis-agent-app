@@ -2,6 +2,8 @@ package com.jarvis.autonomous.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.jarvis.autonomous.agent.BrainLaneProvider
+import com.jarvis.autonomous.agent.BrainMode
 import com.jarvis.autonomous.agent.TaskBudgetDefaults
 import org.json.JSONArray
 import org.json.JSONObject
@@ -47,6 +49,15 @@ enum class AiProvider(
         "https://openrouter.ai/api/v1/chat/completions",
         listOf("google/gemini-3.8-flash", "google/gemini-3-flash-preview")
     ),
+    // 2.0.5-PRO (vc170): Brain hybrid — embedded Brain SDK lane
+    // (ChatGPT/Flow/Gemini/AI Mode, login+guest), bina API key.
+    // Executor BYOK provider alag save rehta hai (byokProvider);
+    // key na ho to Brain-only imaandaar label. baseUrl khaali hai:
+    // Brain par HTTP API call kabhi nahi jati, LlmClient pehle
+    // BrainRouting se lane chunata hai.
+    BRAIN(
+        "Brain, bina key", "brain-auto", ""
+    ),
     // 1.20.0: the on-device LOCAL provider (Gemma 3 270M via
     // LiteRT-LM) was REMOVED by user order 2026-11-23 — the whole
     // entry is deleted, not deprecated. An install that saved
@@ -72,7 +83,54 @@ class JarvisPreferences(context: Context) {
             val name = prefs.getString("ai_provider", AiProvider.GEMINI.name) ?: AiProvider.GEMINI.name
             return runCatching { AiProvider.valueOf(name) }.getOrDefault(AiProvider.GEMINI)
         }
-        set(value) = prefs.edit().putString("ai_provider", value.name).apply()
+        set(value) {
+            val e = prefs.edit().putString("ai_provider", value.name)
+            // 2.0.5: BYOK provider alag yaad rakho — Brain chune par
+            // executor ka purana BYOK provider khoye nahi.
+            if (value != AiProvider.BRAIN) e.putString("byok_provider", value.name)
+            e.apply()
+        }
+
+    /** Executor wala BYOK provider (Brain chuna ho to bhi purana wala). */
+    var byokProvider: AiProvider
+        get() {
+            val saved = prefs.getString("byok_provider", "") ?: ""
+            val parsed = runCatching { AiProvider.valueOf(saved) }.getOrNull()
+            if (parsed != null && parsed != AiProvider.BRAIN) return parsed
+            val current = provider
+            return if (current != AiProvider.BRAIN) current else AiProvider.GEMINI
+        }
+        set(value) {
+            if (value != AiProvider.BRAIN) {
+                prefs.edit().putString("byok_provider", value.name).apply()
+            }
+        }
+
+    /** BYOK model naam — Brain ka "brain-auto" kabhi API model nahi banta. */
+    val byokModelName: String
+        get() {
+            val m = modelName
+            return if (m == "brain-auto" || m.isBlank()) byokProvider.defaultModel else m
+        }
+
+    // 2.0.5 Brain hybrid settings: lane ON/OFF (default ON = hybrid
+    // faisla), provider choice (Auto/ChatGPT/Gemini/Flow/AI Mode),
+    // mode choice (Login/Guest, default Guest = bina login turant).
+    var brainEnabled: Boolean
+        get() = prefs.getBoolean("brain_enabled", true)
+        set(value) = prefs.edit().putBoolean("brain_enabled", value).apply()
+
+    var brainLaneProvider: BrainLaneProvider
+        get() = runCatching {
+            BrainLaneProvider.valueOf(prefs.getString("brain_lane_provider", "AUTO") ?: "AUTO")
+        }.getOrDefault(BrainLaneProvider.AUTO)
+        set(value) = prefs.edit().putString("brain_lane_provider", value.name).apply()
+
+    var brainMode: BrainMode
+        get() = runCatching {
+            BrainMode.valueOf(prefs.getString("brain_mode", "GUEST") ?: "GUEST")
+        }.getOrDefault(BrainMode.GUEST)
+        set(value) = prefs.edit().putString("brain_mode", value.name).apply()
 
     // 1.20.0: the Hugging Face token pref (hf_token) is deleted
     // with Gemma — no HF token is stored or used anywhere any more.

@@ -30,3 +30,7 @@
 -keep class pw.binom.db.ksqlite.** { *; }
 -keep class ai.onnxruntime.** { *; }
 -dontwarn ai.onnxruntime.**
+# 2.0.5 Brain hybrid: embedded Brain SDK ke andar JS bridge /
+# WebView reflection hai — pura package keep, R8 rename/strip nahi.
+-keep class com.raj.alagbrain.** { *; }
+-dontwarn com.raj.alagbrain.**
