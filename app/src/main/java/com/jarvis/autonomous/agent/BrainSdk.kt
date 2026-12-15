@@ -21,13 +21,19 @@ import com.raj.alagbrain.Brain
 object BrainSdk : BrainTransport {
 
     @Volatile private var inited = false
+    @Volatile private var activityInited = false
 
     fun init(context: Context) {
-        if (inited) return
+        // Guide S11: Brain.init(activity) — host screen chahiye,
+        // warna SDK "koi screen khuli nahi" fail deta hai (emulator
+        // test 2026-12-15 saboot). Activity mile to dobara init.
+        val activity = context as? Activity
+        if (inited && (activity == null || activityInited)) return
         runCatching {
-            Brain.init(context.applicationContext)
+            Brain.init(activity ?: context.applicationContext)
             Brain.keepAlive(true)
             inited = true
+            if (activity != null) activityInited = true
         }
     }
 

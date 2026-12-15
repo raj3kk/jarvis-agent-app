@@ -32,8 +32,15 @@ class BrainSdkEmulatorTest {
         }
 
     @Test fun sdkGuestAutoImageDecide() {
-        val ctx = InstrumentationRegistry.getInstrumentation().targetContext
-        BrainSdk.init(ctx)
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val ctx = inst.targetContext
+        // Host screen kholo (guide: Brain.init(activity)).
+        val intent = android.content.Intent(ctx,
+            com.jarvis.autonomous.ui.MainActivity::class.java)
+            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        val activity = inst.startActivitySync(intent)
+        Thread.sleep(3000)
+        BrainSdk.init(activity)
         Log.i("SDK_TEST", "version=${BrainSdk.version()} loggedIn=${BrainSdk.loggedIn()}")
         assertTrue(BrainSdk.version().isNotBlank())
 
