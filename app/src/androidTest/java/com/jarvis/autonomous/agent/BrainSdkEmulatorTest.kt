@@ -42,13 +42,24 @@ class BrainSdkEmulatorTest {
         Thread.sleep(3000)
         BrainSdk.init(activity)
         Log.i("SDK_TEST", "version=${BrainSdk.version()} loggedIn=${BrainSdk.loggedIn()}")
-        assertTrue(BrainSdk.version().isNotBlank())
+        assertTrue("SDK v0.4.7 chahiye, mila ${BrainSdk.version()}",
+            BrainSdk.version().contains("0.4.7"))
 
         val guest = BrainAdapter(BrainSdk, { BrainLaneProvider.AUTO },
             { BrainMode.GUEST }, loggedIn = { BrainSdk.loggedIn() })
+        // 2.0.7 bada order: har 1 second status refresh ginna hai.
+        var statusTicks = 0
         val guestOut = timed("guest-reply") {
-            guest.run(BrainWork.CHAT, "Namaste, ek line me jawab do: test ok?")
+            guest.run(BrainWork.CHAT, "Namaste, ek line me jawab do: test ok?",
+                onProgress = { statusTicks++ })
         }
+        Log.i("SDK_TEST", "status-ticks=$statusTicks (har 1s)")
+        println("SDK_TEST status-ticks=$statusTicks")
+        // Text auto-catch (deterministic, provider call nahi).
+        assertTrue(BrainMediaPolicy.catchWork("image generate karo billi") ==
+            BrainWork.IMAGE)
+        assertTrue(BrainMediaPolicy.catchWork("video banao baarish") ==
+            BrainWork.VIDEO)
         // Chup kabhi nahi: jawab ya saaf wajah, dono me se ek pakka.
         assertTrue(when (guestOut) {
             is BrainOutcome.Success -> guestOut.text.isNotBlank()
@@ -72,6 +83,19 @@ class BrainSdkEmulatorTest {
             is BrainOutcome.Success -> imageOut.files.isNotEmpty() ||
                 imageOut.text.isNotBlank()
             is BrainOutcome.Failure -> imageOut.line.isNotBlank()
+        })
+
+        // File analysis AI Mode guest (bina login) — chhoti text file.
+        val fileOut = timed("file-analysis-aimode") {
+            auto.fileChat(
+                BrainMediaPolicy.analysisQuestion("text/plain", "note.txt"),
+                listOf("note.txt" to
+                    "Jarvis test note: kal subah 7 baje meeting hai."
+                        .toByteArray()))
+        }
+        assertTrue(when (fileOut) {
+            is BrainOutcome.Success -> fileOut.text.isNotBlank()
+            is BrainOutcome.Failure -> fileOut.line.isNotBlank()
         })
 
         val decideOut = timed("decide") {

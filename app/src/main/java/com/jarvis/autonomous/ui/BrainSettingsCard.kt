@@ -258,7 +258,7 @@ fun BrainSettingsCard(prefs: JarvisPreferences) {
             Button(
                 enabled = !busy,
                 onClick = {
-                    val activity = context as? Activity
+                    val activity = BrainHudSignin.unwrapActivity(context)
                     busy = true
                     status = "HUD popup khul raha hai — ek baar signin, teeno automatic."
                     scope.launch {
@@ -278,12 +278,12 @@ fun BrainSettingsCard(prefs: JarvisPreferences) {
                     }
                 },
                 modifier = Modifier.fillMaxWidth()
-            ) { Text("HUD popup signin — ek baar, teeno automatic (password save nahi)") }
+            ) { Text("Ek baar signin — HUD popup (teeno automatic, password save nahi)") }
 
-            Button(
+            OutlinedButton(
                 enabled = !busy,
                 onClick = {
-                    val activity = context as? Activity
+                    val activity = BrainHudSignin.unwrapActivity(context)
                     if (activity == null) {
                         status = "Login screen nahi khul payi bhai — Jarvis dobara kholo."
                     } else {
@@ -317,7 +317,7 @@ fun BrainSettingsCard(prefs: JarvisPreferences) {
                     }
                 },
                 modifier = Modifier.fillMaxWidth()
-            ) { Text("Teeno login (ek Google signin) — Google page par khud") }
+            ) { Text("Google page par khud dalunga (visible login, dusra rasta)") }
 
             Button(
                 enabled = !busy,

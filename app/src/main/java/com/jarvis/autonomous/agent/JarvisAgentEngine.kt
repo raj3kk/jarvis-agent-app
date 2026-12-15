@@ -7303,6 +7303,73 @@ class JarvisAgentEngine(
             "preroute", "PRE_ROUTE_2030",
             "route=${d.route} pattern=${d.patternId} reason=${d.reason}")
         when (d.route) {
+            PreRoute2030.Route.BRAIN_IMAGE, PreRoute2030.Route.BRAIN_VIDEO -> {
+                // 2.0.7 bada order: text auto catch -> sahi provider
+                // -> fetch -> gallery save/show + download naam.
+                // Brain lane band ho to purana LLM rasta (BYOK image /
+                // browser Flow) — yahan consume nahi karte.
+                val work = if (d.route == PreRoute2030.Route.BRAIN_IMAGE)
+                    BrainWork.IMAGE else BrainWork.VIDEO
+                if (BrainRouting.laneFor(
+                        work, prefs.brainEnabled,
+                        prefs.provider == AiProvider.BRAIN,
+                        prefs.apiKey.isNotBlank()
+                    ) != BrainLane.BRAIN
+                ) return false
+                activeTaskJob?.cancel()
+                setActiveTaskJob(scope.launch {
+                    try {
+                        val outcome = BrainSdk.adapter(prefs).run(
+                            work, BrainMediaPolicy.mediaPrompt(trimmed),
+                            onProgress = { line ->
+                                JarvisStateRepository.setHudSubagentLine(
+                                    line.take(90))
+                            }
+                        )
+                        JarvisStateRepository.setHudSubagentLine("")
+                        val line = when (outcome) {
+                            is BrainOutcome.Success -> {
+                                if (outcome.files.isNotEmpty()) {
+                                    val gallery = BrainMediaSaver.saveAll(
+                                        context, outcome.files)
+                                    BrainMediaPolicy.mediaLine(
+                                        work,
+                                        outcome.files.map {
+                                            it.fileName.ifBlank { it.localPath }
+                                        },
+                                        gallery, outcome.countMismatch)
+                                } else {
+                                    outcome.text.ifBlank {
+                                        PreRoute2030.fallbackLine(trimmed)
+                                    }
+                                }
+                            }
+                            is BrainOutcome.Failure -> {
+                                if (outcome.code in setOf(
+                                        "human_required", "login_chahiye",
+                                        "login_required")) {
+                                    PendingBrainTask.save(work, trimmed)
+                                }
+                                outcome.line
+                            }
+                        }
+                        JarvisStateRepository.addChatMessage("Jarvis", line)
+                        persistChat()
+                        speak(line, alreadyPostedToChat = true, terminal = true)
+                    } catch (e: Exception) {
+                        if (e is kotlinx.coroutines.CancellationException) throw e
+                        JarvisStateRepository.setHudSubagentLine("")
+                        val line = PreRoute2030.fallbackLine(trimmed)
+                        JarvisStateRepository.addChatMessage("Jarvis", line)
+                        persistChat()
+                        speak(line, alreadyPostedToChat = true, terminal = true)
+                    }
+                    JarvisStateRepository.setAgentState(
+                        AgentRunState.IDLE, "Ready for next command")
+                    JarvisStateRepository.setCurrentGoal("")
+                })
+                return true
+            }
             PreRoute2030.Route.TEAM_AUTO -> {
                 runSubagentTeam(trimmed)
                 return true
@@ -16599,12 +16666,14 @@ class JarvisAgentEngine(
                 ) BrainSdk.adapter(prefs).run(BrainWork.VIDEO, d.videoPrompt) else null
                 if (brainVideo is BrainOutcome.Success && brainVideo.files.isNotEmpty()) {
                     // Asal file aaye tabhi "ban gayi" (G-7); sab media batao.
-                    val names = brainVideo.files.joinToString {
+                    // 2.0.7: gallery save+show bhi (Movies/Jarvis).
+                    val names = brainVideo.files.map {
                         it.fileName.ifBlank { it.localPath } }
-                    val line = "Video ban gayi bhai — file: $names. " +
-                        FlowVideoPolicy.creditsLine() +
-                        (if (brainVideo.countMismatch.isNotBlank())
-                            " Note: ${brainVideo.countMismatch}" else "")
+                    val gallery = BrainMediaSaver.saveAll(context, brainVideo.files)
+                    val line = BrainMediaPolicy.mediaLine(
+                        BrainWork.VIDEO, names, gallery,
+                        brainVideo.countMismatch) + " " +
+                        FlowVideoPolicy.creditsLine()
                     JarvisStateRepository.addChatMessage("Jarvis", line)
                     persistChat()
                     ActionResult(true, "FLOW_VIDEO -> brain $names")
@@ -17008,13 +17077,13 @@ class JarvisAgentEngine(
                     ) == BrainLane.BRAIN
                 ) BrainSdk.adapter(prefs).run(BrainWork.IMAGE, prompt) else null
                 if (brainImage is BrainOutcome.Success && brainImage.files.isNotEmpty()) {
-                    val names = brainImage.files.joinToString {
+                    // 2.0.7: gallery save+show (Pictures/Jarvis).
+                    val names = brainImage.files.map {
                         it.fileName.ifBlank { it.localPath } }
-                    val line = "Image ban gayi bhai — file: $names " +
-                        (if (brainImage.files.any { it.fileUri.isNotBlank() })
-                            "(Downloads me hai, wahan se kholo/share karo)" else "") +
-                        (if (brainImage.countMismatch.isNotBlank())
-                            " Note: ${brainImage.countMismatch}" else "")
+                    val gallery = BrainMediaSaver.saveAll(context, brainImage.files)
+                    val line = BrainMediaPolicy.mediaLine(
+                        BrainWork.IMAGE, names, gallery,
+                        brainImage.countMismatch)
                     JarvisStateRepository.addChatMessage("Jarvis", line)
                     persistChat()
                     ActionResult(true, "GENERATE_IMAGE -> brain $names")

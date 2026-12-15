@@ -1,5 +1,39 @@
 # APP_NOTES — Jarvis
 
+## 2.0.7-PRO (vc172) — Brain gadbadi root fix + SDK v0.4.7 (2026-12-15)
+Phone report 19:17 IST (2.0.6): guest reply fetch atka, phir SDK
+login lane HUMAN_SIGNIN "password sirf tum daloge", HUD popup
+kabhi nahi aaya. Jad: popup ka ekmatra trigger Settings button
+tha; auto plan session bina bhi login lane chalata tha (pakka
+HUMAN_SIGNIN); popup overlay fail par chup cancel; guest samay
+chhota. Skills dono pura (superpowers+gstack, markdown-only).
+- **Jarvis:** auto + bina-login plan me login attempt nahi (sirf
+  guest; video par HUD popup wala human_required); login chahiye
+  tab HUD popup KHUD khule (BrainSigninGate, 10min throttle, band
+  karne par tang nahi); popup dialog-first FLAG_SECURE + overlay
+  fallback + diagnostic, chup cancel band; Settings ek primary
+  HUD button, visible-login secondary; chat budget 180s/cap 90s,
+  research 240s/110s (thandi guest lane).
+- **SDK v0.4.7 (author order):** source zip me nahi tha, AAR
+  bytecode patch — HUMAN_SIGNIN message naya HUD niyam, reply-
+  fetch helper 20s->45s, version 0.4.7. Guide Doc-Version 0.4.7
+  + update note (R1 HUD niyam). Asal source rebuild author-side
+  baki. Password/OTP save kabhi nahi, captcha visible hi.
+- **Bada order 19:33 (simple-best):** chat Gemini/ChatGPT, image
+  Gemini/ChatGPT login (Flow auto image se hata, explicit choice
+  par hi), video Flow, document/image/file/audio/video analysis
+  AI Mode guest pehle. Text "image generate karo"/"video banao"
+  auto catch (PreRoute BRAIN_IMAGE/VIDEO, LLM intezaar nahi) ->
+  provider call -> fetch -> Gallery save/show (Pictures/Jarvis,
+  Movies/Jarvis) + download naam. Upload chat jaise: attach ->
+  analysis chat me show (audio/video seedha analysis, 20MB cap).
+  AI Mode guest atke to helper se live-ask (kahan/kya/aage) ek
+  baar, phir agla rasta. Har 1 second status refresh HUD par
+  sahi format (kaam + beeta samay). Guest lane bina login jo
+  chal sake wahi; login-only par HUD popup.
+- Delivered != phone-verified. Install OVER old, uninstall kabhi
+  nahi.
+
 ## 2.0.6-PRO (vc171) — Auto provider + guide-fix + HUD signin + training (2026-12-15)
 User orders 16:37/17:06/17:09/17:10/17:15/17:18 IST. Skills dono pura:
 superpowers brainstorming/writing-plans/systematic-debugging/TDD/

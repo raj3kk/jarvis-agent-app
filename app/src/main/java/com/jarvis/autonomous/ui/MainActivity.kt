@@ -158,7 +158,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.jarvis.autonomous.BuildConfig
 import com.jarvis.autonomous.R
+import com.jarvis.autonomous.agent.BrainMediaPolicy
+import com.jarvis.autonomous.agent.BrainOutcome
 import com.jarvis.autonomous.agent.BrainSdk
+import com.jarvis.autonomous.agent.BrainSigninGate
 import com.jarvis.autonomous.agent.LlmClient
 import com.jarvis.autonomous.agent.SeeAskPolicy
 import com.jarvis.autonomous.data.AgentPlanStore
@@ -530,6 +533,8 @@ class MainActivity : ComponentActivity() {
         )
         // 2.0.5: Brain SDK Jarvis ke andar init (alag app nahi).
         BrainSdk.init(this)
+        // 2.0.7: login chahiye tab HUD popup khud khule.
+        BrainSigninGate.register(this)
         // 1.4.4 per-launch guard window: reset HOME/BACK blocking
         // for THIS launch (see LaunchSession.onActivityLaunch).
         LaunchSession.onActivityLaunch()
@@ -835,6 +840,7 @@ class MainActivity : ComponentActivity() {
         if (JarvisBrowserFileHost.fileChooserHost != null) {
             JarvisBrowserFileHost.fileChooserHost = null
         }
+        BrainSigninGate.clear(this)
         pendingFileChooserCallback?.onReceiveValue(null)
         pendingFileChooserCallback = null
         pendingFileChooserParams = null
@@ -1671,6 +1677,48 @@ fun CommandCenterScreen(
             }
         }
     }
+    // 2.0.7 bada order: upload chat jaise — attach -> bhejo ->
+    // analysis show. Document/image/file/audio/video analysis
+    // AI Mode guest pehle (Brain file lane, bina login bhi).
+    fun runChatAnalysis(uri: Uri, name: String, mime: String) {
+        val prefsNow = JarvisPreferences(whiteboardContext)
+        if (!prefsNow.brainEnabled) return
+        uploadScope.launch {
+            val bytes = runCatching {
+                whiteboardContext.contentResolver.openInputStream(uri)?.use {
+                    it.readBytes()
+                }
+            }.getOrNull()
+            if (bytes == null || bytes.isEmpty()) return@launch
+            if (bytes.size > 20 * 1024 * 1024) {
+                JarvisStateRepository.addChatMessage(
+                    "Jarvis",
+                    "$name bahut badi hai bhai (20MB se upar) — analysis " +
+                        "ke liye chhoti file bhejo.")
+                persistChatNow()
+                return@launch
+            }
+            JarvisStateRepository.addChatMessage(
+                "Jarvis", "📎 $name mil gayi — analysis kar raha hoon…")
+            persistChatNow()
+            val outcome = BrainSdk.adapter(prefsNow).fileChat(
+                BrainMediaPolicy.analysisQuestion(mime, name),
+                listOf(name to bytes),
+                onProgress = { line ->
+                    JarvisStateRepository.setHudSubagentLine(line.take(90))
+                }
+            )
+            JarvisStateRepository.setHudSubagentLine("")
+            val line = when (outcome) {
+                is BrainOutcome.Success ->
+                    "📎 $name analysis:\n" + outcome.text.ifBlank {
+                        "Analysis khaali aaya bhai — dobara bhejo." }
+                is BrainOutcome.Failure -> outcome.line
+            }
+            JarvisStateRepository.addChatMessage("Jarvis", line)
+            persistChatNow()
+        }
+    }
     fun ingestChatUri(uri: Uri) {
         val mime = runCatching {
             whiteboardContext.contentResolver.getType(uri)
@@ -1681,6 +1729,11 @@ fun CommandCenterScreen(
                 runChatIngest(name, "📎") { chatIngestion.ingestPdf(uri, name) }
             mime.startsWith("image/") ->
                 runChatIngest(name, "🖼") { chatIngestion.ingestImage(uri, name) }
+            mime.startsWith("audio/") || mime.startsWith("video/") -> {
+                // Audio/video memory text nahi — seedha analysis.
+                runChatAnalysis(uri, name, mime)
+                return
+            }
             else -> {
                 val text = runCatching {
                     whiteboardContext.contentResolver.openInputStream(uri)?.use {
@@ -1690,6 +1743,7 @@ fun CommandCenterScreen(
                 runChatIngest(name, "📎") { chatIngestion.ingestText(name, text, "pasted") }
             }
         }
+        runChatAnalysis(uri, name, mime)
     }
     val pickChatDocs = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments()

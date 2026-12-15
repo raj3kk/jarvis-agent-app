@@ -219,7 +219,8 @@ object BrainSdk : BrainTransport {
             { prefs.brainMode },
             health = health,
             onHealthChanged = { prefs.brainHealthRaw = it.serialize() },
-            loggedIn = { loggedIn() }
+            loggedIn = { loggedIn() },
+            onLoginNeeded = { BrainSigninGate.request(prefs) }
         )
     }
 }
