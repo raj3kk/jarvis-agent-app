@@ -19,6 +19,18 @@ chhota. Skills dono pura (superpowers+gstack, markdown-only).
   fetch helper 20s->45s, version 0.4.7. Guide Doc-Version 0.4.7
   + update note (R1 HUD niyam). Asal source rebuild author-side
   baki. Password/OTP save kabhi nahi, captcha visible hi.
+- **Bada order 19:33 (simple-best):** chat Gemini/ChatGPT, image
+  Gemini/ChatGPT login (Flow auto image se hata, explicit choice
+  par hi), video Flow, document/image/file/audio/video analysis
+  AI Mode guest pehle. Text "image generate karo"/"video banao"
+  auto catch (PreRoute BRAIN_IMAGE/VIDEO, LLM intezaar nahi) ->
+  provider call -> fetch -> Gallery save/show (Pictures/Jarvis,
+  Movies/Jarvis) + download naam. Upload chat jaise: attach ->
+  analysis chat me show (audio/video seedha analysis, 20MB cap).
+  AI Mode guest atke to helper se live-ask (kahan/kya/aage) ek
+  baar, phir agla rasta. Har 1 second status refresh HUD par
+  sahi format (kaam + beeta samay). Guest lane bina login jo
+  chal sake wahi; login-only par HUD popup.
 - Delivered != phone-verified. Install OVER old, uninstall kabhi
   nahi.
 

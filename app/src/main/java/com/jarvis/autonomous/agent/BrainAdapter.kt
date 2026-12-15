@@ -2,7 +2,10 @@ package com.jarvis.autonomous.agent
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicBoolean
@@ -100,6 +103,8 @@ class BrainAdapter(
     // BrainSdk me; test me gin sakte hain). Ek kaam me ek baar.
     private val onLoginNeeded: () -> Unit = {},
     private val nowMs: () -> Long = { System.currentTimeMillis() },
+    // 2.0.7 bada order: har ek second status refresh/fetch.
+    private val statusTickMs: Long = 1_000L,
     private val sleeper: suspend (Long) -> Unit = { delay(it) }
 ) {
     private suspend fun awaitOutcome(
@@ -204,6 +209,7 @@ class BrainAdapter(
         work: BrainWork,
         onPartial: ((String) -> Unit)?,
         onProgress: ((String) -> Unit)? = null,
+        goal: String = "",
         startFor: (BrainAttempt, BrainCallback) -> Unit
     ): BrainOutcome {
         val budget = timeoutOverrideMs ?: BrainAuto.totalBudgetMs(work)
@@ -228,6 +234,7 @@ class BrainAdapter(
                 BrainAuto.finalLine(work, "strict_unavailable", ""), 0)
         }
         var tried = 0
+        var helperTried = false
         var lastFailure: BrainOutcome.Failure? = null
         var previous: BrainAttempt? = null
         while (remaining.isNotEmpty()) {
@@ -283,6 +290,33 @@ class BrainAdapter(
                         // 2.0.7: purana SDK message nahi — HUD popup khule.
                         runCatching { onLoginNeeded() }
                     }
+                    // 2.0.7 bada order: AI Mode guest atke/problem par
+                    // helper se live puchho — kahan hai, kya kar raha,
+                    // aage kya kare — phir agle raste par badho. Ek baar.
+                    if (attempt.provider == "aimode" && !helperTried &&
+                        !BrainAuto.stopAfter(outcome.code)) {
+                        helperTried = true
+                        runCatching { onProgress?.invoke(
+                            "AI Mode helper se puch raha hoon — kahan atka, aage kya karun…") }
+                        val salah = awaitOutcome(
+                            BrainWork.CHAT, "aimode", "guest", null,
+                            minOf(30_000L,
+                                (deadline - nowMs()).coerceAtLeast(1L))
+                        ) { cb ->
+                            transport.selfHelp(
+                                "AI Mode guest atka hai. Kaam: " +
+                                    goal.take(200) +
+                                    ". Kahan atka, kya ho raha hai, " +
+                                    "aage kya karna chahiye — salah do.", cb)
+                        }
+                        if (salah is BrainOutcome.Success &&
+                            salah.text.isNotBlank()) {
+                            runCatching { onProgress?.invoke(
+                                "AI Mode helper salah: " +
+                                    BrainTrainPolicy.sanitizeWajah(salah.text)
+                                        .take(120)) }
+                        }
+                    }
                     if (BrainAuto.stopAfter(outcome.code)) break
                     remaining = BrainAuto.reorderAfter(remaining, attempt, outcome.code)
                 }
@@ -292,6 +326,35 @@ class BrainAdapter(
             "provider_unavailable",
             BrainAuto.finalLine(work, "provider_unavailable", ""), tried
         )
+    }
+
+    /**
+     * 2.0.7 bada order: kaam chalte har ek second status refresh
+     * (sahi format BrainMediaPolicy.statusLine) HUD/chat ko jaye.
+     */
+    private suspend fun <T> withStatusTicker(
+        work: BrainWork,
+        onProgress: ((String) -> Unit)?,
+        block: suspend () -> T
+    ): T {
+        if (onProgress == null || statusTickMs <= 0) return block()
+        return coroutineScope {
+            val start = nowMs()
+            val ticker = launch {
+                while (isActive) {
+                    runCatching {
+                        onProgress(BrainMediaPolicy.statusLine(
+                            work, nowMs() - start))
+                    }
+                    delay(statusTickMs)
+                }
+            }
+            try {
+                block()
+            } finally {
+                ticker.cancel()
+            }
+        }
     }
 
     companion object {
@@ -341,7 +404,8 @@ class BrainAdapter(
         val clean = BrainTrainPolicy.redactForBrain(prompt, work).text
         val fullPrompt = BrainRouting.promptPrefix(work) + clean
         return deduped(work, fullPrompt) {
-            val first = autoLoop(work, onPartial, onProgress) { attempt, cb ->
+            val first = withStatusTicker(work, onProgress) {
+                autoLoop(work, onPartial, onProgress, goal = clean) { attempt, cb ->
                 when (work) {
                     BrainWork.IMAGE ->
                         transport.image(attempt.provider, attempt.mode, fullPrompt, cb)
@@ -353,6 +417,7 @@ class BrainAdapter(
                         cb
                     )
                     else -> transport.chat(attempt.provider, attempt.mode, fullPrompt, cb)
+                }
                 }
             }
             // bad_request: prompt saaf karke EK baar, saare provider nahi ghumana.
@@ -392,14 +457,17 @@ class BrainAdapter(
     suspend fun fileChat(
         prompt: String,
         files: List<Pair<String, ByteArray>>,
+        onProgress: ((String) -> Unit)? = null,
         onPartial: ((String) -> Unit)? = null
     ): BrainOutcome {
         val clean = BrainTrainPolicy.redactForBrain(prompt, BrainWork.FILE).text
-        return autoLoop(BrainWork.FILE, onPartial) { attempt, cb ->
+        return withStatusTicker(BrainWork.FILE, onProgress) {
+            autoLoop(BrainWork.FILE, onPartial, onProgress, goal = clean) { attempt, cb ->
             if (attempt.provider == "aimode" && attempt.mode == "guest") {
                 transport.chatWithFilesGuest(clean, files, cb)
             } else {
                 transport.chatWithFiles(attempt.provider, attempt.mode, clean, files, cb)
+            }
             }
         }
     }
