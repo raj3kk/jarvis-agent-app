@@ -227,7 +227,14 @@ private fun ByokStep(prefs: JarvisPreferences) {
             else ""
         )
     }
-    StepCard("Apni Gemini key lagao (muft hai)") {
+    StepCard("Apni Gemini key lagao (muft hai) — ya Brain bina key") {
+        Text(
+            "Key na ho to bhi Jarvis chalega: Brain (bina key) guest mode me " +
+                "chat/research chalata hai. Key lagane se phone ke kaam tez hote hain. " +
+                "Settings → AI Brain → Brain card me provider/mode chun sakte ho, " +
+                "aur signin ke baad AI Studio se key khud ban ke set bhi ho jati hai.",
+            fontSize = 13.sp
+        )
         OnboardingPolicy.BYOK_STEPS.forEachIndexed { i, line ->
             Text("${i + 1}. $line", fontSize = 13.sp)
         }

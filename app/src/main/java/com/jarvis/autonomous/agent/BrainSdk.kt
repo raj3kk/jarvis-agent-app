@@ -1,0 +1,183 @@
+package com.jarvis.autonomous.agent
+
+import android.app.Activity
+import android.content.Context
+import android.net.Uri
+import com.jarvis.autonomous.data.JarvisPreferences
+import com.raj.alagbrain.Brain
+
+/**
+ * 2.0.5-PRO (vc170) — PURA Brain SDK Jarvis ke ANDAR (alag app nahi).
+ * Embedded AAR ke saare kaam yahan se chalte hain: init/keepAlive,
+ * login/loggedIn/state, chat (simple + provider/mode + settings +
+ * profile), decide, image/video (simple + settings), file
+ * (chatWithFiles/chatWithFilesGuest/chatWithUris/analyze), section,
+ * flowSettings, library, selfHelp, command/commandPlan, control,
+ * version, replyText/resultFiles, gadbadiReport, killAll.
+ * BrainClient (127.0.0.1 node) jaan-bujh kar NAHI use hota — uske
+ * liye alag app/server chahiye hota, embedded SDK wahi kaam andar
+ * karta hai.
+ */
+object BrainSdk : BrainTransport {
+
+    @Volatile private var inited = false
+
+    fun init(context: Context) {
+        if (inited) return
+        runCatching {
+            Brain.init(context.applicationContext)
+            Brain.keepAlive(true)
+            inited = true
+        }
+    }
+
+    fun version(): String = runCatching { Brain.version() }.getOrDefault("?")
+    fun loggedIn(): Boolean = runCatching { Brain.loggedIn() }.getOrDefault(false)
+    fun state(): Map<String, Any?> =
+        runCatching { Brain.state() }.getOrDefault(emptyMap())
+    fun gadbadiReport(): String =
+        runCatching { Brain.gadbadiReport() }.getOrDefault("Report nahi mili bhai.")
+    fun killAll() { runCatching { Brain.killAll() } }
+    fun commandPlan(command: String): Map<String, Any?> =
+        runCatching { Brain.commandPlan(command) }.getOrDefault(emptyMap())
+    fun replyText(result: Map<String, Any?>): String =
+        runCatching { Brain.replyText(result) }.getOrDefault("")
+    fun resultFiles(result: Map<String, Any?>): List<Map<String, Any?>> =
+        runCatching { Brain.resultFiles(result) }.getOrDefault(emptyList())
+
+    /** Login screen — signin/OTP/captcha user khud karega. */
+    fun login(activity: Activity, cb: BrainCallback) {
+        init(activity)
+        runCatching { Brain.login(activity, sdkCallback(cb)) }
+            .onFailure { cb.onError("provider_unavailable", it.message ?: "login screen nahi khuli") }
+    }
+
+    private fun sdkCallback(cb: BrainCallback): Brain.Callback =
+        object : Brain.Callback {
+            override fun onResult(result: Map<String, Any>) {
+                @Suppress("UNCHECKED_CAST")
+                cb.onResult(result as Map<String, Any?>)
+            }
+            override fun onPartial(text: String, meta: Map<String, Any>) {
+                cb.onPartial(text)
+            }
+            override fun onProgress(haalat: String) { cb.onProgress(haalat) }
+            override fun onError(code: String, wajah: String) { cb.onError(code, wajah) }
+            override fun onHumanRequired(wajah: String) { cb.onHumanRequired(wajah) }
+        }
+
+    private fun filespecs(files: List<Pair<String, ByteArray>>): List<Brain.FileSpec> =
+        files.map { Brain.FileSpec(it.first, it.second) }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun settingsMap(settings: Map<String, Any?>): Map<String, Any> =
+        settings as Map<String, Any>
+
+    override fun chat(provider: String, mode: String, prompt: String, cb: BrainCallback) {
+        Brain.chat(provider, mode, prompt, sdkCallback(cb))
+    }
+
+    override fun chatSimple(prompt: String, cb: BrainCallback) {
+        Brain.chat(prompt, sdkCallback(cb))
+    }
+
+    override fun chatWithSettings(provider: String, mode: String, prompt: String,
+        settings: Map<String, Any?>, cb: BrainCallback) {
+        Brain.chatWithSettings(provider, mode, prompt, settingsMap(settings), sdkCallback(cb))
+    }
+
+    override fun image(provider: String, mode: String, prompt: String, cb: BrainCallback) {
+        Brain.image(provider, mode, prompt, sdkCallback(cb))
+    }
+
+    override fun imageSimple(prompt: String, cb: BrainCallback) {
+        Brain.image(prompt, sdkCallback(cb))
+    }
+
+    override fun imageWithSettings(prompt: String, settings: Map<String, Any?>, cb: BrainCallback) {
+        Brain.imageWithSettings(prompt, settingsMap(settings), sdkCallback(cb))
+    }
+
+    override fun video(prompt: String, cb: BrainCallback) {
+        Brain.video(prompt, sdkCallback(cb))
+    }
+
+    override fun videoWithSettings(prompt: String, settings: Map<String, Any?>, cb: BrainCallback) {
+        Brain.videoWithSettings(prompt, settingsMap(settings), sdkCallback(cb))
+    }
+
+    override fun decide(trigger: String, context: String, cb: BrainCallback) {
+        Brain.decide(trigger, context, sdkCallback(cb))
+    }
+
+    override fun chatWithFiles(provider: String, mode: String, prompt: String,
+        files: List<Pair<String, ByteArray>>, cb: BrainCallback) {
+        Brain.chatWithFiles(provider, mode, prompt, filespecs(files), sdkCallback(cb))
+    }
+
+    fun chatWithFilesSimple(prompt: String, files: List<Pair<String, ByteArray>>, cb: BrainCallback) {
+        Brain.chatWithFiles(prompt, filespecs(files), sdkCallback(cb))
+    }
+
+    override fun chatWithFilesGuest(prompt: String,
+        files: List<Pair<String, ByteArray>>, cb: BrainCallback) {
+        Brain.chatWithFilesGuest(prompt, filespecs(files), sdkCallback(cb))
+    }
+
+    fun chatWithUris(context: Context, provider: String, mode: String,
+        prompt: String, uris: List<Uri>, cb: BrainCallback) {
+        Brain.chatWithUris(context, provider, mode, prompt, uris, sdkCallback(cb))
+    }
+
+    override fun analyze(fileName: String, bytes: ByteArray, question: String, cb: BrainCallback) {
+        Brain.analyze(fileName, bytes, question, sdkCallback(cb))
+    }
+
+    override fun section(provider: String, mode: String, section: String, cb: BrainCallback) {
+        Brain.section(provider, mode, section, sdkCallback(cb))
+    }
+
+    override fun flowSettings(settings: Map<String, Any?>, cb: BrainCallback) {
+        Brain.flowSettings(settingsMap(settings), sdkCallback(cb))
+    }
+
+    override fun library(provider: String, mode: String, cb: BrainCallback) {
+        Brain.library(provider, mode, sdkCallback(cb))
+    }
+
+    override fun selfHelp(goal: String, cb: BrainCallback) {
+        Brain.selfHelp(goal, sdkCallback(cb))
+    }
+
+    override fun command(command: String, confirmed: Boolean, cb: BrainCallback) {
+        Brain.command(command, confirmed, sdkCallback(cb))
+    }
+
+    fun commandSimple(command: String, cb: BrainCallback) {
+        Brain.command(command, sdkCallback(cb))
+    }
+
+    override fun control(action: String, params: Map<String, Any?>, cb: BrainCallback) {
+        Brain.control(action, settingsMap(params), sdkCallback(cb))
+    }
+
+    override fun saveSettingProfile(profile: Map<String, Any?>, cb: BrainCallback) {
+        Brain.saveSettingProfile(settingsMap(profile), sdkCallback(cb))
+    }
+
+    override fun settingProfiles(cb: BrainCallback) {
+        Brain.settingProfiles(sdkCallback(cb))
+    }
+
+    override fun applySettingProfile(name: String, cb: BrainCallback) {
+        Brain.applySettingProfile(name, sdkCallback(cb))
+    }
+
+    override fun chatWithSettingProfile(prompt: String, profileName: String, cb: BrainCallback) {
+        Brain.chatWithSettingProfile(prompt, profileName, sdkCallback(cb))
+    }
+
+    /** Prefs se adapter — choice/mode har call par taaza padhe jate hain. */
+    fun adapter(prefs: JarvisPreferences): BrainAdapter =
+        BrainAdapter(this, { prefs.brainLaneProvider }, { prefs.brainMode })
+}

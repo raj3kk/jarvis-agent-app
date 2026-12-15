@@ -210,6 +210,8 @@ object OnboardingPolicy {
                 "android.permission.FOREGROUND_SERVICE_SPECIAL_USE",
                 "android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION",
                 "android.permission.FOREGROUND_SERVICE_CAMERA",
+                "android.permission.FOREGROUND_SERVICE_DATA_SYNC",
+                "android.permission.VIBRATE",
                 "android.permission.WAKE_LOCK",
                 "android.permission.RECEIVE_BOOT_COMPLETED",
                 "android.permission.SCHEDULE_EXACT_ALARM",

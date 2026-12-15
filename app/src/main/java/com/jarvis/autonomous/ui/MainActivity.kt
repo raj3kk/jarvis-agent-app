@@ -158,6 +158,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.jarvis.autonomous.BuildConfig
 import com.jarvis.autonomous.R
+import com.jarvis.autonomous.agent.BrainSdk
 import com.jarvis.autonomous.agent.LlmClient
 import com.jarvis.autonomous.agent.SeeAskPolicy
 import com.jarvis.autonomous.data.AgentPlanStore
@@ -527,6 +528,8 @@ class MainActivity : ComponentActivity() {
         JarvisStateRepository.addDiagnostic(
             "launch", "LAUNCH_START", "MainActivity created (launcher tap)."
         )
+        // 2.0.5: Brain SDK Jarvis ke andar init (alag app nahi).
+        BrainSdk.init(this)
         // 1.4.4 per-launch guard window: reset HOME/BACK blocking
         // for THIS launch (see LaunchSession.onActivityLaunch).
         LaunchSession.onActivityLaunch()
@@ -4048,6 +4051,10 @@ fun AiBrainSettingsScreen(
     ) {
         SectionTitle("AI Brain, Voice & Safety Config")
 
+        // 2.0.5 Brain hybrid card — provider/mode choice, login,
+        // AI Studio key, SDK ke saare kaam.
+        BrainSettingsCard(prefs)
+
         // Captcha auto-solve (DESIGN §1.2–§1.3): Settings → AI Brain
         // row + permission card + on-device log (§4.2). Grant ONLY
         // here, deliberately — never in-context mid-task.
@@ -4488,7 +4495,11 @@ fun AiBrainSettingsScreen(
         Button(
             onClick = {
                 prefs.provider = selectedProvider
-                prefs.apiKey = apiKey
+                // 2.0.5: Brain chune par khaali key field purani
+                // BYOK key ko mitaye nahi (executor usi se chalta hai).
+                if (selectedProvider != AiProvider.BRAIN || apiKey.isNotBlank()) {
+                    prefs.apiKey = apiKey
+                }
                 prefs.modelName = modelName
                 prefs.languageMode = languageMode
                 prefs.personaPrompt = personaPrompt

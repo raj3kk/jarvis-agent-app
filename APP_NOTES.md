@@ -1,5 +1,42 @@
 # APP_NOTES — Jarvis
 
+## 2.0.5-PRO (vc170) — Brain hybrid, bina key (2026-12-15)
+User faisla: Hybrid — Brain naya provider "Brain, bina key".
+Skills dono: superpowers brainstorming/writing-plans/TDD/systematic-
+debugging/verification + gstack spec/qa/review/ship (markdown-only).
+Plan: workspace work/CHECKLIST_2.0.5.md (har order shabd-dar-shabd).
+
+- **SDK pura Jarvis ke andar:** embedded AAR v0.4.6 app/libs me, koi
+  alag app nahi. BrainClient (node app) jaan-bujh kar nahi. Saare
+  function: init/keepAlive/login/loggedIn/state, chat (simple/
+  provider-mode/settings/profile), decide, image/video (simple/
+  settings), chatWithFiles/Guest/Uris, analyze, section,
+  flowSettings, library, selfHelp, command/commandPlan, control,
+  version, replyText/resultFiles, gadbadiReport, killAll.
+- **Chaaro provider + dono mode user choice:** Auto/ChatGPT/Gemini/
+  Flow/AI Mode chips + Login/Guest chips settings Brain card me.
+  Sahi jagah: ChatGPT/Gemini chat/research/code/long-term login+guest,
+  Flow video/image login, AI Mode live-info/file guest.
+- **Routing:** chat/research/decide/long-term/website plan/code/
+  details/image/video/live-info/file Brain lane; executor BYOK;
+  key na ho Brain-only imaandaar label. Brain fail/human/quota par
+  saaf Hinglish + BYOK fallback (key ho to), kabhi chup nahi,
+  timeout sakht (chat 90s, research 120s, image/file 300s, video 600s).
+- **AI Studio key khud ban ke set:** signin user khud (Brain login),
+  phir background browser aistudio.google.com/apikey -> Create API
+  key -> key sirf memory se prefs me, verify karke; key log/chat/
+  hub me kabhi nahi, job extract disk par save nahi. Atke to Brain
+  guest helper (selfHelp) salah, allowlist click sirf Create/Get
+  API key. Guest API key asal me banti hi nahi (account bina) —
+  saaf sach label, jhootha daava nahi. Haath se key box hamesha.
+- **Permission:** AAR merge se +2 (FOREGROUND_SERVICE_DATA_SYNC,
+  VIBRATE); baaki pehle se the. BrainLoginActivity/BrainService
+  exported=false.
+- **Sach seema:** asal Brain jawab + asal key banna phone signin se
+  hi sabit hoga; licence kagaz nahi hai (bechne se pehle likhit
+  adhikar); account restrict risk label settings me saaf.
+  Delivered != phone-verified. Install OVER old, uninstall kabhi nahi.
+
 ## 2.0.4-PRO (vc169) — samajh+speed+HUD+Context Keeper (2026-12-13)
 User order 11:43/11:46/11:47 IST; saboot chat PDF 1142 line-by-line.
 Skills (standing rule — har implement/fix me dono): superpowers
