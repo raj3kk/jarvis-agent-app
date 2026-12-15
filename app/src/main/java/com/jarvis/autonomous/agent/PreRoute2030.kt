@@ -30,7 +30,7 @@ object PreRoute2030 {
 
     enum class Route {
         COMMON_SERVICE, CAFE, SCRAPE, VIDEO, WEATHER,
-        CAPTION_ATTACH, TEAM_AUTO, NONE
+        CAPTION_ATTACH, TEAM_AUTO, BRAIN_IMAGE, BRAIN_VIDEO, NONE
     }
 
     data class Decision(
@@ -240,6 +240,16 @@ object PreRoute2030 {
         if (Scrape1950.isScrapeCommand(text)) {
             return Decision(Route.SCRAPE, "scrape shabdon+URL se")
         }
+        // 2.0.7 bada order: "image generate karo"/"video banao"
+        // text auto catch — LLM decision ka intezaar nahi, seedha
+        // Brain provider (image Gemini/ChatGPT, video Flow).
+        when (BrainMediaPolicy.catchWork(text)) {
+            BrainWork.IMAGE -> return Decision(
+                Route.BRAIN_IMAGE, "image generate shabdon se", query = text)
+            BrainWork.VIDEO -> return Decision(
+                Route.BRAIN_VIDEO, "video generate shabdon se", query = text)
+            else -> Unit
+        }
         teamDecision(lower, text)?.let { return it }
         cafeDecision(lower, text)?.let { return it }
         videoDecision(lower)?.let { return it }
@@ -284,6 +294,12 @@ object PreRoute2030 {
             Route.TEAM_AUTO ->
                 "Bhai, team ka kaam atka hai. Dobara bolo — kaam ko do hisso " +
                 "me saaf bata do, team phir se chalegi."
+            Route.BRAIN_IMAGE ->
+                "Bhai, image abhi nahi ban payi — dobara bolo, " +
+                "kaisi image chahiye saaf bata do."
+            Route.BRAIN_VIDEO ->
+                "Bhai, video abhi nahi ban payi — dobara bolo, " +
+                "kaisi video chahiye saaf bata do."
             Route.NONE ->
                 "Bhai, jawab abhi nahi mil paya — model/network atka hai. " +
                 "Dobara bolo, main phir koshish karunga, chup nahi rahunga."

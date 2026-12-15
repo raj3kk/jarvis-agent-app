@@ -72,7 +72,9 @@ object BrainAuto {
         BrainWork.CODE, BrainWork.WEBSITE, BrainWork.LONGTERM ->
             listOf("chatgpt", "gemini")
         BrainWork.LIVE_INFO -> listOf("aimode", "gemini", "chatgpt")
-        BrainWork.IMAGE -> listOf("gemini", "flow", "chatgpt")
+        // 2.0.7 bada order simple-best: image Gemini/ChatGPT login;
+        // Flow sirf explicit choice par (video ka kaam Flow hai).
+        BrainWork.IMAGE -> listOf("gemini", "chatgpt")
         BrainWork.VIDEO -> listOf("flow")
         BrainWork.FILE -> listOf("aimode", "gemini", "chatgpt")
     }
