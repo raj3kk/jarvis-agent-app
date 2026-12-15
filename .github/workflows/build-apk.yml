@@ -450,7 +450,7 @@ jobs:
           disable-animations: true
           script: |
             start=$(date +%s)
-            ./gradlew connectedDebugAndroidTest -Pjarvis.abi=x86_64 --tests "com.jarvis.autonomous.agent.BrainSdkEmulatorTest"
+            ./gradlew connectedDebugAndroidTest -Pjarvis.abi=x86_64 -Pandroid.testInstrumentationRunnerArguments.class=com.jarvis.autonomous.agent.BrainSdkEmulatorTest
             echo "EMULATOR_SDK_TEST kul samay: $(( $(date +%s) - start ))s"
             adb logcat -d | grep SDK_TEST || true
       - name: Upload emulator test reports
