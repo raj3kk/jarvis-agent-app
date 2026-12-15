@@ -179,10 +179,36 @@ class BrainHudSignin(
         return withTimeoutOrNull(180_000L) { deferred.await() }
     }
 
-    /** FLAG_SECURE ke saath dikhao; overlay na mile to dialog. */
+    /**
+     * 2.0.7 J4: popup pakka dikhe. Activity ho to pehle in-app
+     * dialog (FLAG_SECURE, keyboard pakka — overlay EditText par
+     * Vivo focus/keyboard bharosemand nahi); overlay sirf activity
+     * na ho tab. Koi rasta fail ho to dusra try + diagnostic —
+     * chup-chaap cancel kabhi nahi (pehle wahi hota tha).
+     */
     private fun showSecure(
         layout: LinearLayout, activity: Activity?, onDismiss: () -> Unit
     ): () -> Unit {
+        val host = activity ?: unwrapActivity(context)
+        if (host != null && !host.isFinishing && !host.isDestroyed) {
+            val shown = runCatching {
+                val dialog = AlertDialog.Builder(host)
+                    .setView(layout)
+                    .setOnCancelListener { onDismiss() }
+                    .create()
+                dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                dialog.show()
+                dialog
+            }
+            shown.onSuccess { dialog ->
+                JarvisStateRepository.addDiagnostic(
+                    "brain", "HUD_POPUP_SHOWN", "dialog")
+                return { runCatching { dialog.dismiss() } }
+            }.onFailure {
+                JarvisStateRepository.addDiagnostic(
+                    "brain", "HUD_POPUP_DIALOG_FAIL", it.javaClass.simpleName)
+            }
+        }
         val canOverlay = Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
             Settings.canDrawOverlays(context)
         if (canOverlay) {
@@ -199,26 +225,62 @@ class BrainHudSignin(
                 PixelFormat.OPAQUE
             ).apply { gravity = Gravity.CENTER }
             var removed = false
-            runCatching { wm.addView(layout, params) }
-                .onFailure { onDismiss() }
-            return {
-                if (!removed) {
-                    removed = true
-                    runCatching { wm.removeView(layout) }
+            val added = runCatching { wm.addView(layout, params) }
+            if (added.isSuccess) {
+                JarvisStateRepository.addDiagnostic(
+                    "brain", "HUD_POPUP_SHOWN", "overlay")
+                return {
+                    if (!removed) {
+                        removed = true
+                        runCatching { wm.removeView(layout) }
+                    }
                 }
             }
+            JarvisStateRepository.addDiagnostic(
+                "brain", "HUD_POPUP_OVERLAY_FAIL",
+                added.exceptionOrNull()?.javaClass?.simpleName ?: "?")
+        } else {
+            JarvisStateRepository.addDiagnostic(
+                "brain", "HUD_POPUP_NO_OVERLAY", "overlay permission nahi")
         }
-        if (activity == null) {
-            onDismiss()
-            return {}
+        onDismiss()
+        return {}
+    }
+
+    companion object {
+        /** Compose context wrapped ho sakta hai — Activity dhoondho. */
+        fun unwrapActivity(context: Context?): Activity? {
+            var c = context
+            while (c is android.content.ContextWrapper) {
+                if (c is Activity) return c
+                c = c.baseContext
+            }
+            return c as? Activity
         }
-        val dialog = AlertDialog.Builder(activity)
-            .setView(layout)
-            .setOnCancelListener { onDismiss() }
-            .create()
-        dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        dialog.show()
-        return { runCatching { dialog.dismiss() } }
+        private val PROBE_JS = """
+            (function(){
+              var t=(document.body?document.body.innerText:'').toLowerCase();
+              var has=function(s){return !!document.querySelector(s);};
+              return JSON.stringify({
+                host: location.hostname,
+                email: has('input[type=email]')||has('#identifierId'),
+                password: has('input[type=password]'),
+                otp: has("input[autocomplete='one-time-code']")||
+                     t.indexOf('2-step verification')>=0||
+                     t.indexOf('enter the code')>=0,
+                captcha: has('iframe[src*=recaptcha]')||t.indexOf("i'm not a robot")>=0,
+                secureBlock: t.indexOf('disallowed_useragent')>=0||
+                     t.indexOf("couldn't sign you in")>=0||
+                     t.indexOf('this browser or app may not be secure')>=0,
+                wrongPassword: t.indexOf('wrong password')>=0||
+                     t.indexOf('incorrect password')>=0,
+                accountTiles: has('[data-identifier]'),
+                signedIn: has('textarea')||has('[contenteditable=true]')||
+                     t.indexOf('new chat')>=0||t.indexOf('sign out')>=0
+              });
+            })()
+        """.trimIndent()
+    }
     }
 
     // ---------- Background signin (hidden WebView, session cookies) ----------
@@ -424,31 +486,5 @@ class BrainHudSignin(
               if(id===$quoted||t.indexOf($quoted)>=0){e.click();return 'ok';}}
             return 'no';})()
         """.trimIndent())
-    }
-
-    companion object {
-        private val PROBE_JS = """
-            (function(){
-              var t=(document.body?document.body.innerText:'').toLowerCase();
-              var has=function(s){return !!document.querySelector(s);};
-              return JSON.stringify({
-                host: location.hostname,
-                email: has('input[type=email]')||has('#identifierId'),
-                password: has('input[type=password]'),
-                otp: has("input[autocomplete='one-time-code']")||
-                     t.indexOf('2-step verification')>=0||
-                     t.indexOf('enter the code')>=0,
-                captcha: has('iframe[src*=recaptcha]')||t.indexOf("i'm not a robot")>=0,
-                secureBlock: t.indexOf('disallowed_useragent')>=0||
-                     t.indexOf("couldn't sign you in")>=0||
-                     t.indexOf('this browser or app may not be secure')>=0,
-                wrongPassword: t.indexOf('wrong password')>=0||
-                     t.indexOf('incorrect password')>=0,
-                accountTiles: has('[data-identifier]'),
-                signedIn: has('textarea')||has('[contenteditable=true]')||
-                     t.indexOf('new chat')>=0||t.indexOf('sign out')>=0
-              });
-            })()
-        """.trimIndent()
     }
 }

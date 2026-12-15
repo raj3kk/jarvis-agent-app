@@ -27,13 +27,19 @@ class Brain2060Test {
         assertEquals("aimode", plan(BrainWork.LIVE_INFO).first().provider)
         assertEquals("guest", plan(BrainWork.LIVE_INFO).first().mode)
         assertEquals("gemini", plan(BrainWork.IMAGE).first().provider)
-        assertEquals(listOf("flow", "flow"), plan(BrainWork.VIDEO).map { it.provider })
-        assertTrue(plan(BrainWork.VIDEO).all { it.mode == "login" })
+        // 2.0.7 J3: bina login video plan khaali (login lane
+        // HUMAN_SIGNIN deta tha); login ke saath Flow x2 retry.
+        assertTrue(plan(BrainWork.VIDEO).isEmpty())
+        assertEquals(listOf("flow", "flow"),
+            plan(BrainWork.VIDEO, loggedIn = true).map { it.provider })
+        assertTrue(plan(BrainWork.VIDEO, loggedIn = true).all { it.mode == "login" })
         assertEquals("aimode", plan(BrainWork.FILE).first().provider)
         assertEquals("gemini", plan(BrainWork.EXECUTOR).first().provider)
-        // Har kaam me backup rasta hai (video chhod kar dusra provider)
+        // Har kaam me rasta hai; login ke saath backup bhi
+        // (2.0.7: bina login image/file guest-ekmatra sach hai).
         for (w in BrainWork.entries) {
-            assertTrue("$w backup", plan(w).size >= 2)
+            if (w != BrainWork.VIDEO) assertTrue("$w rasta", plan(w).isNotEmpty())
+            assertTrue("$w backup login-ke-saath", plan(w, loggedIn = true).size >= 2)
         }
     }
 
@@ -247,7 +253,10 @@ class Brain2060Test {
 
     @Test fun fileFailParDusraRasta() = runBlocking {
         val fake = ScriptTransport { p, _ -> if (p == "aimode") "provider_unavailable" else "ok" }
-        val out = BrainAdapter(fake, { BrainLaneProvider.AUTO }, { BrainMode.AUTO }, timeoutOverrideMs = 5000)
+        // 2.0.7: login backup raste tabhi jab session ho; bina
+        // login file guest-ekmatra hai (login lane HUMAN_SIGNIN).
+        val out = BrainAdapter(fake, { BrainLaneProvider.AUTO }, { BrainMode.AUTO },
+            timeoutOverrideMs = 5000, loggedIn = { true })
             .fileChat("saar", listOf("a.pdf" to byteArrayOf(1)))
         assertTrue(out is BrainOutcome.Success)
         assertEquals("aimode/guest", fake.calls.first())
