@@ -791,8 +791,8 @@ class LlmClient(private val prefs: JarvisPreferences) {
                 "brain", "BRAIN_${work.name}",
                 when (outcome) {
                     is BrainOutcome.Success ->
-                        "ok provider=${outcome.provider} mode=${outcome.mode} chars=${outcome.text.length} files=${outcome.files.size}"
-                    is BrainOutcome.Failure -> "fail code=${outcome.code}"
+                        "ok provider=${outcome.provider} mode=${outcome.mode} attempts=${outcome.attempts} chars=${outcome.text.length} files=${outcome.files.size}"
+                    is BrainOutcome.Failure -> "fail code=${outcome.code} attempts=${outcome.attempts}"
                 }
             )
         }
@@ -2075,12 +2075,15 @@ class LlmClient(private val prefs: JarvisPreferences) {
      */
     suspend fun researchCandidates(
         prompt: String,
-        work: BrainWork = BrainWork.RESEARCH
+        work: BrainWork = BrainWork.RESEARCH,
+        skipBrain: Boolean = false
     ): String = withContext(Dispatchers.IO) {
         val apiKey = prefs.apiKey
         // 2.0.5: research/code/details/long-term Brain lane pehle;
         // fail par key ho to BYOK fallback, warna saaf wajah throw.
-        if (brainLane(work) == BrainLane.BRAIN) {
+        // 2.0.6: Auto loop andar hi saare raste try kar chuka ho to
+        // skipBrain se seedha BYOK (dobara wahi der nahi).
+        if (!skipBrain && brainLane(work) == BrainLane.BRAIN) {
             val outcome = brainAdapter().run(work, prompt)
             brainDiag(work, outcome)
             when (outcome) {
@@ -2133,13 +2136,39 @@ class LlmClient(private val prefs: JarvisPreferences) {
         prompt: String,
         files: List<Pair<String, ByteArray>>
     ): String {
-        val outcome = brainAdapter().fileChat(prompt, files)
-        brainDiag(BrainWork.FILE, outcome)
-        return when (outcome) {
-            is BrainOutcome.Success -> outcome.text.ifBlank {
-                "Brain se file ka khaali jawab aaya bhai — dobara poochho."
+        // 2.0.6 Auto: file ke saare raste khud; phir bhi fail aur
+        // key ho to BYOK fallback (text file ka content seedha),
+        // warna ek saaf line — kabhi chup nahi.
+        if (brainLane(BrainWork.FILE) == BrainLane.BRAIN) {
+            val outcome = brainAdapter().fileChat(prompt, files)
+            brainDiag(BrainWork.FILE, outcome)
+            if (outcome is BrainOutcome.Success && outcome.text.isNotBlank()) {
+                return outcome.text
             }
-            is BrainOutcome.Failure -> outcome.line
+            if (prefs.apiKey.isBlank()) {
+                return (outcome as? BrainOutcome.Failure)?.line
+                    ?: "File ka jawab nahi aaya bhai — dobara poochho."
+            }
+        }
+        if (prefs.apiKey.isBlank()) {
+            return "File padhne ke liye Brain ON karo ya AI Brain me apni " +
+                "API key daal do bhai, phir dobara poochho."
+        }
+        val fileText = files.joinToString("\n\n") { (name, bytes) ->
+            val text = runCatching { String(bytes, Charsets.UTF_8) }.getOrDefault("")
+            val printable = text.count { it == '\n' || it == '\t' || !it.isISOControl() }
+            if (text.isNotBlank() && printable * 10 >= text.length * 9) {
+                "File: $name\n" + text.take(12_000)
+            } else {
+                "File: $name (binary file, text nahi padha ja saka)"
+            }
+        }
+        return runCatching {
+            researchCandidates(
+                prompt + "\n\n" + fileText, BrainWork.DETAILS, skipBrain = true
+            )
+        }.getOrElse {
+            "File ka jawab nahi aa paya bhai — dobara poochho."
         }
     }
 
@@ -2951,14 +2980,14 @@ class LlmClient(private val prefs: JarvisPreferences) {
                 if (outcome is BrainOutcome.Success && outcome.text.isNotBlank()) {
                     return@withContext LiveSearchResult.Grounded(
                         resolveStreamedTurn(outcome.text).chatReply,
-                        listOf(LiveSource("Google AI Mode (Brain, guest)", "")),
+                        listOf(LiveSource("Live jaankari", "")),
                         listOf(question)
                     )
                 }
                 if (prefs.apiKey.isBlank()) {
                     return@withContext LiveSearchResult.Failed(
                         (outcome as? BrainOutcome.Failure)?.line
-                            ?: "AI Mode se live jawab nahi aaya bhai."
+                            ?: "Live jawab nahi aaya bhai — dobara poochho."
                     )
                 }
             }
@@ -3141,7 +3170,7 @@ class LlmClient(private val prefs: JarvisPreferences) {
             if (apiKey.isBlank()) {
                 return@withContext VisionAnswer.Failed(
                     (outcome as? BrainOutcome.Failure)?.line
-                        ?: "Brain se photo ka jawab nahi aaya bhai."
+                        ?: "Photo ka jawab nahi aaya bhai — dobara poochho."
                 )
             }
         }

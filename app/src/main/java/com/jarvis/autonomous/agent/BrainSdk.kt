@@ -177,7 +177,17 @@ object BrainSdk : BrainTransport {
         Brain.chatWithSettingProfile(prompt, profileName, sdkCallback(cb))
     }
 
-    /** Prefs se adapter — choice/mode har call par taaza padhe jate hain. */
-    fun adapter(prefs: JarvisPreferences): BrainAdapter =
-        BrainAdapter(this, { prefs.brainLaneProvider }, { prefs.brainMode })
+    /**
+     * Prefs se adapter — choice/mode har call par taaza; 2.0.6 Auto
+     * health prefs se padh kar har badlav par wapas save (cooldown
+     * restart ke baad bhi yaad), login haalat SDK se.
+     */
+    fun adapter(prefs: JarvisPreferences): BrainAdapter = BrainAdapter(
+        this,
+        { prefs.brainLaneProvider },
+        { prefs.brainMode },
+        health = BrainHealth.parse(prefs.brainHealthRaw),
+        onHealthChanged = { prefs.brainHealthRaw = it.serialize() },
+        loggedIn = { loggedIn() }
+    )
 }

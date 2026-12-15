@@ -1,5 +1,39 @@
 # APP_NOTES — Jarvis
 
+## 2.0.6-PRO (vc171) — Auto provider, khud switch (2026-12-15)
+User order: "auto provider or kaam ke anusar khud se switch ho user ko
+kch ptaa na chle... koi Kami h to pura kr do".
+Skills dono: superpowers brainstorming/writing-plans/systematic-
+debugging/TDD/verification + gstack office-hours/autoplan/review/qa/
+ship (markdown-only). Plan: workspace work/CHECKLIST_2.0.6.md.
+
+- **Auto engine (BrainAuto):** kaam dekh kar provider+mode kram khud —
+  chat/decide/executor Gemini->ChatGPT; research/details Gemini->
+  ChatGPT->AI Mode guest; code/website/long-term ChatGPT->Gemini;
+  live-info AI Mode guest pehle; image Gemini->Flow login->ChatGPT
+  login; video Flow login (ekmatra, lane_busy retry); file AI Mode
+  guest->login raste. Settings choice sirf pehla pasandeeda, default
+  provider Auto + mode Auto (naya); purani explicit choice bani rehti.
+- **Khud switch:** fail/quota/timeout/human/khaali jawab par agla
+  rasta khud, phir BYOK fallback (key ho to; file bhi ab BYOK text
+  fallback). User ko sirf jawab; provider/mode naam chat line se
+  hataye; sab fail tabhi ek saaf line, "dusra provider chuno" kabhi
+  nahi. Login sach me chahiye (video) tabhi login ki baat.
+- **Health/cooldown yaad:** quota 6h, login/human 30m, timeout/
+  unavailable/khaali 10m, lane_busy 2m peeche; prefs me persist,
+  restart ke baad bhi yaad; safalta par saaf. Sab cooldown ho to
+  sabse pehle khulne wala pehle — rasta kabhi khaali nahi.
+- **Samay budget:** kul budget + per-attempt cap, pehla atke to
+  dusre ke liye samay bache (chat kul 120s, pehla cap 50s).
+- **Kami fix:** video guest pehle-se-mana hata (login session khud
+  try), Flow-image guest par Gemini guest khud, video fail par
+  browser fallback ab rukta nahi, decide/analyze fail par Auto
+  backup, khaali success ab fail maan kar switch.
+- **Executor** BYOK tez lane waisa hi; key na ho Brain-only label.
+- **Sach seema:** asal provider/quota/login vyavhaar phone par hi
+  sabit; video ka dusra provider hai hi nahi. Delivered != phone-
+  verified. Install OVER old, uninstall kabhi nahi.
+
 ## 2.0.5-PRO (vc170) — Brain hybrid, bina key (2026-12-15)
 User faisla: Hybrid — Brain naya provider "Brain, bina key".
 Skills dono: superpowers brainstorming/writing-plans/TDD/systematic-

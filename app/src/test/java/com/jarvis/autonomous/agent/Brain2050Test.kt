@@ -194,11 +194,15 @@ class Brain2050Test {
     }
 
     @Test fun mockLaneFlowGuestVideoCallHiNahi() = runBlocking {
+        // 2.0.6 Auto: guest mode par bhi video login rasta khud try
+        // hota hai (session ho to ban jayegi) — pehle se mana nahi.
         val fake = FakeTransport("ok")
         val out = BrainAdapter(fake, { BrainLaneProvider.FLOW }, { BrainMode.GUEST })
             .run(BrainWork.VIDEO, "baarish")
-        assertTrue(out is BrainOutcome.Failure)
-        assertEquals(0, fake.calls)
+        assertTrue(out is BrainOutcome.Success)
+        assertEquals(1, fake.calls)
+        assertEquals("flow", fake.lastProvider)
+        assertEquals("login", fake.lastMode)
     }
 
     @Test fun mockWorkflowWebsiteCodeLongtermDetails() = runBlocking {

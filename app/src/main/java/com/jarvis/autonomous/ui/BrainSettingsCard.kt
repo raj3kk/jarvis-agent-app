@@ -96,9 +96,12 @@ fun BrainSettingsCard(prefs: JarvisPreferences) {
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
         busy = true
         status = "File Brain ko bheji ja rahi hai…"
-        val provider = BrainRouting.sdkProvider(BrainWork.FILE, laneProvider)
+        val provider = if (brainMode == BrainMode.LOGIN) {
+            BrainRouting.sdkProvider(BrainWork.FILE, laneProvider)
+        } else "aimode"
         BrainSdk.chatWithUris(
-            context, provider, brainMode.sdkName,
+            context, provider,
+            if (brainMode == BrainMode.LOGIN) "login" else "guest",
             "Is file ka saar batao, mukhya baatein saaf Hinglish me.",
             uris,
             object : BrainCallback {
@@ -188,7 +191,7 @@ fun BrainSettingsCard(prefs: JarvisPreferences) {
                 fontSize = 12.sp
             )
 
-            Text("Brain provider chuno:", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Text("Provider (Auto = sifarish, kuch chunna zaroori nahi):", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
             Row(
                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -204,7 +207,7 @@ fun BrainSettingsCard(prefs: JarvisPreferences) {
                     )
                 }
             }
-            Text("Brain mode chuno:", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Text("Mode (Auto = sifarish):", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 BrainMode.entries.forEach { m ->
                     FilterChip(
@@ -218,8 +221,10 @@ fun BrainSettingsCard(prefs: JarvisPreferences) {
                 }
             }
             Text(
-                "Sahi jagah: ChatGPT/Gemini chat/research/code (login+guest), " +
-                    "Flow video/image (login), AI Mode live-info/file (guest).",
+                "Auto me Jarvis kaam dekh kar khud sahi rasta chunta hai aur ek " +
+                    "rasta atke to khud dusra chalata hai — aapko kuch chunna ya " +
+                    "dekhna nahi padega, sirf jawab milega. Yahan choice sirf " +
+                    "pehla pasandeeda hai.",
                 fontSize = 12.sp
             )
 
@@ -405,7 +410,7 @@ fun BrainSettingsCard(prefs: JarvisPreferences) {
                             BrainSdk.adapter(prefs).saveSettingProfile(
                                 mapOf("name" to "jarvis-default",
                                     "provider" to laneProvider.sdkName,
-                                    "mode" to brainMode.sdkName)
+                                    "mode" to if (brainMode == BrainMode.LOGIN) "login" else "guest")
                             )
                         }
                     },

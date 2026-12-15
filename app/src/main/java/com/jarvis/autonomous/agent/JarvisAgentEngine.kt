@@ -16522,20 +16522,17 @@ class JarvisAgentEngine(
                 ) {
                     val f = brainVideo.files.firstOrNull()
                     val line = if (f != null) {
-                        "Video ban gayi Brain Flow se — file: " +
+                        "Video ban gayi bhai — file: " +
                             "${f.fileName.ifBlank { f.localPath }}. " +
                             FlowVideoPolicy.creditsLine()
                     } else brainVideo.text
                     JarvisStateRepository.addChatMessage("Jarvis", line)
                     persistChat()
                     ActionResult(true, "FLOW_VIDEO -> brain ${f?.fileName ?: "text"}")
-                } else if (brainVideo is BrainOutcome.Failure &&
-                    brainVideo.code == "human_required"
-                ) {
-                    JarvisStateRepository.addChatMessage("Jarvis", brainVideo.line)
-                    persistChat()
-                    ActionResult(false, "FLOW_VIDEO -> brain human_required")
                 } else {
+                // 2.0.6 Auto: Brain fail (login/quota/kuch bhi) par bhi
+                // purana browser rasta khud try — user ko beech me
+                // rukne ki khabar nahi, sirf aakhri natija.
                 val flowSession = ensureAutomationSession(
                     FlowVideoPolicy.FLOW_HOST_URL, "Flow video banana"
                 )
@@ -16918,7 +16915,7 @@ class JarvisAgentEngine(
                 ) {
                     val f = brainImage.files.firstOrNull()
                     val line = if (f != null) {
-                        "Image ban gayi Brain se (${brainImage.provider}/${brainImage.mode}) — " +
+                        "Image ban gayi bhai — " +
                             "file: ${f.fileName.ifBlank { f.localPath }} " +
                             (if (f.fileUri.isNotBlank()) "(Downloads me hai)" else "")
                     } else brainImage.text
