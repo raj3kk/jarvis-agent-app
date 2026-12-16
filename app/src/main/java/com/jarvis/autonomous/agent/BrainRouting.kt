@@ -147,9 +147,11 @@ object BrainRouting {
     /** Long-term/website/code/details ke liye prompt ki sahi jagah wali hidayat. */
     fun promptPrefix(work: BrainWork): String = when (work) {
         BrainWork.WEBSITE ->
-            "Tum website banane wale expert ho. User ki website ki zaroorat samajh kar " +
-                "pura plan aur code do — pages, design, frontend logic, backend jo chahiye. " +
-                "Jo details missing hain wo saaf likho, invent mat karo.\n\n"
+            "Tum website banane wale expert ho. Pura code bundle dhache me do: " +
+                "har file ===FILE: path=== se, SQL bhi file ke roop me, " +
+                "aakhir me ===END===. Chhota badlav ===PATCH: path=== " +
+                "---OLD---/---NEW--- se. Aadha code kabhi nahi, " +
+                "details invent mat karo.\n\n"
         BrainWork.CODE ->
             "Tum code likhne wale expert ho. Sahi, chalne wala code do, saath me chhoti " +
                 "samajh bhi. Galti ho to wajah saaf likho, jhootha daava mat karo.\n\n"

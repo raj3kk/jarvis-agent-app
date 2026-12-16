@@ -71,7 +71,7 @@ data class UiContract(
 object UiContracts {
 
     /** Tabs 0..17 live in this tree (15 Automation, 16 Phone Control — 1.65.0; 17 Jarvis Home — 1.68.0 amendment). */
-    val EXPECTED_TAB_IDS: List<Int> = (0..18).toList()
+    val EXPECTED_TAB_IDS: List<Int> = (0..30).toList()
 
     val ALL: List<UiContract> = listOf(
         UiContract(
@@ -382,6 +382,126 @@ object UiContracts {
             ),
             stateSources = listOf("CafeServices", "CafeEngine", "CafeCaseStore", "CafePortalPolicy"),
             notes = "Jarvis is not a CSC/VLE and never claims to be. Certificates/scholarships are free on the portal; fee demands warn/block. Other persons' Aadhaar/PAN are not stored by default (TTL purge), never hub-synced, shown masked only."
+        ),
+        // 2.1.0 F-02: contract 19-30 (gate 0-18 par atka tha).
+        UiContract(
+            tabId = 19, tabName = "Goals & Watch", screenFile = "ui/SurfacesScreen.kt",
+            actions = listOf(
+                UiAction("viewGoals", "Goals/tracking/watch/brief dekho.", "SurfacesStore"),
+                UiAction("openTab19", "Drawer se ye section kholo.", "MainActivity selectedTab")
+            ),
+            stateSources = listOf("SurfacesStore"),
+            notes = "2.1.0 contract; asal screen ui/SurfacesScreen.kt hai."
+        ),
+        // 2.1.0 F-02: contract 19-30 (gate 0-18 par atka tha).
+        UiContract(
+            tabId = 20, tabName = "Meri Yaad", screenFile = "ui/MemoryUiScreen.kt",
+            actions = listOf(
+                UiAction("editMemory", "Yaad dekho/edit/delete/forget.", "MemoryIndex"),
+                UiAction("openTab20", "Drawer se ye section kholo.", "MainActivity selectedTab")
+            ),
+            stateSources = listOf("MemoryIndex"),
+            notes = "2.1.0 contract; asal screen ui/MemoryUiScreen.kt hai."
+        ),
+        // 2.1.0 F-02: contract 19-30 (gate 0-18 par atka tha).
+        UiContract(
+            tabId = 21, tabName = "Triage & Trust", screenFile = "ui/TriageTrustScreen.kt",
+            actions = listOf(
+                UiAction("viewTriage", "Notification triage + approval mode.", "NotificationTriage"),
+                UiAction("openTab21", "Drawer se ye section kholo.", "MainActivity selectedTab")
+            ),
+            stateSources = listOf("NotificationTriage"),
+            notes = "2.1.0 contract; asal screen ui/TriageTrustScreen.kt hai."
+        ),
+        // 2.1.0 F-02: contract 19-30 (gate 0-18 par atka tha).
+        UiContract(
+            tabId = 22, tabName = "Share & Surface", screenFile = "ui/ShareSurfaceScreen.kt",
+            actions = listOf(
+                UiAction("viewShare", "Share/webhook/library surface.", "ShareSurfaceStore"),
+                UiAction("openTab22", "Drawer se ye section kholo.", "MainActivity selectedTab")
+            ),
+            stateSources = listOf("ShareSurfaceStore"),
+            notes = "2.1.0 contract; asal screen ui/ShareSurfaceScreen.kt hai."
+        ),
+        // 2.1.0 F-02: contract 19-30 (gate 0-18 par atka tha).
+        UiContract(
+            tabId = 23, tabName = "Voice & Research", screenFile = "ui/VoiceResearchScreen.kt",
+            actions = listOf(
+                UiAction("deepResearch", "Voice latency + cited research dispatch.", "VoiceResearchPolicy"),
+                UiAction("openTab23", "Drawer se ye section kholo.", "MainActivity selectedTab")
+            ),
+            stateSources = listOf("VoiceResearchPolicy"),
+            notes = "2.1.0 contract; asal screen ui/VoiceResearchScreen.kt hai."
+        ),
+        // 2.1.0 F-02: contract 19-30 (gate 0-18 par atka tha).
+        UiContract(
+            tabId = 24, tabName = "Lite & People", screenFile = "ui/LitePeopleScreen.kt",
+            actions = listOf(
+                UiAction("viewPeople", "Lite mode + people/groups.", "LitePeopleStore"),
+                UiAction("openTab24", "Drawer se ye section kholo.", "MainActivity selectedTab")
+            ),
+            stateSources = listOf("LitePeopleStore"),
+            notes = "2.1.0 contract; asal screen ui/LitePeopleScreen.kt hai."
+        ),
+        // 2.1.0 F-02: contract 19-30 (gate 0-18 par atka tha).
+        UiContract(
+            tabId = 25, tabName = "Creator & MCP", screenFile = "ui/CreatorMcpScreen.kt",
+            actions = listOf(
+                UiAction("creatorDraft", "Caption/routine/MCP/audio briefing.", "CreatorMcpPolicy"),
+                UiAction("openTab25", "Drawer se ye section kholo.", "MainActivity selectedTab")
+            ),
+            stateSources = listOf("CreatorMcpPolicy"),
+            notes = "2.1.0 contract; asal screen ui/CreatorMcpScreen.kt hai."
+        ),
+        // 2.1.0 F-02: contract 19-30 (gate 0-18 par atka tha).
+        UiContract(
+            tabId = 26, tabName = "Spaces & Connectors", screenFile = "ui/SpacesConnectorsScreen.kt",
+            actions = listOf(
+                UiAction("viewSpaces", "Space template + connector generator.", "SpacesPolicy"),
+                UiAction("openTab26", "Drawer se ye section kholo.", "MainActivity selectedTab")
+            ),
+            stateSources = listOf("SpacesPolicy"),
+            notes = "2.1.0 contract; asal screen ui/SpacesConnectorsScreen.kt hai."
+        ),
+        // 2.1.0 F-02: contract 19-30 (gate 0-18 par atka tha).
+        UiContract(
+            tabId = 27, tabName = "Gmail, Drive & Activity", screenFile = "ui/GmailDriveActivityScreen.kt",
+            actions = listOf(
+                UiAction("searchMailDrive", "Gmail/Drive search user session se.", "GmailDrivePolicy"),
+                UiAction("openTab27", "Drawer se ye section kholo.", "MainActivity selectedTab")
+            ),
+            stateSources = listOf("GmailDrivePolicy"),
+            notes = "2.1.0 contract; asal screen ui/GmailDriveActivityScreen.kt hai."
+        ),
+        // 2.1.0 F-02: contract 19-30 (gate 0-18 par atka tha).
+        UiContract(
+            tabId = 28, tabName = "Subagent Team", screenFile = "ui/SubagentTeamScreen.kt",
+            actions = listOf(
+                UiAction("runTeam", "12-role team chalao, run history dekho.", "SubagentSystem"),
+                UiAction("openTab28", "Drawer se ye section kholo.", "MainActivity selectedTab")
+            ),
+            stateSources = listOf("SubagentSystem"),
+            notes = "2.1.0 contract; asal screen ui/SubagentTeamScreen.kt hai."
+        ),
+        // 2.1.0 F-02: contract 19-30 (gate 0-18 par atka tha).
+        UiContract(
+            tabId = 29, tabName = "Logs", screenFile = "ui/LogsScreen.kt",
+            actions = listOf(
+                UiAction("exportLogs", "Range select karke log PDF export/share.", "LogBook1980"),
+                UiAction("openTab29", "Drawer se ye section kholo.", "MainActivity selectedTab")
+            ),
+            stateSources = listOf("LogBook1980"),
+            notes = "2.1.0 contract; asal screen ui/LogsScreen.kt hai."
+        ),
+        // 2.1.0 F-02: contract 19-30 (gate 0-18 par atka tha).
+        UiContract(
+            tabId = 30, tabName = "Brain Test", screenFile = "ui/BrainTestScreen.kt",
+            actions = listOf(
+                UiAction("brainTestSend", "Brain chat/image/file test, teeno signin status, live SDK preview.", "BrainAdapter"),
+                UiAction("openTab30", "Drawer se ye section kholo.", "MainActivity selectedTab")
+            ),
+            stateSources = listOf("BrainAdapter"),
+            notes = "2.1.0 contract; asal screen ui/BrainTestScreen.kt hai."
         )
     )
 

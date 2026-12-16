@@ -4,6 +4,8 @@ import android.app.Activity
 import android.content.Context
 import android.net.Uri
 import com.jarvis.autonomous.data.JarvisPreferences
+import com.jarvis.autonomous.data.JarvisStateRepository
+import java.lang.ref.WeakReference
 import com.raj.alagbrain.Brain
 
 /**
@@ -21,19 +23,38 @@ import com.raj.alagbrain.Brain
 object BrainSdk : BrainTransport {
 
     @Volatile private var inited = false
-    @Volatile private var activityInited = false
+    // 2.1.0 F-07: purani Activity pakde rehna jad tha — rotation
+    // par nayi Activity aaye to re-init, band Activity par nahi.
+    @Volatile private var activityRef: WeakReference<Activity>? = null
+    @Volatile var lastInitError: String? = null
+        private set
 
     fun init(context: Context) {
-        // Guide S11: Brain.init(activity) — host screen chahiye,
-        // warna SDK "koi screen khuli nahi" fail deta hai (emulator
-        // test 2026-12-15 saboot). Activity mile to dobara init.
         val activity = context as? Activity
-        if (inited && (activity == null || activityInited)) return
+        val purani = activityRef?.get()
+        if (inited && activity == null) return
+        if (inited && activity != null && purani === activity &&
+            !activity.isFinishing && !activity.isDestroyed) return
+        if (activity != null && (activity.isFinishing || activity.isDestroyed)) {
+            JarvisStateRepository.addDiagnostic(
+                "brain", "BRAIN_INIT_SKIP",
+                "Brain init band hoti Activity par nahi kiya — nayi screen par hoga.")
+            return
+        }
         runCatching {
             Brain.init(activity ?: context.applicationContext)
             Brain.keepAlive(true)
             inited = true
-            if (activity != null) activityInited = true
+            lastInitError = null
+            if (activity != null) activityRef = WeakReference(activity)
+        }.onFailure { e ->
+            // Silent fail band: wajah diagnostic + stateLine me.
+            inited = false
+            lastInitError = e.javaClass.simpleName + ": " +
+                (e.message ?: "init fail")
+            JarvisStateRepository.addDiagnostic(
+                "brain", "BRAIN_INIT_FAIL",
+                "Brain SDK init fail: $lastInitError")
         }
     }
 
@@ -43,7 +64,12 @@ object BrainSdk : BrainTransport {
         runCatching { Brain.state() }.getOrDefault(emptyMap())
     fun gadbadiReport(): String =
         runCatching { Brain.gadbadiReport() }.getOrDefault("Report nahi mili bhai.")
-    fun killAll() { runCatching { Brain.killAll() } }
+    fun killAll() {
+        runCatching { Brain.killAll() }.onFailure {
+            JarvisStateRepository.addDiagnostic(
+                "brain", "BRAIN_KILL_FAIL", "killAll fail: ${it.message}")
+        }
+    }
 
     /** Brain OFF = keepAlive band + killAll (guide S1 optional, battery). */
     fun setEnabled(enabled: Boolean) {
@@ -59,7 +85,8 @@ object BrainSdk : BrainTransport {
         return "Brain haalat: " + (if (login) "login hai, teeno jud sakte hain"
             else "login nahi hai, guest chalega") +
             (if (lanes.isNotBlank()) "; lane: $lanes" else "") +
-            "; SDK v${version()}."
+            "; SDK v${version()}" +
+            (lastInitError?.let { "; init gadbadi: $it" } ?: "") + "."
     }
     fun commandPlan(command: String): Map<String, Any?> =
         runCatching { Brain.commandPlan(command) }.getOrDefault(emptyMap())

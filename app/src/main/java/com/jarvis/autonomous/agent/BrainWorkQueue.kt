@@ -1,6 +1,10 @@
 package com.jarvis.autonomous.agent
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.withContext
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.atomic.AtomicInteger
@@ -41,13 +45,28 @@ object BrainWorkQueue {
      * Kaam queue me lagao; baari aane par chalao. [onPosition]
      * ko queue position (1 = agla) milta hai jab intezaar ho.
      */
+    /** 2.1.0 F-08: queue ke andar queue deadlock jad fix —
+     *  chal rahe kaam ke andar ka nested enqueue usi lane me
+     *  inline chalta hai (Mutex dobara nahi pakadta). */
+    private class InQueue : AbstractCoroutineContextElement(Key) {
+        companion object Key : CoroutineContext.Key<InQueue>
+    }
+
     suspend fun <T> enqueue(
         label: String,
         onPosition: ((Int) -> Unit)? = null,
         block: suspend () -> T
     ): T {
-        if (waiting.get() >= CAP) throw QueueFull()
-        val myTurn = waiting.incrementAndGet()
+        if (currentCoroutineContext()[InQueue] != null) {
+            return block()
+        }
+        // Atomic CAP: CAS loop, cap paar nahi hoga.
+        while (true) {
+            val cur = waiting.get()
+            if (cur >= CAP) throw QueueFull()
+            if (waiting.compareAndSet(cur, cur + 1)) break
+        }
+        val myTurn = waiting.get()
         var counted = true
         try {
             if (myTurn > 1 || running.get() > 0) {
@@ -58,7 +77,7 @@ object BrainWorkQueue {
                 counted = false
                 running.incrementAndGet()
                 try {
-                    block()
+                    withContext(InQueue()) { block() }
                 } finally {
                     running.decrementAndGet()
                 }

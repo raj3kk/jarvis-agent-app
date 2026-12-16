@@ -1030,6 +1030,12 @@ object JarvisBackgroundBrowser {
         persistTabsSoon(ctx)
     }
 
+    /** 2.1.0 F-28: window.close() wala popup tab band karo. */
+    fun closeTabByWebView(webView: WebView) {
+        val tab = tabs.firstOrNull { it.webView === webView } ?: return
+        closeTab(tab.id)
+    }
+
     /** Keep a closed tab in the recently-closed list (last 10, §2.4) so a mistaken close re-opens by tap. */
     private fun recordClosedTab(state: BrowserTabState) {
         if (state.url.isBlank()) return
@@ -1713,7 +1719,12 @@ object JarvisBackgroundBrowser {
         }.getOrDefault(false)
         val solvedInTask = autoSolvedByTask[url] ?: 0
         var autoOutcome: AutoOutcome? = null
-        if (CaptchaSolvePolicy.shouldAutoSolve(
+        // 2.1.0 captcha boundary: silent auto-solve kabhi nahi —
+        // sirf user opt-in + card par dikhta hua hi chalega,
+        // browser agent hamesha park karta hai.
+        val optInVisible = com.jarvis.autonomous.browser.PopupPolicy2100
+            .captchaAutoSolveAllowed(optIn = flagAllowed, silent = false)
+        if (optInVisible && CaptchaSolvePolicy.shouldAutoSolve(
                 flagAllowed = flagAllowed,
                 challengeType = challengeType,
                 autoSolvedInTask = solvedInTask,
@@ -3094,11 +3105,27 @@ object JarvisBackgroundBrowser {
             return true
         }
 
+        // 2.1.0 F-28: site popup band kare to khaali tab na bache.
+        override fun onCloseWindow(window: WebView?) {
+            JarvisStateRepository.addDiagnostic(
+                "browser", "POPUP_CLOSE", "Site ne popup tab band kiya.")
+            window?.let { w ->
+                runCatching { JarvisBackgroundBrowser.closeTabByWebView(w) }
+                    .onFailure {
+                        JarvisStateRepository.addDiagnostic(
+                            "browser", "POPUP_CLOSE_FAIL",
+                            "Popup tab band nahi hua: ${it.message}")
+                    }
+            }
+        }
+
         // 1.15.0 (R0): permission prompts are denied silently — the
         // shared WebView must never pop a system permission UI while
         // the user is browsing (camera/mic/geolocation are not part
         // of browsing; a mid-browse prompt is a failure mode).
         override fun onPermissionRequest(request: PermissionRequest) {
+            com.jarvis.autonomous.browser.JarvisBrowserSetup
+                .handlePermissionDeny("camera/mic", request.origin?.toString())
             request.deny()
         }
 
@@ -3116,6 +3143,14 @@ object JarvisBackgroundBrowser {
         override fun onConsoleMessage(message: ConsoleMessage?): Boolean {
             val text = message?.message() ?: return super.onConsoleMessage(message)
             if (message.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+                // 2.1.0: preview console gadbadi pakdo — fix loop
+                // ka khana (ProjectBundle2100.consoleFixPrompt).
+                if (com.jarvis.autonomous.data.ProjectBundle2100
+                        .isConsoleError("ERROR", text)) {
+                    JarvisStateRepository.addDiagnostic(
+                        "website", "PREVIEW_CONSOLE",
+                        "Preview console error: ${text.take(300)}")
+                }
                 foregroundCallbacks?.onConsoleError("Page console error: $text")
                 // 1.36.18 (bug catcher): the console error is the
                 // exact reason a page renders blank — record it
@@ -3167,7 +3202,7 @@ object JarvisBackgroundBrowser {
             message: String?,
             result: JsResult?
         ): Boolean {
-            result?.cancel()
+            com.jarvis.autonomous.browser.JarvisBrowserSetup.handleJsAlert(message, result)
             return true
         }
 
@@ -3177,7 +3212,7 @@ object JarvisBackgroundBrowser {
             message: String?,
             result: JsResult?
         ): Boolean {
-            result?.cancel()
+            com.jarvis.autonomous.browser.JarvisBrowserSetup.handleJsConfirm(message, result)
             return true
         }
 
@@ -3188,7 +3223,7 @@ object JarvisBackgroundBrowser {
             defaultValue: String?,
             result: JsPromptResult?
         ): Boolean {
-            result?.cancel()
+            com.jarvis.autonomous.browser.JarvisBrowserSetup.handleJsPrompt(message, result)
             return true
         }
     }

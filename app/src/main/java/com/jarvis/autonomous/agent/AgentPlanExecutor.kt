@@ -2197,9 +2197,16 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
                 engine.planExecuteDecision(decision)
                 previousActions.add("Step $stepNo: ${decision.action}")
             }
-            if (decision.action in listOf("CREATE_PROJECT", "WRITE_PROJECT_FILE")) {
+            if (decision.action in listOf(
+                    "CREATE_PROJECT", "WRITE_PROJECT_FILE",
+                    "PATCH_PROJECT_FILE")) {
                 val v = engine.planLastBuildValidation()
-                if (v != null && !v.ok) {
+                // 2.1.0 F-15: intermediate missing par ekmatra
+                // repair kharch nahi hoga.
+                if (v != null && !v.ok &&
+                    com.jarvis.autonomous.data.ProjectBundle2100.shouldRepair(
+                        decision.isCompleted, v.missingFiles,
+                        v.emptyFiles, v.invalidRefs)) {
                     if (!repairUsed) {
                         repairUsed = true
                         val detail = (v.missingFiles.map { "$it missing" } +

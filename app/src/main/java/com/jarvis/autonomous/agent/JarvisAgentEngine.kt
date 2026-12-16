@@ -113,6 +113,7 @@ import com.jarvis.autonomous.data.LearnedStep
 import com.jarvis.autonomous.data.MemoryIndex
 import com.jarvis.autonomous.data.MemoryKeywords
 import com.jarvis.autonomous.data.ProjectPreviewServer
+import com.jarvis.autonomous.data.ProjectBundle2100
 import com.jarvis.autonomous.data.ProjectStore
 import com.jarvis.autonomous.data.RoutineNormalization
 import com.jarvis.autonomous.data.SaveResult
@@ -125,6 +126,8 @@ import com.jarvis.autonomous.health.HealthReadPolicy
 import com.jarvis.autonomous.browser.AppScreenMap
 import com.jarvis.autonomous.browser.AppScreenMapStore
 import com.jarvis.autonomous.browser.BrowserAgentPolicy
+import com.jarvis.autonomous.browser.BrowserStepConfirm2100
+import com.jarvis.autonomous.browser.PopupPolicy2100
 import com.jarvis.autonomous.browser.BrowserPageInventory
 import com.jarvis.autonomous.browser.BrowserUrlOpener
 import com.jarvis.autonomous.browser.BrowserVision
@@ -8013,9 +8016,21 @@ class JarvisAgentEngine(
                 JarvisStateRepository.addDiagnostic(
                     "website", "PLAN_APPROVED_BUILD", "plan ke jawab ke baad build shuru"
                 )
+                if (BrainProjectBuilder2100.isSdkBuildRequest(pendingSiteGoal)) {
+                    launchSdkProjectBuild2100(goal)
+                    return
+                }
                 return handleUserCommand(goal, suppressYouLine = true)
             }
             // Nayi website request purane pending ko badal degi (neeche).
+        }
+        // 2.1.0 F-18: "SDK se seedha website banao" = bundle lane.
+        if (activeTaskGoal1910 == null &&
+            BrainProjectBuilder2100.isSdkBuildRequest(trimmed) &&
+            com.jarvis.autonomous.data.WebsitePlan2010.planAlreadyApproved(trimmed)
+        ) {
+            launchSdkProjectBuild2100(trimmed)
+            return
         }
         if (activeTaskGoal1910 == null &&
             com.jarvis.autonomous.data.WebsitePlan2010.isWebsiteBuildRequest(trimmed) &&
@@ -11462,9 +11477,15 @@ class JarvisAgentEngine(
                 // success. One repair step (re-write the missing /
                 // empty files on the next loop step), never a success
                 // summary, never a silent return.
-                if (decision.action in listOf("CREATE_PROJECT", "WRITE_PROJECT_FILE")) {
+                if (decision.action in listOf(
+                        "CREATE_PROJECT", "WRITE_PROJECT_FILE",
+                        "PATCH_PROJECT_FILE")) {
                     val v = lastBuildValidation
-                    if (v != null && !v.ok) {
+                    // 2.1.0 F-15: beech me missing file repair-jaal
+                    // nahi — final par hi repair.
+                    if (v != null && !v.ok && ProjectBundle2100.shouldRepair(
+                            decision.isCompleted, v.missingFiles,
+                            v.emptyFiles, v.invalidRefs)) {
                         // 1.4.20 (item 4): the repair note names
                         // invalid refs too (nav/viewport/fetch
                         // failures), not just missing/empty — the
@@ -13351,6 +13372,7 @@ class JarvisAgentEngine(
         // task+host in this run (a resume is a new run — the
         // user may have just saved the login we parked for).
         val loginAttemptedHosts = mutableSetOf<String>()
+        var stepConfirmAllowAll2100 = false
 
         // 1.36.19 (C2): per-chunk ceiling — the chunk's step budget
         // or deadline. With progress (stepCount>0) the task CONTINUES
@@ -13424,6 +13446,23 @@ class JarvisAgentEngine(
                 postAgentLine(line)
                 saveAgentRecord(taskId, goal, tabId, currentUrl, stepCount, "FAILED", "failed: deadline")
                 return false to line
+            }
+            // 2.1.0 F-27: DOM modal/cookie banner samajh ke band
+            // (Reject pehle) — form dhaka ho to agent atke nahi.
+            runCatching {
+                val dismissed = evalWebViewJs2100(
+                    webView, PopupPolicy2100.dismissModalJs())
+                val choice = decodeBrowserJsString(dismissed)
+                if (!choice.isNullOrBlank() && choice != "none") {
+                    JarvisStateRepository.addDiagnostic(
+                        "browser", "POPUP_MODAL",
+                        "Page ka popup band kiya: $choice")
+                    delay(400)
+                }
+            }.onFailure {
+                JarvisStateRepository.addDiagnostic(
+                    "browser", "POPUP_MODAL_FAIL",
+                    "Modal band karna fail: ${it.message}")
             }
             val inventory = JarvisBackgroundBrowser.readPageInventory(tabId)
             val dom = JarvisBackgroundBrowser.readTabDom(tabId)
@@ -13722,16 +13761,23 @@ class JarvisAgentEngine(
                     return true to result
                 }
                 "need_info" -> {
-                    postAgentLine(step.question)
-                    // 1.36.12 (A2): the next TALK turn is the answer —
-                    // resume the agent on this same tab.
-                    // 1.44.0: a sub-task never parks the parent's
-                    // need — it returns its question as its result.
+                    // 2.1.0 F-21: rukne par screenshot+info ke saath
+                    // "ye kar raha hun, yahan ab kya karun".
+                    val hasShot = publishBrowserScreenshot2100(visionFrame)
+                    val askLine = BrowserStepConfirm2100.askLine(
+                        goal = goal, stepDesc = step.question,
+                        pageTitle = dom?.title.orEmpty(),
+                        url = currentUrl, hasScreenshot = hasShot)
+                    postAgentLine(askLine)
                     if (!subTask) {
-                        setPendingBrowserAgentNeed(PendingBrowserNeed(taskId, goal, tabId, currentUrl, step.question))
+                        setPendingBrowserAgentNeed(PendingBrowserNeed(
+                            taskId, goal, tabId, currentUrl, step.question,
+                            pageTitle = dom?.title.orEmpty(),
+                            pageInfo = dom?.text?.take(300).orEmpty(),
+                            hasScreenshot = hasShot))
                     }
                     saveAgentRecord(taskId, goal, tabId, currentUrl, stepCount, "PARKED", "need_info: ${step.question}")
-                    return false to step.question
+                    return false to askLine
                 }
             }
             if (BrowserAgentPolicy.requiresUserForStep(step, goal)) {
@@ -13746,6 +13792,41 @@ class JarvisAgentEngine(
                 }
                 saveAgentRecord(taskId, goal, tabId, currentUrl, stepCount, "PARKED", "need_info: gated ${step.action}")
                 return false to line
+            }
+            // 2.1.0 F-22: step-confirm mode — har step pehle
+            // bataye, puche, phir kare. Deny/jawab nahi = park.
+            if (!subTask && !stepConfirmAllowAll2100 &&
+                BrowserStepConfirm2100.confirmModeFor(
+                    goal, runCatching {
+                        JarvisPreferences(context).browserStepConfirm
+                    }.getOrDefault(false))) {
+                val hasShot = publishBrowserScreenshot2100(visionFrame)
+                val askLine = BrowserStepConfirm2100.askLine(
+                    goal = goal,
+                    stepDesc = describeAgentStep(step, null),
+                    pageTitle = dom?.title.orEmpty(),
+                    url = currentUrl, hasScreenshot = hasShot)
+                JarvisStateRepository.addChatMessage("Jarvis", askLine)
+                persistChat()
+                val jawab = askUserVoice(askLine)?.trim().orEmpty()
+                when {
+                    BrowserStepConfirm2100.isAllowAll(jawab) ->
+                        stepConfirmAllowAll2100 = true
+                    BrowserStepConfirm2100.isYes(jawab) -> Unit
+                    else -> {
+                        val line = "Theek hai bhai, yahin ruk gaya — " +
+                            "bolo to wahi se aage badhunga."
+                        postAgentLine(line)
+                        setPendingBrowserAgentNeed(PendingBrowserNeed(
+                            taskId, goal, tabId, currentUrl, askLine,
+                            pageTitle = dom?.title.orEmpty(),
+                            pageInfo = dom?.text?.take(300).orEmpty(),
+                            hasScreenshot = hasShot))
+                        saveAgentRecord(taskId, goal, tabId, currentUrl,
+                            stepCount, "PARKED", "step-confirm deny")
+                        return false to line
+                    }
+                }
             }
             // 1.44.0 (P1 — parallel tabs): a `fan_out` step fans
             // out to parallel sub-tasks on their OWN background
@@ -14040,6 +14121,11 @@ class JarvisAgentEngine(
             // 1.50.0 (vc 115): cross-tab synthesis + headless upload.
             "compare_tabs" -> "tabs compare kiye (${step.urls.size})"
             "upload_file" -> "file upload ki (${step.file})"
+            "select" -> "dropdown chuna (${step.value})"
+            "check" -> if (step.checked) "checkbox tick kiya" else "checkbox untick kiya"
+            "click_selector" -> "button click kiya"
+            "scroll" -> "page scroll kiya"
+            "download" -> "file download ki"
             else -> step.action
         }
     }
@@ -14558,6 +14644,66 @@ class JarvisAgentEngine(
      * already open in the tab. The underlying mechanism is the
      * same — evaluateJavascript on the tab's DWebView.)
      */
+    /** 2.1.0 F-18: SDK bundle lane se project banao/edit karo. */
+    private fun launchSdkProjectBuild2100(goal: String) {
+        val line = "SDK lane se pura code la raha hoon bhai — " +
+            "file/SQL bundle aate hi project bana dunga."
+        JarvisStateRepository.addChatMessage("Jarvis", line)
+        persistChat()
+        scope.launch {
+            val result = runCatching {
+                BrainProjectBuilder2100.build(
+                    context, goal,
+                    ProjectStore.lastTouchedProject(context) ?: "jarvis-site")
+            }.onFailure {
+                JarvisStateRepository.addDiagnostic(
+                    "website", "SDK_BUILD_FAIL",
+                    "SDK project build fail: ${it.message}")
+            }.getOrNull()
+            val out = result?.line
+                ?: "SDK se project nahi ban paya bhai — wajah Logs me hai."
+            JarvisStateRepository.addChatMessage("Jarvis", out)
+            persistChat()
+            speak(out, alreadyPostedToChat = true, terminal = true)
+        }
+    }
+
+    /** 2.1.0: kisi bhi tab WebView par JS chalao. */
+    private suspend fun evalWebViewJs2100(
+        wv: android.webkit.WebView, code: String, timeoutMs: Long = 4000L
+    ): String? = withTimeoutOrNull(timeoutMs) {
+        suspendCancellableCoroutine { cont ->
+            Handler(Looper.getMainLooper()).post {
+                runCatching {
+                    wv.evaluateJavascript(code) { result ->
+                        if (cont.isActive) cont.resume(result)
+                    }
+                }.onFailure { if (cont.isActive) cont.resume(null) }
+            }
+        }
+    }
+
+    /** 2.1.0 F-21: vision frame screenshot ke roop me dikhao. */
+    private fun publishBrowserScreenshot2100(frameB64: String?): Boolean {
+        if (frameB64.isNullOrBlank()) return false
+        return runCatching {
+            val bytes = android.util.Base64.decode(
+                frameB64, android.util.Base64.DEFAULT)
+            JarvisStateRepository.setScreenFrame(
+                JarvisStateRepository.ScreenFrame(
+                    jpegBytes = bytes,
+                    atMs = System.currentTimeMillis(),
+                    packageName = "browser",
+                    screenKind = "browser_need",
+                    source = "Browser tab"))
+            true
+        }.onFailure {
+            JarvisStateRepository.addDiagnostic(
+                "browser", "SCREENSHOT_FAIL",
+                "Screenshot dikhana fail: ${it.message}")
+        }.getOrDefault(false)
+    }
+
     private suspend fun evalBrowserTabJs(code: String, timeoutMs: Long = 8000L): String? {
         val wv = JarvisBackgroundBrowser.activeTabDWebView(context) ?: return null
         return withTimeoutOrNull(timeoutMs) {
@@ -17560,6 +17706,65 @@ class JarvisAgentEngine(
                             "validation=${if (v.ok) "OK" else "FAILED missing=${v.missingFiles} empty=${v.emptyFiles} invalid=${v.invalidRefs}"}, " +
                             "preview at ${ProjectStore.localhostUrl(name)}"
                     )
+                }
+            }
+
+            // 2.1.0 F-16: READ/LIST/PATCH — edit andha nahi.
+            "LIST_PROJECTS" -> {
+                val projects = ProjectStore.listProjects(context)
+                val line = if (projects.isEmpty()) "koi project nahi hai"
+                    else projects.joinToString("\n") {
+                        "${it.name}: ${it.files.joinToString(", ")}" }
+                ActionResult(true, "LIST_PROJECTS ->\n$line")
+            }
+
+            "READ_PROJECT" -> {
+                val name = d.projectName.ifBlank {
+                    ProjectStore.lastTouchedProject(context) ?: "" }
+                val file = d.fileName.ifBlank { "index.html" }
+                if (name.isBlank()) {
+                    ActionResult(false, "READ_PROJECT blocked: project naam nahi mila")
+                } else {
+                    val content = ProjectStore.readFile(context, name, file)
+                    if (content.isBlank()) {
+                        ActionResult(false,
+                            "READ_PROJECT('$name/$file') -> file nahi mili/khaali")
+                    } else {
+                        ActionResult(true,
+                            "READ_PROJECT('$name/$file') content:\n" +
+                                content.take(8000))
+                    }
+                }
+            }
+
+            "PATCH_PROJECT_FILE" -> {
+                val name = d.projectName.ifBlank {
+                    ProjectStore.lastTouchedProject(context) ?: "" }
+                val file = d.fileName.ifBlank { "index.html" }
+                if (name.isBlank()) {
+                    lastBuildWritten = false
+                    ActionResult(false, "PATCH_PROJECT_FILE blocked: project naam nahi mila")
+                } else {
+                    val purana = ProjectStore.readFile(context, name, file)
+                    val patched = ProjectBundle2100.applyPatch(
+                        purana, d.text, d.fileContent)
+                    if (patched == null) {
+                        lastBuildWritten = false
+                        JarvisStateRepository.addDiagnostic(
+                            "website", "PATCH_FAIL",
+                            "$name/$file patch exact nahi laga — READ karke dobara")
+                        ActionResult(false,
+                            "PATCH_PROJECT_FILE('$name/$file') -> purani line exact ek jagah nahi mili; READ_PROJECT karke sahi line do")
+                    } else {
+                        val written = ProjectStore.writeFile(
+                            context, name, file, patched)
+                        val v = ProjectStore.validateProject(context, name)
+                        lastBuildValidation = v
+                        lastBuildWritten = written
+                        lastBuildProject = name
+                        ActionResult(written,
+                            "PATCH_PROJECT_FILE('$name/$file', written=$written) -> validation=${if (v.ok) "OK" else "FAILED ${v.missingFiles} ${v.emptyFiles} ${v.invalidRefs}"}")
+                    }
                 }
             }
 

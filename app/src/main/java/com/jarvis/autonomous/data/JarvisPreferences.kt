@@ -207,6 +207,13 @@ class JarvisPreferences(context: Context) {
         get() = prefs.getBoolean("captcha_auto_solve_allowed", false)
         set(value) = prefs.edit().putBoolean("captcha_auto_solve_allowed", value).apply()
 
+    // 2.1.0: browser har step pehle puche (step-confirm mode),
+    // default FALSE; goal me "har step pehle puche" bolne par
+    // us kaam ke liye bhi chalta hai.
+    var browserStepConfirm: Boolean
+        get() = prefs.getBoolean("browser_step_confirm", false)
+        set(value) = prefs.edit().putBoolean("browser_step_confirm", value).apply()
+
     // 1.41.0 (vc 106) — Shizuku agent hands: one-time "always
     // allow", default FALSE. The hands NEVER run unless this is
     // true at the moment of use AND Shizuku is Ready — the flag is

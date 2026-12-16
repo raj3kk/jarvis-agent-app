@@ -88,7 +88,10 @@ object ProjectStore {
     fun sanitizeProjectName(name: String): String {
         val clean = name.trim().replace(Regex("[^A-Za-z0-9._-]+"), "-").trim('-')
         if (clean == "." || clean == "..") return "jarvis-project"
-        return clean.ifBlank { "jarvis-project" }.take(60)
+        // 2.1.0 F-20: .hidden naam list se gum hota tha.
+        val noDot = clean.trimStart('.')
+        if (noDot.isBlank()) return "jarvis-project"
+        return noDot.ifBlank { "jarvis-project" }.take(60)
     }
 
     /** B-M5: raw names the UI must refuse outright, before any
@@ -111,6 +114,10 @@ object ProjectStore {
         if (segments.isEmpty()) return null
         if (segments.any { it == ".." || it == "." }) return null
         if (segments.any { !it.matches(Regex("[A-Za-z0-9._-]+")) }) return null
+        // 2.1.0 F-20: .env/secret file project me kabhi nahi.
+        if (segments.any { it.startsWith(".") }) return null
+        if (segments.last().lowercase() in
+            setOf(".env", "credentials.json", "id_rsa")) return null
         return segments.joinToString("/")
     }
 
@@ -225,6 +232,20 @@ object ProjectStore {
         if (!File(dir, "backend/README.md").exists()) {
             writeFile(context, name, "backend/README.md", backendReadme(name))
         }
+        // 2.1.0 F-19: api.md README me tha par banta nahi tha.
+        if (!File(dir, "backend/api.md").exists()) {
+            writeFile(context, name, "backend/api.md", backendApiMd(name))
+        }
+        // 2.1.0: project manifest (type + file list).
+        runCatching {
+            val files = listProjects(context)
+                .firstOrNull { it.name == name }?.files ?: emptyList()
+            writeFile(context, name, "project.json",
+                ProjectBundle2100.manifestJson(name, files))
+        }.onFailure {
+            JarvisStateRepository.addDiagnostic(
+                "website", "MANIFEST_FAIL", "project.json nahi bana: ${it.message}")
+        }
         recordLastTouched(context, name)
         return dir
     }
@@ -273,6 +294,13 @@ object ProjectStore {
         if (content.isBlank()) {
             return WriteResult(false, false)
         }
+        // 2.1.0 F-20: size cap — bahut badi file preview maregi.
+        if (content.length > 2_000_000) {
+            JarvisStateRepository.addDiagnostic(
+                "website", "FILE_TOO_BIG",
+                "$safe bahut badi hai (${content.length / 1024}KB) — nahi likhi")
+            return WriteResult(false, false)
+        }
         val dir = projectDir(context, project)
         val file = File(dir, safe)
         // 1.80.0: keep the previous version before any overwrite so
@@ -280,7 +308,16 @@ object ProjectStore {
         // snapshot per burst of writes, not one per file).
         if (file.exists() && file.readText() != content) snapshotProject(context, dir.name)
         file.parentFile?.mkdirs()
-        val ok = runCatching { file.writeText(content) }.isSuccess
+        // Atomic write: pehle temp, phir rename — crash beech me
+        // aadhi file nahi bachegi.
+        val ok = runCatching {
+            val tmp = File(file.parentFile, file.name + ".tmp-jarvis")
+            tmp.writeText(content)
+            if (!tmp.renameTo(file)) { file.writeText(content); tmp.delete() }
+        }.onFailure {
+            JarvisStateRepository.addDiagnostic(
+                "website", "WRITE_FAIL", "$safe likhna fail: ${it.message}")
+        }.isSuccess
         if (!ok) return WriteResult(false, false)
         val exported = exportToDocuments(context, dir.name, safe, content)
         recordLastTouched(context, dir.name)
@@ -927,8 +964,13 @@ object ProjectStore {
             var body = '';
             req.on('data', function (chunk) { body += chunk; });
             req.on('end', function () {
-              var parsed = JSON.parse(body || '{}');
-              var created = { id: items.length + 1, name: parsed.name || '', detail: parsed.detail || '' };
+              var parsed;
+              try { parsed = JSON.parse(body || '{}'); }
+              catch (e) { sendJson(res, 400, { error: 'galat JSON' }); return; }
+              if (!parsed.name) { sendJson(res, 400, { error: 'name chahiye' }); return; }
+              var maxId = 0;
+              for (var j = 0; j < items.length; j++) { if (items[j].id > maxId) maxId = items[j].id; }
+              var created = { id: maxId + 1, name: parsed.name || '', detail: parsed.detail || '' };
               items.push(created);
               sendJson(res, 201, created);
             });
