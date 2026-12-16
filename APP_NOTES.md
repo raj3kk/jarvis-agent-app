@@ -1,5 +1,29 @@
 # APP_NOTES — Jarvis
 
+## 2.1.1-PRO (vc176) — Signin/fetch/queue jad fix (2026-12-16 22:27 report)
+User: signin teeno me nahi hota, signin wala browser alag lagta
+hai; fetch bina matlab; queue bina matlab. Jad saboot ke saath:
+- Signin EK browser: HUD signin ab SDK ki asal login lanes me
+  (Gemini|login pehle Google pakka, phir Flow|login,
+  ChatGPT|login har ek apni lane me verify), lane destroy kabhi
+  nahi, profile naam diagnostic me. Pehle throwaway alag
+  WebView banta tha (attach bhi nahi) — session lane tak
+  pahuncha hi nahi. Lane na mile to visible login sach, alag
+  browser kabhi nahi. Preview front login lane pehle (purani
+  guest page wala bhram band). Password/OTP save kabhi nahi,
+  captcha visible hi.
+- Fetch sirf matlab ka: Brain Test idle loop band (per-second
+  tick sirf kaam/signin chalte hue, idle fetch=0), section
+  khulte hi lane garam/fetch band, kaam khatm par aakhri state
+  ek baar phir chup.
+- Queue sirf matlab ka: queue sirf bhaari kaam (image/video/
+  file/website/code/longterm/research); chat/decide/live/
+  details turant, queue me nahi. File-kaam dedupe (wahi kaam
+  ek hi item), position saaf ek line, purana pending kaam
+  (30 min se purana) login par bina bole nahi chalega.
+- SDK AAR v0.4.7 waisa hi (app parat fix, guide badlav nahi).
+- Delivered != phone-verified. Install OVER old.
+
 ## 2.1.0-PRO (vc175) — Pura audit FIX (2026-12-16 20:08-20:15 orders)
 Audit F-01..F-30 + SDK/skills + automation/security. Dono
 skills pura, jad pehle TDD.

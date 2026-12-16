@@ -50,6 +50,14 @@ object PendingBrainTask {
     suspend fun runAfterLogin(prefs: JarvisPreferences, context: Context? = null): Boolean {
         val task = load() ?: return false
         clear()
+        // 2.1.1: purana pending kaam login par bina bole khud
+        // nahi chalega (silent-start) — sirf taaza (30 min) wala.
+        if (!Brain211Policy.pendingFresh(
+                task.atMs, System.currentTimeMillis())) {
+            JarvisStateRepository.addDiagnostic("brain",
+                "PENDING_BRAIN_STALE", "work=${task.work} purana, nahi chalaya")
+            return false
+        }
         val outcome = BrainSdk.adapter(prefs).run(
             task.work, task.prompt,
             onProgress = { line ->

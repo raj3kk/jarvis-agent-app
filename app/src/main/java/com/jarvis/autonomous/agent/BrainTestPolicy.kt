@@ -102,7 +102,13 @@ object BrainTestPolicy {
         provider: String, mode: String, keys: List<String>
     ): String? {
         if (keys.isEmpty()) return null
-        if (provider.isBlank()) return keys.last()
+        if (provider.isBlank()) {
+            // 2.1.1: login lane pehle — purani guest page front
+            // dikhna hi "signin nahi hua" wala bhram tha.
+            return keys.lastOrNull {
+                it.substringAfter("|").equals("login", ignoreCase = true)
+            } ?: keys.last()
+        }
         val exact = keys.lastOrNull {
             it.equals("$provider|$mode", ignoreCase = true)
         }
