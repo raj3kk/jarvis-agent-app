@@ -532,7 +532,17 @@ class MainActivity : ComponentActivity() {
             "launch", "LAUNCH_START", "MainActivity created (launcher tap)."
         )
         // 2.0.5: Brain SDK Jarvis ke andar init (alag app nahi).
-        BrainSdk.init(this)
+        // 2.0.9 startup crash guard: Brain init pehle paint ke
+        // baad, guard ke andar — SDK ki koi gadbadi app khulna
+        // kabhi na roke ("khulte hi band" wala loop band).
+        window.decorView.postDelayed({
+            runCatching {
+                if (!isFinishing && !isDestroyed &&
+                    JarvisPreferences(this).brainEnabled) {
+                    BrainSdk.init(this)
+                }
+            }
+        }, 900L)
         // 2.0.7: login chahiye tab HUD popup khud khule.
         BrainSigninGate.register(this)
         // 1.4.4 per-launch guard window: reset HOME/BACK blocking

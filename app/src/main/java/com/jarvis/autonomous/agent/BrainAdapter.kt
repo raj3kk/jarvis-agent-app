@@ -120,6 +120,10 @@ class BrainAdapter(
         start: (BrainCallback) -> Unit
     ): BrainOutcome {
         val timeout = attemptTimeoutMs ?: timeoutOverrideMs ?: BrainRouting.timeoutMs(work)
+        // 2.0.9 J2: aakhri partial yaad rakho — reply browser par
+        // dikha ho aur final callback timeout/error/khaali aaye
+        // to wahi catch hoga, gira nahi diya jayega.
+        val lastPartial = java.util.concurrent.atomic.AtomicReference("")
         val outcome = withTimeoutOrNull(timeout) {
             suspendCancellableCoroutine<BrainOutcome> { cont ->
                 val done = AtomicBoolean(false)
@@ -150,7 +154,23 @@ class BrainAdapter(
                                 )
                             )
                             else -> finish(
-                                BrainOutcome.Success(
+                                if (parsed.text.isBlank() &&
+                                    parsed.files.isEmpty()
+                                ) {
+                                    BrainCatchPolicy.catchOutcome(
+                                        lastPartial.get(), provider, modeName,
+                                        "empty_final"
+                                    ) ?: BrainOutcome.Success(
+                                        text = parsed.text,
+                                        files = parsed.files,
+                                        provider = provider,
+                                        mode = modeName,
+                                        state = parsed.state,
+                                        hostAction = parsed.hostAction,
+                                        countMismatch = parsed.countMismatch,
+                                        settingsReport = parsed.settingsReport
+                                    )
+                                } else BrainOutcome.Success(
                                     text = parsed.text,
                                     files = parsed.files,
                                     provider = provider,
@@ -164,13 +184,21 @@ class BrainAdapter(
                         }
                     }
                     override fun onPartial(text: String) {
+                        if (text.isNotBlank()) lastPartial.set(text)
                         runCatching { onPartial?.invoke(text) }
                     }
                     override fun onProgress(haalat: String) {
                         runCatching { onProgress?.invoke(haalat) }
                     }
                     override fun onError(code: String, wajah: String) {
-                        finish(BrainOutcome.Failure(
+                        // Reply dikh chuka ho to error par bhi catch.
+                        val caught = if (code in setOf(
+                                "human_required", "login_chahiye",
+                                "login_required", "quota_exceeded", "quota")
+                        ) null else BrainCatchPolicy.catchOutcome(
+                            lastPartial.get(), provider, modeName,
+                            code.ifBlank { "failed" })
+                        finish(caught ?: BrainOutcome.Failure(
                             code.ifBlank { "failed" },
                             BrainRouting.errorLine(code, wajah),
                             wajah = wajah
@@ -197,9 +225,12 @@ class BrainAdapter(
                 }
             }
         }
-        return outcome ?: BrainOutcome.Failure(
-            "timeout", BrainRouting.errorLine("timeout", "")
-        )
+        return outcome
+            ?: BrainCatchPolicy.catchOutcome(
+                lastPartial.get(), provider, modeName, "timeout")
+            ?: BrainOutcome.Failure(
+                "timeout", BrainRouting.errorLine("timeout", "")
+            )
     }
 
     /**
@@ -397,6 +428,30 @@ class BrainAdapter(
         }
     }
 
+    /**
+     * 2.0.9 J3: bhaari Brain kaam queue me kram se — ek samay
+     * ek, RAM/heat seemit. Queue position status me dikhe.
+     * Andar ke helper (selfHelp) queue se bahar hain, warna
+     * queue ke andar queue = deadlock.
+     */
+    private suspend fun queued(
+        work: BrainWork,
+        onProgress: ((String) -> Unit)?,
+        block: suspend () -> BrainOutcome
+    ): BrainOutcome = try {
+        BrainWorkQueue.enqueue(work.name, { position ->
+            runCatching {
+                onProgress?.invoke(BrainWorkQueue.positionLine(position))
+            }
+        }) { block() }
+    } catch (full: BrainWorkQueue.QueueFull) {
+        BrainOutcome.Failure(
+            "queue_full",
+            "Bahut kaam queue me hai bhai — pehle wale khatm " +
+                "hone do, phir ye wala bolo. Koi kaam gira nahi hai.",
+            0)
+    }
+
     /** Chat/research/longterm/website/code/details/image/video/live-info — Auto/strict. */
     suspend fun run(
         work: BrainWork,
@@ -408,6 +463,7 @@ class BrainAdapter(
         val clean = BrainTrainPolicy.redactForBrain(prompt, work).text
         val fullPrompt = BrainRouting.promptPrefix(work) + clean
         return deduped(work, fullPrompt) {
+          queued(work, onProgress) {
             val first = withStatusTicker(work, onProgress) {
                 autoLoop(work, onPartial, onProgress, goal = clean) { attempt, cb ->
                 when (work) {
@@ -432,6 +488,7 @@ class BrainAdapter(
                     transport.chat(attempt.provider, attempt.mode, simple, cb)
                 }
             } else first
+          }
         }
     }
 
@@ -439,7 +496,10 @@ class BrainAdapter(
      * Brain.decide sahi API (guide S7/G-4): JSON na aaye to
      * human_se_pucho sach — chat-JSON backup se dusra quota nahi.
      */
-    suspend fun decide(trigger: String, context: String): BrainOutcome {
+    suspend fun decide(trigger: String, context: String): BrainOutcome =
+        queued(BrainWork.DECIDE, null) { decideQueued(trigger, context) }
+
+    private suspend fun decideQueued(trigger: String, context: String): BrainOutcome {
         val cleanContext = BrainTrainPolicy.redactForBrain(context).text
         val first = awaitOutcome(BrainWork.DECIDE, "auto", "guest", null,
             BrainAuto.attemptTimeoutMs(BrainWork.DECIDE,
@@ -465,7 +525,8 @@ class BrainAdapter(
         onPartial: ((String) -> Unit)? = null
     ): BrainOutcome {
         val clean = BrainTrainPolicy.redactForBrain(prompt, BrainWork.FILE).text
-        return withStatusTicker(BrainWork.FILE, onProgress) {
+        return queued(BrainWork.FILE, onProgress) {
+          withStatusTicker(BrainWork.FILE, onProgress) {
             autoLoop(BrainWork.FILE, onPartial, onProgress, goal = clean) { attempt, cb ->
             if (attempt.provider == "aimode" && attempt.mode == "guest") {
                 transport.chatWithFilesGuest(clean, files, cb)
@@ -473,6 +534,7 @@ class BrainAdapter(
                 transport.chatWithFiles(attempt.provider, attempt.mode, clean, files, cb)
             }
             }
+          }
         }
     }
 
@@ -480,7 +542,10 @@ class BrainAdapter(
      * Analyze ek hi baar — fail par wahi file dusre provider ko
      * dobara upload nahi (privacy G-9). File naam asal extension ke saath.
      */
-    suspend fun analyze(fileName: String, bytes: ByteArray, question: String): BrainOutcome {
+    suspend fun analyze(fileName: String, bytes: ByteArray, question: String): BrainOutcome =
+        queued(BrainWork.FILE, null) { analyzeQueued(fileName, bytes, question) }
+
+    private suspend fun analyzeQueued(fileName: String, bytes: ByteArray, question: String): BrainOutcome {
         val first = awaitOutcome(BrainWork.FILE, "auto", "guest", null,
             BrainAuto.attemptTimeoutMs(BrainWork.FILE,
                 timeoutOverrideMs ?: BrainAuto.totalBudgetMs(BrainWork.FILE))) { cb ->

@@ -109,7 +109,11 @@ fun BrainTestScreen(prefs: JarvisPreferences) {
     // (SDK attach container wapas le jaye to har second phir
     // preview me), state + teeno status + try-window samay.
     LaunchedEffect(Unit) {
-        BrainHudSignin.unwrapActivity(context)?.let { BrainSdk.init(it) }
+        // 2.0.9: section ki koi galti app band na kare — har
+        // kadam guard ke andar, fail par sach line.
+        runCatching {
+            BrainHudSignin.unwrapActivity(context)?.let { BrainSdk.init(it) }
+        }
         // Khaali haalat me lane garam — section khulte hi asal
         // browser dikhe (sirf page khulta hai, quota nahi).
         launch(Dispatchers.IO) {
@@ -120,15 +124,17 @@ fun BrainTestScreen(prefs: JarvisPreferences) {
             }
         }
         while (true) {
-            tickMs = System.currentTimeMillis()
-            stateMap = withContext(Dispatchers.IO) { BrainSdk.state() }
-            loggedIn = BrainSdk.loggedIn()
-            previewHost?.let { host ->
-                val attach = BrainPreviewBridge.attachTo(
-                    host,
-                    chosenAttempt?.provider ?: "",
-                    chosenAttempt?.mode ?: "")
-                previewLine = attach.line
+            runCatching {
+                tickMs = System.currentTimeMillis()
+                stateMap = withContext(Dispatchers.IO) { BrainSdk.state() }
+                loggedIn = BrainSdk.loggedIn()
+                previewHost?.let { host ->
+                    val attach = BrainPreviewBridge.attachTo(
+                        host,
+                        chosenAttempt?.provider ?: "",
+                        chosenAttempt?.mode ?: "")
+                    previewLine = attach.line
+                }
             }
             delay(1_000L)
         }
@@ -534,14 +540,13 @@ fun BrainTestScreen(prefs: JarvisPreferences) {
                     fontWeight = FontWeight.Bold, fontSize = 15.sp)
                 // ASAL BROWSER: SDK container yahi reparent hota hai
                 AndroidView(
-                    factory = { ctx ->
-                        FrameLayout(ctx).also { host ->
-                            previewHost = host
-                            previewLine = BrainPreviewBridge.attachTo(
-                                host,
-                                chosenAttempt?.provider ?: "",
-                                chosenAttempt?.mode ?: "").line
-                        }
+                    // 2.0.9: factory me state write nahi (composition
+                    // ke beech state badalna crash/loop ka raasta
+                    // tha) — host sirf banta hai, attach har-second
+                    // wale guarded loop me hota hai.
+                    factory = { ctx -> FrameLayout(ctx) },
+                    update = { host ->
+                        if (previewHost !== host) previewHost = host
                     },
                     modifier = Modifier
                         .fillMaxWidth()

@@ -14,6 +14,15 @@ package com.jarvis.autonomous.data
 object PageState1980 {
 
     const val MAX_BACK_STACK = 12
+
+    /**
+     * 2.0.9 startup crash jad: Brain Test (30) saved tab hone par
+     * app khulte hi wahi section restore hota tha — SDK browser
+     * container reparent + lane garam startup ke pehle pal me,
+     * crash loop ("khulte hi band"). Ye section startup par
+     * KABHI restore nahi hoga; user drawer se khud kholega.
+     */
+    val NEVER_RESTORE_TABS: Set<Int> = setOf(30)
     const val MAX_DRAFT_CHARS = 2000
     const val FRESH_MS = 7L * 24 * 60 * 60 * 1000
 
@@ -89,6 +98,7 @@ object PageState1980 {
         if (pendingPreview && projectsTab in validTabs) return projectsTab
         val s = snapshot ?: return 0
         if (s.tab !in validTabs) return 0
+        if (s.tab in NEVER_RESTORE_TABS) return 0
         if (s.updatedAtMs <= 0L || nowMs - s.updatedAtMs > FRESH_MS) return 0
         if (nowMs < s.updatedAtMs - 60_000L) return 0
         return s.tab

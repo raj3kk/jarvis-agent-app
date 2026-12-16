@@ -1,5 +1,44 @@
 # APP_NOTES — Jarvis
 
+## 2.0.9-PRO (vc174) — Startup crash jad fix + signin teeno + reply catch + kaam queue (2026-12-16)
+Report 10:48 IST "Jarvis khulte hi band ho jata hai crash",
+jod 10:52 (signin teeno, reply catch, queue) + 10:53 (har
+workflow verify). Skills dono pura (superpowers systematic-
+debugging/TDD/verification + gstack qa/review/ship).
+- **Startup crash jad:** Brain Test (30) saved tab hone par app
+  khulte hi wahi section restore hota tha — SDK browser
+  container reparent + lane garam startup ke pehle pal me,
+  crash loop. Ab section 30 startup par kabhi restore nahi
+  (Command khulta hai, Brain Test drawer se khud kholo);
+  Brain init pehle paint ke baad guarded; Brain Test har-second
+  loop + preview factory state-write guard. App khulna Brain
+  ki gadbadi se kabhi nahi rukega.
+- **Signin teeno pura sahi kram:** jad — HUD signin default
+  profile me hota tha, SDK login lane "login" profile me hai,
+  session wahan pahuncha hi nahi; guest textarea ko signin
+  samajh kar ruk jata tha; SDK logged_in flag kabhi mark nahi
+  hua. Ab: Gmail password popup ke baad PEHLE Google signin
+  pakka (login profile, account-button pehchan, field khaali
+  ho to dobara bharo), phir teeno Gemini→Flow→ChatGPT kram
+  se trigger (Sign in/Continue with Google + account chooser
+  user wala), pakka verify par hi logged_in mark. Password/
+  OTP one-time save kabhi nahi, OTP HUD me, captcha visible.
+- **Reply catch:** jad — partial (browser par dikha reply)
+  adapter bhool jata tha, timeout/error/khaali final par pura
+  jawab gir jata tha. Ab aakhri partial yaad rehta hai, pakka
+  jawab-jaisa partial timeout/error/khaali par catch hokar
+  result banta hai; status-filler jawab nahi banta.
+- **Kaam queue:** bhaari Brain kaam ek samay EK, baaki FIFO
+  queue me kram se (position status me dikhta hai, cap 20 par
+  saaf mana) — RAM kam, phone garam nahi, zyada kaam ek saath
+  aaye to kram se chale, koi gira nahi.
+- **Workflow verify:** crash/startup, signin teeno, catch,
+  queue, Brain Test, chat/image/video/file, auto provider —
+  unit mock + emulator asal launch (saved Brain Test tab ke
+  saath bhi) + SDK emulator test.
+- Delivered != phone-verified. Install OVER old, uninstall
+  kabhi nahi.
+
 ## 2.0.8-PRO (vc173) — Brain Test section (2026-12-16)
 User order 06:46 + jod 06:48 IST. Skills dono pura (superpowers
 writing-plans/TDD/verification + gstack review/qa/ship).
