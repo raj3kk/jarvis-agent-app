@@ -1,5 +1,33 @@
 # APP_NOTES — Jarvis
 
+## 2.1.0-PRO (vc175) — Pura audit FIX (2026-12-16 20:08-20:15 orders)
+Audit F-01..F-30 + SDK/skills + automation/security. Dono
+skills pura, jad pehle TDD.
+- Drawer section 28 Subagent Team khulega; UiContracts 0-30.
+- BrainSdk rotation par nayi Activity se re-init, init-fail
+  diagnostic; queue nested deadlock jad fix + atomic cap;
+  reply catch status-shabd wala asal jawab bhi pakde.
+- Website/SDK project: SDK lane multi-file bundle (code/file/
+  SQL) fetch/parse+continuation, project manifest/import,
+  READ_PROJECT/LIST_PROJECTS/PATCH_PROJECT_FILE, preview
+  console-error pakad, plan phrase badi, repair-jaal band,
+  backend api.md + server.js bug fix, .env/size/hidden seema.
+  "SDK se seedha website banao" bundle lane chalata hai.
+- Browser: select/check/click_selector/scroll/download agent
+  bhasha me; ruke to screenshot+info "ye kar raha hun, yahan
+  ab kya karun"; step-confirm mode (goal phrase ya pref) har
+  step pehle puche, sab-allow bhi.
+- Popup samajh ke band: JS alert padh-log, confirm surakshit
+  Yes/khatarnak No+ask, prompt cancel+ask, DOM modal/cookie
+  Reject pehle, popup tab close, permission deny log. SDK
+  lane andar popup AAR me hai (source nahi) — app parat policy.
+- Silent fail: Brain/browser/website lane diagnostic log.
+- Captcha silent auto-solve kabhi nahi; opt-in default-off,
+  dikhta hua hi, agent park. Password/OTP save nahi, money
+  user, delete confirm bina nahi.
+- Delivered != phone-verified. Install OVER old.
+
+
 ## 2.0.9-PRO (vc174) — Startup crash jad fix + signin teeno + reply catch + kaam queue (2026-12-16)
 Report 10:48 IST "Jarvis khulte hi band ho jata hai crash",
 jod 10:52 (signin teeno, reply catch, queue) + 10:53 (har

@@ -15,12 +15,20 @@ object WebsitePlan2010 {
     private val BUILD_PHRASES = listOf(
         "website banao", "website bana do", "website banado", "website bnao",
         "site banao", "site bana do", "webpage banao", "web page banao",
-        "website banani", "site banani"
+        "website banani", "site banani",
+        // 2.1.0 F-14: phrase seema badi — page/app/tool/project.
+        "portfolio page banao", "page banao", "app banao", "app bana do",
+        "tool banao", "calculator banao", "project banao", "project bana do",
+        "landing page banao", "dashboard banao", "website banaiye",
+        "site banaiye", "web app banao"
     )
 
     fun isWebsiteBuildRequest(text: String): Boolean {
-        val g = text.lowercase()
+        val g = text.lowercase().trim()
         if (BUILD_PHRASES.none { it in g }) return false
+        // Sawal plan-first nahi.
+        if (g.endsWith("?") || listOf("kaise banti", "kaise banau",
+                "kya hota").any { it in g }) return false
         // Edit existing site plan-first nahi — seedha edit.
         if (listOf("badal do", "rang badal", "add kar do is website me")
             .any { it in g }

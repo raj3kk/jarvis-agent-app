@@ -94,7 +94,10 @@ object BrowserAgentPolicy {
         // build one comparison (the driver handles it; there is no
         // JobEngine step for it). Headless upload — upload a
         // PRE-STAGED file (Downloads/Jarvis) with no picker.
-        "compare_tabs", "upload_file"
+        "compare_tabs", "upload_file",
+        // 2.1.0 F-23: form ke hisse agent bhasha me — JobEngine
+        // me pehle se the, model ko milte nahi the.
+        "select", "check", "click_selector", "scroll", "download"
     )
 
     // ---- 1. Speak rule -----------------------------------------
@@ -220,7 +223,11 @@ object BrowserAgentPolicy {
         // the staged file (bare name in Downloads/Jarvis, or a
         // path under it) + the file input's selector.
         val urls: List<String> = emptyList(),
-        val file: String = ""
+        val file: String = "",
+        // 2.1.0 F-23: select value / check checked / scroll to.
+        val value: String = "",
+        val checked: Boolean = true,
+        val scrollTo: String = ""
     )
 
     /**
@@ -384,6 +391,39 @@ object BrowserAgentPolicy {
                     if (selector.isEmpty()) return null
                     BrowserAgentStep(action = action, file = file, selector = selector)
                 }
+                "select" -> {
+                    val selector = obj.optString("selector", "").trim()
+                    if (selector.isEmpty() || !obj.has("value")) return null
+                    BrowserAgentStep(action = action, selector = selector,
+                        value = obj.optString("value", ""))
+                }
+                "check" -> {
+                    val selector = obj.optString("selector", "").trim()
+                    if (selector.isEmpty()) return null
+                    BrowserAgentStep(action = action, selector = selector,
+                        checked = obj.optBoolean("checked", true))
+                }
+                "click_selector" -> {
+                    val selector = obj.optString("selector", "").trim()
+                    if (selector.isEmpty()) return null
+                    BrowserAgentStep(action = action, selector = selector)
+                }
+                "scroll" -> {
+                    val to = obj.optString("to", "").trim().lowercase()
+                    val selector = obj.optString("selector", "").trim()
+                    if (to.isEmpty() && selector.isEmpty() &&
+                        !obj.has("y") && !obj.has("dy")) return null
+                    BrowserAgentStep(action = action, selector = selector,
+                        scrollTo = to,
+                        y = obj.optInt("y", -1), y2 = obj.optInt("dy", 0))
+                }
+                "download" -> {
+                    val url = obj.optString("url", "").trim()
+                    val selector = obj.optString("selector", "").trim()
+                    if (url.isEmpty() && selector.isEmpty()) return null
+                    BrowserAgentStep(action = action, url = url,
+                        selector = selector, key = obj.optString("key", "download"))
+                }
                 "done" -> {
                     val result = obj.optString("result", "").trim()
                     if (result.isEmpty()) return null
@@ -515,6 +555,30 @@ object BrowserAgentPolicy {
                 put("action", "upload_staged")
                 put("file", step.file)
                 put("selector", step.selector)
+            }
+            "select" -> JSONObject().apply {
+                put("action", "select"); put("selector", step.selector)
+                put("value", step.value)
+            }
+            "check" -> JSONObject().apply {
+                put("action", "check"); put("selector", step.selector)
+                put("checked", step.checked)
+            }
+            "click_selector" -> JSONObject().apply {
+                put("action", "click_selector"); put("selector", step.selector)
+            }
+            "scroll" -> JSONObject().apply {
+                put("action", "scroll")
+                if (step.scrollTo.isNotBlank()) put("to", step.scrollTo)
+                if (step.selector.isNotBlank()) put("selector", step.selector)
+                if (step.y >= 0) put("y", step.y)
+                if (step.y2 != 0) put("dy", step.y2)
+            }
+            "download" -> JSONObject().apply {
+                put("action", "download")
+                if (step.url.isNotBlank()) put("url", step.url)
+                if (step.selector.isNotBlank()) put("selector", step.selector)
+                put("key", step.key.ifBlank { "download" })
             }
             else -> null
         }

@@ -11,6 +11,7 @@ import android.webkit.WebViewClient
 import androidx.webkit.UserAgentMetadata
 import androidx.webkit.WebSettingsCompat
 import com.jarvis.autonomous.data.JarvisPreferences
+import com.jarvis.autonomous.data.JarvisStateRepository
 
 /**
  * 1.15.0-PRO (redesign R0) — shared WebView setup for the Whop/AutoClip-style
@@ -53,6 +54,38 @@ object JarvisBrowserSetup {
 
     internal fun markRenderGone() {
         renderGone = true
+    }
+
+    /** 2.1.0 popup: samajh ke band + log, andha cancel nahi. */
+    fun handleJsAlert(message: String?, result: android.webkit.JsResult?) {
+        val v = PopupPolicy2100.decideAlert(message)
+        JarvisStateRepository.addDiagnostic("browser", "POPUP_ALERT", v.logLine)
+        result?.confirm()
+    }
+
+    fun handleJsConfirm(message: String?, result: android.webkit.JsResult?) {
+        val v = PopupPolicy2100.decideConfirm(message)
+        JarvisStateRepository.addDiagnostic("browser", "POPUP_CONFIRM", v.logLine)
+        when (v.decision) {
+            PopupPolicy2100.Decision.CONFIRM -> result?.confirm()
+            else -> {
+                result?.cancel()
+                JarvisStateRepository.addChatMessage("Jarvis", v.logLine)
+            }
+        }
+    }
+
+    fun handleJsPrompt(message: String?, result: android.webkit.JsPromptResult?) {
+        val v = PopupPolicy2100.decidePrompt(message)
+        JarvisStateRepository.addDiagnostic("browser", "POPUP_PROMPT", v.logLine)
+        result?.cancel()
+        JarvisStateRepository.addChatMessage("Jarvis", v.logLine)
+    }
+
+    fun handlePermissionDeny(what: String, origin: String?) {
+        JarvisStateRepository.addDiagnostic(
+            "browser", "PERMISSION_DENY",
+            "Site ne $what manga (${origin ?: "?"}) — deny kiya, browsing ke liye zaroori nahi.")
     }
 
     /**
@@ -252,6 +285,7 @@ object JarvisBrowserSetup {
      */
     fun silentDenyChromeClient(): WebChromeClient = object : WebChromeClient() {
         override fun onPermissionRequest(request: PermissionRequest) {
+            handlePermissionDeny("camera/mic", request.origin?.toString())
             request.deny()
         }
 
@@ -259,6 +293,7 @@ object JarvisBrowserSetup {
             origin: String,
             callback: GeolocationPermissions.Callback
         ) {
+            handlePermissionDeny("location", origin)
             callback.invoke(origin, false, false)
         }
 
@@ -268,7 +303,7 @@ object JarvisBrowserSetup {
             message: String?,
             result: android.webkit.JsResult?
         ): Boolean {
-            result?.cancel()
+            handleJsAlert(message, result)
             return true
         }
 
@@ -278,7 +313,7 @@ object JarvisBrowserSetup {
             message: String?,
             result: android.webkit.JsResult?
         ): Boolean {
-            result?.cancel()
+            handleJsConfirm(message, result)
             return true
         }
 
@@ -289,7 +324,7 @@ object JarvisBrowserSetup {
             defaultValue: String?,
             result: android.webkit.JsPromptResult?
         ): Boolean {
-            result?.cancel()
+            handleJsPrompt(message, result)
             return true
         }
     }
@@ -308,6 +343,7 @@ object JarvisBrowserSetup {
      */
     fun stagedUploadChromeClient(): WebChromeClient = object : WebChromeClient() {
         override fun onPermissionRequest(request: PermissionRequest) {
+            handlePermissionDeny("camera/mic", request.origin?.toString())
             request.deny()
         }
 
@@ -315,6 +351,7 @@ object JarvisBrowserSetup {
             origin: String,
             callback: GeolocationPermissions.Callback
         ) {
+            handlePermissionDeny("location", origin)
             callback.invoke(origin, false, false)
         }
 
@@ -324,7 +361,7 @@ object JarvisBrowserSetup {
             message: String?,
             result: android.webkit.JsResult?
         ): Boolean {
-            result?.cancel()
+            handleJsAlert(message, result)
             return true
         }
 
@@ -334,7 +371,7 @@ object JarvisBrowserSetup {
             message: String?,
             result: android.webkit.JsResult?
         ): Boolean {
-            result?.cancel()
+            handleJsConfirm(message, result)
             return true
         }
 
@@ -345,7 +382,7 @@ object JarvisBrowserSetup {
             defaultValue: String?,
             result: android.webkit.JsPromptResult?
         ): Boolean {
-            result?.cancel()
+            handleJsPrompt(message, result)
             return true
         }
 

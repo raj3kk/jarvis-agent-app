@@ -36,7 +36,11 @@ data class PendingBrowserNeed(
     val currentUrl: String,
     val question: String,
     /** When the need was parked (epoch ms). 0 = unknown (old rows). */
-    val createdAtMs: Long = 0L
+    val createdAtMs: Long = 0L,
+    // 2.1.0 F-21: rukne par screenshot+info.
+    val pageTitle: String = "",
+    val pageInfo: String = "",
+    val hasScreenshot: Boolean = false
 )
 
 object PendingBrowserNeedStore {
@@ -49,6 +53,9 @@ object PendingBrowserNeedStore {
         put("currentUrl", need.currentUrl)
         put("question", need.question)
         put("createdAtMs", need.createdAtMs)
+        put("pageTitle", need.pageTitle)
+        put("pageInfo", need.pageInfo)
+        put("hasScreenshot", need.hasScreenshot)
     }
 
     /** Decode a section value back. Null on null / wrong type / missing taskId. */
@@ -62,7 +69,10 @@ object PendingBrowserNeedStore {
             tabId = obj.optString("tabId", ""),
             currentUrl = obj.optString("currentUrl", ""),
             question = obj.optString("question", ""),
-            createdAtMs = obj.optLong("createdAtMs", 0L)
+            createdAtMs = obj.optLong("createdAtMs", 0L),
+            pageTitle = obj.optString("pageTitle", ""),
+            pageInfo = obj.optString("pageInfo", ""),
+            hasScreenshot = obj.optBoolean("hasScreenshot", false)
         )
     }
 

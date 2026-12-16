@@ -51,6 +51,8 @@ object DecisionSchema {
         "COPY_CLIPBOARD", "WAIT", "PASTE_CLIPBOARD", "FLASHLIGHT",
         "VOLUME", "CALL", "SET_ALARM", "SAVE_MEMORY",
         "CREATE_PROJECT", "WRITE_PROJECT_FILE", "RESUME_TASK",
+        // 2.1.0 F-16: edit ke liye READ raasta + patch.
+        "READ_PROJECT", "LIST_PROJECTS", "PATCH_PROJECT_FILE",
         // 1.36.10 (audit 0031 §3 gaps 5, 8): the missing skill
         // executors — HEALTH_READ (cat-health-connect),
         // UPI_HELPER (cat-upi-helper), CHAT_EXPORT (chat export

@@ -33,23 +33,55 @@ object ProjectQuality1980 {
         return open to close
     }
 
-    /** Balanced {}, () ignoring quoted strings (rough smoke test). */
+    /** Balanced {}, () — quote, // aur /* */ comment (apostrophe
+     *  samet) aur regex literal ko samajh kar (2.1.0 jhootha
+     *  fail fix: JS comment me don't = pehle fail hota tha). */
     fun balanced(code: String): Boolean {
         var braces = 0
         var parens = 0
         var quote: Char? = null
         var i = 0
+        var prevSignificant = ' '
         while (i < code.length) {
             val c = code[i]
-            if (quote != null) {
-                if (c == '\\') i++
-                else if (c == quote) quote = null
-            } else when (c) {
-                '"', '\'', '`' -> quote = c
-                '{' -> braces++
-                '}' -> { braces--; if (braces < 0) return false }
-                '(' -> parens++
-                ')' -> { parens--; if (parens < 0) return false }
+            val next = if (i + 1 < code.length) code[i + 1] else ' '
+            when {
+                quote != null -> {
+                    if (c == '\\') i++
+                    else if (c == quote) { quote = null; prevSignificant = 'x' }
+                }
+                c == '/' && next == '/' -> {
+                    while (i < code.length && code[i] != '\n') i++
+                    continue
+                }
+                c == '/' && next == '*' -> {
+                    i += 2
+                    while (i + 1 < code.length &&
+                        !(code[i] == '*' && code[i + 1] == '/')) i++
+                    i++
+                }
+                // Regex literal: = ( , : ! & | ? ke baad /.../ —
+                // division se alag pehchan.
+                c == '/' && prevSignificant in "=(:,!&|?{;[" -> {
+                    i++
+                    var inClass = false
+                    while (i < code.length) {
+                        val r = code[i]
+                        if (r == '\\') i++
+                        else if (r == '[') inClass = true
+                        else if (r == ']') inClass = false
+                        else if (r == '/' && !inClass) break
+                        else if (r == '\n') break
+                        i++
+                    }
+                    prevSignificant = 'x'
+                }
+                c == '"' || c == '\'' || c == '`' -> quote = c
+                c == '{' -> { braces++; prevSignificant = c }
+                c == '}' -> { braces--; if (braces < 0) return false; prevSignificant = c }
+                c == '(' -> { parens++; prevSignificant = c }
+                c == ')' -> { parens--; if (parens < 0) return false; prevSignificant = c }
+                !c.isWhitespace() -> prevSignificant = c
             }
             i++
         }

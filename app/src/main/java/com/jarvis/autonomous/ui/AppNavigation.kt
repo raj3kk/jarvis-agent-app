@@ -93,7 +93,7 @@ data class AppSection(
  */
 val APP_SECTION_GROUPS: List<Pair<String, List<Int>>> = listOf(
     "Baat" to listOf(0, 17),
-    "Kaam" to listOf(13, 15, 4, 18, 19, 21, 22, 23, 24, 25, 26, 27),
+    "Kaam" to listOf(13, 15, 4, 18, 19, 21, 22, 23, 24, 25, 26, 27, 28),
     "Browser & Live" to listOf(5, 14),
     "Seekhna & Yaad" to listOf(3, 9, 10, 20),
     "Phone" to listOf(12, 16, 11),
