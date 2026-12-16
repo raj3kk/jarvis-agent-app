@@ -48,7 +48,7 @@ object BrowserStepConfirm2100 {
         if (pageTitle.isNotBlank()) append("Abhi page hai \"")
             .append(pageTitle.trim()).append("\". ")
         append("Agla step: ").append(stepDesc.trim()).append(". ")
-        if (hasScreenshot) append("Screenshot upar dikha diya hai. ")
+        if (hasScreenshot) append("Upar screenshot dikha diya hai. ")
         append("Yahan ab kya karun — ye step karun? ")
         append("Haan bolo to karunga, \"sab allow karo\" bolo to ")
         append("aage bina puche karunga, nahi bolo to ruk jaunga.")
