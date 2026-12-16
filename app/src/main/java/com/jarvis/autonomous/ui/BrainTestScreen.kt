@@ -120,6 +120,15 @@ fun BrainTestScreen(prefs: JarvisPreferences) {
             }
         }
     }
+    // Host bante hi EK baar attach (lane ho to asal browser
+    // dikhe; lane na ho to sach line). Fetch nahi, loop nahi —
+    // idle me bhi preview khaali nahi rehna chahiye.
+    LaunchedEffect(previewHost) {
+        val host = previewHost ?: return@LaunchedEffect
+        runCatching {
+            previewLine = BrainPreviewBridge.attachTo(host).line
+        }
+    }
     LaunchedEffect(busy, signinBusy) {
         if (!Brain211Policy.shouldTick(busy, signinBusy)) {
             // Kaam khatm: aakhri haalat ek baar, phir chup.
@@ -554,8 +563,8 @@ fun BrainTestScreen(prefs: JarvisPreferences) {
                 AndroidView(
                     // 2.0.9: factory me state write nahi (composition
                     // ke beech state badalna crash/loop ka raasta
-                    // tha) — host sirf banta hai, attach har-second
-                    // wale guarded loop me hota hai.
+                    // tha) — host sirf banta hai; 2.1.1 attach ek
+                    // baar host bante hi + kaam/signin tick par.
                     factory = { ctx -> FrameLayout(ctx) },
                     update = { host ->
                         if (previewHost !== host) previewHost = host
