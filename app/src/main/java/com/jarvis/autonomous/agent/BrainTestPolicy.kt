@@ -105,9 +105,13 @@ object BrainTestPolicy {
         if (provider.isBlank()) {
             // 2.1.1: login lane pehle — purani guest page front
             // dikhna hi "signin nahi hua" wala bhram tha.
-            return keys.lastOrNull {
+            val loginKeys = keys.filter {
                 it.substringAfter("|").equals("login", ignoreCase = true)
-            } ?: keys.last()
+            }
+            return loginKeys.lastOrNull {
+                it.substringBefore("|").lowercase() in
+                    setOf("gemini", "flow", "chatgpt")
+            } ?: loginKeys.lastOrNull() ?: keys.last()
         }
         val exact = keys.lastOrNull {
             it.equals("$provider|$mode", ignoreCase = true)
