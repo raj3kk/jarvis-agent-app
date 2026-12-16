@@ -1,0 +1,637 @@
+package com.jarvis.autonomous.ui
+
+import android.net.Uri
+import android.provider.OpenableColumns
+import android.widget.FrameLayout
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import com.jarvis.autonomous.agent.BrainAttempt
+import com.jarvis.autonomous.agent.BrainCallback
+import com.jarvis.autonomous.agent.BrainHudSignin
+import com.jarvis.autonomous.agent.BrainMediaPolicy
+import com.jarvis.autonomous.agent.BrainMediaSaver
+import com.jarvis.autonomous.agent.BrainOutcome
+import com.jarvis.autonomous.agent.BrainPreviewBridge
+import com.jarvis.autonomous.agent.BrainRouting
+import com.jarvis.autonomous.agent.BrainSdk
+import com.jarvis.autonomous.agent.BrainTestPolicy
+import com.jarvis.autonomous.agent.BrainWork
+import com.jarvis.autonomous.agent.PendingBrainTask
+import com.jarvis.autonomous.data.JarvisPreferences
+import com.jarvis.autonomous.data.JarvisStateRepository
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/**
+ * 2.0.8-PRO (vc173) — Brain Test section (user order 2026-12-16
+ * 06:46 + jod 06:48 IST). Layout user-anusar: RESULT upar, signin
+ * + teeno status (Gemini/Flow/ChatGPT) wahi section me, simple
+ * chat khana + image/file/document/audio/video upload + send,
+ * NICHE SDK background browser ka LIVE preview, report list.
+ *
+ * Preview = ASAL BROWSER (07:07 order): SDK ka background
+ * WebView container (BrainPreviewBridge) preview host me
+ * reparent hokar live dikhta hai, chosen lane front. Section
+ * band hone par container decor ke peeche wapas. Screenshot/
+ * mock kabhi nahi; attach fail ho to sach line + state fallback.
+ *
+ * Send hamesha AUTO (BrainSdk.adapterAuto): login/guest haalat
+ * dekh ke jo chal sakta hai wahi khud chune, fail par 1-minute
+ * try window ke andar agla feasible rasta, phir FAILED hoke
+ * report me save (redacted, password/OTP kabhi nahi).
+ */
+@Composable
+fun BrainTestScreen(prefs: JarvisPreferences) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var result by remember {
+        mutableStateOf("Result yahan upar dikhega — neeche likho, " +
+            "file lagao chaaho to, phir Send dabao.")
+    }
+    var statusLine by remember { mutableStateOf("") }
+    var chosenLine by remember { mutableStateOf("") }
+    var chosenAttempt by remember { mutableStateOf<BrainAttempt?>(null) }
+    var previewLine by remember { mutableStateOf("") }
+    var previewHost by remember { mutableStateOf<FrameLayout?>(null) }
+    var partial by remember { mutableStateOf("") }
+    var progressLine by remember { mutableStateOf("") }
+    var input by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var signinBusy by remember { mutableStateOf(false) }
+    var signinStatus by remember { mutableStateOf("") }
+    var pickedUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
+    var report by remember {
+        mutableStateOf(BrainTestPolicy.parse(prefs.brainTestReportRaw))
+    }
+    var verified by remember {
+        mutableStateOf(parseVerified(prefs.brainTeenoVerifyRaw))
+    }
+    var stateMap by remember { mutableStateOf(BrainSdk.state()) }
+    var loggedIn by remember { mutableStateOf(BrainSdk.loggedIn()) }
+    var sendStartMs by remember { mutableLongStateOf(0L) }
+    var tickMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+
+    // Per-second live refresh: asal browser preview me bana rahe
+    // (SDK attach container wapas le jaye to har second phir
+    // preview me), state + teeno status + try-window samay.
+    LaunchedEffect(Unit) {
+        BrainHudSignin.unwrapActivity(context)?.let { BrainSdk.init(it) }
+        // Khaali haalat me lane garam — section khulte hi asal
+        // browser dikhe (sirf page khulta hai, quota nahi).
+        launch(Dispatchers.IO) {
+            val wajah = BrainPreviewBridge.warmLaneIfEmpty(
+                BrainSdk.loggedIn())
+            if (wajah.isNotBlank()) {
+                withContext(Dispatchers.Main) { previewLine = wajah }
+            }
+        }
+        while (true) {
+            tickMs = System.currentTimeMillis()
+            stateMap = withContext(Dispatchers.IO) { BrainSdk.state() }
+            loggedIn = BrainSdk.loggedIn()
+            previewHost?.let { host ->
+                val attach = BrainPreviewBridge.attachTo(
+                    host,
+                    chosenAttempt?.provider ?: "",
+                    chosenAttempt?.mode ?: "")
+                previewLine = attach.line
+            }
+            delay(1_000L)
+        }
+    }
+
+    // Section band: asal browser container decor ke peeche wapas,
+    // background kaam bina ruke chalta rahe.
+    DisposableEffect(Unit) {
+        onDispose {
+            BrainPreviewBridge.detachToBackground(
+                BrainHudSignin.unwrapActivity(context))
+        }
+    }
+
+    fun saveVerified(names: List<String>) {
+        if (names.isEmpty()) return
+        verified = names
+        prefs.brainTeenoVerifyRaw =
+            names.joinToString(",") + "|" + System.currentTimeMillis()
+    }
+
+    fun saveReport(entry: BrainTestPolicy.Entry) {
+        report = BrainTestPolicy.addEntry(report, entry)
+        prefs.brainTestReportRaw = BrainTestPolicy.serialize(report)
+        JarvisStateRepository.addDiagnostic(
+            "brain", "BRAIN_TEST_RESULT",
+            (if (entry.success) "OK " else "FAILED ") +
+                "${entry.kind} ${entry.provider}|${entry.mode} " +
+                "try=${entry.attempts} ${entry.elapsedMs / 1000}s " +
+                entry.code)
+    }
+
+    val uploadLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            pickedUris = (pickedUris + uris).distinct()
+            statusLine = "${pickedUris.size} file lagi hai — " +
+                "Send dabao, analysis upar result me aayega."
+        }
+    }
+
+    fun fileNameOf(uri: Uri): String = runCatching {
+        context.contentResolver.query(
+            uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null
+        )?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+    }.getOrNull()?.takeIf { it.isNotBlank() }
+        ?: uri.lastPathSegment ?: "file.bin"
+
+    fun send() {
+        if (busy) return
+        val prompt = BrainTestPolicy.effectivePrompt(
+            input, pickedUris.isNotEmpty())
+        if (prompt.isBlank()) {
+            statusLine = "Pehle kuch likho ya file lagao bhai."
+            return
+        }
+        val uris = pickedUris
+        busy = true
+        partial = ""
+        progressLine = ""
+        chosenLine = ""
+        sendStartMs = System.currentTimeMillis()
+        val start = sendStartMs
+        statusLine = "Send ho gaya — auto provider haalat dekh ke " +
+            "khud chun raha hai, har second status neeche preview me."
+        scope.launch(Dispatchers.IO) {
+            // Upload bytes (20MB/file cap, sach line ke saath)
+            val files = mutableListOf<Pair<String, ByteArray>>()
+            val skipped = mutableListOf<String>()
+            var totalBytes = 0L
+            for (uri in uris) {
+                val name = fileNameOf(uri)
+                val bytes = runCatching {
+                    context.contentResolver.openInputStream(uri)
+                        ?.use { it.readBytes() }
+                }.getOrNull()
+                when {
+                    bytes == null -> skipped.add("$name (padhi nahi gayi)")
+                    bytes.size > 20 * 1024 * 1024 ->
+                        skipped.add("$name (20MB se badi)")
+                    totalBytes + bytes.size > 40L * 1024 * 1024 ->
+                        skipped.add("$name (kul 40MB seema)")
+                    else -> {
+                        totalBytes += bytes.size
+                        files.add(name to bytes)
+                    }
+                }
+            }
+            val work = BrainTestPolicy.classify(prompt, files.isNotEmpty())
+            var lastAttempt: BrainAttempt? = null
+            val adapter = BrainSdk.adapterAuto(prefs) { attempt ->
+                lastAttempt = attempt
+                scope.launch(Dispatchers.Main) {
+                    chosenLine = BrainTestPolicy.chosenLine(attempt)
+                    chosenAttempt = attempt
+                    // Chosen lane asal browser me turant front
+                    previewHost?.let { host ->
+                        previewLine = BrainPreviewBridge.attachTo(
+                            host, attempt.provider, attempt.mode).line
+                    }
+                }
+            }
+            val onProgress: (String) -> Unit = { line ->
+                scope.launch(Dispatchers.Main) { progressLine = line }
+            }
+            val onPartial: (String) -> Unit = { text ->
+                scope.launch(Dispatchers.Main) { partial = text }
+            }
+            val outcome: BrainOutcome = if (files.isNotEmpty()) {
+                adapter.fileChat(prompt, files, onProgress, onPartial)
+            } else {
+                adapter.run(work, prompt, onProgress, onPartial)
+            }
+            val elapsed = System.currentTimeMillis() - start
+            withContext(Dispatchers.Main) {
+                busy = false
+                loggedIn = BrainSdk.loggedIn()
+                val skipLine = if (skipped.isNotEmpty())
+                    "\nSkip hui file: " + skipped.joinToString(", ") else ""
+                when (outcome) {
+                    is BrainOutcome.Success -> {
+                        val gallery = if (outcome.files.isNotEmpty())
+                            withContext(Dispatchers.IO) {
+                                BrainMediaSaver.saveAll(context, outcome.files)
+                            } else emptyList()
+                        val mediaLine = if (outcome.files.isNotEmpty())
+                            "\n" + BrainMediaPolicy.mediaLine(
+                                work,
+                                outcome.files.map {
+                                    it.fileName.ifBlank { it.localPath }
+                                },
+                                gallery, outcome.countMismatch)
+                        else ""
+                        result = outcome.text.ifBlank {
+                            "Brain se khaali jawab aaya bhai."
+                        } + mediaLine + skipLine
+                        statusLine = "✅ Ho gaya ${elapsed / 1000}s me — " +
+                            "${BrainTestPolicy.providerName(outcome.provider)} " +
+                            "(${outcome.mode}), ${outcome.attempts} try."
+                        saveReport(BrainTestPolicy.entry(
+                            nowMs = System.currentTimeMillis(),
+                            kind = BrainTestPolicy.kindFor(work),
+                            prompt = prompt,
+                            provider = outcome.provider,
+                            mode = outcome.mode,
+                            attempts = outcome.attempts,
+                            elapsedMs = elapsed,
+                            success = true, code = "",
+                            line = outcome.text.take(200)))
+                    }
+                    is BrainOutcome.Failure -> {
+                        result = "❌ FAILED — 1 minute tak try kiya, " +
+                            "phir bhi nahi hua bhai. Report me save " +
+                            "kar diya hai.\n" + outcome.line + skipLine
+                        statusLine = "❌ Failed ${elapsed / 1000}s me — " +
+                            "${outcome.attempts} try, wajah upar result " +
+                            "me aur report me save hai."
+                        saveReport(BrainTestPolicy.entry(
+                            nowMs = System.currentTimeMillis(),
+                            kind = BrainTestPolicy.kindFor(work),
+                            prompt = prompt,
+                            provider = lastAttempt?.provider ?: "",
+                            mode = lastAttempt?.mode ?: "",
+                            attempts = outcome.attempts,
+                            elapsedMs = elapsed,
+                            success = false, code = outcome.code,
+                            line = outcome.line))
+                    }
+                }
+                if (outcome is BrainOutcome.Success) {
+                    input = ""
+                    pickedUris = emptyList()
+                }
+            }
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Text("Brain Test", fontSize = 20.sp, fontWeight = FontWeight.Bold,
+            color = JarvisTheme.Ink)
+        Text(
+            "Auto provider: login/guest haalat dekh ke jo chal sakta " +
+                "hai wahi khud chunege. Fail ho to 1 minute tak try, " +
+                "phir FAILED report me save. Password/OTP save nahi hota.",
+            fontSize = 12.sp, color = JarvisTheme.Muted)
+
+        // ---------- RESULT upar ----------
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(
+                containerColor = JarvisTheme.Cream)
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text("Result", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                Text(result, fontSize = 14.sp, color = JarvisTheme.Ink)
+                if (partial.isNotBlank()) {
+                    Text("Reply aa raha hai (live): $partial",
+                        fontSize = 12.sp, color = JarvisTheme.Muted)
+                }
+                if (statusLine.isNotBlank()) {
+                    Text(statusLine, fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold)
+                }
+                if (busy) {
+                    Text(BrainTestPolicy.windowLine(sendStartMs, tickMs),
+                        fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+
+        // ---------- Signin + teeno status ----------
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(
+                containerColor = JarvisTheme.Cream)
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text("Signin — teeno (Gemini + Flow + ChatGPT)",
+                    fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                BrainTestPolicy.teenoStatus(loggedIn, stateMap, verified)
+                    .forEach { st ->
+                        Text(st.line, fontSize = 13.sp,
+                            fontWeight = if (st.signedIn)
+                                FontWeight.SemiBold else FontWeight.Normal)
+                    }
+                Button(
+                    enabled = !signinBusy,
+                    onClick = {
+                        val activity =
+                            BrainHudSignin.unwrapActivity(context)
+                        signinBusy = true
+                        signinStatus = "HUD popup khul raha hai — ek " +
+                            "baar signin, teeno automatic verify honge."
+                        scope.launch {
+                            val res = BrainHudSignin(context, prefs)
+                                .run(activity)
+                            withContext(Dispatchers.Main) {
+                                signinBusy = false
+                                loggedIn = BrainSdk.loggedIn()
+                                signinStatus = when (res) {
+                                    is BrainHudSignin.Result.Success -> {
+                                        saveVerified(res.verified)
+                                        res.line
+                                    }
+                                    is BrainHudSignin.Result.Failed ->
+                                        res.line
+                                    is BrainHudSignin.Result.NeedVisible -> {
+                                        saveVerified(res.verified)
+                                        res.line + " Neeche wale button " +
+                                            "se visible login pura karo."
+                                    }
+                                    BrainHudSignin.Result.Cancelled ->
+                                        "Signin band kar diya bhai — " +
+                                            "password save nahi hua."
+                                }
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Ek baar signin — HUD popup " +
+                        "(teeno automatic, password save nahi)")
+                }
+                OutlinedButton(
+                    enabled = !signinBusy,
+                    onClick = {
+                        val activity =
+                            BrainHudSignin.unwrapActivity(context)
+                        if (activity == null) {
+                            signinStatus = "Login screen nahi khul " +
+                                "payi bhai — Jarvis dobara kholo."
+                        } else {
+                            signinStatus = "Teeno login screen khul " +
+                                "rahi hai — password Google page par " +
+                                "khud dalo."
+                            BrainSdk.login(activity, object : BrainCallback {
+                                override fun onResult(
+                                    result: Map<String, Any?>) {
+                                    scope.launch {
+                                        loggedIn = BrainSdk.loggedIn()
+                                        val pending = if (loggedIn)
+                                            PendingBrainTask
+                                                .runAfterLogin(prefs, context)
+                                        else false
+                                        withContext(Dispatchers.Main) {
+                                            signinStatus = if (loggedIn) {
+                                                "Teeno login ho gaya ✅" +
+                                                    if (pending)
+                                                        " Ruka hua kaam " +
+                                                            "bhi pura kar diya."
+                                                    else ""
+                                            } else {
+                                                "Login pura nahi hua " +
+                                                    "bhai — dobara try karo."
+                                            }
+                                        }
+                                    }
+                                }
+                                override fun onError(code: String,
+                                    wajah: String) {
+                                    scope.launch(Dispatchers.Main) {
+                                        signinStatus =
+                                            BrainRouting.errorLine(code, wajah)
+                                    }
+                                }
+                                override fun onHumanRequired(wajah: String) {
+                                    scope.launch(Dispatchers.Main) {
+                                        signinStatus = BrainRouting
+                                            .errorLine("human_required", wajah)
+                                    }
+                                }
+                            })
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("Google page par khud dalunga (visible login)") }
+                if (signinStatus.isNotBlank()) {
+                    Text(signinStatus, fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+
+        // ---------- Chat khana + upload + send ----------
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(
+                containerColor = JarvisTheme.Cream)
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = input,
+                    onValueChange = { input = it },
+                    label = { Text("Yahan likho — chat / image banao / " +
+                        "video banao / sawal") },
+                    modifier = Modifier.fillMaxWidth(),
+                    minLines = 2, maxLines = 5
+                )
+                if (pickedUris.isNotEmpty()) {
+                    pickedUris.forEach { uri ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("📎 " + fileNameOf(uri), fontSize = 12.sp,
+                                modifier = Modifier.weight(1f))
+                            OutlinedButton(
+                                onClick = {
+                                    pickedUris = pickedUris - uri
+                                }
+                            ) { Text("Hatao", fontSize = 12.sp) }
+                        }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        enabled = !busy,
+                        onClick = { uploadLauncher.launch(arrayOf("*/*")) },
+                        modifier = Modifier.weight(1f)
+                    ) { Text("Upload — image/file/doc/audio/video") }
+                    Button(
+                        enabled = !busy &&
+                            (input.isNotBlank() || pickedUris.isNotEmpty()),
+                        onClick = { send() },
+                        modifier = Modifier.weight(1f)
+                    ) { Text(if (busy) "Chal raha hai…" else "Send") }
+                }
+                if (!prefs.brainEnabled) {
+                    Text("Note: Brain Settings me OFF hai — Brain Test " +
+                        "send phir bhi chalega kyunki tum khud test " +
+                        "kar rahe ho.", fontSize = 12.sp)
+                }
+            }
+        }
+
+        // ---------- LIVE preview niche ----------
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(
+                containerColor = JarvisTheme.Cream)
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text("Live browser — SDK ka asal background browser",
+                    fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                // ASAL BROWSER: SDK container yahi reparent hota hai
+                AndroidView(
+                    factory = { ctx ->
+                        FrameLayout(ctx).also { host ->
+                            previewHost = host
+                            previewLine = BrainPreviewBridge.attachTo(
+                                host,
+                                chosenAttempt?.provider ?: "",
+                                chosenAttempt?.mode ?: "").line
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(420.dp)
+                )
+                if (previewLine.isNotBlank()) {
+                    Text(previewLine, fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold)
+                }
+                if (chosenLine.isNotBlank()) {
+                    Text(chosenLine, fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold)
+                }
+                if (busy) {
+                    Text(BrainTestPolicy.windowLine(sendStartMs, tickMs),
+                        fontSize = 12.sp)
+                }
+                if (progressLine.isNotBlank()) {
+                    Text("Status: $progressLine", fontSize = 12.sp)
+                }
+                if (partial.isNotBlank()) {
+                    Text("Partial reply (live fetch): $partial",
+                        fontSize = 12.sp)
+                }
+                BrainTestPolicy.previewLines(stateMap, loggedIn)
+                    .forEach { line ->
+                        Text(line, fontSize = 12.sp,
+                            color = JarvisTheme.Ink)
+                    }
+                Text(BrainTestPolicy.previewSeemaLine(), fontSize = 11.sp,
+                    color = JarvisTheme.Muted)
+            }
+        }
+
+        // ---------- Report ----------
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(
+                containerColor = JarvisTheme.Cream)
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("Report (aakhri ${report.size})",
+                        fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    OutlinedButton(
+                        enabled = report.isNotEmpty(),
+                        onClick = {
+                            val clipboard = context.getSystemService(
+                                android.content.Context.CLIPBOARD_SERVICE)
+                                as android.content.ClipboardManager
+                            clipboard.setPrimaryClip(
+                                android.content.ClipData.newPlainText(
+                                    "brain-test-report",
+                                    BrainTestPolicy.reportText(report)))
+                            statusLine = "Report copy ho gayi bhai — " +
+                                "jahan bhejna hai paste kar do. Logs " +
+                                "section me bhi BRAIN_TEST_RESULT hai."
+                        }
+                    ) { Text("Report copy", fontSize = 12.sp) }
+                }
+                if (report.isEmpty()) {
+                    Text("Abhi koi send nahi hua — pehla send yahan " +
+                        "save hoga, fail wala FAILED hoke.",
+                        fontSize = 12.sp, color = JarvisTheme.Muted)
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 420.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        report.forEach { entry ->
+                            Text(BrainTestPolicy.reportLine(entry),
+                                fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** "Gemini,Flow|timestamp" -> naam list (credential kabhi nahi). */
+private fun parseVerified(raw: String): List<String> =
+    raw.substringBefore("|").split(",")
+        .map { it.trim() }.filter { it.isNotBlank() }

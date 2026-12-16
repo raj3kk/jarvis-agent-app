@@ -42,9 +42,14 @@ class BrainHudSignin(
     private val prefs: JarvisPreferences
 ) {
     sealed interface Result {
-        data class Success(val line: String) : Result
+        // 2.0.8: verified = teeno me se jo verify hue (Brain Test
+        // section me teeno status live dikhane ke liye). Naam hi
+        // hai, credential kabhi nahi.
+        data class Success(val line: String,
+            val verified: List<String> = emptyList()) : Result
         data class Failed(val line: String) : Result
-        data class NeedVisible(val line: String) : Result
+        data class NeedVisible(val line: String,
+            val verified: List<String> = emptyList()) : Result
         data object Cancelled : Result
     }
 
@@ -378,11 +383,11 @@ class BrainHudSignin(
             CookieManager.getInstance().flush()
             return if (BrainSdk.loggedIn() || done.size >= 2) {
                 val pending = PendingBrainTask.runAfterLogin(prefs, context)
-                Result.Success(BrainSigninPolicy.successLine(pending))
+                Result.Success(BrainSigninPolicy.successLine(pending), done)
             } else if (done.isNotEmpty()) {
-                Result.NeedVisible(BrainSigninPolicy.partialLine(done))
+                Result.NeedVisible(BrainSigninPolicy.partialLine(done), done)
             } else {
-                Result.NeedVisible(BrainSigninPolicy.secureBlockLine())
+                Result.NeedVisible(BrainSigninPolicy.secureBlockLine(), done)
             }
         } finally {
             withContext(Dispatchers.Main) {

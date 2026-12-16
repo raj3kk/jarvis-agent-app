@@ -140,6 +140,18 @@ class JarvisPreferences(context: Context) {
         get() = prefs.getString("brain_health", "") ?: ""
         set(value) = prefs.edit().putString("brain_health", value).apply()
 
+    // 2.0.8 Brain Test report — aakhri 30 entry, redacted preview
+    // hi save hota hai (BrainTestPolicy), password/OTP kabhi nahi.
+    var brainTestReportRaw: String
+        get() = prefs.getString("brain_test_report", "") ?: ""
+        set(value) = prefs.edit().putString("brain_test_report", value).apply()
+
+    // 2.0.8 teeno signin verify — sirf naam (Gemini,Flow,ChatGPT)
+    // + samay, koi credential kabhi nahi.
+    var brainTeenoVerifyRaw: String
+        get() = prefs.getString("brain_teeno_verify", "") ?: ""
+        set(value) = prefs.edit().putString("brain_teeno_verify", value).apply()
+
     // 1.20.0: the Hugging Face token pref (hf_token) is deleted
     // with Gemma — no HF token is stored or used anywhere any more.
     // Old installs keep a stale "hf_token" value in prefs; nothing

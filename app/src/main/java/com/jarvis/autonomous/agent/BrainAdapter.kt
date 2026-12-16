@@ -105,7 +105,10 @@ class BrainAdapter(
     private val nowMs: () -> Long = { System.currentTimeMillis() },
     // 2.0.7 bada order: har ek second status refresh/fetch.
     private val statusTickMs: Long = 1_000L,
-    private val sleeper: suspend (Long) -> Unit = { delay(it) }
+    private val sleeper: suspend (Long) -> Unit = { delay(it) },
+    // 2.0.8 Brain Test: chosen provider/mode har attempt par live
+    // dikhe (jod 06:48). Aam chat me null — switching chhupi rehti hai.
+    private val onAttempt: ((BrainAttempt) -> Unit)? = null
 ) {
     private suspend fun awaitOutcome(
         work: BrainWork,
@@ -259,6 +262,7 @@ class BrainAdapter(
             )
             tried++
             previous = attempt
+            runCatching { onAttempt?.invoke(attempt) }
             val outcome = awaitOutcome(
                 work, attempt.provider, attempt.mode, onPartial, timeout, onProgress
             ) { cb -> startFor(attempt, cb) }
