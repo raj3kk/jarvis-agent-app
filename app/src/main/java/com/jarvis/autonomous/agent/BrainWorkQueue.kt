@@ -36,14 +36,13 @@ object BrainWorkQueue {
     fun waitingCount(): Int = waiting.get()
     fun runningCount(): Int = running.get()
 
-    fun positionLine(position: Int): String =
-        "Queue me $position number par hai bhai — pehle wala " +
-            "kaam khatm hote hi kram se chalega, phone garam " +
-            "nahi hoga."
+    /** 2.1.1: saaf ek line, intezaar na ho to khaali. */
+    fun positionLine(running: Int, waitingBefore: Int): String =
+        Brain211Policy.positionLine(running, waitingBefore)
 
     /**
      * Kaam queue me lagao; baari aane par chalao. [onPosition]
-     * ko queue position (1 = agla) milta hai jab intezaar ho.
+     * ko aage khade kaam ki ginati milti hai (0 = agla).
      */
     /** 2.1.0 F-08: queue ke andar queue deadlock jad fix —
      *  chal rahe kaam ke andar ka nested enqueue usi lane me
@@ -66,11 +65,11 @@ object BrainWorkQueue {
             if (cur >= CAP) throw QueueFull()
             if (waiting.compareAndSet(cur, cur + 1)) break
         }
-        val myTurn = waiting.get()
+        val waitingBefore = (waiting.get() - 1).coerceAtLeast(0)
         var counted = true
         try {
-            if (myTurn > 1 || running.get() > 0) {
-                runCatching { onPosition?.invoke(myTurn) }
+            if (running.get() > 0 || waitingBefore > 0) {
+                runCatching { onPosition?.invoke(waitingBefore) }
             }
             return mutex.withLock {
                 waiting.decrementAndGet()

@@ -36,6 +36,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.jarvis.autonomous.agent.Brain211Policy
 import com.jarvis.autonomous.agent.BrainAttempt
 import com.jarvis.autonomous.agent.BrainCallback
 import com.jarvis.autonomous.agent.BrainHudSignin
@@ -105,25 +106,45 @@ fun BrainTestScreen(prefs: JarvisPreferences) {
     var sendStartMs by remember { mutableLongStateOf(0L) }
     var tickMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
-    // Per-second live refresh: asal browser preview me bana rahe
-    // (SDK attach container wapas le jaye to har second phir
-    // preview me), state + teeno status + try-window samay.
+    // 2.1.1 bina-matlab fetch band: khulte hi sirf EK baar state
+    // padho, lane garam/fetch bilkul nahi. Per-second tick sirf
+    // asal kaam ya signin chalte hue (Brain211Policy.shouldTick);
+    // idle me fetch/second = 0. Kaam khatm hote hi loop band.
     LaunchedEffect(Unit) {
-        // 2.0.9: section ki koi galti app band na kare — har
-        // kadam guard ke andar, fail par sach line.
         runCatching {
             BrainHudSignin.unwrapActivity(context)?.let { BrainSdk.init(it) }
-        }
-        // Khaali haalat me lane garam — section khulte hi asal
-        // browser dikhe (sirf page khulta hai, quota nahi).
-        launch(Dispatchers.IO) {
-            val wajah = BrainPreviewBridge.warmLaneIfEmpty(
-                BrainSdk.loggedIn())
-            if (wajah.isNotBlank()) {
-                withContext(Dispatchers.Main) { previewLine = wajah }
+            stateMap = withContext(Dispatchers.IO) { BrainSdk.state() }
+            loggedIn = BrainSdk.loggedIn()
+            previewHost?.let { host ->
+                previewLine = BrainPreviewBridge.attachTo(host).line
             }
         }
-        while (true) {
+    }
+    // Host bante hi EK baar attach (lane ho to asal browser
+    // dikhe; lane na ho to sach line). Fetch nahi, loop nahi —
+    // idle me bhi preview khaali nahi rehna chahiye.
+    LaunchedEffect(previewHost) {
+        val host = previewHost ?: return@LaunchedEffect
+        runCatching {
+            previewLine = BrainPreviewBridge.attachTo(host).line
+        }
+    }
+    LaunchedEffect(busy, signinBusy) {
+        if (!Brain211Policy.shouldTick(busy, signinBusy)) {
+            // Kaam khatm: aakhri haalat ek baar, phir chup.
+            runCatching {
+                stateMap = withContext(Dispatchers.IO) { BrainSdk.state() }
+                loggedIn = BrainSdk.loggedIn()
+                previewHost?.let { host ->
+                    previewLine = BrainPreviewBridge.attachTo(
+                        host,
+                        chosenAttempt?.provider ?: "",
+                        chosenAttempt?.mode ?: "").line
+                }
+            }
+            return@LaunchedEffect
+        }
+        while (Brain211Policy.shouldTick(busy, signinBusy)) {
             runCatching {
                 tickMs = System.currentTimeMillis()
                 stateMap = withContext(Dispatchers.IO) { BrainSdk.state() }
@@ -542,8 +563,8 @@ fun BrainTestScreen(prefs: JarvisPreferences) {
                 AndroidView(
                     // 2.0.9: factory me state write nahi (composition
                     // ke beech state badalna crash/loop ka raasta
-                    // tha) — host sirf banta hai, attach har-second
-                    // wale guarded loop me hota hai.
+                    // tha) — host sirf banta hai; 2.1.1 attach ek
+                    // baar host bante hi + kaam/signin tick par.
                     factory = { ctx -> FrameLayout(ctx) },
                     update = { host ->
                         if (previewHost !== host) previewHost = host

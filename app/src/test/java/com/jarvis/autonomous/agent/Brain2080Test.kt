@@ -124,8 +124,9 @@ class Brain2080Test {
             BrainTestPolicy.activeLaneKey("flow", "login", keys))
         assertEquals(null,
             BrainTestPolicy.activeLaneKey("gemini", "guest", emptyList()))
-        // Chosen na ho to sabse upar wali (aakhri) lane
-        assertEquals("ChatGPT|guest",
+        // 2.1.1: chosen na ho to login lane pehle (guest purani
+        // page front = "signin nahi hua" bhram tha)
+        assertEquals("Gemini|login",
             BrainTestPolicy.activeLaneKey("", "", keys))
     }
 

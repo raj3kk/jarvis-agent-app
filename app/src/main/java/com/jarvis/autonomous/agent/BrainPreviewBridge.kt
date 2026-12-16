@@ -133,24 +133,28 @@ object BrainPreviewBridge {
     }
 
     /**
-     * Section khulte hi asal browser dikhe isliye khaali haalat
-     * me Gemini lane garam karo (sirf page khulta hai, koi
-     * prompt/quota nahi). Lane pehle se ho to haath nahi lagate
-     * — chal raha kaam/signin reload se bigad sakta hai.
-     * Blocking hai, IO thread se bulana.
+     * 2.1.1: SDK ki ASAL login lane lao (bana na ho to SDK khud
+     * banayega, profile "login" SDK createLane set karta hai).
+     * HUD signin isi lane me hoga — alag throwaway browser kabhi
+     * nahi (jad yahi thi: signin alag browser me, lane guest
+     * page par atki). Lane container me rehti hai, destroy nahi.
+     * Blocking ho sakta hai (main thread latch) — IO se bulana.
      */
-    fun warmLaneIfEmpty(loggedIn: Boolean): String {
-        if (lanes().isNotEmpty()) return ""
-        val e = engine() ?: return "SDK engine nahi mila bhai."
+    fun loginLane(provider: String): WebView? {
+        val e = engine() ?: return null
         return runCatching {
             val m = e.javaClass.getDeclaredMethod(
-                "ensureLoaded", String::class.java, String::class.java)
+                "lane", String::class.java, String::class.java)
             m.isAccessible = true
-            m.invoke(e, "Gemini", if (loggedIn) "login" else "guest")
-            ""
-        }.getOrElse {
-            "Browser lane khulne me dikkat: " +
-                (it.cause?.message ?: it.message ?: "wajah nahi mili")
-        }
+            m.invoke(e, provider, "login") as? WebView
+        }.getOrNull()
     }
+
+    /** Lane ka asal profile naam (saboot ke liye, credential nahi). */
+    fun profileName(webView: WebView): String = runCatching {
+        if (androidx.webkit.WebViewFeature.isFeatureSupported(
+                androidx.webkit.WebViewFeature.MULTI_PROFILE)) {
+            androidx.webkit.WebViewCompat.getProfile(webView).name
+        } else "default(no-multi-profile)"
+    }.getOrDefault("?")
 }

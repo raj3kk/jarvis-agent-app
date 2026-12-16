@@ -157,6 +157,7 @@ class Brain2090Test {
         gate.complete(Unit)
         assertEquals("a", first.await())
         assertEquals("b", second.await())
-        assertTrue(positions.contains(1))
+        // 2.1.1: aage khade kaam ginati (0 = agla)
+        assertTrue(positions.contains(0))
     }
 }

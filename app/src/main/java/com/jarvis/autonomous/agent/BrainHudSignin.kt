@@ -311,149 +311,146 @@ class BrainHudSignin(
     // captcha visible hi, solve kabhi nahi.
 
     private suspend fun backgroundSignin(activity: Activity?, creds: Creds): Result {
-        val webView = withContext(Dispatchers.Main) {
-            WebView(activity ?: context).apply {
-                settings.javaScriptEnabled = true
-                settings.domStorageEnabled = true
-                // SDK createLane profile = mode ("login") — wahi
-                // profile yahan, warna session alag jar me reh
-                // jata tha aur teeno signin hota hi nahi tha.
-                runCatching {
-                    if (androidx.webkit.WebViewFeature.isFeatureSupported(
-                            androidx.webkit.WebViewFeature.MULTI_PROFILE)) {
-                        androidx.webkit.WebViewCompat.setProfile(this, "login")
+        // 2.1.1 JAD FIX: signin SDK ki ASAL login lane me hoga
+        // (BrainEngine.lane("Gemini","login"), profile "login"
+        // SDK khud set karta hai, container me attached). Pehle
+        // apna throwaway WebView banta tha — alag browser, attach
+        // bhi nahi, aakhir me destroy; session lane tak pahuncha
+        // hi nahi, teeno signin nahi hota tha (user report
+        // 2026-12-16 22:27). Lane na mile to alag browser kabhi
+        // nahi — visible login sach, wahi asal lanes use karta hai.
+        val webView = withContext(Dispatchers.IO) {
+            BrainPreviewBridge.loginLane("Gemini")
+        } ?: return Result.NeedVisible(BrainSigninPolicy.secureBlockLine())
+        JarvisStateRepository.addDiagnostic(
+            "brain", "HUD_SIGNIN_LANE",
+            "lane=Gemini|login profile=" +
+                BrainPreviewBridge.profileName(webView))
+        withContext(Dispatchers.Main) {
+            val cm = runCatching {
+                androidx.webkit.WebViewCompat.getProfile(webView).cookieManager
+            }.getOrNull() ?: CookieManager.getInstance()
+            cm.setAcceptCookie(true)
+            cm.setAcceptThirdPartyCookies(webView, true)
+        }
+        // ---- Phase A: Google signin pakka (asal Gemini lane) ----
+        load(webView, "https://accounts.google.com/ServiceLogin" +
+            "?continue=https://gemini.google.com/app")
+        var otpTries = 0
+        var googlePakka = false
+        for (step in 0 until 60) {
+            delay(1500)
+            val probe = probe(webView)
+            val host = probe.optString("host", "")
+            val flags = mapOf(
+                "email" to probe.optBoolean("email"),
+                "password" to probe.optBoolean("password"),
+                "otp" to probe.optBoolean("otp"),
+                "captcha" to probe.optBoolean("captcha"),
+                "secureBlock" to probe.optBoolean("secureBlock"),
+                "wrongPassword" to probe.optBoolean("wrongPassword"),
+                "accountTiles" to probe.optBoolean("accountTiles"),
+                "accountBtn" to probe.optBoolean("accountBtn"),
+                "signInButton" to probe.optBoolean("signInButton"),
+                "signedIn" to probe.optBoolean("signedIn")
+            )
+            if (BrainSigninPolicy.googlePakka(host, flags)) {
+                googlePakka = true
+                JarvisStateRepository.addDiagnostic(
+                    "brain", "HUD_SIGNIN_GOOGLE_PAKKA", "host=$host")
+                break
+            }
+            val state = BrainSigninPolicy.classify(flags, host)
+            JarvisStateRepository.addDiagnostic(
+                "brain", "HUD_SIGNIN_STATE", "state=$state host=$host")
+            when (state) {
+                BrainSigninPolicy.PageState.CAPTCHA ->
+                    return Result.NeedVisible(BrainSigninPolicy.captchaLine())
+                BrainSigninPolicy.PageState.SECURE_BLOCK ->
+                    return Result.NeedVisible(BrainSigninPolicy.secureBlockLine())
+                BrainSigninPolicy.PageState.WRONG_PASSWORD ->
+                    return Result.Failed(BrainSigninPolicy.wrongPasswordLine())
+                BrainSigninPolicy.PageState.EMAIL -> {
+                    if (!BrainSigninPolicy.originAllowed(host)) {
+                        return Result.NeedVisible(BrainSigninPolicy.secureBlockLine())
+                    }
+                    if (probe.optInt("emailLen", 0) == 0) {
+                        fill(webView, "input[type=email],#identifierId", creds.email)
+                        delay(600)
+                    }
+                    clickNext(webView)
+                }
+                BrainSigninPolicy.PageState.PASSWORD -> {
+                    if (!BrainSigninPolicy.originAllowed(host)) {
+                        return Result.NeedVisible(BrainSigninPolicy.secureBlockLine())
+                    }
+                    if (probe.optInt("passLen", 0) == 0) {
+                        fill(webView, "input[type=password]", creds.password)
+                        delay(600)
+                    }
+                    clickNext(webView)
+                }
+                BrainSigninPolicy.PageState.OTP -> {
+                    if (++otpTries > 3) {
+                        return Result.NeedVisible(BrainSigninPolicy.secureBlockLine())
+                    }
+                    val otp = showOtp(activity)
+                        ?: return Result.Cancelled
+                    try {
+                        if (!BrainSigninPolicy.originAllowed(host)) {
+                            return Result.NeedVisible(BrainSigninPolicy.secureBlockLine())
+                        }
+                        fill(webView,
+                            "input[autocomplete='one-time-code'],input[type=tel],input[name=totpPin]",
+                            otp)
+                        delay(600)
+                        clickNext(webView)
+                    } finally {
+                        BrainSigninPolicy.wipe(otp)
                     }
                 }
-                val cm = runCatching {
-                    androidx.webkit.WebViewCompat.getProfile(this).cookieManager
-                }.getOrNull() ?: CookieManager.getInstance()
-                cm.setAcceptCookie(true)
-                cm.setAcceptThirdPartyCookies(this, true)
-                webViewClient = WebViewClient()
+                BrainSigninPolicy.PageState.ACCOUNT_CHOOSER -> {
+                    clickAccountTile(webView, creds.email)
+                }
+                BrainSigninPolicy.PageState.SIGNED_IN,
+                BrainSigninPolicy.PageState.UNKNOWN -> {
+                    if (step > 20 && host.contains("gemini.google.com")) {
+                        load(webView, "https://gemini.google.com/app")
+                    }
+                }
             }
         }
-        try {
-            // ---- Phase A: Google signin pakka ----
-            load(webView, "https://accounts.google.com/ServiceLogin" +
-                "?continue=https://gemini.google.com/app")
-            var otpTries = 0
-            var googlePakka = false
-            for (step in 0 until 60) {
-                delay(1500)
-                val probe = probe(webView)
-                val host = probe.optString("host", "")
-                val flags = mapOf(
-                    "email" to probe.optBoolean("email"),
-                    "password" to probe.optBoolean("password"),
-                    "otp" to probe.optBoolean("otp"),
-                    "captcha" to probe.optBoolean("captcha"),
-                    "secureBlock" to probe.optBoolean("secureBlock"),
-                    "wrongPassword" to probe.optBoolean("wrongPassword"),
-                    "accountTiles" to probe.optBoolean("accountTiles"),
-                    "accountBtn" to probe.optBoolean("accountBtn"),
-                    "signInButton" to probe.optBoolean("signInButton"),
-                    "signedIn" to probe.optBoolean("signedIn")
-                )
-                if (BrainSigninPolicy.googlePakka(host, flags)) {
-                    googlePakka = true
-                    JarvisStateRepository.addDiagnostic(
-                        "brain", "HUD_SIGNIN_GOOGLE_PAKKA", "host=$host")
-                    break
-                }
-                val state = BrainSigninPolicy.classify(flags, host)
-                JarvisStateRepository.addDiagnostic(
-                    "brain", "HUD_SIGNIN_STATE", "state=$state host=$host")
-                when (state) {
-                    BrainSigninPolicy.PageState.CAPTCHA ->
-                        return Result.NeedVisible(BrainSigninPolicy.captchaLine())
-                    BrainSigninPolicy.PageState.SECURE_BLOCK ->
-                        return Result.NeedVisible(BrainSigninPolicy.secureBlockLine())
-                    BrainSigninPolicy.PageState.WRONG_PASSWORD ->
-                        return Result.Failed(BrainSigninPolicy.wrongPasswordLine())
-                    BrainSigninPolicy.PageState.EMAIL -> {
-                        if (!BrainSigninPolicy.originAllowed(host)) {
-                            return Result.NeedVisible(BrainSigninPolicy.secureBlockLine())
-                        }
-                        // Field khaali ho tabhi bharo (page re-render
-                        // par dobara), bhara ho to Next.
-                        if (probe.optInt("emailLen", 0) == 0) {
-                            fill(webView, "input[type=email],#identifierId", creds.email)
-                            delay(600)
-                        }
-                        clickNext(webView)
-                    }
-                    BrainSigninPolicy.PageState.PASSWORD -> {
-                        if (!BrainSigninPolicy.originAllowed(host)) {
-                            return Result.NeedVisible(BrainSigninPolicy.secureBlockLine())
-                        }
-                        if (probe.optInt("passLen", 0) == 0) {
-                            fill(webView, "input[type=password]", creds.password)
-                            delay(600)
-                        }
-                        clickNext(webView)
-                    }
-                    BrainSigninPolicy.PageState.OTP -> {
-                        if (++otpTries > 3) {
-                            return Result.NeedVisible(BrainSigninPolicy.secureBlockLine())
-                        }
-                        val otp = showOtp(activity)
-                            ?: return Result.Cancelled
-                        try {
-                            if (!BrainSigninPolicy.originAllowed(host)) {
-                                return Result.NeedVisible(BrainSigninPolicy.secureBlockLine())
-                            }
-                            fill(webView,
-                                "input[autocomplete='one-time-code'],input[type=tel],input[name=totpPin]",
-                                otp)
-                            delay(600)
-                            clickNext(webView)
-                        } finally {
-                            BrainSigninPolicy.wipe(otp)
-                        }
-                    }
-                    BrainSigninPolicy.PageState.ACCOUNT_CHOOSER -> {
-                        clickAccountTile(webView, creds.email)
-                    }
-                    BrainSigninPolicy.PageState.SIGNED_IN,
-                    BrainSigninPolicy.PageState.UNKNOWN -> {
-                        // Gemini guest textarea ko signin mat samjho;
-                        // pakka pehchan upar googlePakka se hi hogi.
-                        // Host Google se bahar gaya par pakka nahi —
-                        // Gemini khol kar account button dekho.
-                        if (step > 20 && host.contains("gemini.google.com")) {
-                            load(webView, "https://gemini.google.com/app")
-                        }
-                    }
-                }
+        if (!googlePakka) {
+            JarvisStateRepository.addDiagnostic(
+                "brain", "HUD_SIGNIN_GOOGLE_FAIL", "pakka nahi hua")
+            return Result.NeedVisible(BrainSigninPolicy.secureBlockLine())
+        }
+        // ---- Phase B: teeno, har ek apni asal login lane me ----
+        val done = verifyTeeno(creds)
+        // Session pakka save: har login lane ke profile cookies flush.
+        for (name in Brain211Policy.signinProviders()) {
+            val lane = withContext(Dispatchers.IO) {
+                BrainPreviewBridge.loginLane(name)
             }
-            if (!googlePakka) {
-                JarvisStateRepository.addDiagnostic(
-                    "brain", "HUD_SIGNIN_GOOGLE_FAIL", "pakka nahi hua")
-                return Result.NeedVisible(BrainSigninPolicy.secureBlockLine())
-            }
-            // ---- Phase B: teeno trigger kram se ----
-            val done = verifyTeeno(webView, creds)
-            runCatching {
-                androidx.webkit.WebViewCompat.getProfile(webView)
+            if (lane != null) runCatching {
+                androidx.webkit.WebViewCompat.getProfile(lane)
                     .cookieManager.flush()
             }
-            CookieManager.getInstance().flush()
-            // ---- Phase C: SDK logged_in mark pakka saboot par ----
-            if (BrainSigninPolicy.shouldMarkLoggedIn(googlePakka, done)) {
-                markSdkLoggedIn()
-            }
-            return if (done.size >= 3) {
-                val pending = PendingBrainTask.runAfterLogin(prefs, context)
-                Result.Success(BrainSigninPolicy.successLine(pending), done)
-            } else if (done.isNotEmpty()) {
-                Result.NeedVisible(BrainSigninPolicy.partialLine(done), done)
-            } else {
-                Result.NeedVisible(BrainSigninPolicy.secureBlockLine(), done)
-            }
-        } finally {
-            withContext(Dispatchers.Main) {
-                runCatching { webView.stopLoading(); webView.destroy() }
-            }
+        }
+        CookieManager.getInstance().flush()
+        // ---- Phase C: SDK logged_in mark pakka saboot par ----
+        if (BrainSigninPolicy.shouldMarkLoggedIn(googlePakka, done)) {
+            markSdkLoggedIn()
+        }
+        // Lane destroy KABHI nahi — wahi asal browser hai, session
+        // usi me zinda rehta hai, preview me wahi dikhega.
+        return if (done.size >= 3) {
+            val pending = PendingBrainTask.runAfterLogin(prefs, context)
+            Result.Success(BrainSigninPolicy.successLine(pending), done)
+        } else if (done.isNotEmpty()) {
+            Result.NeedVisible(BrainSigninPolicy.partialLine(done), done)
+        } else {
+            Result.NeedVisible(BrainSigninPolicy.secureBlockLine(), done)
         }
     }
 
@@ -482,7 +479,7 @@ class BrainHudSignin(
      * account chooser aaye to user wala account chuno, pakka
      * signed-in pehchan tak ruko (guest textarea kaafi nahi).
      */
-    private suspend fun verifyTeeno(webView: WebView, creds: Creds): List<String> {
+    private suspend fun verifyTeeno(creds: Creds): List<String> {
         val done = mutableListOf<String>()
         val stops = mapOf(
             "Gemini" to ("https://gemini.google.com/app" to
@@ -492,8 +489,22 @@ class BrainHudSignin(
             "ChatGPT" to ("https://chatgpt.com" to
                 listOf("Continue with Google", "Log in", "Sign in"))
         )
-        for (name in BrainSigninPolicy.teenoOrder()) {
+        for (name in Brain211Policy.signinProviders()) {
             val (url, clicks) = stops[name] ?: continue
+            // Har provider apni asal login lane me verify —
+            // ek WebView me teeno ghumana band (2.1.1).
+            val webView = withContext(Dispatchers.IO) {
+                BrainPreviewBridge.loginLane(name)
+            }
+            if (webView == null) {
+                JarvisStateRepository.addDiagnostic(
+                    "brain", "HUD_SIGNIN_VERIFY", "$name=lane-nahi")
+                continue
+            }
+            JarvisStateRepository.addDiagnostic(
+                "brain", "HUD_SIGNIN_LANE",
+                "lane=${Brain211Policy.signinLaneKey(name)} profile=" +
+                    BrainPreviewBridge.profileName(webView))
             load(webView, url)
             var pakka = false
             for (step in 0 until 20) {

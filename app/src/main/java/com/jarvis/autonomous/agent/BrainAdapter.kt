@@ -438,18 +438,24 @@ class BrainAdapter(
         work: BrainWork,
         onProgress: ((String) -> Unit)?,
         block: suspend () -> BrainOutcome
-    ): BrainOutcome = try {
-        BrainWorkQueue.enqueue(work.name, { position ->
+    ): BrainOutcome {
+        // 2.1.1 bina-matlab queue band: halka kaam (chat/decide/
+        // live/details) queue me khada nahi hoga, turant chalega.
+        if (!Brain211Policy.queueYogya(work)) return block()
+        return try {
+        BrainWorkQueue.enqueue(work.name, { waitingBefore ->
             runCatching {
-                onProgress?.invoke(BrainWorkQueue.positionLine(position))
+                val line = BrainWorkQueue.positionLine(1, waitingBefore)
+                if (line.isNotBlank()) onProgress?.invoke(line)
             }
         }) { block() }
-    } catch (full: BrainWorkQueue.QueueFull) {
-        BrainOutcome.Failure(
-            "queue_full",
-            "Bahut kaam queue me hai bhai — pehle wale khatm " +
-                "hone do, phir ye wala bolo. Koi kaam gira nahi hai.",
-            0)
+        } catch (full: BrainWorkQueue.QueueFull) {
+            BrainOutcome.Failure(
+                "queue_full",
+                "Bahut bhaari kaam queue me hai bhai — pehle wale " +
+                    "khatm hone do, phir ye wala bolo. Koi kaam gira nahi hai.",
+                0)
+        }
     }
 
     /** Chat/research/longterm/website/code/details/image/video/live-info — Auto/strict. */
@@ -525,7 +531,11 @@ class BrainAdapter(
         onPartial: ((String) -> Unit)? = null
     ): BrainOutcome {
         val clean = BrainTrainPolicy.redactForBrain(prompt, BrainWork.FILE).text
-        return queued(BrainWork.FILE, onProgress) {
+        // 2.1.1: wahi file-kaam dobara = ek hi queue item/upload.
+        val fileKey = clean + "|" + files.joinToString(",") {
+            it.first + ":" + it.second.size }
+        return deduped(BrainWork.FILE, fileKey) {
+        queued(BrainWork.FILE, onProgress) {
           withStatusTicker(BrainWork.FILE, onProgress) {
             autoLoop(BrainWork.FILE, onPartial, onProgress, goal = clean) { attempt, cb ->
             if (attempt.provider == "aimode" && attempt.mode == "guest") {
@@ -535,6 +545,7 @@ class BrainAdapter(
             }
             }
           }
+        }
         }
     }
 
