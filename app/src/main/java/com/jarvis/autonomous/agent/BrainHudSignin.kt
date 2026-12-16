@@ -280,6 +280,17 @@ class BrainHudSignin(
                 wrongPassword: t.indexOf('wrong password')>=0||
                      t.indexOf('incorrect password')>=0,
                 accountTiles: has('[data-identifier]'),
+                accountBtn: has('a[href*=SignOut]')||
+                     has('[aria-label*="Google Account"]')||
+                     has('[aria-label*="google account"]'),
+                signInButton: (function(){var els=[...document.querySelectorAll('a,button,[role=button]')];
+                     for(var e of els){var x=(e.innerText||'').trim().toLowerCase();
+                       if(x==='sign in'||x==='log in'||x==='sign in with google')return true;}
+                     return false;})(),
+                emailLen: (function(){var e=document.querySelector('input[type=email],#identifierId');
+                     return e?(e.value||'').length:0;})(),
+                passLen: (function(){var e=document.querySelector('input[type=password]');
+                     return e?(e.value||'').length:0;})(),
                 signedIn: has('textarea')||has('[contenteditable=true]')||
                      t.indexOf('new chat')>=0||t.indexOf('sign out')>=0
               });
@@ -287,26 +298,47 @@ class BrainHudSignin(
         """.trimIndent()
     }
 
-    // ---------- Background signin (hidden WebView, session cookies) ----------
+    // ---------- Background signin (login-profile WebView) ----------
+    // 2.0.9 J1 pura sahi kram (user order 10:52 IST):
+    //   Phase A: Gmail password popup ke baad PEHLE yahan Google
+    //     signin pakka ho (jaise khud se/visible signin me hota
+    //     hai) — SDK login lane wale "login" profile me, taaki
+    //     session wahi pahunche jahan lane use karegi.
+    //   Phase B: signin pakka hone ke BAAD teeno (Gemini, Flow,
+    //     ChatGPT) ek-ek karke trigger + verify.
+    //   Phase C: SDK logged_in mark (sirf pakka saboot par).
+    // Password/OTP one-time, save kabhi nahi; OTP HUD me;
+    // captcha visible hi, solve kabhi nahi.
 
     private suspend fun backgroundSignin(activity: Activity?, creds: Creds): Result {
         val webView = withContext(Dispatchers.Main) {
-            WebView(context).apply {
+            WebView(activity ?: context).apply {
                 settings.javaScriptEnabled = true
                 settings.domStorageEnabled = true
-                CookieManager.getInstance().setAcceptCookie(true)
-                CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                // SDK createLane profile = mode ("login") — wahi
+                // profile yahan, warna session alag jar me reh
+                // jata tha aur teeno signin hota hi nahi tha.
+                runCatching {
+                    if (androidx.webkit.WebViewFeature.isFeatureSupported(
+                            androidx.webkit.WebViewFeature.MULTI_PROFILE)) {
+                        androidx.webkit.WebViewCompat.setProfile(this, "login")
+                    }
+                }
+                val cm = runCatching {
+                    androidx.webkit.WebViewCompat.getProfile(this).cookieManager
+                }.getOrNull() ?: CookieManager.getInstance()
+                cm.setAcceptCookie(true)
+                cm.setAcceptThirdPartyCookies(this, true)
                 webViewClient = WebViewClient()
             }
         }
         try {
+            // ---- Phase A: Google signin pakka ----
             load(webView, "https://accounts.google.com/ServiceLogin" +
                 "?continue=https://gemini.google.com/app")
-            var emailFilled = false
-            var passFilled = false
             var otpTries = 0
-            var state = BrainSigninPolicy.PageState.UNKNOWN
-            for (step in 0 until 40) {
+            var googlePakka = false
+            for (step in 0 until 60) {
                 delay(1500)
                 val probe = probe(webView)
                 val host = probe.optString("host", "")
@@ -318,9 +350,17 @@ class BrainHudSignin(
                     "secureBlock" to probe.optBoolean("secureBlock"),
                     "wrongPassword" to probe.optBoolean("wrongPassword"),
                     "accountTiles" to probe.optBoolean("accountTiles"),
+                    "accountBtn" to probe.optBoolean("accountBtn"),
+                    "signInButton" to probe.optBoolean("signInButton"),
                     "signedIn" to probe.optBoolean("signedIn")
                 )
-                state = BrainSigninPolicy.classify(flags, host)
+                if (BrainSigninPolicy.googlePakka(host, flags)) {
+                    googlePakka = true
+                    JarvisStateRepository.addDiagnostic(
+                        "brain", "HUD_SIGNIN_GOOGLE_PAKKA", "host=$host")
+                    break
+                }
+                val state = BrainSigninPolicy.classify(flags, host)
                 JarvisStateRepository.addDiagnostic(
                     "brain", "HUD_SIGNIN_STATE", "state=$state host=$host")
                 when (state) {
@@ -334,9 +374,11 @@ class BrainHudSignin(
                         if (!BrainSigninPolicy.originAllowed(host)) {
                             return Result.NeedVisible(BrainSigninPolicy.secureBlockLine())
                         }
-                        if (!emailFilled) {
+                        // Field khaali ho tabhi bharo (page re-render
+                        // par dobara), bhara ho to Next.
+                        if (probe.optInt("emailLen", 0) == 0) {
                             fill(webView, "input[type=email],#identifierId", creds.email)
-                            emailFilled = true
+                            delay(600)
                         }
                         clickNext(webView)
                     }
@@ -344,9 +386,9 @@ class BrainHudSignin(
                         if (!BrainSigninPolicy.originAllowed(host)) {
                             return Result.NeedVisible(BrainSigninPolicy.secureBlockLine())
                         }
-                        if (!passFilled) {
+                        if (probe.optInt("passLen", 0) == 0) {
                             fill(webView, "input[type=password]", creds.password)
-                            passFilled = true
+                            delay(600)
                         }
                         clickNext(webView)
                     }
@@ -363,25 +405,44 @@ class BrainHudSignin(
                             fill(webView,
                                 "input[autocomplete='one-time-code'],input[type=tel],input[name=totpPin]",
                                 otp)
+                            delay(600)
                             clickNext(webView)
                         } finally {
                             BrainSigninPolicy.wipe(otp)
                         }
                     }
                     BrainSigninPolicy.PageState.ACCOUNT_CHOOSER -> {
-                        // Sirf wahi account jo user ne HUD me diya.
                         clickAccountTile(webView, creds.email)
                     }
-                    BrainSigninPolicy.PageState.SIGNED_IN -> break
+                    BrainSigninPolicy.PageState.SIGNED_IN,
                     BrainSigninPolicy.PageState.UNKNOWN -> {
-                        if (host.contains("gemini.google.com") ||
-                            host.contains("myaccount.google.com")) break
+                        // Gemini guest textarea ko signin mat samjho;
+                        // pakka pehchan upar googlePakka se hi hogi.
+                        // Host Google se bahar gaya par pakka nahi —
+                        // Gemini khol kar account button dekho.
+                        if (step > 20 && host.contains("gemini.google.com")) {
+                            load(webView, "https://gemini.google.com/app")
+                        }
                     }
                 }
             }
-            val done = verifyTeeno(webView)
+            if (!googlePakka) {
+                JarvisStateRepository.addDiagnostic(
+                    "brain", "HUD_SIGNIN_GOOGLE_FAIL", "pakka nahi hua")
+                return Result.NeedVisible(BrainSigninPolicy.secureBlockLine())
+            }
+            // ---- Phase B: teeno trigger kram se ----
+            val done = verifyTeeno(webView, creds)
+            runCatching {
+                androidx.webkit.WebViewCompat.getProfile(webView)
+                    .cookieManager.flush()
+            }
             CookieManager.getInstance().flush()
-            return if (BrainSdk.loggedIn() || done.size >= 2) {
+            // ---- Phase C: SDK logged_in mark pakka saboot par ----
+            if (BrainSigninPolicy.shouldMarkLoggedIn(googlePakka, done)) {
+                markSdkLoggedIn()
+            }
+            return if (done.size >= 3) {
                 val pending = PendingBrainTask.runAfterLogin(prefs, context)
                 Result.Success(BrainSigninPolicy.successLine(pending), done)
             } else if (done.isNotEmpty()) {
@@ -396,27 +457,77 @@ class BrainHudSignin(
         }
     }
 
-    /** Ek signin ke baad teeno automatic verify (SDK kadam-kram). */
-    private suspend fun verifyTeeno(webView: WebView): List<String> {
+    /** SDK ka logged_in flag mark karo (visible login bhi yahi karta hai). */
+    private fun markSdkLoggedIn() {
+        runCatching {
+            val cls = Class.forName("com.raj.alagbrain.BrainEngine")
+            val field = cls.getDeclaredField("I")
+            field.isAccessible = true
+            val engine = field.get(null)
+            val m = cls.getDeclaredMethod(
+                "markLoggedIn", Boolean::class.javaPrimitiveType)
+            m.isAccessible = true
+            m.invoke(engine, true)
+            JarvisStateRepository.addDiagnostic(
+                "brain", "HUD_SIGNIN_MARK", "logged_in=true")
+        }.onFailure {
+            JarvisStateRepository.addDiagnostic(
+                "brain", "HUD_SIGNIN_MARK_FAIL", it.javaClass.simpleName)
+        }
+    }
+
+    /**
+     * Phase B: Google pakka ke baad teeno ek-ek trigger.
+     * Har ek: page kholo, Sign in/Continue with Google dabao,
+     * account chooser aaye to user wala account chuno, pakka
+     * signed-in pehchan tak ruko (guest textarea kaafi nahi).
+     */
+    private suspend fun verifyTeeno(webView: WebView, creds: Creds): List<String> {
         val done = mutableListOf<String>()
-        val stops = listOf(
-            Triple("Gemini", "https://gemini.google.com/app", listOf("Sign in")),
-            Triple("Flow", "https://labs.google/fx/tools/flow",
+        val stops = mapOf(
+            "Gemini" to ("https://gemini.google.com/app" to
+                listOf("Sign in")),
+            "Flow" to ("https://labs.google/fx/tools/flow" to
                 listOf("Sign in with Google", "Sign in")),
-            Triple("ChatGPT", "https://chatgpt.com",
+            "ChatGPT" to ("https://chatgpt.com" to
                 listOf("Continue with Google", "Log in", "Sign in"))
         )
-        for ((name, url, clicks) in stops) {
+        for (name in BrainSigninPolicy.teenoOrder()) {
+            val (url, clicks) = stops[name] ?: continue
             load(webView, url)
-            delay(3500)
-            var probe = probe(webView)
-            if (!probe.optBoolean("signedIn")) {
-                for (text in clicks) {
-                    if (clickText(webView, text)) { delay(3000); break }
+            var pakka = false
+            for (step in 0 until 20) {
+                delay(1500)
+                val probe = probe(webView)
+                val host = probe.optString("host", "")
+                val flags = mapOf(
+                    "accountBtn" to probe.optBoolean("accountBtn"),
+                    "signInButton" to probe.optBoolean("signInButton"),
+                    "signedIn" to probe.optBoolean("signedIn"),
+                    "email" to probe.optBoolean("email"),
+                    "password" to probe.optBoolean("password")
+                )
+                pakka = when (name) {
+                    "Gemini", "Flow" ->
+                        BrainSigninPolicy.googlePakka(host, flags)
+                    else -> // ChatGPT: composer + Log in button nahi
+                        host.contains("chatgpt.com") &&
+                            probe.optBoolean("signedIn") &&
+                            !probe.optBoolean("signInButton")
                 }
-                probe = probe(webView)
+                if (pakka) break
+                when {
+                    probe.optBoolean("accountTiles") ->
+                        clickAccountTile(webView, creds.email)
+                    probe.optBoolean("captcha") -> break
+                    step % 4 == 1 -> {
+                        for (text in clicks) {
+                            if (clickText(webView, text)) break
+                        }
+                    }
+                }
             }
-            if (probe.optBoolean("signedIn") || BrainSdk.loggedIn()) done.add(name)
+            if (pakka) done.add(name)
             JarvisStateRepository.addDiagnostic(
                 "brain", "HUD_SIGNIN_VERIFY", "$name=${name in done}")
         }

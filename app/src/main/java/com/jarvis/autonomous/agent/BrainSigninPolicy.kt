@@ -29,6 +29,36 @@ object BrainSigninPolicy {
         else -> PageState.UNKNOWN
     }
 
+    /**
+     * 2.0.9 J1 jad: guest Gemini par bhi textarea hota hai, purana
+     * signedIn probe use signin samajh kar pehle hi ruk jata tha;
+     * aur hidden WebView default profile me tha jabki SDK login
+     * lane "login" profile me hai — session wahan pahuncha hi
+     * nahi, logged_in flag bhi kabhi mark nahi hua. Isliye teeno
+     * signin nahi hota tha.
+     *
+     * Pakka Google signin = Google host par account button dikhe
+     * aur Sign-in button na dikhe, email/password form na ho.
+     */
+    fun googlePakka(host: String, probe: Map<String, Boolean>): Boolean {
+        val h = host.trim().lowercase()
+        if (h == "accounts.google.com") return false
+        if (!h.endsWith("google.com")) return false
+        if (probe["email"] == true || probe["password"] == true) return false
+        if (probe["signInButton"] == true) return false
+        return probe["accountBtn"] == true
+    }
+
+    /** Teeno trigger kram — pehle Google pakka, phir ye kram. */
+    fun teenoOrder(): List<String> = listOf("Gemini", "Flow", "ChatGPT")
+
+    /**
+     * SDK logged_in flag tabhi mark ho jab Google signin pakka ho
+     * aur kam-se-kam ek teeno lane verify ho — jhootha mark nahi.
+     */
+    fun shouldMarkLoggedIn(googlePakka: Boolean, done: List<String>): Boolean =
+        googlePakka && done.isNotEmpty()
+
     fun consentLine(): String =
         "Ek baar signin karo bhai — email-password sirf is ek signin ke liye hai, " +
             "save nahi hoga, log/chat me nahi jayega. Ek signin se teeno automatic " +
