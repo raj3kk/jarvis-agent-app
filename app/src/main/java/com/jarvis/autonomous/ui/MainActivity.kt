@@ -1390,6 +1390,9 @@ fun JarvisMainApp(
                 // 1.98.0-PRO (vc163): Logs alag section 29 — har log
                 // details, kab-se-kab-tak range, PDF export/share.
                 29 -> LogsScreen()
+
+                // 2.0.8-PRO (vc173): Brain Test section 30.
+                30 -> BrainTestScreen(prefs = prefs)
             }
         }
         }

@@ -223,4 +223,31 @@ object BrainSdk : BrainTransport {
             onLoginNeeded = { BrainSigninGate.request(prefs) }
         )
     }
+
+    /**
+     * 2.0.8 Brain Test adapter — hamesha AUTO/AUTO (settings strict
+     * choice yahan lagu nahi, jod 06:48): login/guest haalat dekh
+     * ke jo chal sakta hai wahi khud chune, fail par 1-min try
+     * window ke andar agla feasible rasta, chosen provider/mode
+     * onAttempt se live dikhe.
+     */
+    fun adapterAuto(
+        prefs: JarvisPreferences,
+        onAttempt: ((BrainAttempt) -> Unit)? = null
+    ): BrainAdapter {
+        val health = sharedHealth ?: synchronized(this) {
+            sharedHealth ?: BrainHealth.parse(prefs.brainHealthRaw).also { sharedHealth = it }
+        }
+        return BrainAdapter(
+            this,
+            { BrainLaneProvider.AUTO },
+            { BrainMode.AUTO },
+            timeoutOverrideMs = BrainTestPolicy.TRY_WINDOW_MS,
+            health = health,
+            onHealthChanged = { prefs.brainHealthRaw = it.serialize() },
+            loggedIn = { loggedIn() },
+            onLoginNeeded = { BrainSigninGate.request(prefs) },
+            onAttempt = onAttempt
+        )
+    }
 }

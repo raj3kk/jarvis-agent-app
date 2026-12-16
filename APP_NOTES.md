@@ -1,5 +1,40 @@
 # APP_NOTES — Jarvis
 
+## 2.0.8-PRO (vc173) — Brain Test section (2026-12-16)
+User order 06:46 + jod 06:48 IST. Skills dono pura (superpowers
+writing-plans/TDD/verification + gstack review/qa/ship).
+- **Alag "Brain Test" section (30):** RESULT upar, signin +
+  teeno status (Gemini/Flow/ChatGPT alag-alag line, har second
+  live refresh) wahi section me, simple chat khana +
+  image/file/document/audio/video upload (20MB/file cap) + Send,
+  NICHE SDK background browser ka LIVE preview, report list
+  (aakhri 30, copy/export, Logs me BRAIN_TEST_RESULT).
+- **Live preview sach seema:** SDK v0.4.7 AAR public API me
+  WebView/screenshot exposure hai hi nahi (inspect saboot) —
+  preview har 1 second asal state() tabs/lanes + logged_in +
+  chosen provider/mode + progress + partial reply hai. Jhoothi
+  tasveer nahi, seema screen par saaf likhi hai.
+- **Auto provider Brain Test me bhi:** send hamesha AUTO/AUTO
+  (settings strict choice yahan lagu nahi) — login/guest haalat
+  dekh ke jo chal sakta hai wahi khud chune (bina login
+  guest-only, file AI Mode guest pehle, video Flow login),
+  chosen provider/mode live status/preview me dikhe
+  (BrainAdapter.onAttempt), fail par 1-minute try window ke
+  andar agla feasible rasta.
+- **1 minute try phir FAILED report:** Brain Test send ka kul
+  try budget 60s; fail/window-khatm par FAILED mark + report
+  entry persist (samay/kind/provider/mode/try/elapsed/wajah,
+  prompt preview redacted). Thandi guest lane 60s se dheemi ho
+  sakti hai — Brain Test me failed report hoga, aam chat ka
+  budget waisa hi bada hai.
+- **Signin wahi section me:** HUD popup ek-baar signin teeno
+  automatic (existing flow reuse, password/OTP SAVE KABHI NAHI,
+  OTP HUD me, captcha visible hi) + visible login dusra rasta;
+  verify hue naam persist (credential nahi), teeno status live.
+- Media result gallery save (Pictures/Jarvis, Movies/Jarvis).
+- Delivered != phone-verified. Install OVER old, uninstall
+  kabhi nahi.
+
 ## 2.0.7-PRO (vc172) — Brain gadbadi root fix + SDK v0.4.7 (2026-12-15)
 Phone report 19:17 IST (2.0.6): guest reply fetch atka, phir SDK
 login lane HUMAN_SIGNIN "password sirf tum daloge", HUD popup
