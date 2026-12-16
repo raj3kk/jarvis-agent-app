@@ -103,9 +103,30 @@ class Brain2080Test {
         assertTrue(all.contains("0.4.7"))
         assertTrue(all.contains("guest", ignoreCase = true))
         assertTrue(all.contains("gemini|guest"))
-        // Jhootha screenshot/preview daava nahi
-        assertTrue(BrainTestPolicy.previewSeemaLine()
-            .contains("screenshot", ignoreCase = true))
+        // Asal browser WebView hai, screenshot-mock nahi (07:07 order)
+        val seema = BrainTestPolicy.previewSeemaLine()
+        assertTrue(seema.contains("asal", ignoreCase = true))
+        assertTrue(seema.contains("WebView", ignoreCase = true))
+    }
+
+    @Test fun activeLaneChosenProviderSeFront() {
+        val keys = listOf("gemini|guest", "Gemini|login",
+            "Google Sign-in|login", "ChatGPT|guest")
+        assertEquals("Gemini|login",
+            BrainTestPolicy.activeLaneKey("gemini", "login", keys))
+        assertEquals("ChatGPT|guest",
+            BrainTestPolicy.activeLaneKey("chatgpt", "guest", keys))
+        // Mode match na ho to wahi provider ki lane
+        assertEquals("ChatGPT|guest",
+            BrainTestPolicy.activeLaneKey("chatgpt", "login", keys))
+        // Kuch match na ho to aakhri lane, khaali par null
+        assertEquals("ChatGPT|guest",
+            BrainTestPolicy.activeLaneKey("flow", "login", keys))
+        assertEquals(null,
+            BrainTestPolicy.activeLaneKey("gemini", "guest", emptyList()))
+        // Chosen na ho to sabse upar wali (aakhri) lane
+        assertEquals("ChatGPT|guest",
+            BrainTestPolicy.activeLaneKey("", "", keys))
     }
 
     @Test fun previewKhaaliStateParSachLine() {

@@ -2,6 +2,7 @@ package com.jarvis.autonomous.ui
 
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.widget.FrameLayout
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -9,6 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
@@ -20,6 +22,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -32,12 +35,14 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import com.jarvis.autonomous.agent.BrainAttempt
 import com.jarvis.autonomous.agent.BrainCallback
 import com.jarvis.autonomous.agent.BrainHudSignin
 import com.jarvis.autonomous.agent.BrainMediaPolicy
 import com.jarvis.autonomous.agent.BrainMediaSaver
 import com.jarvis.autonomous.agent.BrainOutcome
+import com.jarvis.autonomous.agent.BrainPreviewBridge
 import com.jarvis.autonomous.agent.BrainRouting
 import com.jarvis.autonomous.agent.BrainSdk
 import com.jarvis.autonomous.agent.BrainTestPolicy
@@ -57,10 +62,11 @@ import kotlinx.coroutines.withContext
  * chat khana + image/file/document/audio/video upload + send,
  * NICHE SDK background browser ka LIVE preview, report list.
  *
- * Preview sach: SDK AAR public API me WebView/screenshot hai hi
- * nahi — preview har 1 second asal state() tabs/lanes + chosen
- * provider/mode + progress + partial reply hai (jhoothi tasveer
- * nahi, seema screen par saaf likhi hai).
+ * Preview = ASAL BROWSER (07:07 order): SDK ka background
+ * WebView container (BrainPreviewBridge) preview host me
+ * reparent hokar live dikhta hai, chosen lane front. Section
+ * band hone par container decor ke peeche wapas. Screenshot/
+ * mock kabhi nahi; attach fail ho to sach line + state fallback.
  *
  * Send hamesha AUTO (BrainSdk.adapterAuto): login/guest haalat
  * dekh ke jo chal sakta hai wahi khud chune, fail par 1-minute
@@ -78,6 +84,9 @@ fun BrainTestScreen(prefs: JarvisPreferences) {
     }
     var statusLine by remember { mutableStateOf("") }
     var chosenLine by remember { mutableStateOf("") }
+    var chosenAttempt by remember { mutableStateOf<BrainAttempt?>(null) }
+    var previewLine by remember { mutableStateOf("") }
+    var previewHost by remember { mutableStateOf<FrameLayout?>(null) }
     var partial by remember { mutableStateOf("") }
     var progressLine by remember { mutableStateOf("") }
     var input by remember { mutableStateOf("") }
@@ -96,15 +105,41 @@ fun BrainTestScreen(prefs: JarvisPreferences) {
     var sendStartMs by remember { mutableLongStateOf(0L) }
     var tickMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
-    // Per-second live refresh: preview state + teeno status +
-    // try-window samay, section khula rehne tak har 1 second.
+    // Per-second live refresh: asal browser preview me bana rahe
+    // (SDK attach container wapas le jaye to har second phir
+    // preview me), state + teeno status + try-window samay.
     LaunchedEffect(Unit) {
         BrainHudSignin.unwrapActivity(context)?.let { BrainSdk.init(it) }
+        // Khaali haalat me lane garam — section khulte hi asal
+        // browser dikhe (sirf page khulta hai, quota nahi).
+        launch(Dispatchers.IO) {
+            val wajah = BrainPreviewBridge.warmLaneIfEmpty(
+                BrainSdk.loggedIn())
+            if (wajah.isNotBlank()) {
+                withContext(Dispatchers.Main) { previewLine = wajah }
+            }
+        }
         while (true) {
             tickMs = System.currentTimeMillis()
             stateMap = withContext(Dispatchers.IO) { BrainSdk.state() }
             loggedIn = BrainSdk.loggedIn()
+            previewHost?.let { host ->
+                val attach = BrainPreviewBridge.attachTo(
+                    host,
+                    chosenAttempt?.provider ?: "",
+                    chosenAttempt?.mode ?: "")
+                previewLine = attach.line
+            }
             delay(1_000L)
+        }
+    }
+
+    // Section band: asal browser container decor ke peeche wapas,
+    // background kaam bina ruke chalta rahe.
+    DisposableEffect(Unit) {
+        onDispose {
+            BrainPreviewBridge.detachToBackground(
+                BrainHudSignin.unwrapActivity(context))
         }
     }
 
@@ -189,6 +224,12 @@ fun BrainTestScreen(prefs: JarvisPreferences) {
                 lastAttempt = attempt
                 scope.launch(Dispatchers.Main) {
                     chosenLine = BrainTestPolicy.chosenLine(attempt)
+                    chosenAttempt = attempt
+                    // Chosen lane asal browser me turant front
+                    previewHost?.let { host ->
+                        previewLine = BrainPreviewBridge.attachTo(
+                            host, attempt.provider, attempt.mode).line
+                    }
                 }
             }
             val onProgress: (String) -> Unit = { line ->
@@ -489,9 +530,27 @@ fun BrainTestScreen(prefs: JarvisPreferences) {
                 modifier = Modifier.padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Text("Live preview — SDK background browser " +
-                    "(har 1 second refresh)",
+                Text("Live browser — SDK ka asal background browser",
                     fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                // ASAL BROWSER: SDK container yahi reparent hota hai
+                AndroidView(
+                    factory = { ctx ->
+                        FrameLayout(ctx).also { host ->
+                            previewHost = host
+                            previewLine = BrainPreviewBridge.attachTo(
+                                host,
+                                chosenAttempt?.provider ?: "",
+                                chosenAttempt?.mode ?: "").line
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(420.dp)
+                )
+                if (previewLine.isNotBlank()) {
+                    Text(previewLine, fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold)
+                }
                 if (chosenLine.isNotBlank()) {
                     Text(chosenLine, fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold)

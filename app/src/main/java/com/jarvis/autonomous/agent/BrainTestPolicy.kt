@@ -87,10 +87,31 @@ object BrainTestPolicy {
 
     // ---------- Live preview (state map se sach) ----------
     fun previewSeemaLine(): String =
-        "Sach seema: SDK background browser ki asal tasveer/" +
-            "screenshot SDK API me milti hi nahi — ye preview har " +
-            "second asal state, progress aur partial reply hai, " +
-            "jhoothi tasveer nahi."
+        "Ye asal browser hai — SDK ka background WebView hi yahan " +
+            "live dikh raha hai, screenshot ya nakli tasveer nahi. " +
+            "Tap SDK ne band rakha hai taaki automation na bigde; " +
+            "page jo karega wahi live dikhega."
+
+    /**
+     * Kaunsi lane front dikhe: chosen provider+mode exact, warna
+     * wahi provider, warna sabse upar wali (aakhri) lane.
+     * Lane keys SDK ke andar mixed-case hain (gemini|guest,
+     * Gemini|login) — isliye case-insensitive match.
+     */
+    fun activeLaneKey(
+        provider: String, mode: String, keys: List<String>
+    ): String? {
+        if (keys.isEmpty()) return null
+        if (provider.isBlank()) return keys.last()
+        val exact = keys.lastOrNull {
+            it.equals("$provider|$mode", ignoreCase = true)
+        }
+        if (exact != null) return exact
+        val sameProvider = keys.lastOrNull {
+            it.substringBefore("|").equals(provider, ignoreCase = true)
+        }
+        return sameProvider ?: keys.last()
+    }
 
     fun previewLines(state: Map<String, Any?>, loggedIn: Boolean): List<String> {
         val lines = mutableListOf<String>()

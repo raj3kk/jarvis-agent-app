@@ -9,11 +9,15 @@ writing-plans/TDD/verification + gstack review/qa/ship).
   image/file/document/audio/video upload (20MB/file cap) + Send,
   NICHE SDK background browser ka LIVE preview, report list
   (aakhri 30, copy/export, Logs me BRAIN_TEST_RESULT).
-- **Live preview sach seema:** SDK v0.4.7 AAR public API me
-  WebView/screenshot exposure hai hi nahi (inspect saboot) —
-  preview har 1 second asal state() tabs/lanes + logged_in +
-  chosen provider/mode + progress + partial reply hai. Jhoothi
-  tasveer nahi, seema screen par saaf likhi hai.
+- **Preview me ASAL BROWSER (07:07 order):** SDK AAR public API
+  me WebView exposure nahi hai, par BrainEngine ka container
+  FrameLayout (decor ke peeche, saari lane WebView usi me) javap
+  saboot se mila; proguard keep rule se naam bachte hain.
+  BrainPreviewBridge wahi asal container Brain Test preview me
+  reparent karta hai, chosen lane front, section band hone par
+  decor ke peeche wapas. Screenshot/mock nahi; tap SDK ne band
+  rakha hai taaki automation na bigde. Section khulte hi khaali
+  haalat me Gemini lane garam (sirf page, quota nahi).
 - **Auto provider Brain Test me bhi:** send hamesha AUTO/AUTO
   (settings strict choice yahan lagu nahi) — login/guest haalat
   dekh ke jo chal sakta hai wahi khud chune (bina login
