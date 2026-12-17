@@ -493,6 +493,8 @@ object OwnLaneEngine {
             }, bridgeName)
         }
         eval(wv, observerJs(provider))
+        val startMs = System.currentTimeMillis()
+        var helperTried = false
         val deadline = System.currentTimeMillis() + when (kind) {
             "video" -> 540_000L
             "image", "file" -> 270_000L
@@ -503,6 +505,17 @@ object OwnLaneEngine {
             val o = evalJson(wv, extractJs(provider))
             if (handle(o)) break
             if (stableCount == 0 && lastText.isBlank()) closePopups(wv)
+            // C10: 30s atke to AI Mode guest helper pura prompting.
+            if (!helperTried && provider != "aimode" &&
+                lastText.isBlank() &&
+                System.currentTimeMillis() - startMs > 30_000L) {
+                helperTried = true
+                cb.onProgress("30 second atka — AI Mode helper se " +
+                    "solution puchh raha hun…")
+                stuckHelper(provider, kind, prompt, cb)
+                closePopups(wv)
+                if (provider != "aimode") fillAndSend(wv, provider, prompt)
+            }
         }
         withContext(Dispatchers.Main) {
             runCatching { wv.removeJavascriptInterface(bridgeName) }
@@ -539,6 +552,37 @@ object OwnLaneEngine {
     })()
     """.trimIndent()
 
+    /** C10: atke to AI Mode guest helper — kahan/kya/solution. */
+    private suspend fun stuckHelper(
+        provider: String, kind: String, prompt: String, cb: BrainCallback
+    ) {
+        val d = CompletableDeferred<String>()
+        run("aimode", "guest",
+            "Main Jarvis assistant hun. Main $provider par $kind kaam " +
+                "kar raha tha, 30 second se atka hun, jawab nahi aaya. " +
+                "Kaam tha: ${prompt.take(200)}. Batao main kahan atka " +
+                "ho sakta hun, kya kar raha hun, aur solution kya hai " +
+                "jisse aage badhun? Chhota saaf jawab do.",
+            "chat", cb = object : BrainCallback {
+                override fun onResult(result: Map<String, Any?>) {
+                    d.complete(BrainRouting.parseResult(result).text)
+                }
+                override fun onError(code: String, wajah: String) {
+                    d.complete("")
+                }
+                override fun onHumanRequired(wajah: String) {
+                    d.complete("")
+                }
+            })
+        val salah = withTimeoutOrNull(60_000L) { d.await() }.orEmpty()
+        JarvisStateRepository.addDiagnostic(
+            "brain", "OWN_STUCK_HELPER",
+            "$provider/$kind salah=${salah.take(160)}")
+        if (salah.isNotBlank()) {
+            cb.onProgress("Helper salah: ${salah.take(200)}")
+        }
+    }
+
     private suspend fun finishResult(
         provider: String, kind: String, text: String,
         mediaUrls: List<String>, links: List<String>, cb: BrainCallback
@@ -559,6 +603,21 @@ object OwnLaneEngine {
                 "text" to text, "files" to files, "links" to links)
         )
         lastFetch = result // Jarvis access karega (jod 13:53)
+        // C10: jo kiya memory me save + trained (pattern hi,
+        // personal detail kabhi nahi).
+        appContext?.let { ctx ->
+            scope.launch(Dispatchers.IO) {
+                runCatching {
+                    com.jarvis.autonomous.data.LearnedPatternStore(
+                        com.jarvis.autonomous.data.FilePatternStorage(ctx))
+                        .saveInstruction(
+                            "$provider par $kind kaam apni lane se hua; " +
+                                "turant fetch se jawab pakda gaya.",
+                            listOf(provider, kind, "apna-browser"),
+                            listOf("PLAN", "LOOP"))
+                }
+            }
+        }
         JarvisStateRepository.addDiagnostic(
             "brain", "OWN_FETCH",
             "$provider kind=$kind text=${text.length} media=${files.size} links=${links.size}")
