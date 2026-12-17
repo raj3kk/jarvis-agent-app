@@ -41,6 +41,9 @@ import java.util.concurrent.atomic.AtomicBoolean
  * fallback. Fetch structured (jod 13:53): jawab+media+link/
  * source+haalat — Jarvis samajh ke access/use karega.
  * Password/OTP yahan kabhi nahi; captcha visible hi.
+ * Jod 13:56: ye ALAG browser hai pura — apna container, apni
+ * lanes, login/guest profile; user ke Browser tab se bilkul
+ * alag, signin/chat/media/file/key sab isi me.
  */
 object OwnLaneEngine {
 
@@ -83,7 +86,7 @@ object OwnLaneEngine {
 
     private fun ensureContainer(activity: Activity): FrameLayout {
         container?.let { return it }
-        val c = FrameLayout(activity)
+        val c = FrameLayout(activity).apply { tag = "jarvis-apna-alag-browser" }
         val decor = activity.window.decorView as ViewGroup
         decor.addView(c, 0, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT,
@@ -110,9 +113,10 @@ object OwnLaneEngine {
                         androidx.webkit.WebViewFeature.MULTI_PROFILE)) {
                     val profileName = if (mode == "login") "login" else "guest"
                     val store = androidx.webkit.ProfileStore.getInstance()
-                    val profile = store.getProfile(profileName)
-                        ?: store.createProfile(profileName)
-                    androidx.webkit.WebViewCompat.setProfile(wv, profile)
+                    if (store.getProfile(profileName) == null) {
+                        store.createProfile(profileName)
+                    }
+                    androidx.webkit.WebViewCompat.setProfile(wv, profileName)
                 }
             }
             wv.settings.apply {
