@@ -87,11 +87,9 @@ data class NotificationItem(
 )
 
 // ---- 3c captcha assist (D3 human-assist-first) ----
-enum class CaptchaStatus { ACTIVE, SOLVING, SOLVED, TIMED_OUT, ABORTED }
+// 2.1.2: SOLVING (auto-solve) haalat hata di — captcha user khud solve karega.
+enum class CaptchaStatus { ACTIVE, SOLVED, TIMED_OUT, ABORTED }
 enum class CaptchaSource { LOCAL_WEBVIEW, HUB_EVENT }
-
-/** Auto-solve phase state (DESIGN §7.2). No answer field — ever. */
-enum class AutoSolveStatus { OFF, TRYING, FAILED, SOLVED_AUTO }
 
 /** One live captcha assist (D3 §3.3). `screenshotB64` is a Base64
  *  PNG (<200KB) or null when the WebView could not be captured —
@@ -107,10 +105,6 @@ data class CaptchaAssistState(
     val status: CaptchaStatus,
     val source: CaptchaSource,
     val assistCount: Int = 1,
-    /** Auto-solve phase state for this challenge (DESIGN §7.2). */
-    val autoSolveStatus: AutoSolveStatus = AutoSolveStatus.OFF,
-    /** Auto-solve attempts used for this challenge (0 = never tried). */
-    val autoSolveAttempts: Int = 0,
     /**
      * R3.7: the mapped hub challenge type for this challenge
      * ("recaptcha_grid" / "hcaptcha_grid" / "text" / "slider" /

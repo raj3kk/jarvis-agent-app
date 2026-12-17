@@ -1,5 +1,38 @@
 # APP_NOTES — Jarvis
 
+## 2.1.2-PRO (vc177) — Baki-gap pura (2026-12-17 order)
+User: "pura kaam ho gaya? kuch baki hai to karo pura."
+Kasauti cross-check 2026-12-16 (191 item). Code se pura
+hone wale gap:
+- Captcha auto-solve rasta PURA hata diya (opt-in bhi nahi,
+  client/policy/log/card/pref delete, purana pref saaf).
+  Captcha visible card/HUD me user khud solve karega,
+  session yaad rahega. Silent auto-solve kabhi nahi.
+- Ek-kaam cancel (D182): queue registry (id/label/haalat),
+  khada kaam cancel, chalta kaam roko Brain Test button +
+  bol kar "brain kaam roko". Sach seema: SDK me per-job
+  cancel nahi, killAll hi hai — chalta kaam rokne par
+  saari Brain lane band hongi, ye pehle saaf likha/bola.
+- Bade-akshar bujurg mode (D164): Settings toggle turant
+  laagu, poori UI akshar 1.35x, bol kar "bade akshar karo"
+  bhi. Type zaruri nahi.
+- Quota/restrict (D173): pehchan code+wajah se, saaf line
+  + dusra rasta (API key / wait / dusra account), restrict
+  par 24h cooldown, baar-baar try nahi.
+- Skills ginati sach (D77/D78): catalogue 84, attribution
+  cat-flow-video/cat-social-post jud gaya, 53 deterministic
+  + 31 playbook. Ginati daava hai, phone-proof nahi.
+- Silent-fail: Brain Test send exception par wajah+basy
+  band, dedupe cancel par wajah, SDK padhai fail par
+  diagnostic — chuppi nahi.
+- Subagent asal tool: Checker deterministic verdict (LLM
+  bina), Cafe services+case asal, Automation run-history
+  asal. Builder plan-gate seema imaandaar.
+- Baki daava nahi: phone-proof checks 49-65+, SDK source/
+  licence author-side, APK download hosting faisla user,
+  asal signin/payment phone par hi sabit hoga.
+- Delivered != phone-verified. Install OVER old.
+
 ## 2.1.1-PRO (vc176) — Signin/fetch/queue jad fix (2026-12-16 22:27 report)
 User: signin teeno me nahi hota, signin wala browser alag lagta
 hai; fetch bina matlab; queue bina matlab. Jad saboot ke saath:

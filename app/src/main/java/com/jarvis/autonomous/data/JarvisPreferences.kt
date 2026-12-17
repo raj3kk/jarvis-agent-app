@@ -196,16 +196,23 @@ class JarvisPreferences(context: Context) {
         get() = prefs.getBoolean("live_mode_enabled", false)
         set(value) = prefs.edit().putBoolean("live_mode_enabled", value).apply()
 
-    // Captcha auto-solve (DESIGN §1.1, D3 LOCKED 2026-11-22): one-time
-    // "always allow", default FALSE. The solver NEVER runs unless
-    // this is true at the moment the challenge is detected — the
-    // flag is re-read on every challenge, never cached across tasks,
-    // so revoking in Settings → AI Brain takes effect immediately,
-    // including mid-task. Grant happens only deliberately in
-    // Settings (no in-context mid-task grant prompt, §1.2).
-    var captchaAutoSolveAllowed: Boolean
-        get() = prefs.getBoolean("captcha_auto_solve_allowed", false)
-        set(value) = prefs.edit().putBoolean("captcha_auto_solve_allowed", value).apply()
+    // 2.1.2: captcha auto-solve rasta PURA hata diya gaya
+    // (opt-in bhi nahi) — captcha visible HUD/card me user
+    // khud solve karega. Purana pref upgrade par saaf hota
+    // hai taaki purani haan kahin bachi na rahe.
+    fun clearCaptchaAutoSolvePref() {
+        if (prefs.contains("captcha_auto_solve_allowed")) {
+            prefs.edit().remove("captcha_auto_solve_allowed").apply()
+        }
+    }
+
+    // 2.1.2 D164 bade-akshar bujurg mode: poori UI ke akshar
+    // bade (Gap212Policy.BADE_AKSHAR_SCALE), toggle turant
+    // laagu, default band. Type karna zaruri nahi — bol kar
+    // kaam waise hi chalega.
+    var badeAksharMode: Boolean
+        get() = prefs.getBoolean("bade_akshar_mode", false)
+        set(value) = prefs.edit().putBoolean("bade_akshar_mode", value).apply()
 
     // 2.1.0: browser har step pehle puche (step-confirm mode),
     // default FALSE; goal me "har step pehle puche" bolne par

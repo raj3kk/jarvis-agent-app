@@ -319,6 +319,52 @@ object SubagentSystem {
         .replace(Regex("\\b\\d{6}\\b(?=.*\\botp\\b)", RegexOption.IGNORE_CASE), "******")
 
 
+    /**
+     * 2.1.2 Checker asal tool (7/12 gap): deterministic
+     * verdict — LLM bina. Inputs worker linein hain
+     * ("Role: STATUS — summary saboot=N"). DONE + saboot>0
+     * har worker par ho tabhi pass; warna kamzor naam ke
+     * saath fail. Khaali inputs = fail, jhootha pass kabhi
+     * nahi.
+     */
+    fun checkerVerdict(inputs: String): Pair<Boolean, String> {
+        val lines = inputs.lines().map { it.trim() }
+            .filter { it.isNotBlank() }
+        if (lines.isEmpty()) {
+            return false to "Checker verdict: koi worker result " +
+                "nahi mila — saboot bina done nahi mana."
+        }
+        val weak = ArrayList<String>()
+        var checked = 0
+        for (line in lines) {
+            val role = line.substringBefore(":").trim()
+                .ifBlank { "worker" }
+            val status = Regex(
+                "\\b(DONE|PARTIAL|FAILED_IDLE|FAILED_TIMEOUT|" +
+                    "FAILED|BLOCKED_SAFETY|BLOCKED_NEEDS_USER)\\b")
+                .find(line)?.value ?: ""
+            if (status.isBlank()) continue
+            checked++
+            val saboot = Regex("saboot=(\\d+)").find(line)
+                ?.groupValues?.get(1)?.toIntOrNull() ?: 0
+            if (status != "DONE" || saboot <= 0) {
+                weak += "$role($status,saboot=$saboot)"
+            }
+        }
+        if (checked == 0) {
+            return false to "Checker verdict: result linein " +
+                "samajh nahi aayi — saboot bina done nahi mana."
+        }
+        return if (weak.isEmpty()) {
+            true to "Checker verdict: $checked worker DONE, " +
+                "har ek ke paas saboot hai — done-bar pura."
+        } else {
+            false to "Checker verdict: kamzor hissa " +
+                weak.joinToString(", ") +
+                " — saboot/status pura nahi, done nahi mana."
+        }
+    }
+
     // ---------- Context/Memory Keeper (blackboard, deterministic) ----------
     enum class FactScope { GLOBAL, SECTION }
     data class Fact(

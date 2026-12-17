@@ -214,6 +214,9 @@ object BrainAuto {
     /** Atke provider ko kitni der peeche rakho. */
     fun cooldownMs(code: String): Long = when (code.trim().lowercase()) {
         "quota_exceeded", "quota" -> 6 * 60 * 60_000L // muft seema, ghanton ki baat
+        // 2.1.2 D173: account restrict par lamba cooldown —
+        // baar-baar try account aur bigaad sakta hai.
+        "account_restricted", "restricted" -> 24 * 60 * 60_000L
         "human_required", "login_chahiye", "login_required" -> 30 * 60_000L
         "timeout", "provider_unavailable", "unavailable", "failed", "empty" ->
             10 * 60_000L
@@ -262,6 +265,14 @@ object BrainAuto {
      */
     fun finalLine(work: BrainWork, code: String, wajah: String): String {
         val w = BrainTrainPolicy.sanitizeWajah(wajah)
+        // 2.1.2 D173: quota/restrict pehchan code+wajah dono
+        // se — saaf line + dusra rasta, wajah chhupa nahi.
+        val kind = Gap212Policy.classify(code, wajah)
+        if (kind != Gap212Policy.FailKind.OTHER) {
+            val base = Gap212Policy.quotaRestrictLine(work, kind)
+            return if (w.isNotBlank() && !base.contains(w))
+                "$base Wajah: $w" else base
+        }
         val base = when (code.trim().lowercase()) {
             "human_required", "login_chahiye", "login_required" ->
                 if (work == BrainWork.VIDEO) {

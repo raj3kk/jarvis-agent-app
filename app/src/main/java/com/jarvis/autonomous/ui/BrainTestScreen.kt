@@ -48,6 +48,8 @@ import com.jarvis.autonomous.agent.BrainRouting
 import com.jarvis.autonomous.agent.BrainSdk
 import com.jarvis.autonomous.agent.BrainTestPolicy
 import com.jarvis.autonomous.agent.BrainWork
+import com.jarvis.autonomous.agent.BrainWorkQueue
+import com.jarvis.autonomous.agent.Gap212Policy
 import com.jarvis.autonomous.agent.PendingBrainTask
 import com.jarvis.autonomous.data.JarvisPreferences
 import com.jarvis.autonomous.data.JarvisStateRepository
@@ -104,6 +106,10 @@ fun BrainTestScreen(prefs: JarvisPreferences) {
     var stateMap by remember { mutableStateOf(BrainSdk.state()) }
     var loggedIn by remember { mutableStateOf(BrainSdk.loggedIn()) }
     var sendStartMs by remember { mutableLongStateOf(0L) }
+    // 2.1.2 D182: queue list + ek-kaam cancel (tick sirf busy me).
+    var queueEntries by remember {
+        mutableStateOf(BrainWorkQueue.snapshot())
+    }
     var tickMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
     // 2.1.1 bina-matlab fetch band: khulte hi sirf EK baar state
@@ -147,6 +153,7 @@ fun BrainTestScreen(prefs: JarvisPreferences) {
         while (Brain211Policy.shouldTick(busy, signinBusy)) {
             runCatching {
                 tickMs = System.currentTimeMillis()
+                queueEntries = BrainWorkQueue.snapshot()
                 stateMap = withContext(Dispatchers.IO) { BrainSdk.state() }
                 loggedIn = BrainSdk.loggedIn()
                 previewHost?.let { host ->
@@ -223,6 +230,9 @@ fun BrainTestScreen(prefs: JarvisPreferences) {
         statusLine = "Send ho gaya — auto provider haalat dekh ke " +
             "khud chun raha hai, har second status neeche preview me."
         scope.launch(Dispatchers.IO) {
+          // 2.1.2 silent-fail fix: exception par busy hamesha +
+          // chuppi nahi — wajah result/status me saaf milegi.
+          try {
             // Upload bytes (20MB/file cap, sach line ke saath)
             val files = mutableListOf<Pair<String, ByteArray>>()
             val skipped = mutableListOf<String>()
@@ -331,8 +341,32 @@ fun BrainTestScreen(prefs: JarvisPreferences) {
                     pickedUris = emptyList()
                 }
             }
+          } catch (ce: kotlinx.coroutines.CancellationException) {
+            withContext(Dispatchers.Main) {
+                busy = false
+                queueEntries = BrainWorkQueue.snapshot()
+                result = "❌ " + Gap212Policy
+                    .cancelledFailureLine(workLabelForCancel())
+                statusLine = "Kaam roka gaya — wajah upar hai."
+            }
+          } catch (e: Exception) {
+            JarvisStateRepository.addDiagnostic(
+                "brain", "BRAIN_TEST_FAIL",
+                "send fail: ${e.message}")
+            withContext(Dispatchers.Main) {
+                busy = false
+                queueEntries = BrainWorkQueue.snapshot()
+                result = "❌ FAILED — kaam beech me ruk gaya bhai. " +
+                    "Wajah: ${e.message ?: "unknown"}. Dobara " +
+                    "Send dabao, main phir koshish karunga."
+                statusLine = "❌ Failed — wajah upar result me hai."
+            }
+          }
         }
     }
+
+    fun workLabelForCancel(): String =
+        queueEntries.lastOrNull()?.label ?: "Brain kaam"
 
     Column(
         modifier = Modifier
@@ -372,6 +406,47 @@ fun BrainTestScreen(prefs: JarvisPreferences) {
                 if (busy) {
                     Text(BrainTestPolicy.windowLine(sendStartMs, tickMs),
                         fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+                // 2.1.2 D182 ek-kaam cancel: queue list asal,
+                // har kaam alag roko. Chalta kaam rokne par
+                // SDK killAll seema saaf likhi hai.
+                queueEntries.forEach { entry ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement =
+                            Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            (if (entry.state ==
+                                BrainWorkQueue.EntryState.RUNNING)
+                                "Chal raha: " else "Queue me: ") +
+                                entry.label,
+                            fontSize = 12.sp)
+                        OutlinedButton(onClick = {
+                            val running = entry.state ==
+                                BrainWorkQueue.EntryState.RUNNING
+                            if (BrainWorkQueue.cancel(entry.id)) {
+                                if (running) BrainSdk.killAll()
+                                statusLine = Gap212Policy
+                                    .cancelLine(running)
+                            } else {
+                                statusLine = "Wo kaam pehle hi " +
+                                    "khatm ho gaya bhai."
+                            }
+                            queueEntries =
+                                BrainWorkQueue.snapshot()
+                        }) { Text("Ye kaam roko") }
+                    }
+                }
+                if (queueEntries.any {
+                        it.state ==
+                            BrainWorkQueue.EntryState.RUNNING }) {
+                    Text(
+                        "Sach seema: SDK me ek kaam alag cancel " +
+                            "nahi hota, killAll hi hai — chalta " +
+                            "kaam rokne par saari Brain lane band " +
+                            "hongi.",
+                        fontSize = 11.sp, color = JarvisTheme.Muted)
                 }
             }
         }

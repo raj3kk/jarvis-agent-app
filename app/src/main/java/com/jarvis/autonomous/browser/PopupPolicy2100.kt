@@ -96,10 +96,11 @@ object PopupPolicy2100 {
     """.trimIndent()
 
     /**
-     * Captcha hard boundary: silent auto-solve kabhi nahi —
-     * opt-in ho tab bhi silent nahi (user ko dikhna chahiye),
-     * bina opt-in to bilkul nahi. Browser agent hamesha park.
+     * 2.1.2 captcha hard boundary: auto-solve KABHI nahi —
+     * opt-in ho ya na ho, silent ho ya dikhta. Purana opt-in
+     * rasta pura hata diya gaya; captcha visible HUD/card me
+     * user khud solve karega. Browser agent hamesha park.
      */
     fun captchaAutoSolveAllowed(optIn: Boolean, silent: Boolean): Boolean =
-        optIn && !silent
+        false
 }
