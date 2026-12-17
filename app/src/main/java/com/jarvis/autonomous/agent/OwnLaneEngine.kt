@@ -265,7 +265,7 @@ object OwnLaneEngine {
                 }
                 cb.onProgress("File jud gayi: $name")
             }
-            val sent = fillAndSend(wv, provider, prompt)
+            val sent = fillAndSend(wv, provider, OwnBrainPolicy.longContextPrompt(prompt))
             if (!sent) {
                 cb.onError("provider_unavailable",
                     "$provider page par likhne ki jagah nahi mili " +
@@ -514,7 +514,7 @@ object OwnLaneEngine {
                     "solution puchh raha hun…")
                 stuckHelper(provider, kind, prompt, cb)
                 closePopups(wv)
-                if (provider != "aimode") fillAndSend(wv, provider, prompt)
+                if (provider != "aimode") fillAndSend(wv, provider, OwnBrainPolicy.longContextPrompt(prompt))
             }
         }
         withContext(Dispatchers.Main) {

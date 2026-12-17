@@ -72,6 +72,22 @@ object OwnBrainPolicy {
         return t.isNotBlank() && p.isNotBlank() && t == p
     }
 
+    /**
+     * Long context (jod 14:41): lamba prompt pura samjhe — lane ki
+     * wahi conversation context rakhti hai; bahut lamba ho to
+     * shuruaat+akhiri hissa sach note ke saath, beech kata ye
+     * provider ko saaf bola jata hai (chup-chaap nahi).
+     */
+    fun longContextPrompt(prompt: String, limit: Int = 24000): String {
+        if (prompt.length <= limit) return prompt
+        val head = prompt.take(limit * 2 / 3)
+        val tail = prompt.takeLast(limit / 3)
+        return head + "\n\n[Jarvis note: beech ka " +
+            (prompt.length - limit) + " akshar lamba context tha, " +
+            "shuruaat aur akhiri hissa pura diya hai — isi par " +
+            "kaam karo, kuch samajh na aaye to puchho.]\n\n" + tail
+    }
+
     fun mediaKind(url: String): String {
         val u = url.lowercase().substringBefore("?")
         return when {
