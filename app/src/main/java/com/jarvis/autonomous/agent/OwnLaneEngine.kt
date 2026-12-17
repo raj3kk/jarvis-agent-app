@@ -113,9 +113,7 @@ object OwnLaneEngine {
                         androidx.webkit.WebViewFeature.MULTI_PROFILE)) {
                     val profileName = if (mode == "login") "login" else "guest"
                     val store = androidx.webkit.ProfileStore.getInstance()
-                    if (store.getProfile(profileName) == null) {
-                        store.createProfile(profileName)
-                    }
+                    store.getOrCreateProfile(profileName)
                     androidx.webkit.WebViewCompat.setProfile(wv, profileName)
                 }
             }

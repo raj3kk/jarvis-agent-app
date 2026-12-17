@@ -127,7 +127,7 @@ object BrainTestPolicy {
         val lines = mutableListOf<String>()
         val version = state["version"]?.toString()?.takeIf { it.isNotBlank() }
         lines.add(
-            Jarvis apna system" + (version?.let { " v$it" } ?: "") + " browser: " +
+            "Jarvis apna system" + (version?.let { " v$it" } ?: "") + " browser: " +
                 if (loggedIn) "login hai, teeno jud sakte hain"
                 else "login nahi hai, guest lane chalegi")
         val keepAlive = state["keep_alive"]
