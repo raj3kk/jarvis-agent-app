@@ -163,7 +163,7 @@ import com.jarvis.autonomous.BuildConfig
 import com.jarvis.autonomous.R
 import com.jarvis.autonomous.agent.BrainMediaPolicy
 import com.jarvis.autonomous.agent.BrainOutcome
-import com.jarvis.autonomous.agent.BrainSdk
+import com.jarvis.autonomous.agent.JarvisBrain
 import com.jarvis.autonomous.agent.BrainSigninGate
 import com.jarvis.autonomous.agent.LlmClient
 import com.jarvis.autonomous.agent.SeeAskPolicy
@@ -546,7 +546,7 @@ class MainActivity : ComponentActivity() {
             runCatching {
                 if (!isFinishing && !isDestroyed &&
                     JarvisPreferences(this).brainEnabled) {
-                    BrainSdk.init(this)
+                    JarvisBrain.init(this)
                 }
             }
         }, 900L)
@@ -1752,7 +1752,7 @@ fun CommandCenterScreen(
             JarvisStateRepository.addChatMessage(
                 "Jarvis", "📎 $name mil gayi — analysis kar raha hoon…")
             persistChatNow()
-            val outcome = BrainSdk.adapter(prefsNow).fileChat(
+            val outcome = JarvisBrain.adapter(prefsNow).fileChat(
                 BrainMediaPolicy.analysisQuestion(mime, name),
                 listOf(name to bytes),
                 onProgress = { line ->

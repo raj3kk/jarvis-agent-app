@@ -47,7 +47,7 @@ object Gap212Policy {
 
     // ---- 2) Ek-kaam cancel: line + seema saaf ----
     fun cancelLine(running: Boolean): String = if (running)
-        "Chalta kaam rok raha hoon bhai. Sach seema: SDK me " +
+        "Chalta kaam rok raha hoon bhai. Sach seema: apne system me " +
             "ek kaam alag se cancel nahi hota, killAll hi hai — " +
             "isliye saari Brain lane band hongi aur dusra Brain " +
             "kaam bhi ruk jayega. Dobara bolne par naya kaam " +

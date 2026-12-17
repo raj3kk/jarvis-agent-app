@@ -7343,7 +7343,7 @@ class JarvisAgentEngine(
             } else {
                 val running = entry.state ==
                     BrainWorkQueue.EntryState.RUNNING
-                if (running) BrainSdk.killAll()
+                if (running) JarvisBrain.killAll()
                 Gap212Policy.cancelLine(running)
             }
             JarvisStateRepository.addChatMessage("Jarvis", line)
@@ -7386,7 +7386,7 @@ class JarvisAgentEngine(
             (lower in setOf("haan karo", "han karo", "haan", "confirm", "kar do"))) {
             pendingBrainCommand = null
             scope.launch {
-                val out = BrainSdk.adapter(prefs).command(pendingCmd, confirmed = true)
+                val out = JarvisBrain.adapter(prefs).command(pendingCmd, confirmed = true)
                 val line = when (out) {
                     is BrainOutcome.Success -> out.text.ifBlank { "Command ho gaya bhai." }
                     is BrainOutcome.Failure -> out.line
@@ -7413,9 +7413,9 @@ class JarvisAgentEngine(
                     JarvisStateRepository.setHudSubagentLine(
                         if (isDecide) "Brain faisla le raha hai" else "Brain command chal raha hai")
                     val out = if (isDecide) {
-                        BrainSdk.adapter(prefs).decide(cmd, "user command: $cmd")
+                        JarvisBrain.adapter(prefs).decide(cmd, "user command: $cmd")
                     } else {
-                        BrainSdk.adapter(prefs).command(cmd)
+                        JarvisBrain.adapter(prefs).command(cmd)
                     }
                     if (out is BrainOutcome.Success &&
                         out.state == "confirmation_chahiye") {
@@ -7476,7 +7476,7 @@ class JarvisAgentEngine(
                 activeTaskJob?.cancel()
                 setActiveTaskJob(scope.launch {
                     try {
-                        val outcome = BrainSdk.adapter(prefs).run(
+                        val outcome = JarvisBrain.adapter(prefs).run(
                             work, BrainMediaPolicy.mediaPrompt(trimmed),
                             onProgress = { line ->
                                 JarvisStateRepository.setHudSubagentLine(
@@ -14801,7 +14801,7 @@ class JarvisAgentEngine(
      */
     /** 2.1.0 F-18: SDK bundle lane se project banao/edit karo. */
     private fun launchSdkProjectBuild2100(goal: String) {
-        val line = "SDK lane se pura code la raha hoon bhai — " +
+        val line = "Apni lane se pura code la raha hoon bhai — " +
             "file/SQL bundle aate hi project bana dunga."
         JarvisStateRepository.addChatMessage("Jarvis", line)
         persistChat()
@@ -14816,7 +14816,7 @@ class JarvisAgentEngine(
                     "SDK project build fail: ${it.message}")
             }.getOrNull()
             val out = result?.line
-                ?: "SDK se project nahi ban paya bhai — wajah Logs me hai."
+                ?: "Apne system se project nahi ban paya bhai — wajah Logs me hai."
             JarvisStateRepository.addChatMessage("Jarvis", out)
             persistChat()
             speak(out, alreadyPostedToChat = true, terminal = true)
@@ -16964,7 +16964,7 @@ class JarvisAgentEngine(
                         prefs.provider == AiProvider.BRAIN,
                         prefs.apiKey.isNotBlank()
                     ) == BrainLane.BRAIN
-                ) BrainSdk.adapter(prefs).run(BrainWork.VIDEO, d.videoPrompt,
+                ) JarvisBrain.adapter(prefs).run(BrainWork.VIDEO, d.videoPrompt,
                         onProgress = { line ->
                             JarvisStateRepository.setHudSubagentLine(line.take(90))
                         }) else null
@@ -17379,7 +17379,7 @@ class JarvisAgentEngine(
                         prefs.provider == AiProvider.BRAIN,
                         prefs.apiKey.isNotBlank()
                     ) == BrainLane.BRAIN
-                ) BrainSdk.adapter(prefs).run(BrainWork.IMAGE, prompt,
+                ) JarvisBrain.adapter(prefs).run(BrainWork.IMAGE, prompt,
                         onProgress = { line ->
                             JarvisStateRepository.setHudSubagentLine(line.take(90))
                         }) else null

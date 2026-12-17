@@ -33,13 +33,13 @@ import androidx.compose.ui.unit.sp
 import com.jarvis.autonomous.agent.AiStudioKeyFetcher
 import com.jarvis.autonomous.agent.BrainCallback
 import com.jarvis.autonomous.agent.BrainHudSignin
-import com.jarvis.autonomous.agent.BrainSdkTestRunner
+import com.jarvis.autonomous.agent.JarvisBrainTestRunner
 import com.jarvis.autonomous.agent.PendingBrainTask
 import com.jarvis.autonomous.agent.BrainLaneProvider
 import com.jarvis.autonomous.agent.BrainMode
 import com.jarvis.autonomous.agent.BrainOutcome
 import com.jarvis.autonomous.agent.BrainRouting
-import com.jarvis.autonomous.agent.BrainSdk
+import com.jarvis.autonomous.agent.JarvisBrain
 import com.jarvis.autonomous.agent.BrainWork
 import com.jarvis.autonomous.data.AiProvider
 import com.jarvis.autonomous.data.JarvisPreferences
@@ -67,7 +67,7 @@ fun BrainSettingsCard(prefs: JarvisPreferences) {
     var busy by remember { mutableStateOf(false) }
     var commandText by remember { mutableStateOf("") }
     var pendingConfirm by remember { mutableStateOf<String?>(null) }
-    var loggedIn by remember { mutableStateOf(BrainSdk.loggedIn()) }
+    var loggedIn by remember { mutableStateOf(JarvisBrain.loggedIn()) }
 
     fun showOutcome(outcome: BrainOutcome) {
         status = when (outcome) {
@@ -89,7 +89,7 @@ fun BrainSettingsCard(prefs: JarvisPreferences) {
             is BrainOutcome.Failure -> outcome.line
         }
         busy = false
-        loggedIn = BrainSdk.loggedIn()
+        loggedIn = JarvisBrain.loggedIn()
     }
 
     fun runBrain(block: suspend () -> BrainOutcome) {
@@ -113,12 +113,12 @@ fun BrainSettingsCard(prefs: JarvisPreferences) {
         // Strict choice (G-9): LOGIN chuna to file login lane se hi,
         // bina bole guest upload kabhi nahi. Auto+login session ho to login.
         val useLogin = brainMode == BrainMode.LOGIN ||
-            (brainMode == BrainMode.AUTO && BrainSdk.loggedIn())
+            (brainMode == BrainMode.AUTO && JarvisBrain.loggedIn())
         val provider = if (useLogin) {
             BrainRouting.sdkProvider(BrainWork.FILE, laneProvider)
                 .takeIf { it != "aimode" } ?: "gemini"
         } else "aimode"
-        BrainSdk.chatWithUris(
+        JarvisBrain.chatWithUris(
             context, provider,
             if (useLogin) "login" else "guest",
             "Is file ka saar batao, mukhya baatein saaf Hinglish me.",
@@ -164,7 +164,7 @@ fun BrainSettingsCard(prefs: JarvisPreferences) {
                     if (c.moveToFirst()) c.getString(0) else null
                 }
             }.getOrNull()?.takeIf { it.isNotBlank() } ?: "file.bin"
-            BrainSdk.adapter(prefs).analyze(
+            JarvisBrain.adapter(prefs).analyze(
                 name, bytes, "Is file ka saar aur mukhya baatein batao."
             )
         }
@@ -196,14 +196,14 @@ fun BrainSettingsCard(prefs: JarvisPreferences) {
                     onCheckedChange = {
                         brainOn = it
                         prefs.brainEnabled = it
-                        BrainSdk.setEnabled(it)
+                        JarvisBrain.setEnabled(it)
                         status = if (it) "Brain ON — chat/research/image/video Brain se chalega."
                         else "Brain OFF — sab kaam API key se chalega."
                     }
                 )
             }
             Text(
-                "Brain SDK v${BrainSdk.version()} Jarvis ke andar hai (alag app nahi). " +
+                "Jarvis apna system v${JarvisBrain.version()} — Gemini/AI Mode/ChatGPT/Flow apni lane se, koi bahari SDK nahi. " +
                     "Login haalat: ${if (loggedIn) "login hai ✅" else "login nahi hai — guest chalega"}",
                 fontSize = 12.sp, fontWeight = FontWeight.SemiBold
             )
@@ -265,7 +265,7 @@ fun BrainSettingsCard(prefs: JarvisPreferences) {
                         val result = BrainHudSignin(context, prefs).run(activity)
                         withContext(Dispatchers.Main) {
                             busy = false
-                            loggedIn = BrainSdk.loggedIn()
+                            loggedIn = JarvisBrain.loggedIn()
                             status = when (result) {
                                 is BrainHudSignin.Result.Success -> result.line
                                 is BrainHudSignin.Result.Failed -> result.line
@@ -289,10 +289,10 @@ fun BrainSettingsCard(prefs: JarvisPreferences) {
                     } else {
                         status = "Teeno login screen khul rahi hai — ek Google signin se " +
                             "teeno jud jayenge, password Google page par khud dalo."
-                        BrainSdk.login(activity, object : BrainCallback {
+                        JarvisBrain.login(activity, object : BrainCallback {
                             override fun onResult(result: Map<String, Any?>) {
                                 scope.launch {
-                                    loggedIn = BrainSdk.loggedIn()
+                                    loggedIn = JarvisBrain.loggedIn()
                                     val pending = if (loggedIn)
                                         PendingBrainTask.runAfterLogin(prefs, context) else false
                                     withContext(Dispatchers.Main) {
@@ -353,27 +353,27 @@ fun BrainSettingsCard(prefs: JarvisPreferences) {
                 enabled = !busy,
                 onClick = {
                     busy = true
-                    status = "SDK pura test chal raha hai — guest, auto, image, decide…"
+                    status = "Apna system pura test chal raha hai — guest, auto, image, decide…"
                     scope.launch(Dispatchers.IO) {
-                        val steps = BrainSdkTestRunner.runBasic(prefs)
+                        val steps = JarvisBrainTestRunner.runBasic(prefs)
                         withContext(Dispatchers.Main) {
-                            status = BrainSdkTestRunner.report(steps)
+                            status = JarvisBrainTestRunner.report(steps)
                             busy = false
-                            loggedIn = BrainSdk.loggedIn()
+                            loggedIn = JarvisBrain.loggedIn()
                         }
                     }
                 },
                 modifier = Modifier.fillMaxWidth()
-            ) { Text("SDK pura test — guest/auto/image/reply") }
+            ) { Text("Apna system test — guest/auto/image/reply") }
             OutlinedButton(
                 enabled = !busy,
                 onClick = {
                     busy = true
                     status = "Video test chal raha hai — Flow credit kharch hoga…"
                     scope.launch(Dispatchers.IO) {
-                        val step = BrainSdkTestRunner.runVideo(prefs)
+                        val step = JarvisBrainTestRunner.runVideo(prefs)
                         withContext(Dispatchers.Main) {
-                            status = BrainSdkTestRunner.report(listOf(step))
+                            status = JarvisBrainTestRunner.report(listOf(step))
                             busy = false
                         }
                     }
@@ -384,19 +384,19 @@ fun BrainSettingsCard(prefs: JarvisPreferences) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
                     enabled = !busy,
-                    onClick = { runBrain { BrainSdk.adapter(prefs).library() } },
+                    onClick = { runBrain { JarvisBrain.adapter(prefs).library() } },
                     modifier = Modifier.weight(1f)
                 ) { Text("Library", fontSize = 12.sp) }
                 OutlinedButton(
                     enabled = !busy,
-                    onClick = { runBrain { BrainSdk.adapter(prefs).section("new") } },
+                    onClick = { runBrain { JarvisBrain.adapter(prefs).section("new") } },
                     modifier = Modifier.weight(1f)
                 ) { Text("Naya section", fontSize = 12.sp) }
                 OutlinedButton(
                     enabled = !busy,
                     onClick = {
                         runBrain {
-                            BrainSdk.adapter(prefs).flowSettings(
+                            JarvisBrain.adapter(prefs).flowSettings(
                                 mapOf("ratio" to "9:16", "count" to "x1",
                                     "model" to "Veo 3.1 Lite", "quality" to "720p")
                             )
@@ -420,7 +420,7 @@ fun BrainSettingsCard(prefs: JarvisPreferences) {
                     enabled = !busy,
                     onClick = {
                         runBrain {
-                            BrainSdk.adapter(prefs).selfHelp(
+                            JarvisBrain.adapter(prefs).selfHelp(
                                 "Brain lane atki hai, aage badhne ke liye salah do."
                             )
                         }
@@ -442,7 +442,7 @@ fun BrainSettingsCard(prefs: JarvisPreferences) {
                     onClick = {
                         val cmd = commandText
                         runBrain {
-                            val out = BrainSdk.adapter(prefs).command(cmd)
+                            val out = JarvisBrain.adapter(prefs).command(cmd)
                             if (out is BrainOutcome.Success &&
                                 out.state == "confirmation_chahiye") {
                                 withContext(Dispatchers.Main) { pendingConfirm = cmd }
@@ -455,7 +455,7 @@ fun BrainSettingsCard(prefs: JarvisPreferences) {
                 OutlinedButton(
                     enabled = !busy,
                     onClick = {
-                        val plan = BrainSdk.commandPlan(commandText)
+                        val plan = JarvisBrain.commandPlan(commandText)
                         status = "Plan: " + (plan["plan_text"]?.toString()
                             ?: plan.toString().take(300))
                     },
@@ -468,7 +468,7 @@ fun BrainSettingsCard(prefs: JarvisPreferences) {
                     onClick = {
                         val cmd = pendingConfirm!!
                         pendingConfirm = null
-                        runBrain { BrainSdk.adapter(prefs).command(cmd, confirmed = true) }
+                        runBrain { JarvisBrain.adapter(prefs).command(cmd, confirmed = true) }
                     },
                     modifier = Modifier.fillMaxWidth()
                 ) { Text("Haan, ye command karo") }
@@ -478,7 +478,7 @@ fun BrainSettingsCard(prefs: JarvisPreferences) {
                     enabled = !busy,
                     onClick = {
                         runBrain {
-                            BrainSdk.adapter(prefs).control(
+                            JarvisBrain.adapter(prefs).control(
                                 "library.list", mapOf("provider" to "Gemini")
                             )
                         }
@@ -488,15 +488,15 @@ fun BrainSettingsCard(prefs: JarvisPreferences) {
                 OutlinedButton(
                     enabled = !busy,
                     onClick = {
-                        status = BrainSdk.stateLine()
-                        loggedIn = BrainSdk.loggedIn()
+                        status = JarvisBrain.stateLine()
+                        loggedIn = JarvisBrain.loggedIn()
                     },
                     modifier = Modifier.weight(1f)
                 ) { Text("Brain haalat", fontSize = 12.sp) }
                 OutlinedButton(
                     enabled = !busy,
                     onClick = {
-                        val report = BrainSdk.gadbadiReport()
+                        val report = JarvisBrain.gadbadiReport()
                         val clipboard = context.getSystemService(
                             android.content.Context.CLIPBOARD_SERVICE)
                             as android.content.ClipboardManager
@@ -514,7 +514,7 @@ fun BrainSettingsCard(prefs: JarvisPreferences) {
                     onClick = {
                         runBrain {
                             // Guide S6 profile dhacha (G-2 fix).
-                            BrainSdk.adapter(prefs).saveSettingProfile(
+                            JarvisBrain.adapter(prefs).saveSettingProfile(
                                 mapOf(
                                     "name" to "jarvis-default",
                                     "model_id" to laneProvider.sdkName,
@@ -532,14 +532,14 @@ fun BrainSettingsCard(prefs: JarvisPreferences) {
                 ) { Text("Profile save", fontSize = 12.sp) }
                 OutlinedButton(
                     enabled = !busy,
-                    onClick = { runBrain { BrainSdk.adapter(prefs).settingProfiles() } },
+                    onClick = { runBrain { JarvisBrain.adapter(prefs).settingProfiles() } },
                     modifier = Modifier.weight(1f)
                 ) { Text("Profile list", fontSize = 12.sp) }
                 OutlinedButton(
                     enabled = !busy,
                     onClick = {
                         runBrain {
-                            BrainSdk.adapter(prefs).applySettingProfile("jarvis-default")
+                            JarvisBrain.adapter(prefs).applySettingProfile("jarvis-default")
                         }
                     },
                     modifier = Modifier.weight(1f)
@@ -549,7 +549,7 @@ fun BrainSettingsCard(prefs: JarvisPreferences) {
                 enabled = !busy,
                 onClick = {
                     runBrain {
-                        BrainSdk.adapter(prefs).chatWithSettingProfile(
+                        JarvisBrain.adapter(prefs).chatWithSettingProfile(
                             "jarvis-default", "Namaste, ek line me jawab do.")
                     }
                 },
@@ -558,7 +558,7 @@ fun BrainSettingsCard(prefs: JarvisPreferences) {
             OutlinedButton(
                 enabled = !busy,
                 onClick = {
-                    BrainSdk.killAll()
+                    JarvisBrain.killAll()
                     status = "Brain band kar diya — dobara chalane ke liye Brain test dabao."
                 },
                 modifier = Modifier.fillMaxWidth()

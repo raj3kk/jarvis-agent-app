@@ -45,7 +45,7 @@ import com.jarvis.autonomous.agent.BrainMediaSaver
 import com.jarvis.autonomous.agent.BrainOutcome
 import com.jarvis.autonomous.agent.BrainPreviewBridge
 import com.jarvis.autonomous.agent.BrainRouting
-import com.jarvis.autonomous.agent.BrainSdk
+import com.jarvis.autonomous.agent.JarvisBrain
 import com.jarvis.autonomous.agent.BrainTestPolicy
 import com.jarvis.autonomous.agent.BrainWork
 import com.jarvis.autonomous.agent.BrainWorkQueue
@@ -71,7 +71,7 @@ import kotlinx.coroutines.withContext
  * band hone par container decor ke peeche wapas. Screenshot/
  * mock kabhi nahi; attach fail ho to sach line + state fallback.
  *
- * Send hamesha AUTO (BrainSdk.adapterAuto): login/guest haalat
+ * Send hamesha AUTO (JarvisBrain.adapterAuto): login/guest haalat
  * dekh ke jo chal sakta hai wahi khud chune, fail par 1-minute
  * try window ke andar agla feasible rasta, phir FAILED hoke
  * report me save (redacted, password/OTP kabhi nahi).
@@ -103,8 +103,8 @@ fun BrainTestScreen(prefs: JarvisPreferences) {
     var verified by remember {
         mutableStateOf(parseVerified(prefs.brainTeenoVerifyRaw))
     }
-    var stateMap by remember { mutableStateOf(BrainSdk.state()) }
-    var loggedIn by remember { mutableStateOf(BrainSdk.loggedIn()) }
+    var stateMap by remember { mutableStateOf(JarvisBrain.state()) }
+    var loggedIn by remember { mutableStateOf(JarvisBrain.loggedIn()) }
     var sendStartMs by remember { mutableLongStateOf(0L) }
     // 2.1.2 D182: queue list + ek-kaam cancel (tick sirf busy me).
     var queueEntries by remember {
@@ -118,9 +118,9 @@ fun BrainTestScreen(prefs: JarvisPreferences) {
     // idle me fetch/second = 0. Kaam khatm hote hi loop band.
     LaunchedEffect(Unit) {
         runCatching {
-            BrainHudSignin.unwrapActivity(context)?.let { BrainSdk.init(it) }
-            stateMap = withContext(Dispatchers.IO) { BrainSdk.state() }
-            loggedIn = BrainSdk.loggedIn()
+            BrainHudSignin.unwrapActivity(context)?.let { JarvisBrain.init(it) }
+            stateMap = withContext(Dispatchers.IO) { JarvisBrain.state() }
+            loggedIn = JarvisBrain.loggedIn()
             previewHost?.let { host ->
                 previewLine = BrainPreviewBridge.attachTo(host).line
             }
@@ -139,8 +139,8 @@ fun BrainTestScreen(prefs: JarvisPreferences) {
         if (!Brain211Policy.shouldTick(busy, signinBusy)) {
             // Kaam khatm: aakhri haalat ek baar, phir chup.
             runCatching {
-                stateMap = withContext(Dispatchers.IO) { BrainSdk.state() }
-                loggedIn = BrainSdk.loggedIn()
+                stateMap = withContext(Dispatchers.IO) { JarvisBrain.state() }
+                loggedIn = JarvisBrain.loggedIn()
                 previewHost?.let { host ->
                     previewLine = BrainPreviewBridge.attachTo(
                         host,
@@ -154,8 +154,8 @@ fun BrainTestScreen(prefs: JarvisPreferences) {
             runCatching {
                 tickMs = System.currentTimeMillis()
                 queueEntries = BrainWorkQueue.snapshot()
-                stateMap = withContext(Dispatchers.IO) { BrainSdk.state() }
-                loggedIn = BrainSdk.loggedIn()
+                stateMap = withContext(Dispatchers.IO) { JarvisBrain.state() }
+                loggedIn = JarvisBrain.loggedIn()
                 previewHost?.let { host ->
                     val attach = BrainPreviewBridge.attachTo(
                         host,
@@ -260,7 +260,7 @@ fun BrainTestScreen(prefs: JarvisPreferences) {
             }
             val work = BrainTestPolicy.classify(prompt, files.isNotEmpty())
             var lastAttempt: BrainAttempt? = null
-            val adapter = BrainSdk.adapterAuto(prefs) { attempt ->
+            val adapter = JarvisBrain.adapterAuto(prefs) { attempt ->
                 lastAttempt = attempt
                 scope.launch(Dispatchers.Main) {
                     chosenLine = BrainTestPolicy.chosenLine(attempt)
@@ -286,7 +286,7 @@ fun BrainTestScreen(prefs: JarvisPreferences) {
             val elapsed = System.currentTimeMillis() - start
             withContext(Dispatchers.Main) {
                 busy = false
-                loggedIn = BrainSdk.loggedIn()
+                loggedIn = JarvisBrain.loggedIn()
                 val skipLine = if (skipped.isNotEmpty())
                     "\nSkip hui file: " + skipped.joinToString(", ") else ""
                 when (outcome) {
@@ -427,7 +427,7 @@ fun BrainTestScreen(prefs: JarvisPreferences) {
                             val running = entry.state ==
                                 BrainWorkQueue.EntryState.RUNNING
                             if (BrainWorkQueue.cancel(entry.id)) {
-                                if (running) BrainSdk.killAll()
+                                if (running) JarvisBrain.killAll()
                                 statusLine = Gap212Policy
                                     .cancelLine(running)
                             } else {
@@ -443,7 +443,7 @@ fun BrainTestScreen(prefs: JarvisPreferences) {
                         it.state ==
                             BrainWorkQueue.EntryState.RUNNING }) {
                     Text(
-                        "Sach seema: SDK me ek kaam alag cancel " +
+                        "Sach seema: apne system me ek kaam alag cancel " +
                             "nahi hota, killAll hi hai — chalta " +
                             "kaam rokne par saari Brain lane band " +
                             "hongi.",
@@ -483,7 +483,7 @@ fun BrainTestScreen(prefs: JarvisPreferences) {
                                 .run(activity)
                             withContext(Dispatchers.Main) {
                                 signinBusy = false
-                                loggedIn = BrainSdk.loggedIn()
+                                loggedIn = JarvisBrain.loggedIn()
                                 signinStatus = when (res) {
                                     is BrainHudSignin.Result.Success -> {
                                         saveVerified(res.verified)
@@ -520,11 +520,11 @@ fun BrainTestScreen(prefs: JarvisPreferences) {
                             signinStatus = "Teeno login screen khul " +
                                 "rahi hai — password Google page par " +
                                 "khud dalo."
-                            BrainSdk.login(activity, object : BrainCallback {
+                            JarvisBrain.login(activity, object : BrainCallback {
                                 override fun onResult(
                                     result: Map<String, Any?>) {
                                     scope.launch {
-                                        loggedIn = BrainSdk.loggedIn()
+                                        loggedIn = JarvisBrain.loggedIn()
                                         val pending = if (loggedIn)
                                             PendingBrainTask
                                                 .runAfterLogin(prefs, context)
@@ -633,7 +633,7 @@ fun BrainTestScreen(prefs: JarvisPreferences) {
                 modifier = Modifier.padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Text("Live browser — SDK ka asal background browser",
+                Text("Live browser — Jarvis ki apni asal lane",
                     fontWeight = FontWeight.Bold, fontSize = 15.sp)
                 // ASAL BROWSER: SDK container yahi reparent hota hai
                 AndroidView(

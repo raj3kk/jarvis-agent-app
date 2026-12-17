@@ -44,10 +44,10 @@ class StartupLaunch2090Test {
             activity.isFinishing)
         assertFalse(activity.isDestroyed)
         // Brain SDK haalat bhi bina crash mile.
-        assertTrue(BrainSdk.version().isNotBlank())
+        assertTrue(JarvisBrain.version().isNotBlank())
         Log.i("STARTUP_TEST",
-            "brain version=${BrainSdk.version()} " +
-                "loggedIn=${BrainSdk.loggedIn()} state=${BrainSdk.state().keys}")
+            "brain version=${JarvisBrain.version()} " +
+                "loggedIn=${JarvisBrain.loggedIn()} state=${JarvisBrain.state().keys}")
         activity.finish()
     }
 }

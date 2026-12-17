@@ -419,10 +419,10 @@ jobs:
           path: app/build/test-results/testDebugUnitTest/*.xml
           retention-days: 30
 
-  # 2.0.6 SDK emulator test: asal SDK call guest/auto/image/decide,
+  # 2.2.0 apna-system emulator test: asal lane call guest/auto/image/decide,
   # har test samay log me. Login session emulator me nahi hota —
   # asal signin/image/video saboot phone par hi (guide S0).
-  emulator-sdk-test:
+  emulator-own-test:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     continue-on-error: true
@@ -439,7 +439,7 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-      - name: SDK guest/auto/image test on emulator (samay ke saath)
+      - name: Apna system guest/auto/image test on emulator (samay ke saath)
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 34
@@ -450,13 +450,13 @@ jobs:
           disable-animations: true
           script: |
             start=$(date +%s)
-            ./gradlew connectedDebugAndroidTest -Pjarvis.abi=x86_64 -Pandroid.testInstrumentationRunnerArguments.class=com.jarvis.autonomous.agent.StartupLaunch2090Test,com.jarvis.autonomous.agent.BrainSdkEmulatorTest
-            echo "EMULATOR_SDK_TEST kul samay: $(( $(date +%s) - start ))s"
-            adb logcat -d | grep -E 'SDK_TEST|STARTUP_TEST' || true
+            ./gradlew connectedDebugAndroidTest -Pjarvis.abi=x86_64 -Pandroid.testInstrumentationRunnerArguments.class=com.jarvis.autonomous.agent.StartupLaunch2090Test,com.jarvis.autonomous.agent.JarvisBrainEmulatorTest
+            echo "EMULATOR_OWN_TEST kul samay: $(( $(date +%s) - start ))s"
+            adb logcat -d | grep -E 'OWN_TEST|STARTUP_TEST' || true
       - name: Upload emulator test reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: emulator-sdk-test-reports
+          name: emulator-own-test-reports
           path: app/build/reports/androidTests/**
           retention-days: 30

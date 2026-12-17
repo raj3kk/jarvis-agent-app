@@ -152,6 +152,20 @@ class JarvisPreferences(context: Context) {
         get() = prefs.getString("brain_teeno_verify", "") ?: ""
         set(value) = prefs.edit().putString("brain_teeno_verify", value).apply()
 
+    // 2.2.0 apna system: loggedIn pakka saboot par hi mark hota
+    // hai (ek signin -> teeno verify). Credential kabhi nahi.
+    var brainLoggedIn: Boolean
+        get() = prefs.getBoolean("brain_logged_in", false)
+        set(value) = prefs.edit().putBoolean("brain_logged_in", value).apply()
+
+    var brainFlowSettingsRaw: String
+        get() = prefs.getString("brain_flow_settings", "") ?: ""
+        set(value) = prefs.edit().putString("brain_flow_settings", value).apply()
+
+    var brainSettingProfilesRaw: String
+        get() = prefs.getString("brain_setting_profiles", "") ?: ""
+        set(value) = prefs.edit().putString("brain_setting_profiles", value).apply()
+
     // 1.20.0: the Hugging Face token pref (hf_token) is deleted
     // with Gemma — no HF token is stored or used anywhere any more.
     // Old installs keep a stale "hf_token" value in prefs; nothing

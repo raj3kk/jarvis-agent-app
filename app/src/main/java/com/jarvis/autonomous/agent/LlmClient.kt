@@ -783,7 +783,7 @@ class LlmClient(private val prefs: JarvisPreferences) {
         hasByokKey = prefs.apiKey.isNotBlank()
     )
 
-    private fun brainAdapter(): BrainAdapter = BrainSdk.adapter(prefs)
+    private fun brainAdapter(): BrainAdapter = JarvisBrain.adapter(prefs)
 
     /** Guide S7 decide sahi API — automation faisla, human_se_pucho sach. */
     suspend fun brainDecide(trigger: String, context: String): BrainOutcome =

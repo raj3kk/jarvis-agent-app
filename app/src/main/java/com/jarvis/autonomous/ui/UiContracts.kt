@@ -497,7 +497,7 @@ object UiContracts {
         UiContract(
             tabId = 30, tabName = "Brain Test", screenFile = "ui/BrainTestScreen.kt",
             actions = listOf(
-                UiAction("brainTestSend", "Brain chat/image/file test, teeno signin status, live SDK preview.", "BrainAdapter"),
+                UiAction("brainTestSend", "Brain chat/image/file test, teeno signin status, live asal browser preview.", "BrainAdapter"),
                 UiAction("openTab30", "Drawer se ye section kholo.", "MainActivity selectedTab")
             ),
             stateSources = listOf("BrainAdapter"),

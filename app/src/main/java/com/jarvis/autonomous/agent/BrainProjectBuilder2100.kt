@@ -37,7 +37,7 @@ object BrainProjectBuilder2100 {
         goal: String,
         projectName: String,
         fetch: suspend (String) -> BrainOutcome = { prompt ->
-            BrainSdk.adapter(JarvisPreferences(context))
+            JarvisBrain.adapter(JarvisPreferences(context))
                 .run(BrainWork.WEBSITE, prompt)
         }
     ): Result {
@@ -56,7 +56,7 @@ object BrainProjectBuilder2100 {
                 is BrainOutcome.Failure -> {
                     JarvisStateRepository.addDiagnostic(
                         "website", "BUNDLE_FETCH_FAIL",
-                        "SDK bundle fetch fail (koshish $koshish): ${outcome.code}")
+                        "Apna system bundle fetch fail (koshish $koshish): ${outcome.code}")
                     return Result(false, name, emptyList(), outcome.line)
                 }
                 is BrainOutcome.Success -> {
@@ -67,7 +67,7 @@ object BrainProjectBuilder2100 {
                         complete = parsed.complete,
                         rejected = bundle!!.rejected + parsed.rejected)
                     if (!ProjectBundle2100.needsContinuation(bundle!!)) break
-                    lastLine = "SDK jawab kata aaya, aage manga (koshish $koshish)"
+                    lastLine = "Jawab kata aaya, aage manga (koshish $koshish)"
                     JarvisStateRepository.addDiagnostic(
                         "website", "BUNDLE_CONTINUATION", lastLine)
                     prompt = ProjectBundle2100.continuationPrompt(bundle!!)
@@ -75,10 +75,10 @@ object BrainProjectBuilder2100 {
             }
         }
         val b = bundle ?: return Result(
-            false, name, emptyList(), "SDK se code nahi aaya bhai.")
+            false, name, emptyList(), "Apne system se code nahi aaya bhai.")
         if (b.files.isEmpty() && b.patches.isEmpty()) {
             return Result(false, name, emptyList(),
-                "SDK jawab me code bundle nahi mila bhai — " +
+                "Jawab me code bundle nahi mila bhai — " +
                     "dobara bolo to phir koshish karunga.")
         }
         // SQL gate pehle.
@@ -121,10 +121,10 @@ object BrainProjectBuilder2100 {
         ProjectStore.createProject(context, name, null)
         val v = ProjectStore.validateProject(context, name)
         val line = if (v.ok) {
-            "SDK se project ban gaya bhai: $name (${likhi.size} file). " +
+            "Apne system se project ban gaya bhai: $name (${likhi.size} file). " +
                 "Preview Projects tab me dekho."
         } else {
-            "SDK se ${likhi.size} file likhi, par jaanch me kami hai: " +
+            "Apne system se ${likhi.size} file likhi, par jaanch me kami hai: " +
                 (v.missingFiles + v.emptyFiles + v.invalidRefs)
                     .joinToString(", ").take(200) +
                 " — bolo to gadbadi theek karunga."

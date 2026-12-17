@@ -49,8 +49,8 @@ android {
         applicationId = "com.jarvis.autonomous"
         minSdk = 26
         targetSdk = 34
-        versionCode = 178
-        versionName = "2.1.3-PRO"
+        versionCode = 179
+        versionName = "2.2.0-PRO"
 
         // 2.0.3: AppAuth hataya — redirect scheme placeholder bhi gaya.
 
@@ -462,7 +462,6 @@ dependencies {
     // FOREGROUND_SERVICE_DATA_SYNC + VIBRATE judte hain (baaki
     // permission pehle se hain). Licence kagaz abhi nahi hai —
     // bechne se pehle likhit adhikar chahiye (APP_NOTES 2.0.5).
-    implementation(files("libs/alag-brain-sdk.aar"))
 
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")

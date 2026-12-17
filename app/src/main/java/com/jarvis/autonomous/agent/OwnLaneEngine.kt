@@ -1,0 +1,599 @@
+package com.jarvis.autonomous.agent
+
+import android.app.Activity
+import android.content.Context
+import android.net.Uri
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
+import android.webkit.WebChromeClient
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.FrameLayout
+import androidx.core.content.FileProvider
+import com.jarvis.autonomous.browser.JarvisBrowserSetup
+import com.jarvis.autonomous.browser.JarvisUploadBridge
+import com.jarvis.autonomous.data.JarvisStateRepository
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * 2.2.0 — Jarvis ka KHUD ka lane engine (SDK pura hata).
+ * Apni WebView lanes: login profile ek (ek signin = sab session),
+ * guest profile alag. Gemini/ChatGPT/Flow/AI Mode automation
+ * khud ka JS. Fast turant fetch (jod 13:52): MutationObserver
+ * page se jawab aate hi bridge se push karega, 250ms poll sirf
+ * fallback. Fetch structured (jod 13:53): jawab+media+link/
+ * source+haalat — Jarvis samajh ke access/use karega.
+ * Password/OTP yahan kabhi nahi; captcha visible hi.
+ */
+object OwnLaneEngine {
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val lanes = ConcurrentHashMap<String, WebView>()
+    @Volatile private var container: FrameLayout? = null
+    @Volatile private var appContext: Context? = null
+    @Volatile private var activityRef: java.lang.ref.WeakReference<Activity>? = null
+    @Volatile var enabled: Boolean = true
+        private set
+
+    /** Aakhri fetch — Jarvis samajh/access kare (jod 13:53). */
+    @Volatile var lastFetch: Map<String, Any?> = emptyMap()
+        private set
+
+    fun init(context: Context) {
+        appContext = context.applicationContext
+        val activity = context as? Activity ?: return
+        if (activity.isFinishing || activity.isDestroyed) return
+        activityRef = java.lang.ref.WeakReference(activity)
+        scope.launch { ensureContainer(activity) }
+    }
+
+    fun setEnabled(on: Boolean) {
+        enabled = on
+        if (!on) killAll()
+    }
+
+    fun killAll() {
+        scope.launch {
+            for ((_, wv) in lanes) runCatching { wv.stopLoading() }
+            JarvisStateRepository.addDiagnostic(
+                "brain", "OWN_KILL", "apni lanes roki gayi")
+        }
+    }
+
+    fun laneKeys(): List<String> = lanes.keys().toList()
+    fun lanesMap(): Map<String, WebView> = lanes.toMap()
+    fun containerView(): FrameLayout? = container
+
+    private fun ensureContainer(activity: Activity): FrameLayout {
+        container?.let { return it }
+        val c = FrameLayout(activity)
+        val decor = activity.window.decorView as ViewGroup
+        decor.addView(c, 0, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT))
+        container = c
+        return c
+    }
+
+    /** Lane lao/banao — main thread par hi asal kaam. */
+    suspend fun lane(provider: String, mode: String): WebView? {
+        val key = OwnBrainPolicy.laneKey(provider, mode)
+        lanes[key]?.let { return it }
+        val activity = activityRef?.get() ?: return null
+        if (activity.isFinishing || activity.isDestroyed) return null
+        return withContext(Dispatchers.Main) {
+            lanes[key]?.let { return@withContext it }
+            val wv = WebView(activity)
+            wv.layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT)
+            // Profile: login ek, guest alag (session alag-bhram band).
+            runCatching {
+                if (androidx.webkit.WebViewFeature.isFeatureSupported(
+                        androidx.webkit.WebViewFeature.MULTI_PROFILE)) {
+                    val profileName = if (mode == "login") "login" else "guest"
+                    val store = androidx.webkit.ProfileStore.getInstance()
+                    val profile = store.getProfile(profileName)
+                        ?: store.createProfile(profileName)
+                    androidx.webkit.WebViewCompat.setProfile(wv, profile)
+                }
+            }
+            wv.settings.apply {
+                javaScriptEnabled = true
+                domStorageEnabled = true
+                mediaPlaybackRequiresUserGesture = false
+                loadWithOverviewMode = true
+                useWideViewPort = true
+                allowFileAccess = false
+                allowContentAccess = false
+            }
+            JarvisBrowserSetup.applyDesktopMode(wv)
+            val cm = runCatching {
+                androidx.webkit.WebViewCompat.getProfile(wv).cookieManager
+            }.getOrNull() ?: CookieManager.getInstance()
+            cm.setAcceptCookie(true)
+            cm.setAcceptThirdPartyCookies(wv, true)
+            wv.webChromeClient = object : WebChromeClient() {
+                override fun onShowFileChooser(
+                    view: WebView?, callback: android.webkit.ValueCallback<Array<Uri>>?,
+                    params: FileChooserParams?
+                ): Boolean {
+                    val uri = JarvisUploadBridge.takePendingUri()
+                    if (uri != null) {
+                        callback?.onReceiveValue(arrayOf(uri))
+                        JarvisUploadBridge.signal(true)
+                        return true
+                    }
+                    callback?.onReceiveValue(null)
+                    JarvisUploadBridge.signal(false)
+                    return true
+                }
+            }
+            wv.webViewClient = object : WebViewClient() {
+                override fun onPageFinished(view: WebView?, url: String?) {
+                    cm.flush()
+                }
+            }
+            ensureContainer(activity).addView(wv)
+            lanes[key] = wv
+            JarvisStateRepository.addDiagnostic(
+                "brain", "OWN_LANE", "lane bani: $key")
+            wv
+        }
+    }
+
+    suspend fun loginLane(provider: String): WebView? = lane(provider, "login")
+
+    fun profileName(webView: WebView): String = runCatching {
+        if (androidx.webkit.WebViewFeature.isFeatureSupported(
+                androidx.webkit.WebViewFeature.MULTI_PROFILE)) {
+            androidx.webkit.WebViewCompat.getProfile(webView).name
+        } else "default(no-multi-profile)"
+    }.getOrDefault("?")
+
+    // ---------- JS madad ----------
+    suspend fun eval(webView: WebView, script: String): String =
+        withContext(Dispatchers.Main) {
+            val d = CompletableDeferred<String>()
+            webView.evaluateJavascript(script) { d.complete(it ?: "null") }
+            withTimeoutOrNull(8000L) { d.await() } ?: "null"
+        }
+
+    suspend fun evalJson(webView: WebView, script: String): JSONObject {
+        val raw = eval(webView, script)
+        val unq = runCatching {
+            JSONObject("{\"v\":$raw}").optString("v", "{}")
+        }.getOrDefault("{}")
+        return runCatching { JSONObject(unq) }.getOrDefault(JSONObject())
+    }
+
+    suspend fun loadAndWait(webView: WebView, url: String, waitMs: Long = 2600L) {
+        withContext(Dispatchers.Main) { webView.loadUrl(url) }
+        delay(waitMs)
+    }
+
+    private class Bridge(val onPush: (JSONObject) -> Unit) {
+        @JavascriptInterface
+        fun onFetch(json: String) {
+            runCatching { onPush(JSONObject(json)) }
+        }
+    }
+
+    /**
+     * Asal kaam: provider page kholo, prompt bharo, send, turant
+     * fetch (observer push + poll fallback), sthir jawab result.
+     */
+    fun run(
+        provider: String, mode: String, prompt: String,
+        kind: String, // chat | image | video | file
+        files: List<Pair<String, ByteArray>> = emptyList(),
+        cb: BrainCallback
+    ) {
+        if (!enabled) {
+            cb.onError("kill_switch", "Jarvis apna system band hai")
+            return
+        }
+        scope.launch {
+            runCatching { runInner(provider, mode, prompt, kind, files, cb) }
+                .onFailure { e ->
+                    cb.onError("provider_unavailable",
+                        e.message ?: "apna lane kaam ruk gaya")
+                }
+        }
+    }
+
+    private suspend fun runInner(
+        provider: String, mode: String, prompt: String, kind: String,
+        files: List<Pair<String, ByteArray>>, cb: BrainCallback
+    ) {
+        val wv = lane(provider, mode) ?: run {
+            cb.onError("provider_unavailable",
+                "Jarvis screen khuli nahi hai — app khol kar dobara bolo")
+            return
+        }
+        cb.onProgress("${provider} lane khul rahi hai…")
+        val url = if (provider == "aimode") {
+            "https://www.google.com/search?udm=50&aep=11&q=" +
+                Uri.encode(prompt)
+        } else OwnBrainPolicy.providerUrl(provider)
+        val cur = withContext(Dispatchers.Main) { wv.url ?: "" }
+        if (provider == "aimode" || !cur.contains(
+                Uri.parse(url).host ?: "###")) {
+            loadAndWait(wv, url)
+        }
+        // Login wall / captcha pehchan — sach, jhoothi koshish nahi.
+        val probe = evalJson(wv, PROBE_JS)
+        if (probe.optBoolean("captcha")) {
+            cb.onHumanRequired(
+                "Page par captcha hai bhai — Brain Test me asal " +
+                    "browser khol kar khud solve karo, main kabhi nahi karunga.")
+            return
+        }
+        if (mode == "login" && probe.optBoolean("loginWall")) {
+            cb.onHumanRequired(
+                "Login session nahi mila bhai — ek baar signin karo, " +
+                    "teeno jud jayenge.")
+            return
+        }
+        if (provider != "aimode") {
+            // File upload pehle (staged, ek-ek karke).
+            for ((name, bytes) in files) {
+                if (!uploadFile(wv, name, bytes)) {
+                    cb.onError("bad_request",
+                        "File '$name' page par upload nahi ho payi bhai")
+                    return
+                }
+                cb.onProgress("File jud gayi: $name")
+            }
+            val sent = fillAndSend(wv, provider, prompt)
+            if (!sent) {
+                cb.onError("provider_unavailable",
+                    "$provider page par likhne ki jagah nahi mili " +
+                        "(page badla hoga ya login aadha hai)")
+                return
+            }
+        }
+        cb.onProgress("Jawab aa raha hai — turant fetch chal raha hai…")
+        awaitReply(wv, provider, prompt, kind, cb)
+    }
+
+    private suspend fun uploadFile(
+        wv: WebView, name: String, bytes: ByteArray
+    ): Boolean {
+        val ctx = appContext ?: return false
+        val dir = File(ctx.cacheDir, "own-upload").apply { mkdirs() }
+        val f = File(dir, name.replace(Regex("[^A-Za-z0-9._-]"), "_"))
+        withContext(Dispatchers.IO) { f.writeBytes(bytes) }
+        val uri = FileProvider.getUriForFile(
+            ctx, ctx.packageName + ".fileprovider", f)
+        JarvisUploadBridge.armWithUri(uri)
+        eval(wv, """
+            (function(){var i=document.querySelector('input[type=file]');
+            if(i){i.click();return 'ok';}
+            var b=[...document.querySelectorAll('button')].find(function(e){
+              var t=(e.innerText||'')+(e.getAttribute('aria-label')||'');
+              return /attach|upload|add file|plus/i.test(t);});
+            if(b){b.click();return 'btn';} return 'no';})()
+        """.trimIndent())
+        delay(1200)
+        // Button se input khula ho to dobara click.
+        eval(wv, "(function(){var i=document.querySelector('input[type=file]');" +
+            "if(i){i.click();return 'ok';}return 'no';})()")
+        val ok = withContext(Dispatchers.IO) {
+            JarvisUploadBridge.awaitFile(10_000L)
+        }
+        JarvisUploadBridge.disarm()
+        delay(1500)
+        return ok
+    }
+
+    private suspend fun fillAndSend(
+        wv: WebView, provider: String, prompt: String
+    ): Boolean {
+        val q = JSONObject.quote(prompt)
+        val js = """
+        (function(){
+          var sels = ${composerSels(provider)};
+          var el = null;
+          for (var i=0;i<sels.length;i++){ el=document.querySelector(sels[i]); if(el) break; }
+          if(!el) return 'no-composer';
+          el.focus();
+          document.execCommand('selectAll', false, null);
+          var ok = document.execCommand('insertText', false, $q);
+          if(!ok){
+            if(el.tagName==='TEXTAREA'||el.tagName==='INPUT'){
+              var setter=Object.getOwnPropertyDescriptor(
+                window.HTMLTextAreaElement.prototype,'value').set;
+              setter.call(el,$q);
+            } else { el.innerText=$q; }
+            el.dispatchEvent(new Event('input',{bubbles:true}));
+          }
+          return 'filled';
+        })()
+        """.trimIndent()
+        val r = eval(wv, js)
+        if (!r.contains("filled")) return false
+        delay(500)
+        val sendJs = """
+        (function(){
+          var sels = ${sendSels(provider)};
+          for (var i=0;i<sels.length;i++){
+            var b=document.querySelector(sels[i]);
+            if(b && !b.disabled){ b.click(); return 'sent'; }
+          }
+          var btns=[...document.querySelectorAll('button')];
+          for(var j=0;j<btns.length;j++){
+            var t=((btns[j].innerText||'')+' '+(btns[j].getAttribute('aria-label')||'')).toLowerCase();
+            if(/send|submit|generate|create/.test(t) && !btns[j].disabled){
+              btns[j].click(); return 'sent-text';
+            }
+          }
+          return 'no-send';
+        })()
+        """.trimIndent()
+        val s = eval(wv, sendJs)
+        if (s.contains("sent")) return true
+        // Enter fallback.
+        eval(wv, """
+            (function(){var el=document.activeElement;if(!el)return 'no';
+            ['keydown','keypress','keyup'].forEach(function(t){
+              el.dispatchEvent(new KeyboardEvent(t,{key:'Enter',code:'Enter',keyCode:13,bubbles:true}));});
+            return 'enter';})()
+        """.trimIndent())
+        return true
+    }
+
+    private fun composerSels(provider: String): String = when (provider) {
+        "gemini" -> """['rich-textarea div[contenteditable="true"]','.ql-editor','div[contenteditable="true"]','textarea']"""
+        "chatgpt" -> """['#prompt-textarea','div[contenteditable="true"]','textarea']"""
+        "flow" -> """['textarea','div[contenteditable="true"]']"""
+        else -> """['div[contenteditable="true"]','textarea']"""
+    }
+
+    private fun sendSels(provider: String): String = when (provider) {
+        "gemini" -> """['button[aria-label*="Send"]','button.send-button','.send-button']"""
+        "chatgpt" -> """['button[data-testid="send-button"]','button[aria-label*="Send"]']"""
+        "flow" -> """['button[aria-label*="Generate"]','button[aria-label*="Create"]','button[type="submit"]']"""
+        else -> """['button[aria-label*="Send"]']"""
+    }
+
+    private fun extractJs(provider: String): String = """
+    (function(){
+      var prov = ${JSONObject.quote(provider)};
+      var text = '';
+      function lastText(sel){
+        var els=[...document.querySelectorAll(sel)];
+        for(var i=els.length-1;i>=0;i--){
+          var t=(els[i].innerText||'').trim();
+          if(t) return t;
+        }
+        return '';
+      }
+      if(prov==='gemini'){
+        text = lastText('model-response .markdown') ||
+               lastText('model-response') ||
+               lastText('message-content');
+      } else if(prov==='chatgpt'){
+        text = lastText('[data-message-author-role="assistant"] .markdown') ||
+               lastText('[data-message-author-role="assistant"]');
+      } else if(prov==='aimode'){
+        var main=document.querySelector('main')||document.body;
+        text=(main?main.innerText:'').trim();
+      } else {
+        text = lastText('main') || (document.body?document.body.innerText.trim():'');
+      }
+      var generating = !!document.querySelector(
+        'button[aria-label*="Stop"],button[data-testid="stop-button"]');
+      var media=[];
+      document.querySelectorAll('img,video').forEach(function(m){
+        var src=m.currentSrc||m.src||'';
+        if(!src) return;
+        if(/avatar|logo|icon|profile/i.test(src)) return;
+        if(m.tagName==='IMG' && m.naturalWidth>0 && m.naturalWidth<80) return;
+        media.push(src);
+      });
+      var links=[];
+      document.querySelectorAll('a[href^="http"]').forEach(function(a){
+        if(links.length<12) links.push(a.href);
+      });
+      return JSON.stringify({text:text.slice(0,20000),
+        generating:generating, media:media.slice(-6), links:links,
+        host:location.hostname, title:document.title});
+    })()
+    """.trimIndent()
+
+    private suspend fun awaitReply(
+        wv: WebView, provider: String, prompt: String,
+        kind: String, cb: BrainCallback
+    ) {
+        val done = AtomicBoolean(false)
+        var lastText = ""
+        var stableCount = 0
+        var lastMedia: List<String> = emptyList()
+        var lastLinks: List<String> = emptyList()
+
+        suspend fun handle(o: JSONObject): Boolean {
+            val text = o.optString("text", "").trim()
+            val generating = o.optBoolean("generating")
+            val media = o.optJSONArray("media")?.let { arr ->
+                (0 until arr.length()).map { arr.optString(it) }
+            } ?: emptyList()
+            val links = o.optJSONArray("links")?.let { arr ->
+                (0 until arr.length()).map { arr.optString(it) }
+            } ?: emptyList()
+            if (media.isNotEmpty()) lastMedia = media
+            if (links.isNotEmpty()) lastLinks = links
+            val clean = if (OwnBrainPolicy.isEcho(text, prompt)) "" else text
+            if (clean.isNotBlank() && clean != lastText) {
+                lastText = clean
+                stableCount = 0
+                cb.onPartial(clean) // turant fetch — partial live
+            } else if (clean.isNotBlank() && clean == lastText && !generating) {
+                stableCount++
+            }
+            val mediaReady = (kind == "image" || kind == "video") &&
+                lastMedia.any { OwnBrainPolicy.mediaKind(it) == kind ||
+                    it.startsWith("blob:") }
+            val textReady = clean.isNotBlank() &&
+                OwnBrainPolicy.replyStable(lastText, clean, generating) &&
+                stableCount >= OwnBrainPolicy.STABLE_POLLS
+            if ((textReady || (mediaReady && stableCount >= 2)) &&
+                done.compareAndSet(false, true)) {
+                finishResult(provider, kind, lastText, lastMedia, lastLinks, cb)
+                return true
+            }
+            return false
+        }
+
+        // Turant fetch bridge: observer page se push karega.
+        val bridgeName = "JarvisOwn"
+        withContext(Dispatchers.Main) {
+            runCatching { wv.removeJavascriptInterface(bridgeName) }
+            wv.addJavascriptInterface(Bridge { o ->
+                scope.launch { if (!done.get()) handle(o) }
+            }, bridgeName)
+        }
+        eval(wv, observerJs(provider))
+        val deadline = System.currentTimeMillis() + when (kind) {
+            "video" -> 540_000L
+            "image", "file" -> 270_000L
+            else -> 150_000L
+        }
+        while (!done.get() && System.currentTimeMillis() < deadline) {
+            delay(OwnBrainPolicy.POLL_FALLBACK_MS)
+            val o = evalJson(wv, extractJs(provider))
+            if (handle(o)) break
+        }
+        withContext(Dispatchers.Main) {
+            runCatching { wv.removeJavascriptInterface(bridgeName) }
+        }
+        if (!done.get()) {
+            if (lastText.isNotBlank()) {
+                // Dikh raha jawab catch — gira nahi.
+                done.set(true)
+                finishResult(provider, kind, lastText, lastMedia, lastLinks, cb)
+            } else {
+                cb.onError("timeout",
+                    "$provider se jawab samay par nahi aaya bhai")
+            }
+        }
+    }
+
+    private fun observerJs(provider: String): String = """
+    (function(){
+      if(window.__jarvisOwnObs) return 'already';
+      var extract = function(){ return ${extractJs(provider)}; };
+      var timer = null;
+      var push = function(){
+        try{ JarvisOwn.onFetch(extract()); }catch(e){}
+      };
+      var obs = new MutationObserver(function(){
+        if(timer) clearTimeout(timer);
+        timer = setTimeout(push, 120);
+      });
+      obs.observe(document.body, {childList:true, subtree:true,
+        characterData:true});
+      window.__jarvisOwnObs = obs;
+      push();
+      return 'watching';
+    })()
+    """.trimIndent()
+
+    private suspend fun finishResult(
+        provider: String, kind: String, text: String,
+        mediaUrls: List<String>, links: List<String>, cb: BrainCallback
+    ) {
+        val files = mutableListOf<Map<String, Any?>>()
+        if (kind == "image" || kind == "video") {
+            for (url in mediaUrls.takeLast(3)) {
+                downloadMedia(url, kind)?.let { files.add(it) }
+            }
+        }
+        val result = mutableMapOf<String, Any?>(
+            "state" to "done",
+            "reply" to text,
+            "provider" to provider,
+            "links" to links,
+            "files" to files,
+            "delivery" to mapOf(
+                "text" to text, "files" to files, "links" to links)
+        )
+        lastFetch = result // Jarvis access karega (jod 13:53)
+        JarvisStateRepository.addDiagnostic(
+            "brain", "OWN_FETCH",
+            "$provider kind=$kind text=${text.length} media=${files.size} links=${links.size}")
+        cb.onResult(result)
+    }
+
+    private suspend fun downloadMedia(
+        url: String, kind: String
+    ): Map<String, Any?>? = withContext(Dispatchers.IO) {
+        runCatching {
+            val ctx = appContext ?: return@runCatching null
+            val ext = if (kind == "video") "mp4" else "png"
+            val dir = File(ctx.getExternalFilesDir(null), "own-media")
+                .apply { mkdirs() }
+            val f = File(dir, "jarvis-${System.currentTimeMillis()}.$ext")
+            if (url.startsWith("data:")) {
+                val b64 = url.substringAfter("base64,", "")
+                f.writeBytes(android.util.Base64.decode(b64, 0))
+            } else {
+                val cookie = CookieManager.getInstance().getCookie(url)
+                val req = Request.Builder().url(url)
+                    .header("User-Agent", "Mozilla/5.0")
+                    .apply { if (!cookie.isNullOrBlank()) header("Cookie", cookie) }
+                    .build()
+                val client = OkHttpClient.Builder()
+                    .connectTimeout(20, TimeUnit.SECONDS)
+                    .readTimeout(60, TimeUnit.SECONDS).build()
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@runCatching null
+                    val body = resp.body ?: return@runCatching null
+                    f.outputStream().use { body.byteStream().copyTo(it) }
+                }
+            }
+            if (f.length() <= 0L) return@runCatching null
+            mapOf<String, Any?>(
+                "kind" to kind, "file_name" to f.name,
+                "local_path" to f.absolutePath,
+                "mime" to if (kind == "video") "video/mp4" else "image/png",
+                "size" to f.length())
+        }.getOrNull()
+    }
+
+    private const val PROBE_JS = """
+    (function(){
+      var t=(document.body?document.body.innerText:'').toLowerCase();
+      var captcha = !!document.querySelector(
+        'iframe[src*="recaptcha"],iframe[src*="hcaptcha"]') ||
+        t.indexOf('unusual traffic')>=0;
+      var signBtn=[...document.querySelectorAll('button,a')].some(function(e){
+        var x=(e.innerText||'').trim().toLowerCase();
+        return x==='sign in'||x==='log in'||x==='sign in with google'||
+               x==='continue with google';
+      });
+      var composer=!!document.querySelector(
+        'div[contenteditable="true"],textarea,#prompt-textarea');
+      return JSON.stringify({captcha:captcha,
+        loginWall: signBtn && location.hostname.indexOf('google.com')<0,
+        composer:composer, host:location.hostname});
+    })()
+    """
+}

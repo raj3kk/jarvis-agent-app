@@ -45,7 +45,7 @@ object PendingBrainTask {
     /**
      * Login safal hote hi pending kaam chalao. Natija chat me;
      * true = pending tha aur pura hua. Login pushti caller karega
-     * (BrainSdk.loggedIn sach ho tabhi bulao).
+     * (JarvisBrain.loggedIn sach ho tabhi bulao).
      */
     suspend fun runAfterLogin(prefs: JarvisPreferences, context: Context? = null): Boolean {
         val task = load() ?: return false
@@ -58,7 +58,7 @@ object PendingBrainTask {
                 "PENDING_BRAIN_STALE", "work=${task.work} purana, nahi chalaya")
             return false
         }
-        val outcome = BrainSdk.adapter(prefs).run(
+        val outcome = JarvisBrain.adapter(prefs).run(
             task.work, task.prompt,
             onProgress = { line ->
                 JarvisStateRepository.setHudSubagentLine(line.take(90))

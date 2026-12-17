@@ -14,7 +14,7 @@ import kotlin.coroutines.resume
 /**
  * 2.0.5-PRO (vc170) — Brain SDK callback ko Jarvis ke suspend dhache me.
  * Transport alag hai taaki virtual test mock lane se asal chal sake;
- * phone par transport embedded SDK (BrainSdk) hai — koi alag app nahi.
+ * phone par transport embedded SDK (JarvisBrain) hai — koi alag app nahi.
  * Timeout sakht, fail/human/quota par saaf Hinglish, kabhi chup nahi.
  */
 interface BrainCallback {
@@ -100,7 +100,7 @@ class BrainAdapter(
     private val onHealthChanged: (BrainHealth) -> Unit = {},
     private val loggedIn: () -> Boolean = { false },
     // 2.0.7: login chahiye tab HUD popup khud khule (gate wiring
-    // BrainSdk me; test me gin sakte hain). Ek kaam me ek baar.
+    // JarvisBrain me; test me gin sakte hain). Ek kaam me ek baar.
     private val onLoginNeeded: () -> Unit = {},
     private val nowMs: () -> Long = { System.currentTimeMillis() },
     // 2.0.7 bada order: har ek second status refresh/fetch.

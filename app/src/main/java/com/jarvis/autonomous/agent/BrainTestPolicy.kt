@@ -87,9 +87,9 @@ object BrainTestPolicy {
 
     // ---------- Live preview (state map se sach) ----------
     fun previewSeemaLine(): String =
-        "Ye asal browser hai — SDK ka background WebView hi yahan " +
+        "Ye asal browser hai — Jarvis ki apni lane hi yahan " +
             "live dikh raha hai, screenshot ya nakli tasveer nahi. " +
-            "Tap SDK ne band rakha hai taaki automation na bigde; " +
+            "Tap band rakha hai taaki automation na bigde; " +
             "page jo karega wahi live dikhega."
 
     /**
@@ -127,7 +127,7 @@ object BrainTestPolicy {
         val lines = mutableListOf<String>()
         val version = state["version"]?.toString()?.takeIf { it.isNotBlank() }
         lines.add(
-            "SDK" + (version?.let { " v$it" } ?: "") + " background browser: " +
+            Jarvis apna system" + (version?.let { " v$it" } ?: "") + " browser: " +
                 if (loggedIn) "login hai, teeno jud sakte hain"
                 else "login nahi hai, guest lane chalegi")
         val keepAlive = state["keep_alive"]

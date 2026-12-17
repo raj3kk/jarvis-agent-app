@@ -28,7 +28,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.jarvis.autonomous.R
-import com.jarvis.autonomous.agent.BrainSdk
+import com.jarvis.autonomous.agent.JarvisBrain
 import com.jarvis.autonomous.agent.JarvisAgentEngine
 import com.jarvis.autonomous.agent.LlmClient
 import com.jarvis.autonomous.agent.SeeAskEngine
@@ -574,7 +574,7 @@ class JarvisForegroundService : Service() {
     override fun onCreate() {
         super.onCreate()
         // 2.0.5: Brain SDK init — service pehle chale tab bhi Brain taiyaar.
-        BrainSdk.init(this)
+        JarvisBrain.init(this)
         // F24 (1.30.0): the Jarvis Store load is OFF the main thread
         // now — the old code loaded it synchronously here
         // (first-launch-after-upgrade ANR risk on a large history).
