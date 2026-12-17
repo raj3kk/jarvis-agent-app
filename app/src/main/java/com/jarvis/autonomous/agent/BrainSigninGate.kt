@@ -38,7 +38,7 @@ object BrainSigninGate {
         val activity = activityRef?.get()
         val now = System.currentTimeMillis()
         if (!BrainSigninPolicy.shouldAutoPopup(
-                lastShownMs, now, BrainSdk.loggedIn(), running)) {
+                lastShownMs, now, JarvisBrain.loggedIn(), running)) {
             JarvisStateRepository.addDiagnostic(
                 "brain", "HUD_POPUP_SKIP",
                 "throttle/login/running last=$lastShownMs running=$running")

@@ -36,6 +36,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.jarvis.autonomous.agent.BrainMedia
 import com.jarvis.autonomous.agent.Brain211Policy
 import com.jarvis.autonomous.agent.BrainAttempt
 import com.jarvis.autonomous.agent.BrainCallback
@@ -45,7 +48,7 @@ import com.jarvis.autonomous.agent.BrainMediaSaver
 import com.jarvis.autonomous.agent.BrainOutcome
 import com.jarvis.autonomous.agent.BrainPreviewBridge
 import com.jarvis.autonomous.agent.BrainRouting
-import com.jarvis.autonomous.agent.BrainSdk
+import com.jarvis.autonomous.agent.JarvisBrain
 import com.jarvis.autonomous.agent.BrainTestPolicy
 import com.jarvis.autonomous.agent.BrainWork
 import com.jarvis.autonomous.agent.BrainWorkQueue
@@ -63,15 +66,15 @@ import kotlinx.coroutines.withContext
  * 06:46 + jod 06:48 IST). Layout user-anusar: RESULT upar, signin
  * + teeno status (Gemini/Flow/ChatGPT) wahi section me, simple
  * chat khana + image/file/document/audio/video upload + send,
- * NICHE SDK background browser ka LIVE preview, report list.
+ * NICHE Jarvis ke apne alag browser ka LIVE preview, report list.
  *
- * Preview = ASAL BROWSER (07:07 order): SDK ka background
+ * Preview = ASAL BROWSER: Jarvis ke apne alag browser ka
  * WebView container (BrainPreviewBridge) preview host me
  * reparent hokar live dikhta hai, chosen lane front. Section
  * band hone par container decor ke peeche wapas. Screenshot/
  * mock kabhi nahi; attach fail ho to sach line + state fallback.
  *
- * Send hamesha AUTO (BrainSdk.adapterAuto): login/guest haalat
+ * Send hamesha AUTO (JarvisBrain.adapterAuto): login/guest haalat
  * dekh ke jo chal sakta hai wahi khud chune, fail par 1-minute
  * try window ke andar agla feasible rasta, phir FAILED hoke
  * report me save (redacted, password/OTP kabhi nahi).
@@ -103,14 +106,18 @@ fun BrainTestScreen(prefs: JarvisPreferences) {
     var verified by remember {
         mutableStateOf(parseVerified(prefs.brainTeenoVerifyRaw))
     }
-    var stateMap by remember { mutableStateOf(BrainSdk.state()) }
-    var loggedIn by remember { mutableStateOf(BrainSdk.loggedIn()) }
+    var stateMap by remember { mutableStateOf(JarvisBrain.state()) }
+    var loggedIn by remember { mutableStateOf(JarvisBrain.loggedIn()) }
     var sendStartMs by remember { mutableLongStateOf(0L) }
     // 2.1.2 D182: queue list + ek-kaam cancel (tick sirf busy me).
     var queueEntries by remember {
         mutableStateOf(BrainWorkQueue.snapshot())
     }
     var tickMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    // CEO 14:04: full-screen Jarvis browser + show popup.
+    var fullScreenBrowser by remember { mutableStateOf(false) }
+    var showPopup by remember { mutableStateOf(false) }
+    var lastFiles by remember { mutableStateOf<List<BrainMedia>>(emptyList()) }
 
     // 2.1.1 bina-matlab fetch band: khulte hi sirf EK baar state
     // padho, lane garam/fetch bilkul nahi. Per-second tick sirf
@@ -118,9 +125,9 @@ fun BrainTestScreen(prefs: JarvisPreferences) {
     // idle me fetch/second = 0. Kaam khatm hote hi loop band.
     LaunchedEffect(Unit) {
         runCatching {
-            BrainHudSignin.unwrapActivity(context)?.let { BrainSdk.init(it) }
-            stateMap = withContext(Dispatchers.IO) { BrainSdk.state() }
-            loggedIn = BrainSdk.loggedIn()
+            BrainHudSignin.unwrapActivity(context)?.let { JarvisBrain.init(it) }
+            stateMap = withContext(Dispatchers.IO) { JarvisBrain.state() }
+            loggedIn = JarvisBrain.loggedIn()
             previewHost?.let { host ->
                 previewLine = BrainPreviewBridge.attachTo(host).line
             }
@@ -139,8 +146,8 @@ fun BrainTestScreen(prefs: JarvisPreferences) {
         if (!Brain211Policy.shouldTick(busy, signinBusy)) {
             // Kaam khatm: aakhri haalat ek baar, phir chup.
             runCatching {
-                stateMap = withContext(Dispatchers.IO) { BrainSdk.state() }
-                loggedIn = BrainSdk.loggedIn()
+                stateMap = withContext(Dispatchers.IO) { JarvisBrain.state() }
+                loggedIn = JarvisBrain.loggedIn()
                 previewHost?.let { host ->
                     previewLine = BrainPreviewBridge.attachTo(
                         host,
@@ -154,8 +161,8 @@ fun BrainTestScreen(prefs: JarvisPreferences) {
             runCatching {
                 tickMs = System.currentTimeMillis()
                 queueEntries = BrainWorkQueue.snapshot()
-                stateMap = withContext(Dispatchers.IO) { BrainSdk.state() }
-                loggedIn = BrainSdk.loggedIn()
+                stateMap = withContext(Dispatchers.IO) { JarvisBrain.state() }
+                loggedIn = JarvisBrain.loggedIn()
                 previewHost?.let { host ->
                     val attach = BrainPreviewBridge.attachTo(
                         host,
@@ -260,7 +267,7 @@ fun BrainTestScreen(prefs: JarvisPreferences) {
             }
             val work = BrainTestPolicy.classify(prompt, files.isNotEmpty())
             var lastAttempt: BrainAttempt? = null
-            val adapter = BrainSdk.adapterAuto(prefs) { attempt ->
+            val adapter = JarvisBrain.adapterAuto(prefs) { attempt ->
                 lastAttempt = attempt
                 scope.launch(Dispatchers.Main) {
                     chosenLine = BrainTestPolicy.chosenLine(attempt)
@@ -286,7 +293,7 @@ fun BrainTestScreen(prefs: JarvisPreferences) {
             val elapsed = System.currentTimeMillis() - start
             withContext(Dispatchers.Main) {
                 busy = false
-                loggedIn = BrainSdk.loggedIn()
+                loggedIn = JarvisBrain.loggedIn()
                 val skipLine = if (skipped.isNotEmpty())
                     "\nSkip hui file: " + skipped.joinToString(", ") else ""
                 when (outcome) {
@@ -303,6 +310,8 @@ fun BrainTestScreen(prefs: JarvisPreferences) {
                                 },
                                 gallery, outcome.countMismatch)
                         else ""
+                        lastFiles = outcome.files
+                        if (outcome.files.isNotEmpty()) showPopup = true
                         result = outcome.text.ifBlank {
                             "Brain se khaali jawab aaya bhai."
                         } + mediaLine + skipLine
@@ -427,7 +436,7 @@ fun BrainTestScreen(prefs: JarvisPreferences) {
                             val running = entry.state ==
                                 BrainWorkQueue.EntryState.RUNNING
                             if (BrainWorkQueue.cancel(entry.id)) {
-                                if (running) BrainSdk.killAll()
+                                if (running) JarvisBrain.killAll()
                                 statusLine = Gap212Policy
                                     .cancelLine(running)
                             } else {
@@ -443,7 +452,7 @@ fun BrainTestScreen(prefs: JarvisPreferences) {
                         it.state ==
                             BrainWorkQueue.EntryState.RUNNING }) {
                     Text(
-                        "Sach seema: SDK me ek kaam alag cancel " +
+                        "Sach seema: apne system me ek kaam alag cancel " +
                             "nahi hota, killAll hi hai — chalta " +
                             "kaam rokne par saari Brain lane band " +
                             "hongi.",
@@ -483,7 +492,7 @@ fun BrainTestScreen(prefs: JarvisPreferences) {
                                 .run(activity)
                             withContext(Dispatchers.Main) {
                                 signinBusy = false
-                                loggedIn = BrainSdk.loggedIn()
+                                loggedIn = JarvisBrain.loggedIn()
                                 signinStatus = when (res) {
                                     is BrainHudSignin.Result.Success -> {
                                         saveVerified(res.verified)
@@ -520,11 +529,11 @@ fun BrainTestScreen(prefs: JarvisPreferences) {
                             signinStatus = "Teeno login screen khul " +
                                 "rahi hai — password Google page par " +
                                 "khud dalo."
-                            BrainSdk.login(activity, object : BrainCallback {
+                            JarvisBrain.login(activity, object : BrainCallback {
                                 override fun onResult(
                                     result: Map<String, Any?>) {
                                     scope.launch {
-                                        loggedIn = BrainSdk.loggedIn()
+                                        loggedIn = JarvisBrain.loggedIn()
                                         val pending = if (loggedIn)
                                             PendingBrainTask
                                                 .runAfterLogin(prefs, context)
@@ -633,8 +642,24 @@ fun BrainTestScreen(prefs: JarvisPreferences) {
                 modifier = Modifier.padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Text("Live browser — SDK ka asal background browser",
+                Text("Live browser — Jarvis ka apna alag browser " +
+                    "(user ke browser se alag)",
                     fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                Text("Do browser hain bhai: ek tumhara (tumhara " +
+                    "kaam), ek Jarvis ka apna (Jarvis ka kaam — " +
+                    "chat/image/video/signin sab isi me).",
+                    fontSize = 12.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = {
+                        fullScreenBrowser = !fullScreenBrowser
+                    }) {
+                        Text(if (fullScreenBrowser)
+                            "Chhota karo" else "Full screen dekho")
+                    }
+                    OutlinedButton(onClick = { showPopup = true }) {
+                        Text("Popup me dikhao")
+                    }
+                }
                 // ASAL BROWSER: SDK container yahi reparent hota hai
                 AndroidView(
                     // 2.0.9: factory me state write nahi (composition
@@ -647,7 +672,7 @@ fun BrainTestScreen(prefs: JarvisPreferences) {
                     },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(420.dp)
+                        .height(if (fullScreenBrowser) 900.dp else 420.dp)
                 )
                 if (previewLine.isNotBlank()) {
                     Text(previewLine, fontSize = 12.sp,
@@ -675,6 +700,74 @@ fun BrainTestScreen(prefs: JarvisPreferences) {
                     }
                 Text(BrainTestPolicy.previewSeemaLine(), fontSize = 11.sp,
                     color = JarvisTheme.Muted)
+            }
+        }
+
+        // C8: screen popup — website/browser/image/video/file/
+        // pdf/code kuch bhi; user download/files save kare.
+        if (showPopup) {
+            Dialog(
+                onDismissRequest = { showPopup = false },
+                properties = DialogProperties(usePlatformDefaultWidth = false)
+            ) {
+                Card(
+                    modifier = Modifier.fillMaxSize().padding(12.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = JarvisTheme.Cream)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text("Jarvis ne dikhaya",
+                            fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                        Text(result, fontSize = 14.sp)
+                        lastFiles.forEach { f ->
+                            Text("File: " + f.fileName.ifBlank {
+                                f.localPath }, fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold)
+                            Row(horizontalArrangement =
+                                Arrangement.spacedBy(8.dp)) {
+                                Button(onClick = {
+                                    scope.launch {
+                                        withContext(Dispatchers.IO) {
+                                            BrainMediaSaver.saveAll(
+                                                context, listOf(f))
+                                        }
+                                        statusLine = "Gallery/Files me " +
+                                            "save ho gaya bhai: " +
+                                            f.fileName
+                                    }
+                                }) { Text("Download / Save karo") }
+                            }
+                        }
+                        val links = (com.jarvis.autonomous.agent
+                            .OwnLaneEngine.lastFetch["links"]
+                            as? List<*>)?.mapNotNull { it as? String }
+                            ?: emptyList()
+                        links.take(6).forEach { link ->
+                            OutlinedButton(onClick = {
+                                runCatching {
+                                    context.startActivity(
+                                        android.content.Intent(
+                                            android.content.Intent.ACTION_VIEW,
+                                            Uri.parse(link)))
+                                }
+                            }) { Text("Website kholo: " +
+                                link.take(48)) }
+                        }
+                        if (lastFiles.isEmpty()) {
+                            Text("Media file aaye to yahan download/" +
+                                "save button milega bhai. Code/file/" +
+                                "pdf ka pura text upar dikh raha hai.",
+                                fontSize = 12.sp)
+                        }
+                        OutlinedButton(onClick = { showPopup = false }) {
+                            Text("Band karo")
+                        }
+                    }
+                }
             }
         }
 

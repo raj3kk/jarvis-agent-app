@@ -8,7 +8,7 @@ import com.jarvis.autonomous.data.JarvisPreferences
  * password kabhi nahi manga jata; signin saved session se hi check.
  * Video credit kharch hai — alag approval wala kadam, khud nahi chalega.
  */
-object BrainSdkTestRunner {
+object JarvisBrainTestRunner {
 
     data class Step(val name: String, val ok: Boolean, val detail: String,
         val elapsedMs: Long = 0L)
@@ -22,15 +22,15 @@ object BrainSdkTestRunner {
 
     suspend fun runBasic(prefs: JarvisPreferences): List<Step> {
         val steps = mutableListOf<Step>()
-        steps.add(Step("SDK version", BrainSdk.version().isNotBlank(),
-            "v${BrainSdk.version()}"))
+        steps.add(Step("Apna system version", JarvisBrain.version().isNotBlank(),
+            "v${JarvisBrain.version()}"))
         steps.add(Step("Signin haalat (saved session)", true,
-            if (BrainSdk.loggedIn()) "login hai — teeno session check aage"
+            if (JarvisBrain.loggedIn()) "login hai — teeno session check aage"
             else "login nahi hai — guest test chalega, signin HUD/login se karo"))
-        val adapter = BrainSdk.adapter(prefs)
+        val adapter = JarvisBrain.adapter(prefs)
         // Guest reply: explicit guest strict chat
-        val guestAdapter = BrainAdapter(BrainSdk, { BrainLaneProvider.AUTO },
-            { BrainMode.GUEST }, loggedIn = { BrainSdk.loggedIn() })
+        val guestAdapter = BrainAdapter(JarvisBrain, { BrainLaneProvider.AUTO },
+            { BrainMode.GUEST }, loggedIn = { JarvisBrain.loggedIn() })
         steps.add(timed("Guest reply") {
             stepOf("Guest reply", guestAdapter.run(BrainWork.CHAT,
                 "Namaste, ek chhoti line me jawab do: test ok hai?"))
@@ -67,12 +67,12 @@ object BrainSdkTestRunner {
 
     /** Video test alag — credit kharch, user dabaye tabhi. */
     suspend fun runVideo(prefs: JarvisPreferences): Step {
-        if (!BrainSdk.loggedIn()) {
+        if (!JarvisBrain.loggedIn()) {
             return Step("Video generate", false,
                 "Login nahi hai — pehle HUD/login se signin karo, video login bina nahi banti.")
         }
         val start = System.currentTimeMillis()
-        val out = BrainSdk.adapter(prefs).run(BrainWork.VIDEO,
+        val out = JarvisBrain.adapter(prefs).run(BrainWork.VIDEO,
             "Baarish me chhota gaon, 4 second test video")
         val step = when (out) {
             is BrainOutcome.Success -> Step("Video generate",

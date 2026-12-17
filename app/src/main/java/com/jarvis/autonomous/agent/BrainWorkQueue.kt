@@ -30,7 +30,7 @@ import java.util.concurrent.atomic.AtomicLong
  * (id/label/haalat) — queue me khada kaam cancel ho sakta
  * hai, chalta kaam bhi roka ja sakta hai. SDK me per-job
  * cancel nahi hai (killAll hi hai, D114) — chalta kaam
- * rokne par caller BrainSdk.killAll() bhi chalata hai aur
+ * rokne par caller JarvisBrain.killAll() bhi chalata hai aur
  * seema user ko saaf boli jati hai (Gap212Policy.cancelLine).
  * Cancel hamesha child job par hota hai taaki parent
  * coroutine (Brain Test/chat) zinda rahe aur wajah wala

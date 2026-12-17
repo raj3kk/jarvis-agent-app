@@ -1,12 +1,12 @@
 package com.jarvis.autonomous.agent
 
 import android.content.Context
-import com.jarvis.autonomous.browser.JarvisJobEngine
 import com.jarvis.autonomous.data.AiProvider
 import com.jarvis.autonomous.data.JarvisPreferences
 import com.jarvis.autonomous.data.JarvisStateRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -25,7 +25,7 @@ import java.util.concurrent.TimeUnit
  *   par save nahi hota), key log/chat/hub me kabhi nahi jati,
  *   result line me key kabhi nahi aati.
  * - Guest API key asal me banti hi nahi (account bina) — saaf sach,
- *   jhootha daava kabhi nahi. Atke to Brain guest helper (selfHelp)
+ *   jhootha daava kabhi nahi. Atke to AI Mode guest helper (selfHelp)
  *   salah dega, allowlist click sirf Create/Get API key.
  * - Fail par saaf wajah + haath se key daalne ka rasta hamesha.
  */
@@ -38,16 +38,21 @@ class AiStudioKeyFetcher(
         data class Failed(val line: String) : Result
     }
 
-    private fun probeJob(clickText: String?): JSONObject {
-        val steps = JSONArray()
-        steps.put(JSONObject().put("action", "goto").put("url", AiStudioKeyPolicy.APIKEY_URL))
-        steps.put(JSONObject().put("action", "wait").put("ms", 3500))
+    // 2.2.0: apni login lane (wahi session jisme signin hua) —
+    // alag browser me key page khulta to signin nahi milta tha.
+    private suspend fun runProbe(clickText: String?): String {
+        val wv = OwnLaneEngine.lane("aistudio", "login")
+            ?: return "SIGNIN:lane-nahi"
+        OwnLaneEngine.loadAndWait(wv, AiStudioKeyPolicy.APIKEY_URL, 3500)
         if (clickText != null) {
-            steps.put(JSONObject().put("action", "click_text")
-                .put("text", clickText).put("timeout_ms", 15000))
-            steps.put(JSONObject().put("action", "wait").put("ms", 3500))
+            OwnLaneEngine.eval(wv, """
+                (function(){var els=[...document.querySelectorAll('button,a')];
+                for(var e of els){if((e.innerText||'').trim().toLowerCase()===
+                  ${org.json.JSONObject.quote(clickText.lowercase())}){
+                  e.click();return 'ok';}}return 'no';})()
+            """.trimIndent())
+            delay(3500)
         }
-        // Extract sirf key ya haalat laata hai — pura page text nahi.
         val code = """
             (function(){
               var vals=[];
@@ -66,16 +71,10 @@ class AiStudioKeyFetcher(
               return 'UNKNOWN:' + location.href;
             })()
         """.trimIndent()
-        steps.put(JSONObject().put("action", "extract")
-            .put("key", "aistudio_state").put("code", code))
-        steps.put(JSONObject().put("action", "assert_text").put("text", "API"))
-        // id khaali: extract disk par persist nahi hota (key suraksha).
-        return JSONObject().put("steps", steps)
-    }
-
-    private suspend fun runProbe(clickText: String?): String {
-        val result = JarvisJobEngine(context).run(probeJob(clickText))
-        return result.optJSONObject("extract")?.optString("aistudio_state", "") ?: ""
+        val raw = OwnLaneEngine.eval(wv, code)
+        return runCatching {
+            org.json.JSONObject("{\"v\":$raw}").optString("v", "")
+        }.getOrDefault("")
     }
 
     /** Key asal hai ya nahi — sirf HTTP status, key kahin likhi nahi jati. */
@@ -128,7 +127,7 @@ class AiStudioKeyFetcher(
                 state = runProbe(state.removePrefix("CREATE:").trim())
             } else {
                 // Atka: Brain guest helper se salah, allowlist click hi chalega.
-                val help = BrainSdk.adapter(prefs).selfHelp(
+                val help = JarvisBrain.adapter(prefs).selfHelp(
                     "Google AI Studio API key page par naya API key banane ke liye " +
                         "kaun sa button dabau? Sirf CLICK: <button naam> bolo."
                 )

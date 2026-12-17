@@ -28,7 +28,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 
 /**
- * 2.0.6 HUD popup signin — SDK author ka naya niyam (2026-12-15),
+ * 2.0.6 HUD popup signin — user ka niyam (2026-12-15/17),
  * guide R1 se takraav APP_NOTES me saaf darj hai.
  * - HUD popup me email-password, user bhare, Jarvis background signin.
  * - Password/OTP SAVE KABHI NAHI: one-time CharArray, use ke baad
@@ -56,7 +56,7 @@ class BrainHudSignin(
     private class Creds(val email: CharArray, val password: CharArray)
 
     suspend fun run(activity: Activity?): Result {
-        if (BrainSdk.loggedIn()) {
+        if (JarvisBrain.loggedIn()) {
             val pending = PendingBrainTask.runAfterLogin(prefs, context)
             return Result.Success(BrainSigninPolicy.successLine(pending))
         }
@@ -126,7 +126,7 @@ class BrainHudSignin(
                     dismiss()
                     deferred.complete(null)
                     if (activity != null) {
-                        BrainSdk.login(activity, object : BrainCallback {
+                        JarvisBrain.login(activity, object : BrainCallback {
                             override fun onResult(result: Map<String, Any?>) {}
                         })
                     }
@@ -302,18 +302,18 @@ class BrainHudSignin(
     // 2.0.9 J1 pura sahi kram (user order 10:52 IST):
     //   Phase A: Gmail password popup ke baad PEHLE yahan Google
     //     signin pakka ho (jaise khud se/visible signin me hota
-    //     hai) — SDK login lane wale "login" profile me, taaki
+    //     hai) — apni login lane wale "login" profile me, taaki
     //     session wahi pahunche jahan lane use karegi.
     //   Phase B: signin pakka hone ke BAAD teeno (Gemini, Flow,
     //     ChatGPT) ek-ek karke trigger + verify.
-    //   Phase C: SDK logged_in mark (sirf pakka saboot par).
+    //   Phase C: apna logged_in mark (sirf pakka saboot par).
     // Password/OTP one-time, save kabhi nahi; OTP HUD me;
     // captcha visible hi, solve kabhi nahi.
 
     private suspend fun backgroundSignin(activity: Activity?, creds: Creds): Result {
-        // 2.1.1 JAD FIX: signin SDK ki ASAL login lane me hoga
+        // 2.1.1 JAD FIX: signin apni ASAL login lane me hoga
         // (BrainEngine.lane("Gemini","login"), profile "login"
-        // SDK khud set karta hai, container me attached). Pehle
+        // profile login, container me attached). Pehle
         // apna throwaway WebView banta tha — alag browser, attach
         // bhi nahi, aakhir me destroy; session lane tak pahuncha
         // hi nahi, teeno signin nahi hota tha (user report
@@ -438,15 +438,24 @@ class BrainHudSignin(
             }
         }
         CookieManager.getInstance().flush()
-        // ---- Phase C: SDK logged_in mark pakka saboot par ----
+        // ---- Phase C: apna logged_in mark pakka saboot par ----
         if (BrainSigninPolicy.shouldMarkLoggedIn(googlePakka, done)) {
             markSdkLoggedIn()
         }
         // Lane destroy KABHI nahi — wahi asal browser hai, session
         // usi me zinda rehta hai, preview me wahi dikhega.
         return if (done.size >= 3) {
+            // Login ke baad API key khud create karke set (2.2.0).
+            val keyLine = runCatching {
+                when (val kr = AiStudioKeyFetcher(context, prefs).fetchAndSave()) {
+                    is AiStudioKeyFetcher.Result.Saved -> kr.line
+                    is AiStudioKeyFetcher.Result.Failed -> kr.line
+                }
+            }.getOrDefault("")
             val pending = PendingBrainTask.runAfterLogin(prefs, context)
-            Result.Success(BrainSigninPolicy.successLine(pending), done)
+            Result.Success(
+                BrainSigninPolicy.successLine(pending) +
+                    if (keyLine.isNotBlank()) " $keyLine" else "", done)
         } else if (done.isNotEmpty()) {
             Result.NeedVisible(BrainSigninPolicy.partialLine(done), done)
         } else {
@@ -454,23 +463,9 @@ class BrainHudSignin(
         }
     }
 
-    /** SDK ka logged_in flag mark karo (visible login bhi yahi karta hai). */
+    /** Apna logged_in mark — pakka saboot par hi (2.2.0). */
     private fun markSdkLoggedIn() {
-        runCatching {
-            val cls = Class.forName("com.raj.alagbrain.BrainEngine")
-            val field = cls.getDeclaredField("I")
-            field.isAccessible = true
-            val engine = field.get(null)
-            val m = cls.getDeclaredMethod(
-                "markLoggedIn", Boolean::class.javaPrimitiveType)
-            m.isAccessible = true
-            m.invoke(engine, true)
-            JarvisStateRepository.addDiagnostic(
-                "brain", "HUD_SIGNIN_MARK", "logged_in=true")
-        }.onFailure {
-            JarvisStateRepository.addDiagnostic(
-                "brain", "HUD_SIGNIN_MARK_FAIL", it.javaClass.simpleName)
-        }
+        JarvisBrain.markLoggedIn(true)
     }
 
     /**

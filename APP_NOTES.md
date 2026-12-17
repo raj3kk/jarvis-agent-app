@@ -1,5 +1,24 @@
 # APP_NOTES — Jarvis
 
+## 2.2.0-PRO (vc179) — SDK hatao, khud ka system (2026-12-17)
+User order 13:51 IST: SDK pura nikalo, kaam nahi kar raha.
+Delivered != phone-verified.
+- Automation Brain SDK AAR pura hata (gradle/proguard/reflection
+  sab); DEX me com.raj.alagbrain 0 hona chahiye.
+- Jarvis ka khud ka system: apni WebView lanes (login profile
+  ek, guest alag) — Gemini + AI Mode + ChatGPT + Flow, sara
+  kuch jaisa SDK me tha (chat/image/video/file/decide/library/
+  section/flowSettings/selfHelp/command/control/profiles).
+- Ek baar signin -> Sign in with Google se teeno trigger+verify;
+  login baad API key khud create karke set (verify karke hi);
+  tab tak AI Mode guest. Password/OTP save kabhi nahi, captcha
+  visible hi.
+- Fast turant fetch (13:52): MutationObserver push + 250ms poll
+  fallback, partial live, sthir jawab turant result; idle 0.
+- Fetch samjhe+access (13:53): jawab+media+link/source structured,
+  lastFetch Jarvis ke paas.
+- Brain Test asal browser apni lane se. Nayi permission 0.
+
 ## 2.1.3-PRO (vc178) — Skydive-pattern P0 G1-G6 (2026-12-17)
 Pattern samjha, code/asset/UI copy nahi. Delivered != phone-verified.
 - G1 tap cursor/ghera: har tap/long-press se pehle target par
