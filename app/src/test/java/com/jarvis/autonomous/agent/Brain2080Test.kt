@@ -91,7 +91,7 @@ class Brain2080Test {
     // ---------- Live preview formatter (state map se sach) ----------
     @Test fun previewStateMapSeTabsAurLogin() {
         val state = mapOf<String, Any?>(
-            "embedded" to true, "version" to "0.4.7",
+            "embedded" to true, "version" to "2.2.0-apna",
             "logged_in" to false, "keep_alive" to true,
             "tabs" to mapOf(
                 "gemini|guest" to "khali",
@@ -100,13 +100,13 @@ class Brain2080Test {
         )
         val lines = BrainTestPolicy.previewLines(state, loggedIn = false)
         val all = lines.joinToString("\n")
-        assertTrue(all.contains("0.4.7"))
+        assertTrue(all.contains("2.2.0-apna"))
         assertTrue(all.contains("guest", ignoreCase = true))
         assertTrue(all.contains("gemini|guest"))
         // Asal browser WebView hai, screenshot-mock nahi (07:07 order)
         val seema = BrainTestPolicy.previewSeemaLine()
         assertTrue(seema.contains("asal", ignoreCase = true))
-        assertTrue(seema.contains("WebView", ignoreCase = true))
+        assertTrue(seema.contains("apni lane", ignoreCase = true))
     }
 
     @Test fun activeLaneChosenProviderSeFront() {
