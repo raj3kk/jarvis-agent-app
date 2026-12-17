@@ -36,6 +36,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.jarvis.autonomous.agent.BrainMedia
 import com.jarvis.autonomous.agent.Brain211Policy
 import com.jarvis.autonomous.agent.BrainAttempt
 import com.jarvis.autonomous.agent.BrainCallback
@@ -63,9 +66,9 @@ import kotlinx.coroutines.withContext
  * 06:46 + jod 06:48 IST). Layout user-anusar: RESULT upar, signin
  * + teeno status (Gemini/Flow/ChatGPT) wahi section me, simple
  * chat khana + image/file/document/audio/video upload + send,
- * NICHE SDK background browser ka LIVE preview, report list.
+ * NICHE Jarvis ke apne alag browser ka LIVE preview, report list.
  *
- * Preview = ASAL BROWSER (07:07 order): SDK ka background
+ * Preview = ASAL BROWSER: Jarvis ke apne alag browser ka
  * WebView container (BrainPreviewBridge) preview host me
  * reparent hokar live dikhta hai, chosen lane front. Section
  * band hone par container decor ke peeche wapas. Screenshot/
@@ -111,6 +114,10 @@ fun BrainTestScreen(prefs: JarvisPreferences) {
         mutableStateOf(BrainWorkQueue.snapshot())
     }
     var tickMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    // CEO 14:04: full-screen Jarvis browser + show popup.
+    var fullScreenBrowser by remember { mutableStateOf(false) }
+    var showPopup by remember { mutableStateOf(false) }
+    var lastFiles by remember { mutableStateOf<List<BrainMedia>>(emptyList()) }
 
     // 2.1.1 bina-matlab fetch band: khulte hi sirf EK baar state
     // padho, lane garam/fetch bilkul nahi. Per-second tick sirf
@@ -303,6 +310,8 @@ fun BrainTestScreen(prefs: JarvisPreferences) {
                                 },
                                 gallery, outcome.countMismatch)
                         else ""
+                        lastFiles = outcome.files
+                        if (outcome.files.isNotEmpty()) showPopup = true
                         result = outcome.text.ifBlank {
                             "Brain se khaali jawab aaya bhai."
                         } + mediaLine + skipLine
@@ -633,8 +642,24 @@ fun BrainTestScreen(prefs: JarvisPreferences) {
                 modifier = Modifier.padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Text("Live browser — Jarvis ki apni asal lane",
+                Text("Live browser — Jarvis ka apna alag browser " +
+                    "(user ke browser se alag)",
                     fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                Text("Do browser hain bhai: ek tumhara (tumhara " +
+                    "kaam), ek Jarvis ka apna (Jarvis ka kaam — " +
+                    "chat/image/video/signin sab isi me).",
+                    fontSize = 12.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = {
+                        fullScreenBrowser = !fullScreenBrowser
+                    }) {
+                        Text(if (fullScreenBrowser)
+                            "Chhota karo" else "Full screen dekho")
+                    }
+                    OutlinedButton(onClick = { showPopup = true }) {
+                        Text("Popup me dikhao")
+                    }
+                }
                 // ASAL BROWSER: SDK container yahi reparent hota hai
                 AndroidView(
                     // 2.0.9: factory me state write nahi (composition
@@ -647,7 +672,7 @@ fun BrainTestScreen(prefs: JarvisPreferences) {
                     },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(420.dp)
+                        .height(if (fullScreenBrowser) 900.dp else 420.dp)
                 )
                 if (previewLine.isNotBlank()) {
                     Text(previewLine, fontSize = 12.sp,
@@ -675,6 +700,59 @@ fun BrainTestScreen(prefs: JarvisPreferences) {
                     }
                 Text(BrainTestPolicy.previewSeemaLine(), fontSize = 11.sp,
                     color = JarvisTheme.Muted)
+            }
+        }
+
+        // C8: screen popup — website/browser/image/video/file/
+        // pdf/code kuch bhi; user download/files save kare.
+        if (showPopup) {
+            Dialog(
+                onDismissRequest = { showPopup = false },
+                properties = DialogProperties(usePlatformDefaultWidth = false)
+            ) {
+                Card(
+                    modifier = Modifier.fillMaxSize().padding(12.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = JarvisTheme.Cream)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text("Jarvis ne dikhaya",
+                            fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                        Text(result, fontSize = 14.sp)
+                        lastFiles.forEach { f ->
+                            Text("File: " + f.fileName.ifBlank {
+                                f.localPath }, fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold)
+                            Row(horizontalArrangement =
+                                Arrangement.spacedBy(8.dp)) {
+                                Button(onClick = {
+                                    scope.launch {
+                                        withContext(Dispatchers.IO) {
+                                            BrainMediaSaver.saveAll(
+                                                context, listOf(f))
+                                        }
+                                        statusLine = "Gallery/Files me " +
+                                            "save ho gaya bhai: " +
+                                            f.fileName
+                                    }
+                                }) { Text("Download / Save karo") }
+                            }
+                        }
+                        if (lastFiles.isEmpty()) {
+                            Text("Media file aaye to yahan download/" +
+                                "save button milega bhai. Code/file/" +
+                                "pdf ka pura text upar dikh raha hai.",
+                                fontSize = 12.sp)
+                        }
+                        OutlinedButton(onClick = { showPopup = false }) {
+                            Text("Band karo")
+                        }
+                    }
+                }
             }
         }
 

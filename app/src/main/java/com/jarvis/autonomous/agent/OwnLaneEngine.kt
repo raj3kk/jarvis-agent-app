@@ -254,6 +254,7 @@ object OwnLaneEngine {
                     "teeno jud jayenge.")
             return
         }
+        closePopups(wv) // C5: provider popup samajh ke band
         if (provider != "aimode") {
             // File upload pehle (staged, ek-ek karke).
             for ((name, bytes) in files) {
@@ -274,6 +275,25 @@ object OwnLaneEngine {
         }
         cb.onProgress("Jawab aa raha hai — turant fetch chal raha hai…")
         awaitReply(wv, provider, prompt, kind, cb)
+    }
+
+    /** C5: cookie/modal popup band — Reject/Close pehle, khatarnak kabhi nahi. */
+    suspend fun closePopups(wv: WebView) {
+        eval(wv, """
+        (function(){
+          var btns=[...document.querySelectorAll('button,a,[role=button]')];
+          var safe=['reject all','reject','decline','not now','no thanks',
+            'close','dismiss','skip','later','got it','ok'];
+          for(var s of safe){
+            for(var b of btns){
+              var t=(b.innerText||b.getAttribute('aria-label')||'')
+                .trim().toLowerCase();
+              if(t===s){ b.click(); return 'band:'+s; }
+            }
+          }
+          return 'koi-popup-nahi';
+        })()
+        """.trimIndent())
     }
 
     private suspend fun uploadFile(
@@ -482,6 +502,7 @@ object OwnLaneEngine {
             delay(OwnBrainPolicy.POLL_FALLBACK_MS)
             val o = evalJson(wv, extractJs(provider))
             if (handle(o)) break
+            if (stableCount == 0 && lastText.isBlank()) closePopups(wv)
         }
         withContext(Dispatchers.Main) {
             runCatching { wv.removeJavascriptInterface(bridgeName) }
