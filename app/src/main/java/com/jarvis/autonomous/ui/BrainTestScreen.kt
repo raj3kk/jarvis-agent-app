@@ -742,6 +742,21 @@ fun BrainTestScreen(prefs: JarvisPreferences) {
                                 }) { Text("Download / Save karo") }
                             }
                         }
+                        val links = (com.jarvis.autonomous.agent
+                            .OwnLaneEngine.lastFetch["links"]
+                            as? List<*>)?.mapNotNull { it as? String }
+                            ?: emptyList()
+                        links.take(6).forEach { link ->
+                            OutlinedButton(onClick = {
+                                runCatching {
+                                    context.startActivity(
+                                        android.content.Intent(
+                                            android.content.Intent.ACTION_VIEW,
+                                            Uri.parse(link)))
+                                }
+                            }) { Text("Website kholo: " +
+                                link.take(48)) }
+                        }
                         if (lastFiles.isEmpty()) {
                             Text("Media file aaye to yahan download/" +
                                 "save button milega bhai. Code/file/" +
