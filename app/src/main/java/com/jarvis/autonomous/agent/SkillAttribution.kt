@@ -107,13 +107,27 @@ object SkillAttribution {
         // 1.52.0 (Automation + Flow→post): AUTOMATION manages the
         // durable Automation entity — its schedule half is the
         // cat-cron-jobs skill (the hub cron + local scheduler the
-        // entity fires through). FLOW_VIDEO / POST_SOCIAL have NO
-        // catalog skill yet (no cat-flow-video / cat-social-post
-        // in the hub catalogue — a server follow-up, BUILD_NOTES
-        // D-Server-1) so they are deliberately NOT in this map:
-        // a null shows no skill, never a guessed one.
-        "AUTOMATION" to SkillRef("cat-cron-jobs", "Cron Jobs")
+        // entity fires through).
+        // 2.1.2 (D77/D78): hub catalogue ab 84 hai —
+        // cat-flow-video / cat-social-post jud gaye, isliye
+        // FLOW_VIDEO / POST_SOCIAL attribution bhi asal hai
+        // (dono ke dedicated planner action + engine gate hain).
+        "AUTOMATION" to SkillRef("cat-cron-jobs", "Cron Jobs"),
+        "FLOW_VIDEO" to SkillRef("cat-flow-video", "Flow Video"),
+        "POST_SOCIAL" to SkillRef("cat-social-post", "Social Post")
     )
+
+    /**
+     * 2.1.2 ginati sach (D78): catalogue 84 = 53 deterministic
+     * (server step / STEP_OVERRIDES / dedicated planner action
+     * asal code rasta) + 31 playbook (instruction-only, LLM
+     * loop). 51/82 audit-2026-12-16 par tha; naye 2
+     * (cat-flow-video/cat-social-post) dedicated action wale
+     * hain, isliye 53/84. Ginati daava hai, phone-proof nahi.
+     */
+    const val CATALOG_TOTAL: Int = 84
+    const val DETERMINISTIC_COUNT: Int = 53
+    const val PLAYBOOK_COUNT: Int = 31
 
     /** The skill behind a planner action, or null when it has none. */
     fun skillForAction(action: String): SkillRef? = ACTION_TO_SKILL[action]

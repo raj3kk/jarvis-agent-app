@@ -7068,29 +7068,59 @@ class JarvisAgentEngine(
                         }
                     }
                     SubagentSystem.Role.CAFE_FORM -> {
-                        val r = CafeEngine.dispatch(
+                        // 2.1.2 asal tool: services catalogue +
+                        // case list dono asal store se (pehle
+                        // sirf list thi). Portal/submit user
+                        // haath hi rahega.
+                        val services = CafeEngine.dispatch(
+                            context, "services", "", "", "")
+                        val cases = CafeEngine.dispatch(
                             context, "list", "", "", "")
                         SubagentSystem.RawResult(
-                            summary = r.lineHinglish.take(400),
+                            summary = (services.lineHinglish +
+                                " | " + cases.lineHinglish)
+                                .take(500),
                             evidence = listOf(
                                 SubagentSystem.Evidence(
                                     "dispatch", "cafe-engine",
-                                    "case list asal store se padhi")))
+                                    "services+case list asal " +
+                                        "store se padhi"),
+                                SubagentSystem.Evidence(
+                                    "field", "cafe-goal",
+                                    brief.goal.take(120))))
                     }
                     SubagentSystem.Role.AUTOMATION -> {
+                        // 2.1.2 asal tool: naam ke saath run
+                        // history bhi asal store se (pehle sirf
+                        // naam-list thi). Chalana approval bina
+                        // nahi — ye sirf padhna hai.
                         val autos = runCatching {
                             AutomationStore.list(context)
                         }.getOrDefault(emptyList())
+                        val history = autos.take(5).joinToString(
+                            " | ") { a ->
+                            val last = a.runs.lastOrNull()
+                            a.name + " (runs=" + a.runCount +
+                                (if (last != null)
+                                    ", aakhri=" + last.outcome.name
+                                else ", abhi chala nahi") + ")"
+                        }
                         SubagentSystem.RawResult(
                             summary = if (autos.isEmpty())
                                 "Koi automation save nahi hai."
-                            else autos.take(5).joinToString(" | ") {
-                                it.name
-                            },
+                            else history.take(500),
                             evidence = listOf(
                                 SubagentSystem.Evidence(
                                     "run", "automation-store",
-                                    "automations=${autos.size} asal store se")))
+                                    "automations=${autos.size} " +
+                                        "run-history asal store se"),
+                                SubagentSystem.Evidence(
+                                    "trigger", "automation-store",
+                                    autos.take(5).joinToString(
+                                        ",") {
+                                        it.name + ":" +
+                                            it.scheduleRaw.take(40)
+                                    }.ifBlank { "koi nahi" })))
                     }
                     SubagentSystem.Role.TRIAGE -> {
                         val entries = JarvisStateRepository
@@ -7153,6 +7183,20 @@ class JarvisAgentEngine(
                                 transientFail = "builder tool: website " +
                                     "request nahi pehchana")
                         }
+                    }
+                    SubagentSystem.Role.CHECKER -> {
+                        // 2.1.2 asal tool: deterministic
+                        // verdict, LLM bina (pehle Checker
+                        // LLM-only tha).
+                        val (pass, verdict) =
+                            SubagentSystem.checkerVerdict(
+                                brief.inputs)
+                        SubagentSystem.RawResult(
+                            summary = verdict,
+                            evidence = listOf(
+                                SubagentSystem.Evidence(
+                                    "verdict", "checker-tool",
+                                    if (pass) "pass" else "weak")))
                     }
                     else -> {
                         val text = try {
@@ -7227,6 +7271,55 @@ class JarvisAgentEngine(
     private fun runPreRoute2030(trimmed: String): Boolean {
         // 2.0.6 Brain.command/decide asal workflow (guide S18/S7).
         val lower = trimmed.lowercase()
+        // 2.1.2 D182 bol kar ek-kaam cancel + D164 bade-akshar.
+        if (lower in setOf("brain kaam roko", "queue wala kaam roko",
+                "ye kaam roko", "brain cancel karo",
+                "queue ka kaam cancel karo")) {
+            val entry = BrainWorkQueue.cancelLatest()
+            val line = if (entry == null) {
+                "Queue me koi Brain kaam nahi hai bhai — rokne " +
+                    "ko kuch nahi hai."
+            } else {
+                val running = entry.state ==
+                    BrainWorkQueue.EntryState.RUNNING
+                if (running) BrainSdk.killAll()
+                Gap212Policy.cancelLine(running)
+            }
+            JarvisStateRepository.addChatMessage("Jarvis", line)
+            persistChat()
+            scope.launch {
+                speak(line, alreadyPostedToChat = true,
+                    terminal = true)
+            }
+            return true
+        }
+        if (lower in setOf("bade akshar karo", "bade akshar mode on karo",
+                "akshar bade karo", "bujurg mode on karo")) {
+            prefs.badeAksharMode = true
+            com.jarvis.autonomous.ui.BadeAksharUiState.on = true
+            val line = Gap212Policy.badeAksharLine(true) +
+                " Settings me toggle bhi hai bhai."
+            JarvisStateRepository.addChatMessage("Jarvis", line)
+            persistChat()
+            scope.launch {
+                speak(line, alreadyPostedToChat = true,
+                    terminal = true)
+            }
+            return true
+        }
+        if (lower in setOf("bade akshar band karo",
+                "akshar chhote karo", "bujurg mode band karo")) {
+            prefs.badeAksharMode = false
+            com.jarvis.autonomous.ui.BadeAksharUiState.on = false
+            val line = Gap212Policy.badeAksharLine(false)
+            JarvisStateRepository.addChatMessage("Jarvis", line)
+            persistChat()
+            scope.launch {
+                speak(line, alreadyPostedToChat = true,
+                    terminal = true)
+            }
+            return true
+        }
         val pendingCmd = pendingBrainCommand
         if (pendingCmd != null &&
             (lower in setOf("haan karo", "han karo", "haan", "confirm", "kar do"))) {

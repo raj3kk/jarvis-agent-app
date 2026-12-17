@@ -98,6 +98,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.OutlinedButton
@@ -167,7 +170,6 @@ import com.jarvis.autonomous.agent.SeeAskPolicy
 import com.jarvis.autonomous.data.AgentPlanStore
 import com.jarvis.autonomous.data.AgentRunState
 import com.jarvis.autonomous.data.AgentSecrets
-import com.jarvis.autonomous.data.CaptchaSolveLog
 import com.jarvis.autonomous.data.CaptchaStatus
 import com.jarvis.autonomous.data.CrashUploadClient
 import com.jarvis.autonomous.agent.FailureKind
@@ -255,6 +257,11 @@ private val JarvisColorScheme = lightColorScheme(
     error = JarvisTheme.Error,
     onError = JarvisTheme.OnDark
 )
+
+/** 2.1.2 D164: bade-akshar toggle turant laagu (root recompose). */
+object BadeAksharUiState {
+    var on by mutableStateOf(false)
+}
 
 class MainActivity : ComponentActivity() {
 
@@ -691,7 +698,29 @@ class MainActivity : ComponentActivity() {
         // was paused/destroyed or the process just died.
         JarvisStateRepository.addDiagnostic("nav", "LIFE_CREATE", "MainActivity created.")
 
+        // 2.1.2: purana captcha auto-solve pref saaf (rasta
+        // hata diya gaya hai, purani haan bachi na rahe).
+        runCatching {
+            val p212 = com.jarvis.autonomous.data
+                .JarvisPreferences(this)
+            p212.clearCaptchaAutoSolvePref()
+            BadeAksharUiState.on = p212.badeAksharMode
+        }
         setContent {
+            // 2.1.2 D164 bade-akshar bujurg mode: poori UI ke
+            // akshar ek saath bade (fontScale), layout density
+            // wahi — button/chat sab padhna aasan.
+            val badeAkshar = BadeAksharUiState.on
+            val baseDensity = LocalDensity.current
+            val scaledDensity = Density(
+                density = baseDensity.density,
+                fontScale = baseDensity.fontScale *
+                    com.jarvis.autonomous.agent.Gap212Policy
+                        .fontScale(badeAkshar)
+            )
+            CompositionLocalProvider(
+                LocalDensity provides scaledDensity
+            ) {
             MaterialTheme(colorScheme = JarvisColorScheme) {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
@@ -789,6 +818,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
+            }
             }
         }
     }
@@ -4108,14 +4138,8 @@ fun AiBrainSettingsScreen(
     // Captured at composition level for use inside onClick handlers
     // (CompositionLocals cannot be read inside a non-composable lambda).
     val aiBrainContext = LocalContext.current
-    // Captcha auto-solve (DESIGN §1, D3 LOCKED 2026-11-22): the
-    // toggle is applied IMMEDIATELY, not via the Save button —
-    // grant happens only on the permission card (deliberate, in
-    // Settings), revoke is instant on tap. The flag is re-read by
-    // the browser engine on every challenge.
-    var captchaAutoSolveOn by remember { mutableStateOf(prefs.captchaAutoSolveAllowed) }
-    var showCaptchaPermission by remember { mutableStateOf(false) }
-    var captchaLogLines by remember { mutableStateOf(CaptchaSolveLog.readLast(aiBrainContext, 20)) }
+    // 2.1.2 D164 bade-akshar bujurg mode toggle turant laagu.
+    var badeAksharOn by remember { mutableStateOf(prefs.badeAksharMode) }
 
     Column(
         modifier = Modifier
@@ -4130,9 +4154,9 @@ fun AiBrainSettingsScreen(
         // AI Studio key, SDK ke saare kaam.
         BrainSettingsCard(prefs)
 
-        // Captcha auto-solve (DESIGN §1.2–§1.3): Settings → AI Brain
-        // row + permission card + on-device log (§4.2). Grant ONLY
-        // here, deliberately — never in-context mid-task.
+        // 2.1.2: captcha auto-solve rasta hata diya gaya —
+        // toggle nahi, sach line hi hai. Usi jagah bade-akshar
+        // bujurg mode (D164) pakka toggle.
         Card(
             modifier = Modifier.fillMaxWidth(),
             colors = CardDefaults.cardColors(containerColor = JarvisTheme.Cream)
@@ -4145,61 +4169,34 @@ fun AiBrainSettingsScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Captcha auto-solve",
+                            text = "Bade-akshar mode (bujurg ke liye)",
                             fontWeight = FontWeight.Bold,
                             fontSize = 14.sp
                         )
                         Text(
-                            text = if (captchaAutoSolveOn) {
-                                "ON — risk note padh kar allow kiya gaya. Band karne ke liye tap karo."
+                            text = if (badeAksharOn) {
+                                "ON — poori screen ke akshar bade hain. Type karna zaruri nahi, bol kar kaam hoga."
                             } else {
-                                "OFF — har captcha par human-assist card khulega."
+                                "OFF — ON karne par chat, button, sab akshar bade dikhenge."
                             },
                             fontSize = 12.sp
                         )
                     }
                     Switch(
-                        checked = captchaAutoSolveOn,
+                        checked = badeAksharOn,
                         onCheckedChange = { wantOn ->
-                            if (wantOn) {
-                                // Tapping ON opens the permission
-                                // screen — the user must read and
-                                // confirm; no bare toggle flip.
-                                showCaptchaPermission = true
-                            } else {
-                                // Revoke instantly, no confirm needed.
-                                prefs.captchaAutoSolveAllowed = false
-                                captchaAutoSolveOn = false
-                                CaptchaSolveLog.recordRevocation(aiBrainContext)
-                                captchaLogLines = CaptchaSolveLog.readLast(aiBrainContext, 20)
-                            }
+                            prefs.badeAksharMode = wantOn
+                            badeAksharOn = wantOn
+                            BadeAksharUiState.on = wantOn
                         }
                     )
                 }
-                if (showCaptchaPermission) {
-                    CaptchaAutoSolvePermissionCard(
-                        onAllow = {
-                            prefs.captchaAutoSolveAllowed = true
-                            captchaAutoSolveOn = true
-                            showCaptchaPermission = false
-                            CaptchaSolveLog.recordGrant(aiBrainContext)
-                            captchaLogLines = CaptchaSolveLog.readLast(aiBrainContext, 20)
-                        },
-                        onKeepHuman = { showCaptchaPermission = false }
-                    )
-                }
                 Text(
-                    text = "Auto-solve log (last 20 — answer-free audit):",
-                    fontWeight = FontWeight.Bold,
+                    text = "Captcha: main kabhi khud solve nahi karta bhai — " +
+                        "captcha aaye to card/HUD me dikhega, tum khud solve " +
+                        "karoge, session yaad rahega.",
                     fontSize = 12.sp
                 )
-                if (captchaLogLines.isEmpty()) {
-                    Text(text = "Abhi tak koi auto-solve attempt nahi hua.", fontSize = 12.sp)
-                } else {
-                    captchaLogLines.forEach { line ->
-                        Text(text = line, fontSize = 11.sp)
-                    }
-                }
             }
         }
 

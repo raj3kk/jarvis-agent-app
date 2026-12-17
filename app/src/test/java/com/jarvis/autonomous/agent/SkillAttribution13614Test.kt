@@ -69,12 +69,12 @@ class SkillAttribution13614Test {
         // progress line for it uses the decision's skillId.
         assertNull(SkillAttribution.skillForAction("EXECUTE_SKILL"))
         // 1.52.0: AUTOMATION maps to Cron Jobs (its schedule
-        // half); FLOW_VIDEO / POST_SOCIAL have no catalog skill
-        // yet, so they map to nothing — never a guessed skill.
+        // half). 2.1.2: catalogue 84 — FLOW_VIDEO / POST_SOCIAL
+        // ke catalog skill jud gaye, attribution asal hai.
         assertEquals("cat-cron-jobs", SkillAttribution.skillForAction("AUTOMATION")?.id)
         assertEquals("Cron Jobs", SkillAttribution.skillForAction("AUTOMATION")?.name)
-        assertNull(SkillAttribution.skillForAction("FLOW_VIDEO"))
-        assertNull(SkillAttribution.skillForAction("POST_SOCIAL"))
+        assertEquals("cat-flow-video", SkillAttribution.skillForAction("FLOW_VIDEO")?.id)
+        assertEquals("cat-social-post", SkillAttribution.skillForAction("POST_SOCIAL")?.id)
     }
 
     @Test

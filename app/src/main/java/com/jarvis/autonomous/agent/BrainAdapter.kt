@@ -410,7 +410,16 @@ class BrainAdapter(
                 d to true
             }
         }
-        if (!owner) return deferred.await()
+        if (!owner) {
+            // 2.1.2 silent-fail fix: asal kaam user ne roka to
+            // dusre caller ko bhi wajah mile, CE chup-chaap nahi.
+            return try {
+                deferred.await()
+            } catch (ce: CancellationException) {
+                BrainOutcome.Failure("cancelled",
+                    Gap212Policy.cancelledFailureLine(work.name), 0)
+            }
+        }
         return try {
             val out = block()
             deferred.complete(out)
@@ -449,6 +458,11 @@ class BrainAdapter(
                 if (line.isNotBlank()) onProgress?.invoke(line)
             }
         }) { block() }
+        } catch (cancelled: BrainWorkQueue.QueueCancelled) {
+            // 2.1.2 D182: user ne ek kaam roka — wajah saaf.
+            BrainOutcome.Failure(
+                "cancelled",
+                Gap212Policy.cancelledFailureLine(work.name), 0)
         } catch (full: BrainWorkQueue.QueueFull) {
             BrainOutcome.Failure(
                 "queue_full",

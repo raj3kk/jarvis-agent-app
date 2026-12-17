@@ -38,7 +38,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jarvis.autonomous.data.CaptchaAssistState
-import com.jarvis.autonomous.data.CaptchaSolvePolicy
 import com.jarvis.autonomous.data.CaptchaStatus
 import kotlinx.coroutines.delay
 
@@ -125,35 +124,23 @@ fun CaptchaAssistCard(
                 fontSize = 13.sp,
                 color = JarvisTheme.Ink
             )
-            // R3.7: show what was detected. Slider / GeeTest /
-            // Turnstile are human-only (D3 lock — never auto-solved):
-            // the card never offers an auto-solve button for them
-            // (the SOLVING state is only entered by runAutoSolve,
-            // which the policy gate blocks for these types).
+            // 2.1.2: captcha auto-solve band hai — har type
+            // user khud solve karega, card sach bolta hai.
             if (state.challengeType.isNotBlank()) {
-                val typeLabel = when (state.challengeType) {
-                    CaptchaSolvePolicy.TYPE_SLIDER -> "Slider"
-                    CaptchaSolvePolicy.TYPE_GEETEST -> "GeeTest"
-                    CaptchaSolvePolicy.TYPE_RECAPTCHA_GRID -> "reCAPTCHA grid"
-                    CaptchaSolvePolicy.TYPE_HCAPTCHA_GRID -> "hCaptcha grid"
-                    CaptchaSolvePolicy.TYPE_TEXT -> "Text captcha"
-                    "turnstile" -> "Turnstile"
-                    else -> state.challengeType
-                }
                 Text(
-                    text = "Captcha type: $typeLabel",
+                    text = "Captcha type: ${state.challengeType}",
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = JarvisTheme.Ink
                 )
-                if (!CaptchaSolvePolicy.isAutoSolvableType(state.challengeType)) {
-                    Text(
-                        text = "Ye auto-solve nahi hota — khud solve karo, main intezaar kar raha hoon.",
-                        fontSize = 13.sp,
-                        color = JarvisTheme.Ink
-                    )
-                }
             }
+            Text(
+                text = "Ye captcha tum khud solve karoge bhai — " +
+                    "main kabhi khud solve nahi karta. Ek baar " +
+                    "solve kar do, session yaad rahega.",
+                fontSize = 13.sp,
+                color = JarvisTheme.Ink
+            )
 
             when (state.status) {
                 CaptchaStatus.SOLVED -> {
@@ -186,31 +173,6 @@ fun CaptchaAssistCard(
                         ) { Text("Abhi solve karo", color = JarvisTheme.OnDark, fontWeight = FontWeight.Bold) }
                         OutlinedButton(onClick = onDismiss) { Text("Baad me") }
                     }
-                }
-                CaptchaStatus.SOLVING -> {
-                    // Auto-solve phase (DESIGN §3.4): "Auto-solve kar
-                    // raha hun… koshish <n>/3" with a spinner and NO
-                    // buttons that can interfere. The user normally
-                    // never sees this state — auto runs before the
-                    // first human card; the card appears only after
-                    // auto has failed. The 60 s countdown does NOT
-                    // run here (the LaunchedEffect above fires only
-                    // for ACTIVE), so the auto phase never consumes
-                    // the human-assist window.
-                    androidx.compose.material3.CircularProgressIndicator(
-                        color = JarvisTheme.Primary
-                    )
-                    Text(
-                        text = "Auto-solve kar raha hun… koshish ${state.autoSolveAttempts.coerceAtLeast(1)}/3",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 14.sp,
-                        color = JarvisTheme.Ink
-                    )
-                    Text(
-                        text = "Agar solve na hua, to aap khud solve karenge — wahi purana card khulega.",
-                        fontSize = 13.sp,
-                        color = JarvisTheme.Ink
-                    )
                 }
                 CaptchaStatus.ACTIVE -> {
                     // Screenshot (pinch-zoom) — or the honest fallback.

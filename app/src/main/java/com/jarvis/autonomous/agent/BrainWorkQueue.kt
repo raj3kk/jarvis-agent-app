@@ -1,6 +1,9 @@
 package com.jarvis.autonomous.agent
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.AbstractCoroutineContextElement
@@ -8,6 +11,7 @@ import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * 2.0.9 J3 — kaam queue (user order 2026-12-16 10:52 IST):
@@ -21,6 +25,16 @@ import java.util.concurrent.atomic.AtomicInteger
  * Niyam: bhaari Brain kaam ek samay par EK, baaki FIFO queue
  * me kram se. Position status se dikhta hai. Queue bhari ho
  * (CAP) to saaf mana — kaam chup-chaap girta nahi.
+ *
+ * 2.1.2 (D182 ek-kaam cancel gap): har entry registry me
+ * (id/label/haalat) — queue me khada kaam cancel ho sakta
+ * hai, chalta kaam bhi roka ja sakta hai. SDK me per-job
+ * cancel nahi hai (killAll hi hai, D114) — chalta kaam
+ * rokne par caller BrainSdk.killAll() bhi chalata hai aur
+ * seema user ko saaf boli jati hai (Gap212Policy.cancelLine).
+ * Cancel hamesha child job par hota hai taaki parent
+ * coroutine (Brain Test/chat) zinda rahe aur wajah wala
+ * Failure mile — chuppi kabhi nahi.
  */
 object BrainWorkQueue {
 
@@ -28,22 +42,72 @@ object BrainWorkQueue {
 
     class QueueFull : Exception("queue_full")
 
+    /** User ne ye kaam roka — adapter wajah wala Failure dega. */
+    class QueueCancelled(val label: String) :
+        CancellationException("queue_cancelled:$label")
+
+    enum class EntryState { WAITING, RUNNING }
+
+    data class Entry(
+        val id: Long,
+        val label: String,
+        val state: EntryState,
+        val startedAtMs: Long
+    )
+
+    private class Slot(
+        val id: Long,
+        val label: String,
+        val startedAtMs: Long
+    ) {
+        @Volatile var state: EntryState = EntryState.WAITING
+        @Volatile var job: Job? = null
+        @Volatile var cancelRequested: Boolean = false
+    }
+
     private val mutex = Mutex()
     private val waiting = AtomicInteger(0)
     private val running = AtomicInteger(0)
+    private val nextId = AtomicLong(1L)
+    private val slots = LinkedHashMap<Long, Slot>()
 
     /** Abhi kitne queue me khade hain (chal raha alag). */
     fun waitingCount(): Int = waiting.get()
     fun runningCount(): Int = running.get()
 
+    /** Queue ki asal haalat — Brain Test/UI list ke liye. */
+    fun snapshot(): List<Entry> = synchronized(slots) {
+        slots.values.map { Entry(it.id, it.label, it.state, it.startedAtMs) }
+    }
+
+    /**
+     * Ek kaam cancel karo (khada ho ya chalta). True = cancel
+     * bheja gaya. Chalta kaam ho to caller ko SDK killAll bhi
+     * chalana hai (per-job cancel SDK me nahi) — [cancel]
+     * sirf app-parat coroutine rokta hai.
+     */
+    fun cancel(id: Long): Boolean {
+        val slot = synchronized(slots) { slots[id] } ?: return false
+        slot.cancelRequested = true
+        val job = slot.job ?: return true
+        job.cancel(QueueCancelled(slot.label))
+        return true
+    }
+
+    /** Sabse taaza khada/chalta kaam cancel (UI ek button). */
+    fun cancelLatest(): Entry? {
+        val last = snapshot().lastOrNull() ?: return null
+        return if (cancel(last.id)) last else null
+    }
+
+    fun isRunning(id: Long): Boolean = synchronized(slots) {
+        slots[id]?.state == EntryState.RUNNING
+    }
+
     /** 2.1.1: saaf ek line, intezaar na ho to khaali. */
     fun positionLine(running: Int, waitingBefore: Int): String =
         Brain211Policy.positionLine(running, waitingBefore)
 
-    /**
-     * Kaam queue me lagao; baari aane par chalao. [onPosition]
-     * ko aage khade kaam ki ginati milti hai (0 = agla).
-     */
     /** 2.1.0 F-08: queue ke andar queue deadlock jad fix —
      *  chal rahe kaam ke andar ka nested enqueue usi lane me
      *  inline chalta hai (Mutex dobara nahi pakadta). */
@@ -51,6 +115,12 @@ object BrainWorkQueue {
         companion object Key : CoroutineContext.Key<InQueue>
     }
 
+    /**
+     * Kaam queue me lagao; baari aane par chalao. [onPosition]
+     * ko aage khade kaam ki ginati milti hai (0 = agla).
+     * User-cancel par [QueueCancelled] aata hai — caller
+     * wajah wala Failure banayega, chup nahi rahega.
+     */
     suspend fun <T> enqueue(
         label: String,
         onPosition: ((Int) -> Unit)? = null,
@@ -66,25 +136,43 @@ object BrainWorkQueue {
             if (waiting.compareAndSet(cur, cur + 1)) break
         }
         val waitingBefore = (waiting.get() - 1).coerceAtLeast(0)
-        var counted = true
+        val slot = Slot(nextId.getAndIncrement(), label,
+            System.currentTimeMillis())
+        synchronized(slots) { slots[slot.id] = slot }
+        val counted = java.util.concurrent.atomic.AtomicBoolean(true)
         try {
             if (running.get() > 0 || waitingBefore > 0) {
                 runCatching { onPosition?.invoke(waitingBefore) }
             }
-            return mutex.withLock {
-                waiting.decrementAndGet()
-                counted = false
-                running.incrementAndGet()
-                try {
-                    withContext(InQueue()) { block() }
-                } finally {
-                    running.decrementAndGet()
+            // Child job: user-cancel sirf is kaam ko roke,
+            // parent (chat/Brain Test) zinda rahe.
+            return coroutineScope {
+                val child = async {
+                    mutex.withLock {
+                        waiting.decrementAndGet()
+                        counted.set(false)
+                        running.incrementAndGet()
+                        slot.state = EntryState.RUNNING
+                        try {
+                            withContext(InQueue()) { block() }
+                        } finally {
+                            running.decrementAndGet()
+                        }
+                    }
                 }
+                slot.job = child
+                if (slot.cancelRequested) {
+                    child.cancel(QueueCancelled(label))
+                }
+                child.await()
             }
         } catch (ce: CancellationException) {
             // Cancel hua kaam queue ginati bigade nahi.
-            if (counted && waiting.get() > 0) waiting.decrementAndGet()
+            if (counted.get() && waiting.get() > 0) waiting.decrementAndGet()
+            if (slot.cancelRequested) throw QueueCancelled(label)
             throw ce
+        } finally {
+            synchronized(slots) { slots.remove(slot.id) }
         }
     }
 }

@@ -18,7 +18,7 @@ import java.util.concurrent.TimeUnit
  * FCM token registration (1.12.0, DESIGN expansion/fcm/DESIGN.md).
  *
  * Signed POST /api/fcm/register — same device-signing pattern as
- * CaptchaSolveClient (x-device-id / x-nonce / x-ts / x-signature over
+ * dusre hub client (x-device-id / x-nonce / x-ts / x-signature over
  * device_id + "\n" + nonce + "\n" + ts + "\n" + sortedJson(body),
  * via PairingManager.sign). Sends ONLY {device_id, fcm_token}.
  * NEVER logs the token.

@@ -39,7 +39,7 @@ class CaptchaHudSurfacePolicyTest {
 
     @Test
     fun `non-active statuses never surface`() {
-        for (status in listOf(CaptchaStatus.SOLVED, CaptchaStatus.ABORTED, CaptchaStatus.TIMED_OUT, CaptchaStatus.SOLVING)) {
+        for (status in listOf(CaptchaStatus.SOLVED, CaptchaStatus.ABORTED, CaptchaStatus.TIMED_OUT)) {
             assertFalse(
                 "status $status must not surface",
                 CaptchaHudSurfacePolicy.shouldSurface(state(status = status), emptySet())

@@ -15,7 +15,7 @@ import java.util.concurrent.TimeUnit
 
 /**
  * 1.76.0 (vc141 point 8, app side) — hub POST /api/search
- * (hub v56). Device-signed exactly like CaptchaSolveClient
+ * (hub v56). Device-signed dusre hub client jaisa
  * (x-device-id/x-nonce/x-ts/x-signature over sortedJson(body)).
  * The query MUST be the intent layer's English query —
  * HubSearchPolicy rejects raw Hinglish before anything is

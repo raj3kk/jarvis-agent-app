@@ -58,12 +58,25 @@ object BrainSdk : BrainTransport {
         }
     }
 
-    fun version(): String = runCatching { Brain.version() }.getOrDefault("?")
-    fun loggedIn(): Boolean = runCatching { Brain.loggedIn() }.getOrDefault(false)
+    // 2.1.2 silent-fail fix: SDK padhai fail ho to diagnostic
+    // me wajah — status jhootha saaf kabhi nahi dikhega.
+    private fun <T> sdkRead(name: String, fallback: T, block: () -> T): T =
+        runCatching(block).getOrElse { e ->
+            JarvisStateRepository.addDiagnostic(
+                "brain", "BRAIN_SDK_READ_FAIL",
+                "$name fail: ${e.message}")
+            fallback
+        }
+
+    fun version(): String = sdkRead("version", "?") { Brain.version() }
+    fun loggedIn(): Boolean = sdkRead("loggedIn", false) { Brain.loggedIn() }
     fun state(): Map<String, Any?> =
-        runCatching { Brain.state() }.getOrDefault(emptyMap())
+        sdkRead("state", emptyMap()) { Brain.state() }
     fun gadbadiReport(): String =
-        runCatching { Brain.gadbadiReport() }.getOrDefault("Report nahi mili bhai.")
+        sdkRead("gadbadiReport", "Report nahi mili bhai — SDK " +
+            "se report padhna fail hua, dobara try karo.") {
+            Brain.gadbadiReport()
+        }
     fun killAll() {
         runCatching { Brain.killAll() }.onFailure {
             JarvisStateRepository.addDiagnostic(
@@ -89,11 +102,11 @@ object BrainSdk : BrainTransport {
             (lastInitError?.let { "; init gadbadi: $it" } ?: "") + "."
     }
     fun commandPlan(command: String): Map<String, Any?> =
-        runCatching { Brain.commandPlan(command) }.getOrDefault(emptyMap())
+        sdkRead("commandPlan", emptyMap()) { Brain.commandPlan(command) }
     fun replyText(result: Map<String, Any?>): String =
-        runCatching { Brain.replyText(result) }.getOrDefault("")
+        sdkRead("replyText", "") { Brain.replyText(result) }
     fun resultFiles(result: Map<String, Any?>): List<Map<String, Any?>> =
-        runCatching { Brain.resultFiles(result) }.getOrDefault(emptyList())
+        sdkRead("resultFiles", emptyList()) { Brain.resultFiles(result) }
 
     /** Login screen — signin/OTP/captcha user khud karega. */
     fun login(activity: Activity, cb: BrainCallback) {
