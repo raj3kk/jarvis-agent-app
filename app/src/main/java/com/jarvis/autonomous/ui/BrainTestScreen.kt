@@ -212,6 +212,9 @@ fun BrainTestScreen(prefs: JarvisPreferences) {
     }.getOrNull()?.takeIf { it.isNotBlank() }
         ?: uri.lastPathSegment ?: "file.bin"
 
+    fun workLabelForCancel(): String =
+        queueEntries.lastOrNull()?.label ?: "Brain kaam"
+
     fun send() {
         if (busy) return
         val prompt = BrainTestPolicy.effectivePrompt(
@@ -365,8 +368,6 @@ fun BrainTestScreen(prefs: JarvisPreferences) {
         }
     }
 
-    fun workLabelForCancel(): String =
-        queueEntries.lastOrNull()?.label ?: "Brain kaam"
 
     Column(
         modifier = Modifier
