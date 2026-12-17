@@ -141,9 +141,20 @@ object JarvisBrain : BrainTransport {
     override fun chat(provider: String, mode: String, prompt: String, cb: BrainCallback) {
         val (p, m) = resolve(provider, mode)
         // C4: info apni language me convert — JSON/code bundle par nahi.
-        val shaped = if (prompt.contains("===FILE:") ||
-            prompt.contains("Sirf JSON")) prompt
-        else prompt + "\n\n(Jawab simple Hinglish me do, " +
+        // C12 jod 14:42: memory/context — pichhla fetch yaad,
+        // zyada samjhane ki jarurat na ho.
+        val pichhla = (OwnLaneEngine.lastFetch["text"] as? String)
+            ?.take(600).orEmpty()
+        val withCtx = if (pichhla.isNotBlank() &&
+            prompt.length < 400 &&
+            !prompt.contains("===FILE:") &&
+            !prompt.contains("Sirf JSON"))
+            "Pichhla context (yaad rakho): $pichhla\n\n" +
+                "Ab ye karo: $prompt"
+        else prompt
+        val shaped = if (withCtx.contains("===FILE:") ||
+            withCtx.contains("Sirf JSON")) withCtx
+        else withCtx + "\n\n(Jawab simple Hinglish me do, " +
             "jarurat bhar, saaf aur seedha.)"
         OwnLaneEngine.run(p, m, shaped, "chat", cb = cb)
     }

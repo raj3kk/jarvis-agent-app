@@ -495,6 +495,7 @@ object OwnLaneEngine {
         eval(wv, observerJs(provider))
         val startMs = System.currentTimeMillis()
         var helperTried = false
+        var lastPingMs = startMs
         val deadline = System.currentTimeMillis() + when (kind) {
             "video" -> 540_000L
             "image", "file" -> 270_000L
@@ -505,6 +506,16 @@ object OwnLaneEngine {
             val o = evalJson(wv, extractJs(provider))
             if (handle(o)) break
             if (stableCount == 0 && lastText.isBlank()) closePopups(wv)
+            // C12: khud ko ping — ruke bina, haalat jaanch.
+            if (System.currentTimeMillis() - lastPingMs > 15_000L) {
+                lastPingMs = System.currentTimeMillis()
+                JarvisStateRepository.addDiagnostic(
+                    "brain", "OWN_SELF_PING",
+                    "$provider/$kind ${((lastPingMs - startMs) / 1000)}s " +
+                        "text=${lastText.length}")
+                cb.onProgress("Kaam chal raha hai bhai, " +
+                    "${((lastPingMs - startMs) / 1000)} second hue…")
+            }
             // C10: 30s atke to AI Mode guest helper pura prompting.
             if (!helperTried && provider != "aimode" &&
                 lastText.isBlank() &&
@@ -525,6 +536,11 @@ object OwnLaneEngine {
                 // Dikh raha jawab catch — gira nahi.
                 done.set(true)
                 finishResult(provider, kind, lastText, lastMedia, lastLinks, cb)
+            } else if (kind == "chat" && provider != "aimode") {
+                // C12: alternative tareeka khud khoj aage badhe.
+                cb.onProgress("$provider atka — AI Mode guest " +
+                    "alternative se jawab la raha hun…")
+                run("aimode", "guest", prompt, "chat", cb = cb)
             } else {
                 cb.onError("timeout",
                     "$provider se jawab samay par nahi aaya bhai")
