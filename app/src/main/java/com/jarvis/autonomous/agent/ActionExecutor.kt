@@ -147,7 +147,11 @@ class ActionExecutor(
             else -> null
         }
         if (outward != null) {
-            val remaining = PhonePacingPolicy.remainingMs(lastOutwardAction, lastOutwardMs, nowMs)
+            // 2.1.3 G6: mode ke hisaab se pacing (tez kam, savdhaan zyada; 120ms floor policy me).
+            val baseGap = PhonePacingPolicy.gapFor(lastOutwardAction ?: PhonePacingPolicy.OutwardAction.OTHER)
+            val scaled = Skydive213Policy.scaledGapMs(baseGap, SessionModes213.speedMode)
+            val remaining = if (lastOutwardMs <= 0L) 0L
+                else (scaled - (nowMs - lastOutwardMs)).coerceAtLeast(0L)
             if (remaining > 0L) {
                 return PreAct.Stop("Pacing: ${remaining}ms gap after the last outward action — wait, do not act yet")
             }
@@ -184,6 +188,9 @@ class ActionExecutor(
             lastOutwardAction = outward
             lastOutwardMs = nowMs
             outwardLog.add(OutwardEntry(d.action, d.action, result.ok))
+            // 2.1.3 G3: stop-summary ke liye done steps (action naam hi, content nahi).
+            if (result.ok) SessionModes213.lastDoneSteps =
+                (SessionModes213.lastDoneSteps + d.action).takeLast(5)
         }
         return result
     }

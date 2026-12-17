@@ -1,5 +1,31 @@
 # APP_NOTES — Jarvis
 
+## 2.1.3-PRO (vc178) — Skydive-pattern P0 G1-G6 (2026-12-17)
+Pattern samjha, code/asset/UI copy nahi. Delivered != phone-verified.
+- G1 tap cursor/ghera: har tap/long-press se pehle target par
+  ghera+ripple (Aam 300ms, Savdhaan 700ms, Tez 180ms),
+  FLAG_NOT_TOUCHABLE; sensitive screen (OTP/PIN/password) par
+  ghera nahi.
+- G2 annotation note: tap target par "ye wala" note, 5s me
+  khud hate, tap se hate, screen block nahi.
+- G3 instant STOP: circle haalat me bhi STOP pill; StopSignal
+  gesture/type se pehle check; stop summary (ho chuka/nahi
+  hua) + takeover-resume "wahi se aage karun?" / "wahi se
+  aage karo" bolne par wahi goal dobara.
+- G4 Live sach-line: 6 tool naam, awaaz Google, free-tier
+  data-use, 9-min cap — spoken + Settings dono. Purani
+  "koi action nahi hoga" hati.
+- G5 no-store session: bol/Settings toggle; chat persist
+  nahi, OCR hub nahi, log sirf ginati; band par saboot line;
+  retention ginati Settings me. Seema: chat screen par
+  dikhegi (memory me), disk par save nahi hogi.
+- G6 Savdhaan/Aam/Tez: bol+Settings; Savdhaan har outward
+  step confirm; Tez pacing kam (120ms floor); sensitive
+  (money/send/delete/security) confirm kisi mode/pref se
+  band NAHI — purana pref-OFF bypass hata (gate+replay).
+- Nayi permission 0. Mic khud nahi khulta, idle fetch 0,
+  paisa/PIN/OTP user ke haath, captcha visible only.
+
 ## 2.1.2-PRO (vc177) — Baki-gap pura (2026-12-17 order)
 User: "pura kaam ho gaya? kuch baki hai to karo pura."
 Kasauti cross-check 2026-12-16 (191 item). Code se pura

@@ -4200,6 +4200,66 @@ fun AiBrainSettingsScreen(
             }
         }
 
+        // 2.1.3 G6+G5: speed mode + no-store session + retention sach.
+        run {
+            var speedMode213 by remember { mutableStateOf(prefs.speedMode213) }
+            var noStore213 by remember { mutableStateOf(prefs.noStoreSession) }
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = JarvisTheme.Cream)
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Raftaar mode (bol kar bhi: 'savdhaan mode' / 'tez mode')",
+                        fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("SAVDHAAN" to "Savdhaan", "AAM" to "Aam", "TEZ" to "Tez").forEach { (v, label) ->
+                            FilterChip(
+                                selected = speedMode213 == v,
+                                onClick = {
+                                    speedMode213 = v
+                                    prefs.speedMode213 = v
+                                    com.jarvis.autonomous.agent.SessionModes213.speedMode =
+                                        com.jarvis.autonomous.agent.Skydive213Policy.SpeedMode.valueOf(v)
+                                },
+                                label = { Text(label) }
+                            )
+                        }
+                    }
+                    Text(
+                        "Savdhaan = har step puchhunga + ghera lamba. Tez = raftaar tez. " +
+                        "Paisa/send/delete par confirm har mode me hoga — band nahi hota.",
+                        fontSize = 12.sp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("No-store session", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                            Text(
+                                if (noStore213) "ON — chat save nahi, screen text hub nahi, log sirf ginati."
+                                else "OFF — ON karne par is session ka kuch save nahi hoga.",
+                                fontSize = 12.sp)
+                        }
+                        Switch(
+                            checked = noStore213,
+                            onCheckedChange = { wantOn ->
+                                noStore213 = wantOn
+                                prefs.noStoreSession = wantOn
+                                com.jarvis.autonomous.agent.SessionModes213.noStore = wantOn
+                                if (wantOn) com.jarvis.autonomous.agent.SessionModes213.droppedLogCount = 0
+                            }
+                        )
+                    }
+                    Text(
+                        com.jarvis.autonomous.agent.Skydive213Policy.retentionLine(
+                            JarvisStateRepository.chatHistory.value.size,
+                            JarvisStateRepository.executionLogs.value.size),
+                        fontSize = 12.sp)
+                }
+            }
+        }
+
         // Provider Selector
         Text("1. Select AI Provider:", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
         Row(
@@ -4504,7 +4564,7 @@ fun AiBrainSettingsScreen(
                 // re-checks the same gates on ACTION_START_LIVE.
                 SettingToggleRow(
                     title = "Live Mode (Gemini real-time baat-cheet)",
-                    subtitle = "ON = mic loop rukega, Gemini se seedhi awaaz me baat hogi; koi phone action nahi hoga",
+                    subtitle = com.jarvis.autonomous.agent.Skydive213Policy.liveSettingsLine(),
                     checked = liveOn,
                     onCheckedChange = {
                         liveTouched = true

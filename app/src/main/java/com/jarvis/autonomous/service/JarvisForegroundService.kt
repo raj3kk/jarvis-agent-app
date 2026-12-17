@@ -631,6 +631,12 @@ class JarvisForegroundService : Service() {
         // then rethrow so crash behaviour itself is unchanged.
         try {
         prefs = JarvisPreferences(this)
+        // 2.1.3 G5/G6: prefs se runtime mode load (restart ke baad bhi wahi).
+        runCatching {
+            com.jarvis.autonomous.agent.SessionModes213.speedMode =
+                com.jarvis.autonomous.agent.Skydive213Policy.SpeedMode.valueOf(prefs.speedMode213)
+            com.jarvis.autonomous.agent.SessionModes213.noStore = prefs.noStoreSession
+        }
         // 1.4.23-PRO fix (G8 MINOR): one-time wipe of the stored Deepgram key
         // left over from 1.4.22 — Deepgram is fully removed, so the stale
         // entry must not survive on disk on upgrade. Runs once, guarded by
@@ -1131,8 +1137,16 @@ class JarvisForegroundService : Service() {
                 val hadWork = agentEngine.hasWorkToStop()
                 val hadExecutor = agentEngine.cancelActiveTask("Stopped from Floating HUD.")
                 if (hadWork && !hadExecutor) {
+                    // 2.1.3 G3 stop summary + takeover-resume ask.
+                    val modes = com.jarvis.autonomous.agent.SessionModes213
+                    val summary = com.jarvis.autonomous.agent.Skydive213Policy.stopSummary(
+                        modes.lastDoneSteps, modes.parkedGoal)
+                    val line = if (modes.parkedGoal.isNotBlank())
+                        summary + " " + com.jarvis.autonomous.agent.Skydive213Policy.takeoverAsk(modes.parkedGoal)
+                    else summary
+                    JarvisStateRepository.addChatMessage("Jarvis", line)
                     serviceScope.launch {
-                        runCatching { speakWrapped("Theek hai bhai, rok diya.", "stop-confirm") }
+                        runCatching { speakWrapped(line, "stop-confirm") }
                     }
                 }
             },
@@ -2099,6 +2113,9 @@ class JarvisForegroundService : Service() {
             }
 
             ACTION_STOP_TASK -> {
+                // 2.1.3 G3: instant stop + ghera/note turant hate.
+                com.jarvis.autonomous.agent.StopSignal.requestStop()
+                TapCursorOverlay.hideAll(this)
                 voiceManager.stopSpeaking("user STOP_TASK")
                 // 1.36.12 (C1): same confirmation as the HUD pill —
                 // speak "rok diya" when work stopped without an
@@ -2655,7 +2672,7 @@ class JarvisForegroundService : Service() {
         serviceScope.launch {
             runCatching {
                 speakWrapped(
-                    "Live mode on hai — ab seedhi baat karo, koi action nahi hoga.",
+                    com.jarvis.autonomous.agent.Skydive213Policy.liveTruthLine(),
                     "live-started"
                 )
             }

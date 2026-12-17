@@ -319,6 +319,8 @@ class JarvisAgentEngine(
      * Called from the watch loop only.
      */
     private fun sendLiveFrameToHub(frame: LiveScreenFrame) {
+        // 2.1.3 G5 no-store: OCR text hub nahi jayega.
+        if (!Skydive213Policy.maySendOcrToHub(SessionModes213.noStore)) return
         if (frame.excluded || frame.text.isBlank()) return
         val boxesJson = JSONArray().apply {
             for (b in frame.boxes) {
@@ -427,6 +429,14 @@ class JarvisAgentEngine(
             }
             val resolvedEl = resolvedId?.let { id ->
                 snapshot.elements.firstOrNull { it.id == id }
+            }
+            // 2.1.3 G2: annotation note — "ye wala" target par,
+            // 5s me khud hate. Sensitive screen par nahi.
+            if (resolvedEl != null) {
+                runCatching {
+                    acc.showAnnotationNote(
+                        label, resolvedEl.centerX, resolvedEl.centerY)
+                }
             }
             val ok = runCatching {
                 if (attempt == 1 && allowCoordinateRetry && resolvedEl != null) {
@@ -2479,7 +2489,15 @@ class JarvisAgentEngine(
             (d.action == "AUTOMATION" && d.automationOp == "delete") ||
             // Cafe 1 (SL-2): erasing a person's case data asks first.
             (d.action == "CAFE" && d.cafeOp == "delete-person")
-        if (!isSensitive) return GateOutcome.ALLOW to ""
+        // 2.1.3 G6: Savdhaan me har outward step confirm; Tez/Aam
+        // me sirf sensitive. Sensitive gate code-gate hai — mode
+        // ya pref se band nahi hota (neeche pref-bypass hata).
+        val savdhaanOutward = Skydive213Policy.needsConfirm(
+            SessionModes213.speedMode, sensitive = false,
+            outward = Skydive213Policy.isOutwardAction(d.action),
+            confirmPrefOn = prefs.confirmSensitiveActions
+        ) && !isSensitive
+        if (!isSensitive && !savdhaanOutward) return GateOutcome.ALLOW to ""
         // 1.65.0: the confirmation key (see sensitiveKeyFor) — a
         // confirmed payee + amount (or path, or platform set) must
         // never also confirm a different one.
@@ -2489,12 +2507,10 @@ class JarvisAgentEngine(
         // allow for sends — a run that read outside text ALWAYS
         // asks before sending, even when the user switched the
         // confirm pref off. Other actions keep the pref.
-        if (!prefs.confirmSensitiveActions &&
-            !(taint.sendNeedsConfirm() && d.action in setOf("WHATSAPP_SEND", "REPLY_NOTIFICATION"))
-        ) {
-            confirmedSensitiveKeys.add(key)
-            return GateOutcome.ALLOW to ""
-        }
+        // 2.1.3 G6 safety: confirmSensitiveActions pref OFF bhi
+        // sensitive (money/send/delete/security) confirm nahi
+        // hata sakta — send/delete confirm code-gate hai, model
+        // ya pref ke bharose nahi. Savdhaan outward bhi puchega.
         val question = when (d.action) {
             "WHATSAPP_SEND" -> "${d.contact} ko ye message bhejna hai: ${d.text}. Bhej dun?"
             "REPLY_NOTIFICATION" -> "${d.contact} ko ye jawab bhejna hai: ${d.text}. Bhej dun?"
@@ -2533,7 +2549,9 @@ class JarvisAgentEngine(
             // 1.65.0 (§3.7): a RiskGuard-flagged tap/type has no
             // dedicated question — the tier word names the risk in
             // plain words.
-            else -> if (combinedRisk.needsConfirm) {
+            else -> if (savdhaanOutward) {
+                "Savdhaan mode: ye step kar raha hun — ${d.action}. Kar dun?"
+            } else if (combinedRisk.needsConfirm) {
                 val tierWord = when (combinedRisk.tier) {
                     RiskGuard.Tier.MONEY -> "payment"
                     RiskGuard.Tier.SECURITY -> "security"
@@ -2567,6 +2585,8 @@ class JarvisAgentEngine(
     }
 
     private fun persistChat() {
+        // 2.1.3 G5 no-store: chat disk par save nahi hoti.
+        if (!Skydive213Policy.mayPersistChat(SessionModes213.noStore)) return
         // 1.15.0 memory-loss fix (F2): restore-first — the Talker fast
         // paths persist BEFORE any loop turn runs, so a persist with no
         // restore yet would overwrite the saved history on disk with
@@ -2616,6 +2636,11 @@ class JarvisAgentEngine(
      */
     fun cancelActiveTask(reason: String = "Task stopped by user."): Boolean {
         stopRequested = true
+        // 2.1.3 G3: instant-stop signal — gesture/type ke beech
+        // wala check bhi turant rukega; goal park takeover-resume ke liye.
+        StopSignal.requestStop()
+        val goalNow = JarvisStateRepository.currentGoal.value
+        if (goalNow.isNotBlank()) SessionModes213.parkedGoal = goalNow
         // 1.43.0 (F-2): a stop kills any pending prefetch too.
         cancelPartialPrefetch()
         // Parked turns die with the stop — before the CANCELLED
@@ -7271,6 +7296,42 @@ class JarvisAgentEngine(
     private fun runPreRoute2030(trimmed: String): Boolean {
         // 2.0.6 Brain.command/decide asal workflow (guide S18/S7).
         val lower = trimmed.lowercase()
+        // 2.1.3 G6/G5/G3 preroute: mode, no-store, takeover-resume.
+        Skydive213Policy.parseModeCommand(trimmed)?.let { mode ->
+            SessionModes213.speedMode = mode
+            prefs.speedMode213 = mode.name
+            val line = Skydive213Policy.modeLine(mode)
+            JarvisStateRepository.addChatMessage("Jarvis", line)
+            persistChat()
+            scope.launch { speak(line, alreadyPostedToChat = true, terminal = true) }
+            return true
+        }
+        Skydive213Policy.parseNoStoreCommand(trimmed)?.let { on ->
+            SessionModes213.noStore = on
+            prefs.noStoreSession = on
+            val line = if (on) {
+                SessionModes213.droppedLogCount = 0
+                Skydive213Policy.noStoreOnLine()
+            } else Skydive213Policy.noStoreOffLine(SessionModes213.droppedLogCount)
+            JarvisStateRepository.addChatMessage("Jarvis", line)
+            if (!on) persistChat()
+            scope.launch { speak(line, alreadyPostedToChat = true, terminal = true) }
+            return true
+        }
+        if (Skydive213Policy.isResumeCommand(trimmed) &&
+            SessionModes213.parkedGoal.isNotBlank()) {
+            val goal = SessionModes213.parkedGoal
+            SessionModes213.parkedGoal = ""
+            StopSignal.clear()
+            val line = "Theek hai bhai, wahi se aage karta hun: $goal"
+            JarvisStateRepository.addChatMessage("Jarvis", line)
+            persistChat()
+            scope.launch {
+                speak(line, alreadyPostedToChat = true, terminal = true)
+                handleUserCommand(goal)
+            }
+            return true
+        }
         // 2.1.2 D182 bol kar ek-kaam cancel + D164 bade-akshar.
         if (lower in setOf("brain kaam roko", "queue wala kaam roko",
                 "ye kaam roko", "brain cancel karo",
@@ -7768,6 +7829,7 @@ class JarvisAgentEngine(
         // 1.36.12 (C1): a fresh user command ends the stop window —
         // parked-turn replay is allowed again from here on.
         stopRequested = false
+        StopSignal.clear()
         // R2.2 (1.17.0-PRO): every turn gets an id for the on-device
         // event log. The COMMAND TEXT is never logged — only the turn
         // start, the action kinds, the results and the verdicts.
@@ -9453,9 +9515,9 @@ class JarvisAgentEngine(
                     JarvisStateRepository.setAgentState(AgentRunState.IDLE, "Replay stopped offline")
                     return@launch
                 }
-                if (prefs.confirmSensitiveActions &&
-                    learnedRoutineStore.isConfirmationRequired(step.action, step.target)
-                ) {
+                // 2.1.3 G6: sensitive replay step hamesha confirm,
+                // pref OFF se bhi nahi rukega.
+                if (learnedRoutineStore.isConfirmationRequired(step.action, step.target)) {
                     // A-C5: an explicit decline ABORTS the task
                     // entirely — it must NOT fall back to the LLM
                     // loop (only a step-mismatch may re-plan).

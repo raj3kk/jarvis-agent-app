@@ -1283,6 +1283,11 @@ object JarvisStateRepository {
     }
 
     fun addLog(log: String) {
+        // 2.1.3 G5 no-store: log text kahin nahi, sirf ginati.
+        if (com.jarvis.autonomous.agent.SessionModes213.noStore) {
+            com.jarvis.autonomous.agent.SessionModes213.droppedLogCount++
+            return
+        }
         val time = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
         val entry = "[$time] $log"
         _executionLogs.value = (_executionLogs.value + entry).takeLast(150)

@@ -121,6 +121,8 @@ class FloatingJarvisOverlay(
     private var panelMicToggleView: TextView? = null
     private var statusTextView: TextView? = null
     private var stopButton: TextView? = null
+    // 2.1.3 G3: circle haalat me bhi hamesha dikhta STOP.
+    private var circleStopButton: TextView? = null
     private var overlayScope: CoroutineScope? = null
     private var layoutParams: WindowManager.LayoutParams? = null
     private var currentShape = HudShapePolicy.Shape.CIRCLE
@@ -300,7 +302,26 @@ class FloatingJarvisOverlay(
         square.addView(pill)
         square.addView(panel)
 
+        // 2.1.3 G3: circle ke neeche STOP pill — kaam chale to
+        // hamesha dikhe, square khole bina ek tap me roke.
+        val circleStop = TextView(context).apply {
+            text = "⏹ STOP"
+            setTextColor(Color.parseColor("#FF5252"))
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setPadding(24, 10, 24, 10)
+            visibility = View.GONE
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = 40f
+                setColor(Color.parseColor("#E6000000"))
+                setStroke(2, Color.parseColor("#FF5252"))
+            }
+            setOnClickListener { onStopTap() }
+        }
+        circleStopButton = circleStop
         root.addView(circleWrap)
+        root.addView(circleStop)
         root.addView(square)
         // 2.0.4: live status bar HUD ke niche — circle ho ya
         // square, kaam chale to dikhe, khali ho to chhupa rahe.
@@ -585,6 +606,7 @@ class FloatingJarvisOverlay(
         statusTextView?.text = line
         panelStatusTextView?.text = line
         stopButton?.visibility = View.VISIBLE
+        circleStopButton?.visibility = View.VISIBLE
     }
 
     /**
@@ -1330,6 +1352,10 @@ class FloatingJarvisOverlay(
         circleView?.text = icon
         statusTextView?.text = label
         stopButton?.visibility = if (showStop) View.VISIBLE else View.GONE
+        // 2.1.3 G3: circle STOP bhi wahi haalat me dikhe.
+        circleStopButton?.visibility =
+            if (showStop && currentShape == HudShapePolicy.Shape.CIRCLE)
+                View.VISIBLE else View.GONE
         bg?.setStroke(3, Color.parseColor(borderColor))
         // 1.68.0: the 3D frames follow the same state (the pill
         // label/border truthfulness above is unchanged — the frames
