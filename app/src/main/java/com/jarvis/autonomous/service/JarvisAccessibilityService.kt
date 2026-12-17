@@ -28,8 +28,12 @@ import android.view.Display
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import com.jarvis.autonomous.agent.SessionModes213
+import com.jarvis.autonomous.agent.Skydive213Policy
+import com.jarvis.autonomous.agent.StopSignal
 import com.jarvis.autonomous.browser.BrowserUrlOpener
 import com.jarvis.autonomous.data.JarvisStateRepository
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import java.io.ByteArrayOutputStream
 import kotlin.coroutines.resume
@@ -347,9 +351,28 @@ class JarvisAccessibilityService : AccessibilityService() {
      * click itself needs no display — the node came from the
      * display-scoped snapshot).
      */
+
+    // 2.1.3 G1+G3: tap se pehle ghera dikhao, phir ruk kar STOP
+    // ka mauka do. Sensitive screen par ghera nahi. STOP aa jaye
+    // to action hota hi nahi (beech-gesture rok ka pehla darwaza).
+    private suspend fun gheraBeforeAction(x: Int, y: Int): Boolean {
+        if (StopSignal.isStopped()) return false
+        val screenText = runCatching { latestElementsMap.values.joinToString(" ") { it.text + " " + it.contentDesc } }.getOrDefault("")
+        val shown = TapCursorOverlay.showGhera(this, x, y, screenText)
+        if (shown) delay(Skydive213Policy.gheraMs(SessionModes213.speedMode))
+        return !StopSignal.isStopped()
+    }
+
+    /** 2.1.3 G2: model annotation note target par. */
+    fun showAnnotationNote(text: String, x: Int, y: Int): Boolean {
+        val screenText = runCatching { latestElementsMap.values.joinToString(" ") { it.text + " " + it.contentDesc } }.getOrDefault("")
+        return TapCursorOverlay.showNote(this, text, x, y, screenText)
+    }
+
     suspend fun tapNode(nodeId: Int, displayId: Int = Display.DEFAULT_DISPLAY): Boolean {
         val node = latestNodesMap[nodeId]
         val el = latestElementsMap[nodeId]
+        if (el != null && !gheraBeforeAction(el.centerX, el.centerY)) return false
         if (node != null) {
             if (node.isClickable && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
                 JarvisStateRepository.addLog("Clicked node [$nodeId] (${el?.text ?: el?.contentDesc})")
@@ -390,6 +413,7 @@ class JarvisAccessibilityService : AccessibilityService() {
             JarvisStateRepository.addLog("Tap rejected: ($x, $y) out of range for display $displayId")
             return false
         }
+        if (!gheraBeforeAction(x, y)) return false
         return tapCoordinatesInRange(x, y, displayId)
     }
 
@@ -431,6 +455,7 @@ class JarvisAccessibilityService : AccessibilityService() {
             JarvisStateRepository.addLog("Long-press rejected: ($x, $y) out of range for display $displayId")
             return false
         }
+        if (!gheraBeforeAction(x, y)) return false
         return longPressCoordinatesInRange(x, y, displayId)
     }
 
@@ -497,6 +522,7 @@ class JarvisAccessibilityService : AccessibilityService() {
         val args = Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
         }
+        if (StopSignal.isStopped()) return false
         val success = targetNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
 
         if (pressEnter && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {

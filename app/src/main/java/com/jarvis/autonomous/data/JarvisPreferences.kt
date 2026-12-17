@@ -217,6 +217,16 @@ class JarvisPreferences(context: Context) {
     // 2.1.0: browser har step pehle puche (step-confirm mode),
     // default FALSE; goal me "har step pehle puche" bolne par
     // us kaam ke liye bhi chalta hai.
+    // 2.1.3 G6 speed mode: SAVDHAAN/AAM/TEZ, default AAM.
+    var speedMode213: String
+        get() = prefs.getString("speed_mode_213", "AAM") ?: "AAM"
+        set(value) = prefs.edit().putString("speed_mode_213", value).apply()
+
+    // 2.1.3 G5 no-store session, default band.
+    var noStoreSession: Boolean
+        get() = prefs.getBoolean("no_store_session", false)
+        set(value) = prefs.edit().putBoolean("no_store_session", value).apply()
+
     var browserStepConfirm: Boolean
         get() = prefs.getBoolean("browser_step_confirm", false)
         set(value) = prefs.edit().putBoolean("browser_step_confirm", value).apply()
