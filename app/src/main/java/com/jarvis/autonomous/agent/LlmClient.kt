@@ -2649,6 +2649,10 @@ class LlmClient(private val prefs: JarvisPreferences) {
                         chatWork,
                         buildStreamSystemPrompt() + "\n\nUser: " + prompt,
                         onPartial = { partial ->
+                            // 2.3.1 chat me partial live likhe.
+                            if (partial.isNotBlank())
+                                JarvisStateRepository
+                                    .setLivePartialChat(partial)
                             if (partial.isBlank()) {
                                 spokenUpTo = 0 // provider switch reset
                             } else {
@@ -2679,6 +2683,7 @@ class LlmClient(private val prefs: JarvisPreferences) {
                 deferred.await()
             }
             JarvisStateRepository.setHudSubagentLine("")
+            JarvisStateRepository.clearLivePartialChat()
             brainDiag(chatWork, outcome)
             when (outcome) {
                 is BrainOutcome.Success -> {
@@ -2694,7 +2699,11 @@ class LlmClient(private val prefs: JarvisPreferences) {
                     }
                 }
                 is BrainOutcome.Failure -> {
-                    if (apiKey.isBlank()) throw IllegalStateException(outcome.line)
+                    // 2.3.1 live sawal BYOK purani jaankari se
+                    // live bol kar nahi jayega — sach blocker.
+                    if (chatWork == BrainWork.LIVE_INFO ||
+                        apiKey.isBlank())
+                        throw IllegalStateException(outcome.line)
                 }
             }
         }
@@ -3023,12 +3032,13 @@ class LlmClient(private val prefs: JarvisPreferences) {
                         listOf(question)
                     )
                 }
-                if (prefs.apiKey.isBlank()) {
-                    return@withContext LiveSearchResult.Failed(
-                        (outcome as? BrainOutcome.Failure)?.line
-                            ?: "Live jawab nahi aaya bhai — dobara poochho."
-                    )
-                }
+                // 2.3.1: AI Mode guest fail = sach blocker.
+                // BYOK grounded fallback chup switch tha, band.
+                return@withContext LiveSearchResult.Failed(
+                    FixedRoutingPolicy.blockerLine(
+                        BrainWork.LIVE_INFO,
+                        (outcome as? BrainOutcome.Failure)?.line ?: "")
+                )
             }
             if (prefs.byokProvider != AiProvider.GEMINI) {
                 return@withContext LiveSearchResult.Failed(

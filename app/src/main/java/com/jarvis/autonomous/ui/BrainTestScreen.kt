@@ -5,6 +5,7 @@ import android.provider.OpenableColumns
 import android.widget.FrameLayout
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -31,6 +32,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -598,7 +602,9 @@ fun BrainTestScreen(prefs: JarvisPreferences) {
                     },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(if (fullScreenBrowser) 900.dp else 420.dp)
+                        .height(if (fullScreenBrowser)
+                            LocalConfiguration.current.screenHeightDp.dp
+                        else 420.dp)
                 )
                 if (previewLine.isNotBlank()) {
                     Text(previewLine, fontSize = 12.sp,
@@ -650,6 +656,48 @@ fun BrainTestScreen(prefs: JarvisPreferences) {
                             fontWeight = FontWeight.Bold, fontSize = 17.sp)
                         Text(result, fontSize = 14.sp)
                         lastFiles.forEach { f ->
+                            // 2.3.1 asal preview: image thumbnail,
+                            // video player — naam+button hi nahi.
+                            val isImage = f.kind == "image" ||
+                                f.mime.startsWith("image") ||
+                                f.localPath.endsWith(".png", true) ||
+                                f.localPath.endsWith(".jpg", true)
+                            val isVideo = f.kind == "video" ||
+                                f.mime.startsWith("video") ||
+                                f.localPath.endsWith(".mp4", true)
+                            if (isImage && f.localPath.isNotBlank()) {
+                                val bmp = remember(f.localPath) {
+                                    runCatching {
+                                        android.graphics.BitmapFactory
+                                            .decodeFile(f.localPath)
+                                    }.getOrNull()
+                                }
+                                if (bmp != null) {
+                                    Image(
+                                        bitmap = bmp.asImageBitmap(),
+                                        contentDescription = f.fileName,
+                                        modifier = Modifier.fillMaxWidth()
+                                            .heightIn(max = 420.dp),
+                                        contentScale = ContentScale.Fit)
+                                }
+                            }
+                            if (isVideo && f.localPath.isNotBlank()) {
+                                AndroidView(
+                                    factory = { ctx ->
+                                        android.widget.VideoView(ctx).apply {
+                                            setVideoPath(f.localPath)
+                                            setMediaController(
+                                                android.widget
+                                                    .MediaController(ctx)
+                                                    .also {
+                                                        it.setAnchorView(this)
+                                                    })
+                                            setOnPreparedListener { it.start() }
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                        .height(300.dp))
+                            }
                             Text("File: " + f.fileName.ifBlank {
                                 f.localPath }, fontSize = 13.sp,
                                 fontWeight = FontWeight.SemiBold)
@@ -672,16 +720,29 @@ fun BrainTestScreen(prefs: JarvisPreferences) {
                             .OwnLaneEngine.lastFetch["links"]
                             as? List<*>)?.mapNotNull { it as? String }
                             ?: emptyList()
+                        var popupLink by remember {
+                            mutableStateOf<String?>(null) }
                         links.take(6).forEach { link ->
                             OutlinedButton(onClick = {
-                                runCatching {
-                                    context.startActivity(
-                                        android.content.Intent(
-                                            android.content.Intent.ACTION_VIEW,
-                                            Uri.parse(link)))
-                                }
-                            }) { Text("Website kholo: " +
+                                popupLink = link
+                            }) { Text("Website popup me dekho: " +
                                 link.take(48)) }
+                        }
+                        popupLink?.let { link ->
+                            AndroidView(
+                                factory = { ctx ->
+                                    android.webkit.WebView(ctx).apply {
+                                        settings.javaScriptEnabled = true
+                                        webViewClient =
+                                            android.webkit.WebViewClient()
+                                        loadUrl(link)
+                                    }
+                                },
+                                update = { wv ->
+                                    if (wv.url != link) wv.loadUrl(link)
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                                    .height(420.dp))
                         }
                         if (lastFiles.isEmpty()) {
                             Text("Media file aaye to yahan download/" +

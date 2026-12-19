@@ -66,10 +66,13 @@ object GeminiSdkPolicy {
     fun classifyError(wajah: String): FailKind {
         val w = wajah.lowercase()
         return when {
-            w.contains("captcha") || w.contains("403") ||
-                w.contains("human") -> FailKind.CAPTCHA
+            // 2.3.1: 403 permission captcha NAHI hai — browser
+            // kholna galat ilaaj tha. Captcha shabd saaf ho tabhi.
+            w.contains("captcha") || w.contains("verify you are human") ||
+                w.contains("unusual traffic") -> FailKind.CAPTCHA
             w.contains("rate") || w.contains("limit") ||
-                w.contains("429") || w.contains("rok") -> FailKind.RATE_LIMIT
+                w.contains("429") || w.contains("rate-limit") ||
+                w.contains("too many") -> FailKind.RATE_LIMIT
             w.contains("khaali") || w.contains("empty") -> FailKind.EMPTY
             w.contains("internet") || w.contains("network") ||
                 w.contains("timeout") -> FailKind.NETWORK

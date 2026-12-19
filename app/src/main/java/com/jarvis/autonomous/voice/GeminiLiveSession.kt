@@ -56,7 +56,8 @@ class GeminiLiveSession {
      * only (toggle OFF, overlay tap, mic-off, destroy) and is
      * never delivered by the listener. */
     enum class EndKind {
-        MANUAL, CAP, GOAWAY, TIMEOUT, NETWORK, LIMIT, ERROR
+        MANUAL, CAP, GOAWAY, TIMEOUT, NETWORK, LIMIT, ERROR,
+        KEY_GALAT, PROJECT_PERMISSION, QUOTA
     }
 
     interface Listener {
@@ -171,12 +172,14 @@ class GeminiLiveSession {
                      "behavior": "NON_BLOCKING",
                      "parameters": {"type": "OBJECT", "properties": {
                          "goal": {"type": "STRING", "description": "Kaam saaf shabdon me"},
+                         "confirmed": {"type": "BOOLEAN", "description": "true sirf user ke haan ke baad (sensitive kaam)"},
                          "details": {"type": "STRING", "description": "Zaruri detail (optional)"}},
                          "required": ["goal"]}},
                     {"name": "browser_task", "description": "Browser me kaam karvao — website/form/image/video/live page. Image Gemini, video Flow, live research AI Mode guest fix hai.",
                      "behavior": "NON_BLOCKING",
                      "parameters": {"type": "OBJECT", "properties": {
                          "goal": {"type": "STRING", "description": "Browser kaam"},
+                         "confirmed": {"type": "BOOLEAN", "description": "true sirf user ke haan ke baad (sensitive kaam)"},
                          "url_hint": {"type": "STRING", "description": "URL ishara (optional)"}},
                          "required": ["goal"]}},
                     {"name": "live_info", "description": "Taaza live jaankari AI Mode guest se, source ke saath. Guess kabhi nahi.",
@@ -188,6 +191,7 @@ class GeminiLiveSession {
                      "behavior": "NON_BLOCKING",
                      "parameters": {"type": "OBJECT", "properties": {
                          "kind": {"type": "STRING", "description": "image ya video"},
+                         "confirmed": {"type": "BOOLEAN", "description": "true sirf user ke haan ke baad"},
                          "prompt": {"type": "STRING", "description": "Kya banana hai"}},
                          "required": ["kind", "prompt"]}},
                     {"name": "stop_current_task", "description": "Chalta kaam turant roko (STOP).",
@@ -270,7 +274,20 @@ class GeminiLiveSession {
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 if (!closed.get()) {
-                    deliverEnded(EndKind.NETWORK)
+                    // 2.3.1 asal wajah: 401 key / 403 project /
+                    // 429 quota alag sach line, generic nahi.
+                    val code = response?.code ?: 0
+                    val kind = when (GeminiLivePolicy.classifyError(
+                        code, t.message ?: "")) {
+                        GeminiLivePolicy.ErrorKind.KEY_GALAT ->
+                            EndKind.KEY_GALAT
+                        GeminiLivePolicy.ErrorKind.PROJECT_PERMISSION ->
+                            EndKind.PROJECT_PERMISSION
+                        GeminiLivePolicy.ErrorKind.QUOTA -> EndKind.QUOTA
+                        GeminiLivePolicy.ErrorKind.NETWORK -> EndKind.NETWORK
+                        GeminiLivePolicy.ErrorKind.OTHER -> EndKind.ERROR
+                    }
+                    deliverEnded(kind)
                 }
             }
 

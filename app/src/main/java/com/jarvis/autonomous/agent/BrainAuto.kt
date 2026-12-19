@@ -78,7 +78,10 @@ object BrainAuto {
         BrainWork.LIVE_INFO -> listOf("aimode")
         BrainWork.IMAGE -> listOf("gemini")
         BrainWork.VIDEO -> listOf("flow")
-        BrainWork.FILE -> listOf("aimode", "gemini", "chatgpt")
+        // 2.3.1 guest-file band: AI Mode guest file upload hota hi
+        // nahi tha, bina-file jawab Success ban jata tha (chup galat).
+        // File sirf login lane (asal upload) — gemini phir chatgpt.
+        BrainWork.FILE -> listOf("gemini", "chatgpt")
     }
 
     /** User ki explicit choice ko us provider ke roop me pehchano. */
@@ -122,7 +125,10 @@ object BrainAuto {
         // 2.3.0: fix routing explicit choice se upar hai.
         val explicitProvider = FixedRoutingPolicy.fixedProvider(work)
             ?: choiceProvider(work, choice)
-        val explicitMode = when (mode) {
+        // 2.3.1: fix kaam par mode setting lane ko khaali nahi
+        // karegi — live hamesha guest, video hamesha login.
+        val explicitMode = if (FixedRoutingPolicy.isFixed(work)) null
+        else when (mode) {
             BrainMode.LOGIN -> "login"
             BrainMode.GUEST -> "guest"
             BrainMode.AUTO -> null

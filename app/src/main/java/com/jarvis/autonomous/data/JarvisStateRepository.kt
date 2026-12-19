@@ -148,10 +148,12 @@ object JarvisStateRepository {
     private val hudSubagentLines = mutableListOf<String>()
 
     fun setHudSubagentLine(line: String) {
+        // 2.3.1 P0: "" asal saaf kare, status line ek hi update ho.
         synchronized(hudSubagentLines) {
-            hudSubagentLines.removeAll { it.substringBefore(":") == line.substringBefore(":") }
-            if (line.isNotBlank()) hudSubagentLines.add(line.take(90))
-            while (hudSubagentLines.size > 4) hudSubagentLines.removeAt(0)
+            val updated = com.jarvis.autonomous.agent
+                .MissFix231Policy.hudUpdate(hudSubagentLines.toList(), line)
+            hudSubagentLines.clear()
+            hudSubagentLines.addAll(updated)
         }
         refreshHudLive()
     }
@@ -964,6 +966,28 @@ object JarvisStateRepository {
     // 1.79.0 (vc144): surface loop-breaker state — last post time
     // per exact Jarvis line (bounded map, pruned on write).
     private val lastJarvisLineAtMs = mutableMapOf<String, Long>()
+
+    // 2.3.1 chat me partial live likhna: ek entry update hoti
+    // rahe, final aane par hat jaye (engine final post karega).
+    private const val LIVE_PARTIAL_ID = -231001L
+
+    fun setLivePartialChat(text: String) {
+        if (text.isBlank()) return
+        val entry = ChatEntry(
+            id = LIVE_PARTIAL_ID, sender = "Jarvis",
+            message = text.take(4000),
+            tsMs = System.currentTimeMillis(),
+            sectionId = currentSectionId())
+        val history = _chatHistory.value
+        _chatHistory.value = if (history.any { it.id == LIVE_PARTIAL_ID })
+            history.map { if (it.id == LIVE_PARTIAL_ID) entry else it }
+        else (history + entry).takeLast(80)
+    }
+
+    fun clearLivePartialChat() {
+        _chatHistory.value = _chatHistory.value
+            .filter { it.id != LIVE_PARTIAL_ID }
+    }
 
     fun addChatMessage(sender: String, rawMessage: String) {
         if (rawMessage.isBlank()) return

@@ -227,12 +227,13 @@ class Brain2050Test {
     }
 
     @Test fun mockLaneFlowGuestVideoStrictUnavailable() = runBlocking {
-        // Guide-fix G-8: explicit Flow+Guest strict — bina bole login nahi.
+        // 2.3.1 naam purana sach naya: video Flow fix hai, mode
+        // Guest setting lane khaali nahi karegi — Flow login chalega.
         val fake = FakeTransport("ok")
         val out = BrainAdapter(fake, { BrainLaneProvider.FLOW }, { BrainMode.GUEST })
             .run(BrainWork.VIDEO, "baarish")
-        assertTrue(out is BrainOutcome.Failure)
-        assertEquals(0, fake.calls)
+        assertTrue(out is BrainOutcome.Success)
+        assertTrue(fake.calls > 0)
     }
 
     @Test fun mockWorkflowWebsiteCodeLongtermDetails() = runBlocking {
@@ -285,11 +286,12 @@ class Brain2050Test {
             .fileChat("saar batao", listOf("a.pdf" to byteArrayOf(1, 2)))
         assertTrue(out is BrainOutcome.Failure)
         assertEquals(0, fake.calls)
-        // Auto file guest AI Mode pehle
+        // 2.3.1 Auto file bina login: guest upload band, sach
+        // human_required, koi lane nahi chalegi.
         val fake2 = FakeTransport("ok")
         val out2 = BrainAdapter(fake2, { BrainLaneProvider.AUTO }, { BrainMode.AUTO })
             .fileChat("saar batao", listOf("a.pdf" to byteArrayOf(1, 2)))
-        assertTrue(out2 is BrainOutcome.Success)
-        assertEquals("aimode", fake2.lastProvider)
+        assertTrue(out2 is BrainOutcome.Failure)
+        assertEquals(0, fake2.calls)
     }
 }

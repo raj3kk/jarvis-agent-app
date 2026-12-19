@@ -1,5 +1,33 @@
 # APP_NOTES — Jarvis
 
+## 2.3.1-PRO (vc181) — Miss-fix pura (2026-12-19)
+User order 22:28 IST: bahut kuch miss, fully functional nahi,
+audit test check karke pura karo. Audit A/B/C P0/P1/P2.
+Delivered != phone-verified. Install OVER, kabhi uninstall nahi.
+- P0: Live default ek stop se marta nahi (session != default);
+  HUD status clear/update asal; media text bina finish, blob
+  download, login-profile cookie, purani media result nahi;
+  bad_request image/video/live ko chat nahi banata; fix-lane
+  retry asal; guest-file bina-upload Success band (file login
+  lane ya sach blocker).
+- P1: Live confirm confirmed=true se pura, tool cancel asal,
+  do_task Executor; signin container wapas lage, purani key
+  verify karke sach line; SDK captcha hide+dobara-ask, section
+  newChat asal flow se, model work/deep se, STOP asal cancel;
+  mode-strict fix lane khaali nahi, choice sach line dikhe,
+  live fallback chup switch band; supervisor solution kram
+  execute + fasa pehchan progress se; popup image/video/
+  website asal preview; settings/profiles asal lagu; memory
+  dedup + kaam-anusar pattern.
+- P2: Live error wajah alag (key/project/quota), free-tier line,
+  120s khamoshi band, section context; chat partial live
+  likhe, transcript jod ke; watcher password/captcha par
+  click nahi, Turnstile pehchan; helper salah action se,
+  duplicate resend band; fast samay naap report me.
+- Phone-only: asal signin/key, Live echo, SDK cookie, captcha
+  dobara-ask, media download, popup player. Hub download
+  2.0.4 hosting faisla user pending — carried-forward.
+
 ## 2.3.0-PRO (vc180) — Bada order pura (2026-12-19)
 Delivered != phone-verified. Install OVER, kabhi uninstall nahi.
 - Live DEFAULT: Gemini 4 Live (apni key) mic tap par pehle,

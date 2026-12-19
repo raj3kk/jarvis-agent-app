@@ -44,8 +44,9 @@ class SigninActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         SigninCoordinator.markOpen(true)
-        // JarvisBrain.init yahan NAHI: lane/container MainActivity
-        // ke hain, wahi kaam wala browser yahan dikhta hai.
+        // 2.3.1: MainActivity kabhi khula na ho to bhi lane bane —
+        // khaali signin screen band. Container yahi se host me jayega.
+        JarvisBrain.init(this)
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -113,6 +114,16 @@ class SigninActivity : Activity() {
         // User login: koi kill timer nahi, screen band ho tabhi ruke.
         while (!isFinishing && !isDestroyed) {
             if (OwnLaneEngine.probePakka("Gemini")) break
+            // 2.3.1 captcha/block/password haalat dikhe, chup nahi.
+            val (_, flags) = OwnLaneEngine.probeFlags("Gemini")
+            when {
+                flags["captcha"] == true || flags["secureBlock"] == true ->
+                    setStatus("Captcha/block page par hai bhai — " +
+                        "khud pura karo, main dekh raha hun.")
+                flags["password"] == true || flags["email"] == true ->
+                    setStatus("Google page par khud login karo bhai — " +
+                        "password/OTP main padhta/save karta hi nahi.")
+            }
             delay(1000)
         }
         if (isFinishing || isDestroyed) return
@@ -153,7 +164,10 @@ class SigninActivity : Activity() {
                                 OwnBrainPolicy.providerUrl(next), 2000)
                         } else if (flags["accountTiles"] == true) {
                             OwnLaneEngine.clickSingleAccountTile(wv)
-                        } else if (flags["captcha"] != true) {
+                        } else if (flags["captcha"] != true &&
+                            flags["password"] != true &&
+                            flags["email"] != true) {
+                            // User bhar raha ho to click nahi.
                             OwnLaneEngine.clickSignIn(wv)
                         }
                     }
@@ -208,26 +222,41 @@ class SigninActivity : Activity() {
         return false
     }
 
+    @Volatile private var completeDone = false
+
     private suspend fun completeSignin() {
         finishedOk = true
         JarvisBrain.markLoggedIn(true)
-        setStatus("Teeno jud gaya bhai — API key khud ban rahi hai…")
+        setStatus("Teeno jud gaya bhai — API key check/ban rahi hai…")
         val prefs = JarvisPreferences(this)
-        var keySet = prefs.apiKey.isNotBlank()
-        if (!keySet) {
-            val result = withContext(Dispatchers.IO) {
-                runCatching { AiStudioKeyFetcher(this@SigninActivity, prefs)
-                    .fetchAndSave() }.getOrNull()
-            }
-            keySet = result is AiStudioKeyFetcher.Result.Saved
-            if (result is AiStudioKeyFetcher.Result.Failed) {
-                JarvisStateRepository.addChatMessage("Jarvis", result.line)
-            }
+        // 2.3.1: purani key par "ban gayi" jhooth band — verify
+        // hamesha, line sach (nayi bani / purani verify / fail).
+        val (result, nayiKoshish) = withContext(Dispatchers.IO) {
+            runCatching { AiStudioKeyFetcher(this@SigninActivity, prefs)
+                .verifyExistingOrFetch() }.getOrNull()
+                ?: (null to true)
+        }
+        val keyState = when {
+            result is AiStudioKeyFetcher.Result.Saved && nayiKoshish ->
+                com.jarvis.autonomous.agent.MissFix231Policy
+                    .KeyState.NAYI_BANI
+            result is AiStudioKeyFetcher.Result.Saved ->
+                com.jarvis.autonomous.agent.MissFix231Policy
+                    .KeyState.PURANI_VERIFY
+            else -> com.jarvis.autonomous.agent.MissFix231Policy
+                .KeyState.FAIL
+        }
+        if (result is AiStudioKeyFetcher.Result.Failed) {
+            JarvisStateRepository.addChatMessage("Jarvis", result.line)
         }
         val pending = runCatching {
             PendingBrainTask.runAfterLogin(prefs, this)
         }.getOrDefault(false)
-        val line = SigninVerifyPolicy.successLine(keySet, pending)
+        val line = com.jarvis.autonomous.agent.MissFix231Policy
+            .keySuccessLine(keyState, pending)
+        val keySet = keyState != com.jarvis.autonomous.agent
+            .MissFix231Policy.KeyState.FAIL
+        completeDone = true
         setStatus(line)
         JarvisStateRepository.addChatMessage("Jarvis", line)
         JarvisStateRepository.addDiagnostic(
@@ -238,6 +267,11 @@ class SigninActivity : Activity() {
     }
 
     private fun bandKaro() {
+        if (finishedOk && !completeDone) {
+            setStatus("Teeno jud gaya bhai — API key ban rahi hai, " +
+                "ek pal rukho, phir khud band ho jayega.")
+            return
+        }
         if (!finishedOk) {
             val line = SigninVerifyPolicy.bandLine(verified)
             JarvisStateRepository.addChatMessage("Jarvis", line)

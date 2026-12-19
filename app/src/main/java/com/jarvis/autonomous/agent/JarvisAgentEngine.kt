@@ -636,10 +636,14 @@ class JarvisAgentEngine(
                 if (goal.isBlank()) {
                     "ERROR: kaam saaf nahi diya gaya — user se poochho."
                 } else if (com.jarvis.autonomous.voice.GeminiLivePolicy
-                        .needsConfirm(name, argsJson)) {
+                        .needsConfirm(name, argsJson) &&
+                    !args.optBoolean("confirmed", false)) {
+                    // 2.3.1 dead-end band: haan ke baad confirmed=true
+                    // se dobara call, kaam pura hoga.
                     "CONFIRM_NEEDED: ye sensitive kaam hai (paisa/send/" +
-                        "delete jaisa) — user se aloud confirm karo, " +
-                        "bina haan ke aage mat badho."
+                        "delete jaisa) — user se aloud confirm karo. " +
+                        "User haan kahe to wahi tool dobara call karo " +
+                        "confirmed=true ke saath, tab kaam pura hoga."
                 } else {
                     val work = when (name) {
                         "live_info" -> BrainWork.LIVE_INFO
@@ -647,7 +651,9 @@ class JarvisAgentEngine(
                             if (args.optString("kind", "image")
                                     .lowercase() == "video")
                                 BrainWork.VIDEO else BrainWork.IMAGE
-                        "browser_task" -> BrainWork.EXECUTOR
+                        // do_task bhi Executor kaam hai, kagazi
+                        // chat jawab nahi (2.3.1 sach naam/kaam).
+                        "browser_task", "do_task" -> BrainWork.EXECUTOR
                         else -> BrainWork.CHAT
                     }
                     val prompt = if (name == "browser_task") {
@@ -655,7 +661,20 @@ class JarvisAgentEngine(
                         "Browser me ye kaam pura karo: $goal" +
                             if (hint.isNotBlank()) " (URL ishara: $hint)" else ""
                     } else goal
-                    when (val out = JarvisBrain.adapter(prefs).run(work, prompt)) {
+                    when (val out = JarvisBrain.adapter(prefs).run(
+                        work, prompt,
+                        onProgress = { line ->
+                            JarvisStateRepository.setHudSubagentLine(line)
+                        },
+                        onPartial = { partial ->
+                            if (partial.isNotBlank())
+                                JarvisStateRepository
+                                    .setLivePartialChat(partial)
+                        }).also {
+                        JarvisStateRepository.clearLivePartialChat()
+                        JarvisStateRepository.setHudSubagentLine("")
+                    }) {
+
                         is BrainOutcome.Success ->
                             "OK: " + out.text.take(1500).ifBlank {
                                 "kaam pura ho gaya bhai" }
@@ -6074,9 +6093,10 @@ class JarvisAgentEngine(
         // non-matching turns are byte-for-byte unchanged.
         // Gemini-provider only: other providers fall through to
         // today's behaviour (LLM loop / OPEN_BROWSER browse).
-        if (prefs.provider == AiProvider.GEMINI &&
-            (isCurrentInfoQuestion(lower) || LiveInfo2010.isAboutRequest(trimmed))
-        ) {
+        // 2.3.1: live pre-check har provider par (BRAIN chuna ho
+        // to bhi AI Mode guest fix rasta chalega).
+        if (isCurrentInfoQuestion(lower) ||
+            LiveInfo2010.isAboutRequest(trimmed)) {
             scope.launch {
                 try {
                     // 1.76.0 (vc141 AI Mode): Google AI Mode is

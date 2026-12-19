@@ -22,8 +22,10 @@ class Brain2070Test {
 
     @Test fun autoBinaLoginPlanMeLoginAttemptNahi() {
         // J3: session hai hi nahi to login lane pakka HUMAN_SIGNIN deta hai.
+        // 2.3.1 FILE bina login khaali plan (guest upload band).
+        assertTrue(plan(BrainWork.FILE, loggedIn = false).isEmpty())
         for (w in listOf(BrainWork.CHAT, BrainWork.RESEARCH, BrainWork.CODE,
-            BrainWork.LIVE_INFO, BrainWork.IMAGE, BrainWork.FILE,
+            BrainWork.LIVE_INFO, BrainWork.IMAGE,
             BrainWork.LONGTERM, BrainWork.WEBSITE, BrainWork.DETAILS,
             BrainWork.EXECUTOR, BrainWork.DECIDE)) {
             val p = plan(w, loggedIn = false)
