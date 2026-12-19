@@ -34,6 +34,8 @@ object JarvisBrain : BrainTransport {
         }
         runCatching {
             OwnLaneEngine.init(context)
+            // 2.3.0: GeminiBrainSDK guest text lane (bina login).
+            GeminiGuestSdkLane.init(context)
             if (activity != null) activityRef = WeakReference(activity)
             lastInitError = null
         }.onFailure { e ->
@@ -72,7 +74,10 @@ object JarvisBrain : BrainTransport {
                 .ifBlank { "abhi koi nahi khuli" } +
             (lastInitError?.let { "; init gadbadi: $it" } ?: "") + "."
 
-    fun killAll() = OwnLaneEngine.killAll()
+    fun killAll() {
+        GeminiGuestSdkLane.stopCurrent()
+        OwnLaneEngine.killAll()
+    }
 
     fun setEnabled(enabled: Boolean) = OwnLaneEngine.setEnabled(enabled)
 
@@ -104,29 +109,17 @@ object JarvisBrain : BrainTransport {
         }
 
     /**
-     * Visible signin — apni Gemini login lane asal browser me
-     * (Brain Test preview) khulegi; password/OTP/captcha user
-     * khud. HUD popup wala rasta BrainHudSignin hai.
+     * 2.3.0: ek hi signin rasta — full-screen kaam wala browser,
+     * user khud login, one tap teeno automatic. Purana HUD popup
+     * aur load-karke-chhodne wala rasta pura remove hai.
      */
     fun login(activity: Activity, cb: BrainCallback) {
         init(activity)
-        kotlinx.coroutines.CoroutineScope(
-            kotlinx.coroutines.SupervisorJob() +
-                kotlinx.coroutines.Dispatchers.Main).launch {
-            val wv = OwnLaneEngine.loginLane("Gemini")
-            if (wv == null) {
-                cb.onError("provider_unavailable",
-                    "Signin lane nahi khuli bhai")
-                return@launch
-            }
-            OwnLaneEngine.loadAndWait(wv,
-                "https://accounts.google.com/ServiceLogin" +
-                    "?continue=https://gemini.google.com/app")
-            cb.onHumanRequired(
-                "Google signin page asal browser me khula hai bhai — " +
-                    "Brain Test section me ja kar khud signin karo " +
-                    "(password/OTP/captcha tum khud), phir ek signin " +
-                    "se teeno jud jayenge.")
+        if (SigninCoordinator.start(activity)) {
+            cb.onHumanRequired(SigninVerifyPolicy.startLine())
+        } else {
+            cb.onError("provider_unavailable",
+                "Signin screen nahi khuli bhai — Jarvis dobara khol kar try karo")
         }
     }
 
@@ -139,6 +132,12 @@ object JarvisBrain : BrainTransport {
     }
 
     override fun chat(provider: String, mode: String, prompt: String, cb: BrainCallback) {
+        // 2.3.0: SDK guest lane — text chat pehla rasta, streaming
+        // partial turant. Fail par BrainAuto khud agla rasta lega.
+        if (provider.lowercase() == "geminisdk") {
+            GeminiGuestSdkLane.chat(prompt, BrainWork.CHAT, cb)
+            return
+        }
         val (p, m) = resolve(provider, mode)
         // C4: info apni language me convert — JSON/code bundle par nahi.
         // C12 jod 14:42: memory/context — pichhla fetch yaad,
@@ -168,7 +167,8 @@ object JarvisBrain : BrainTransport {
     ) = chat(provider, mode, prompt, cb)
 
     override fun image(provider: String, mode: String, prompt: String, cb: BrainCallback) {
-        val (p, m) = resolve(provider, mode)
+        // 2.3.0 routing pakki: image hamesha Gemini fix.
+        val (p, m) = resolve("gemini", mode)
         if (!loggedIn() && m == "login") {
             cb.onHumanRequired("Image ke liye login chahiye bhai — " +
                 "ek baar signin karo, phir khud bana dunga.")
@@ -182,7 +182,7 @@ object JarvisBrain : BrainTransport {
 
     override fun imageWithSettings(
         prompt: String, settings: Map<String, Any?>, cb: BrainCallback
-    ) = image("flow", "login", prompt, cb)
+    ) = image("gemini", "login", prompt, cb) // image Gemini fix, Flow video ka hai
 
     override fun video(prompt: String, cb: BrainCallback) {
         if (!loggedIn()) {
@@ -246,6 +246,8 @@ object JarvisBrain : BrainTransport {
     override fun section(
         provider: String, mode: String, section: String, cb: BrainCallback
     ) {
+        // 2.3.0: section badle to SDK purani baat leak na kare.
+        GeminiGuestSdkLane.onSection(section)
         val (p, m) = resolve(provider, mode)
         kotlinx.coroutines.CoroutineScope(
             kotlinx.coroutines.SupervisorJob() +

@@ -49,8 +49,8 @@ android {
         applicationId = "com.jarvis.autonomous"
         minSdk = 26
         targetSdk = 34
-        versionCode = 179
-        versionName = "2.2.0-PRO"
+        versionCode = 180
+        versionName = "2.3.0-PRO"
 
         // 2.0.3: AppAuth hataya — redirect scheme placeholder bhi gaya.
 
@@ -160,6 +160,10 @@ android {
 }
 
 dependencies {
+    // 2.3.0: GeminiBrainSDK v1.0.0 (user ka apna SDK, 15,719 B,
+    // SHA-256 a3a879de...410) — guest Gemini text lane, sirf
+    // INTERNET permission jo pehle se hai. ProGuard keep AAR me hai.
+    implementation(files("libs/GeminiBrainSDK-v1.0.0.aar"))
     val composeBom = platform("androidx.compose:compose-bom:2024.06.00")
     implementation(composeBom)
     implementation("androidx.core:core-ktx:1.13.1")

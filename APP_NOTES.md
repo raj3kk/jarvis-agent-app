@@ -1,5 +1,30 @@
 # APP_NOTES — Jarvis
 
+## 2.3.0-PRO (vc180) — Bada order pura (2026-12-19)
+Delivered != phone-verified. Install OVER, kabhi uninstall nahi.
+- Live DEFAULT: Gemini 4 Live (apni key) mic tap par pehle,
+  Gemini 4 Translate alag mode; samajh ke Hinglish bole,
+  command tools se Executor/browser kaam (NON_BLOCKING).
+  Mic khud kabhi nahi; Swara fallback wajah ke saath, chup
+  kabhi nahi. Transcription shown=spoken, resumption+
+  compression, AEC (VOICE_COMMUNICATION), affective/camera
+  lagatar default OFF.
+- Routing pakki: image=Gemini, video=Flow, live research=
+  AI Mode guest fix (explicit choice se upar, retry usi lane,
+  chhupa switch nahi). Search-result sirf image/video/live.
+- Signin theek: kaam wale browser (login profile) full-screen,
+  user khud login, one tap teeno watcher (Flow labs.google
+  jad fix, 2-sanket pakka, 3/3 par hi mark+key). Purana HUD
+  popup/credential-fill/dusra button PURA remove.
+- GeminiBrainSDK v1.0.0 guest text lane: default
+  gemini-3.6-flash, streaming partial turant, fail par khud
+  fallback, captcha visible showBrowser. Signin/media/live
+  SDK me hai hi nahi — browser lanes ka kaam. Permission nayi 0.
+- Supervisor: kaam chalte har second check/status screen par,
+  fasa pehchan+solution kram; idle fetch 0 kayam.
+- Soch-samajh ke pura: fail par alternative/helper, sawal
+  sirf zaruri, sensitive confirm+STOP gate band nahi.
+
 ## 2.2.0-PRO (vc179) — SDK hatao, khud ka system (2026-12-17)
 User order 13:51 IST: SDK pura nikalo, kaam nahi kar raha.
 Delivered != phone-verified.

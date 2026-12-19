@@ -34,26 +34,27 @@ class Brain2090Test {
     // ---------- J1 signin sequence policy ----------
     @Test fun googlePakkaSigninPehchan() {
         // Guest Gemini par textarea hota hai — wo signin nahi.
-        assertFalse(BrainSigninPolicy.googlePakka(
+        assertFalse(SigninVerifyPolicy.pakka("Gemini",
             "gemini.google.com",
             mapOf("signedIn" to true, "accountBtn" to false,
                 "signInButton" to true)))
-        assertTrue(BrainSigninPolicy.googlePakka(
+        assertTrue(SigninVerifyPolicy.pakka("Gemini",
             "gemini.google.com",
             mapOf("signedIn" to true, "accountBtn" to true,
                 "signInButton" to false)))
-        assertFalse(BrainSigninPolicy.googlePakka(
+        assertFalse(SigninVerifyPolicy.pakka("Gemini",
             "accounts.google.com",
             mapOf("password" to true, "accountBtn" to false)))
     }
 
     @Test fun teenoKramAurMarkLoggedIn() {
         assertEquals(listOf("Gemini", "Flow", "ChatGPT"),
-            BrainSigninPolicy.teenoOrder())
-        // Google pakka nahi to logged_in mark kabhi nahi.
-        assertFalse(BrainSigninPolicy.shouldMarkLoggedIn(false, listOf("Gemini")))
-        assertTrue(BrainSigninPolicy.shouldMarkLoggedIn(true, listOf("Gemini")))
-        assertFalse(BrainSigninPolicy.shouldMarkLoggedIn(true, emptyList()))
+            SigninVerifyPolicy.TEENO)
+        // 2.3.0: logged_in mark sirf 3/3 par, partial par nahi.
+        assertFalse(SigninVerifyPolicy.shouldMarkLoggedIn(listOf("Gemini")))
+        assertTrue(SigninVerifyPolicy.shouldMarkLoggedIn(
+            listOf("Gemini", "Flow", "ChatGPT")))
+        assertFalse(SigninVerifyPolicy.shouldMarkLoggedIn(emptyList()))
     }
 
     // ---------- J2 reply catch policy ----------

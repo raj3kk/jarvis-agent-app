@@ -73,11 +73,18 @@ class GeminiLiveSession {
          */
         fun onToolCall(callId: String, name: String, argsJson: String)
         fun onEnded(kind: EndKind)
+        /** 2.3.0 shown=spoken: transcript chat me dikhega. */
+        fun onTranscript(isInput: Boolean, text: String) {}
+        fun onResumptionHandle(handle: String) {}
+        fun onToolCallCancellation(ids: List<String>) {}
+        fun onUsage(totalTokens: Long) {}
+        fun onTurnComplete() {}
     }
 
     companion object {
         /** Pinned Live model (see class doc). */
-        const val LIVE_MODEL = "gemini-2.5-flash-native-audio-dialog"
+        const val LIVE_MODEL = GeminiLivePolicy.LIVE_MODEL
+        const val TRANSLATE_MODEL = GeminiLivePolicy.TRANSLATE_MODEL
 
         /** Developer-API BidiGenerateContent WebSocket. */
         const val WS_URL =
@@ -98,19 +105,22 @@ class GeminiLiveSession {
          *  the person first, then call make_call with
          *  confirmed=true. Never dial without that confirmation. */
         const val SYSTEM_INSTRUCTION =
-            "You are Jarvis in Live conversation mode. You can use " +
-                "these tools when the user asks: http_check (check a URL), " +
-                "gmail_read (read the inbox), drive_read (read a Drive file), " +
-                "set_torch, set_volume, media_control (play/pause), " +
-                "make_call (make a phone call — confirm the person aloud first). " +
-                "Never ask for or perform payments, messages, deletions, " +
-                "logins, OTP, biometric, or other app operations; if asked, " +
-                "reply conversationally that Live mode cannot do that. " +
-                "Phone calls ARE something you can do: when the user asks you " +
-                "to call someone, ask aloud to confirm the person, then use " +
-                "make_call — first with confirmed=false (to resolve the number), " +
-                "and after the user says yes, again with confirmed=true to dial. " +
-                "Never say you cannot make calls."
+            "Tum Jarvis ho, Live baat-cheet mode me. User jis bhasha me bole " +
+                "(Hinglish/Hindi/English) usi me samajh ke chhota, seedha jawab do. " +
+                "Sirf jawab/result/sawaal/blocker/confirmation bolo — 'ho raha hai', " +
+                "'main soch raha hun', process filler, link ya JSON kabhi nahi. " +
+                "Kaam wala order mile to jhootha 'kar diya' mat bolo — do_task / " +
+                "browser_task / live_info / generate_media function call se Executor " +
+                "ko do, result aane par bolo. Image hamesha Gemini, video hamesha " +
+                "Flow, live research hamesha AI Mode guest — ye routing pakki hai. " +
+                "Paisa, bhejna, delete — pehle confirm karo, STOP sunte hi ruk jao. " +
+                "Password/OTP kabhi maango mat, suno to dohrao mat. Captcha kabhi " +
+                "solve mat karo. Sawaal adhura ho to ek sachha sawaal poochho, " +
+                "andaza mat lagao. Live jaankari chahiye to live_info tool use karo, " +
+                "guess kabhi nahi, source ka naam bolo. Phone call: pehle aloud " +
+                "confirm, phir make_call confirmed=true. Torch/volume/media/Gmail/" +
+                "Drive read tools bhi hain. Translate maange to translate_mode " +
+                "tool bulao."
 
         /**
          * R3.6: the 7 live tools, as Gemini function declarations.
@@ -156,7 +166,36 @@ class GeminiLiveSession {
                      "parameters": {"type": "OBJECT", "properties": {
                          "contact": {"type": "STRING", "description": "Contact ka naam ya phone number"},
                          "confirmed": {"type": "BOOLEAN", "description": "true sirf user ke haan ke baad"}},
-                         "required": ["contact"]}}
+                         "required": ["contact"]}},
+                    {"name": "do_task", "description": "Koi bhi kaam Executor ko do — Jarvis soch-samajh ke pura karega, fail par khud alternative lega. Result baad me milega.",
+                     "behavior": "NON_BLOCKING",
+                     "parameters": {"type": "OBJECT", "properties": {
+                         "goal": {"type": "STRING", "description": "Kaam saaf shabdon me"},
+                         "details": {"type": "STRING", "description": "Zaruri detail (optional)"}},
+                         "required": ["goal"]}},
+                    {"name": "browser_task", "description": "Browser me kaam karvao — website/form/image/video/live page. Image Gemini, video Flow, live research AI Mode guest fix hai.",
+                     "behavior": "NON_BLOCKING",
+                     "parameters": {"type": "OBJECT", "properties": {
+                         "goal": {"type": "STRING", "description": "Browser kaam"},
+                         "url_hint": {"type": "STRING", "description": "URL ishara (optional)"}},
+                         "required": ["goal"]}},
+                    {"name": "live_info", "description": "Taaza live jaankari AI Mode guest se, source ke saath. Guess kabhi nahi.",
+                     "behavior": "NON_BLOCKING",
+                     "parameters": {"type": "OBJECT", "properties": {
+                         "query": {"type": "STRING", "description": "Kya jaanna hai"}},
+                         "required": ["query"]}},
+                    {"name": "generate_media", "description": "Image (Gemini fix) ya video (Flow fix) banao, result screen par dikhega download ke saath.",
+                     "behavior": "NON_BLOCKING",
+                     "parameters": {"type": "OBJECT", "properties": {
+                         "kind": {"type": "STRING", "description": "image ya video"},
+                         "prompt": {"type": "STRING", "description": "Kya banana hai"}},
+                         "required": ["kind", "prompt"]}},
+                    {"name": "stop_current_task", "description": "Chalta kaam turant roko (STOP).",
+                     "parameters": {"type": "OBJECT", "properties": {}, "required": []}},
+                    {"name": "translate_mode", "description": "Translate mode shuru karo (Gemini 4 Live Translate). Is mode me sirf translate hoga, kaam nahi.",
+                     "parameters": {"type": "OBJECT", "properties": {
+                         "target_language": {"type": "STRING", "description": "BCP-47 code, jaise en, hi, ur"}},
+                         "required": ["target_language"]}}
                 ]
             }]
         """.trimIndent()
@@ -171,6 +210,11 @@ class GeminiLiveSession {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var watchdogRunnable: Runnable? = null
     private var endedDelivered = false
+    @Volatile private var apiKey: String = ""
+    @Volatile private var mode: GeminiLivePolicy.Mode = GeminiLivePolicy.Mode.LIVE
+    @Volatile private var targetLanguage: String = "en"
+    @Volatile private var resumeHandle: String? = null
+    @Volatile private var resumeTries: Int = 0
 
     /**
      * Opens the session: sends the setup message FIRST on open
@@ -179,11 +223,27 @@ class GeminiLiveSession {
      * socket could not even be created; handshake failures
      * arrive via [Listener.onEnded].
      */
-    fun start(apiKey: String, listener: Listener): Boolean {
+    fun start(
+        apiKey: String, listener: Listener,
+        mode: GeminiLivePolicy.Mode = GeminiLivePolicy.Mode.LIVE,
+        targetLanguage: String = "en",
+        resumeHandle: String? = null
+    ): Boolean {
         closed.set(false)
         endedDelivered = false
         setupComplete = false
         this.listener = listener
+        this.apiKey = apiKey
+        this.mode = mode
+        this.targetLanguage = targetLanguage
+        this.resumeHandle = resumeHandle
+        this.resumeTries = 0
+        return connect()
+    }
+
+    private fun connect(): Boolean {
+        val apiKey = this.apiKey
+        val listener = this.listener ?: return false
         val client = OkHttpClient.Builder()
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(0, TimeUnit.SECONDS)
@@ -261,31 +321,92 @@ class GeminiLiveSession {
         }
         val msg = JSONObject().apply {
             put("realtimeInput", JSONObject().apply {
-                put("mediaChunks", org.json.JSONArray().put(chunk))
+                put("audio", chunk)
             })
         }
         return runCatching { ws.send(msg.toString()) }.getOrDefault(false)
     }
 
     private fun sendSetup(ws: WebSocket) {
-        // R3.6: the function-calling field is now present with the
-        // 6 live tools (LIVE_TOOLS_JSON) — the model may call them.
-        // No transcription fields, no voice selection — see class doc.
-        // responseModalities AUDIO = spoken replies.
+        // 2.3.0: Gemini 4 Live default / Translate alag mode.
+        // Transcription dono (shown=spoken), VAD pin, resumption +
+        // compression hamesha, tools sirf Live mode me (Translate
+        // me tools hai hi nahi). Affective default OFF (error
+        // report) — phone proof ke baad hi on hoga.
         val setup = JSONObject().apply {
-            put("model", "models/$LIVE_MODEL")
-            put("systemInstruction", JSONObject().apply {
-                put("parts", org.json.JSONArray().put(
-                    JSONObject().put("text", SYSTEM_INSTRUCTION)
-                ))
-            })
+            put("model", "models/" + GeminiLivePolicy.modelFor(mode))
+            if (mode == GeminiLivePolicy.Mode.LIVE) {
+                put("systemInstruction", JSONObject().apply {
+                    put("parts", org.json.JSONArray().put(
+                        JSONObject().put("text", SYSTEM_INSTRUCTION)
+                    ))
+                })
+                put("tools", org.json.JSONArray(LIVE_TOOLS_JSON))
+            } else {
+                put("translationConfig", JSONObject().apply {
+                    put("targetLanguageCode", targetLanguage)
+                })
+            }
             put("generationConfig", JSONObject().apply {
                 put("responseModalities", org.json.JSONArray().put("AUDIO"))
+                if (mode == GeminiLivePolicy.Mode.TRANSLATE) {
+                    put("speechConfig", JSONObject().apply {
+                        put("languageCode", targetLanguage)
+                    })
+                }
             })
-            put("tools", org.json.JSONArray(LIVE_TOOLS_JSON))
+            put("inputAudioTranscription", JSONObject())
+            put("outputAudioTranscription", JSONObject())
+            put("realtimeInputConfig", JSONObject().apply {
+                put("automaticActivityDetection", JSONObject().apply {
+                    put("disabled", false)
+                    put("startOfSpeechSensitivity", "START_SENSITIVITY_HIGH")
+                    put("endOfSpeechSensitivity", "END_SENSITIVITY_HIGH")
+                    put("prefixPaddingMs", 100)
+                    put("silenceDurationMs", 600)
+                })
+            })
+            put("sessionResumption", JSONObject().apply {
+                resumeHandle?.let { put("handle", it) }
+            })
+            put("contextWindowCompression", JSONObject().apply {
+                put("triggerTokens", 100000)
+                put("slidingWindow", JSONObject().apply {
+                    put("targetTokens", 60000)
+                })
+            })
         }
         val msg = JSONObject().apply { put("setup", setup) }
         runCatching { ws.send(msg.toString()) }
+    }
+
+    /** Text/context Live ko bina bole ghusao (section memory saar). */
+    fun sendText(text: String): Boolean {
+        if (closed.get() || !setupComplete) return false
+        val ws = webSocket ?: return false
+        val msg = JSONObject().apply {
+            put("clientContent", JSONObject().apply {
+                put("turns", org.json.JSONArray().put(JSONObject().apply {
+                    put("role", "user")
+                    put("parts", org.json.JSONArray().put(
+                        JSONObject().put("text", text)))
+                }))
+                put("turnComplete", true)
+            })
+        }
+        return runCatching { ws.send(msg.toString()) }.getOrDefault(false)
+    }
+
+    /** Mic pause >1s par flush. */
+    fun sendAudioStreamEnd(): Boolean {
+        if (closed.get() || !setupComplete) return false
+        val ws = webSocket ?: return false
+        val msg = JSONObject().apply {
+            put("realtimeInput", JSONObject().apply {
+                put("audioStreamEnd", true)
+            })
+        }
+        return runCatching { ws.send(msg.toString()) }.getOrDefault(false)
     }
 
     /**
@@ -294,7 +415,10 @@ class GeminiLiveSession {
      * it is wrapped as the response object so the model can speak
      * it. Dropped silently before setupComplete or after close.
      */
-    fun sendFunctionResponse(callId: String, name: String, resultJson: String): Boolean {
+    fun sendFunctionResponse(
+        callId: String, name: String, resultJson: String,
+        scheduling: String = "WHEN_IDLE"
+    ): Boolean {
         if (closed.get() || !setupComplete) return false
         val ws = webSocket ?: return false
         val msg = JSONObject().apply {
@@ -306,6 +430,7 @@ class GeminiLiveSession {
                         put("response", JSONObject().apply {
                             put("result", resultJson)
                         })
+                        put("scheduling", scheduling)
                     }
                 ))
             })
@@ -338,8 +463,38 @@ class GeminiLiveSession {
             return
         }
         if (json.has("goAway")) {
+            // 2.3.0: handle ho to peeche naya connection, wahi
+            // session — user ko pata na chale. 3 koshish seema.
+            val handle = resumeHandle
+            if (!handle.isNullOrBlank() && resumeTries < 3 && !closed.get()) {
+                resumeTries++
+                setupComplete = false
+                closeSocket()
+                if (connect()) return
+            }
             deliverEnded(EndKind.GOAWAY)
             closeSocket()
+            return
+        }
+        json.optJSONObject("sessionResumptionUpdate")?.let { upd ->
+            val handle = upd.optString("newHandle", "")
+            if (handle.isNotBlank()) {
+                resumeHandle = handle
+                listener?.onResumptionHandle(handle)
+            }
+        }
+        json.optJSONObject("usageMetadata")?.let { usage ->
+            val total = usage.optLong("totalTokenCount", 0L)
+            if (total > 0) listener?.onUsage(total)
+        }
+        if (json.has("toolCallCancellation")) {
+            val ids = json.optJSONObject("toolCallCancellation")
+                ?.optJSONArray("ids")
+            val list = mutableListOf<String>()
+            if (ids != null) for (i in 0 until ids.length()) {
+                ids.optString(i).takeIf { it.isNotBlank() }?.let { list.add(it) }
+            }
+            if (list.isNotEmpty()) listener?.onToolCallCancellation(list)
             return
         }
         // R3.6: a toolCall message — parse the function calls and
@@ -374,6 +529,17 @@ class GeminiLiveSession {
             return
         }
         val content = json.optJSONObject("serverContent") ?: return
+        // Shown=spoken: transcript chat me.
+        content.optJSONObject("inputTranscription")
+            ?.optString("text", "")?.takeIf { it.isNotBlank() }
+            ?.let { listener?.onTranscript(true, it) }
+        content.optJSONObject("outputTranscription")
+            ?.optString("text", "")?.takeIf { it.isNotBlank() }
+            ?.let { listener?.onTranscript(false, it) }
+        if (content.optBoolean("turnComplete", false) ||
+            content.optBoolean("generationComplete", false)) {
+            listener?.onTurnComplete()
+        }
         if (content.optBoolean("interrupted", false)) {
             listener?.onInterrupted()
             return

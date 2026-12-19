@@ -45,7 +45,7 @@ class Brain2050Test {
         assertEquals("flow", BrainRouting.sdkProvider(BrainWork.VIDEO, BrainLaneProvider.AUTO))
         assertEquals("flow", BrainRouting.sdkProvider(BrainWork.VIDEO, BrainLaneProvider.CHATGPT))
         assertEquals("flow", BrainRouting.sdkProvider(BrainWork.IMAGE, BrainLaneProvider.FLOW))
-        assertEquals("chatgpt", BrainRouting.sdkProvider(BrainWork.IMAGE, BrainLaneProvider.CHATGPT))
+        assertEquals("gemini", BrainRouting.sdkProvider(BrainWork.IMAGE, BrainLaneProvider.CHATGPT)) // 2.3.0 image fix
         assertEquals("gemini", BrainRouting.sdkProvider(BrainWork.IMAGE, BrainLaneProvider.AUTO))
         assertEquals("aimode", BrainRouting.sdkProvider(BrainWork.LIVE_INFO, BrainLaneProvider.AUTO))
         assertEquals("aimode", BrainRouting.sdkProvider(BrainWork.LIVE_INFO, BrainLaneProvider.GEMINI))

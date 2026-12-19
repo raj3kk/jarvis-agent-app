@@ -87,12 +87,8 @@ object BrainRouting {
     fun sdkProvider(work: BrainWork, choice: BrainLaneProvider): String = when (work) {
         BrainWork.VIDEO -> "flow"
         BrainWork.LIVE_INFO -> "aimode"
-        BrainWork.IMAGE -> when (choice) {
-            BrainLaneProvider.FLOW -> "flow"
-            BrainLaneProvider.CHATGPT -> "chatgpt"
-            BrainLaneProvider.AI_MODE -> "gemini" // AI Mode image login mangta hai; Gemini sahi jagah
-            else -> "gemini"
-        }
+        // 2.3.0 routing pakki: image hamesha Gemini fix.
+        BrainWork.IMAGE -> "gemini"
         BrainWork.FILE -> when (choice) {
             BrainLaneProvider.CHATGPT -> "chatgpt"
             BrainLaneProvider.AI_MODE -> "aimode"

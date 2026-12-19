@@ -45,8 +45,8 @@ class OwnBrain220Test {
     @Test fun signinKramEkBaarSab() {
         assertEquals(listOf("Gemini", "Flow", "ChatGPT"),
             OwnBrainPolicy.signinOrder())
-        // loggedIn sirf pakka saboot: Google pakka + kam se kam Gemini.
-        assertTrue(OwnBrainPolicy.shouldMarkLoggedIn(true, listOf("Gemini")))
+        // 2.3.0: loggedIn sirf 3/3 par, partial par jhootha mark nahi.
+        assertFalse(OwnBrainPolicy.shouldMarkLoggedIn(true, listOf("Gemini")))
         assertTrue(OwnBrainPolicy.shouldMarkLoggedIn(true,
             listOf("Gemini", "Flow", "ChatGPT")))
         assertFalse(OwnBrainPolicy.shouldMarkLoggedIn(false, listOf("Gemini")))

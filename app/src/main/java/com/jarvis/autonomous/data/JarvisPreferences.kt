@@ -207,7 +207,7 @@ class JarvisPreferences(context: Context) {
     // + a saved Gemini key + a live mic loop, so a stale true
     // here can never start Live on its own.
     var liveModeEnabled: Boolean
-        get() = prefs.getBoolean("live_mode_enabled", false)
+        get() = prefs.getBoolean("live_mode_enabled", true) // 2.3.0 Live DEFAULT
         set(value) = prefs.edit().putBoolean("live_mode_enabled", value).apply()
 
     // 2.1.2: captcha auto-solve rasta PURA hata diya gaya

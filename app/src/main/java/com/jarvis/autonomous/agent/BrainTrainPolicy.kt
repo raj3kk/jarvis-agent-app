@@ -112,7 +112,7 @@ object BrainTrainPolicy {
 
     fun secretInChatLine(): String =
         "Ye chat me mat bhejo bhai — password/OTP sirf login screen ya " +
-            "HUD popup me khud dalo, main chat me kabhi nahi leta aur save bhi nahi karta."
+            "pura browser wali login screen me khud dalo, main chat me kabhi nahi leta aur save bhi nahi karta."
 
     private val PROVIDER_WORDS = listOf(
         "chatgpt", "gemini", "flow", "ai mode", "aimode", "provider chuno",
