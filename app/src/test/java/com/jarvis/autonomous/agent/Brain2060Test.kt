@@ -242,12 +242,12 @@ class Brain2060Test {
     }
 
     @Test fun videoGuestExplicitStrictUnavailable() = runBlocking {
+        // 2.3.1: video fix routing mode se upar — Flow chalega.
         val fake = ScriptTransport { _, _ -> "ok" }
         val out = BrainAdapter(fake, { BrainLaneProvider.AUTO }, { BrainMode.GUEST })
             .run(BrainWork.VIDEO, "baarish")
-        assertTrue(out is BrainOutcome.Failure)
-        assertEquals("strict_unavailable", (out as BrainOutcome.Failure).code)
-        assertTrue(fake.calls.isEmpty())
+        assertTrue(out is BrainOutcome.Success)
+        assertTrue(fake.calls.isNotEmpty())
     }
 
     @Test fun videoLoginNaHoToEkSaafLine() = runBlocking {
