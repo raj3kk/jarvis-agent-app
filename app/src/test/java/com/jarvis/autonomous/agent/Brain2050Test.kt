@@ -44,7 +44,7 @@ class Brain2050Test {
     @Test fun providerSahiJagah() {
         assertEquals("flow", BrainRouting.sdkProvider(BrainWork.VIDEO, BrainLaneProvider.AUTO))
         assertEquals("flow", BrainRouting.sdkProvider(BrainWork.VIDEO, BrainLaneProvider.CHATGPT))
-        assertEquals("flow", BrainRouting.sdkProvider(BrainWork.IMAGE, BrainLaneProvider.FLOW))
+        assertEquals("gemini", BrainRouting.sdkProvider(BrainWork.IMAGE, BrainLaneProvider.FLOW)) // image fix
         assertEquals("gemini", BrainRouting.sdkProvider(BrainWork.IMAGE, BrainLaneProvider.CHATGPT)) // 2.3.0 image fix
         assertEquals("gemini", BrainRouting.sdkProvider(BrainWork.IMAGE, BrainLaneProvider.AUTO))
         assertEquals("aimode", BrainRouting.sdkProvider(BrainWork.LIVE_INFO, BrainLaneProvider.AUTO))
@@ -244,12 +244,12 @@ class Brain2050Test {
                 .run(w, "kaam karo")
             assertTrue("$w", out is BrainOutcome.Success)
         }
-        // Live explicit strict: chuna provider/mode hi chalega
+        // 2.3.0 live research AI Mode guest fix, explicit se upar.
         val live = FakeTransport("ok")
-        BrainAdapter(live, { BrainLaneProvider.GEMINI }, { BrainMode.LOGIN })
+        BrainAdapter(live, { BrainLaneProvider.GEMINI }, { BrainMode.AUTO })
             .run(BrainWork.LIVE_INFO, "mausam")
-        assertEquals("gemini", live.lastProvider)
-        assertEquals("login", live.lastMode)
+        assertEquals("aimode", live.lastProvider)
+        assertEquals("guest", live.lastMode)
     }
 
     @Test fun mockWorkflowSdkSaareKaam() = runBlocking {

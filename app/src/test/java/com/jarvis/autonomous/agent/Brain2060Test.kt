@@ -86,7 +86,7 @@ class Brain2060Test {
         // Cooldown khatm hone par wapas pehle
         val later = plan(BrainWork.CHAT, health = health,
             now = now + BrainAuto.cooldownMs("quota_exceeded") + 1)
-        assertEquals(BrainAttempt("gemini", "guest"), later.first())
+        assertEquals(BrainAttempt("geminisdk", "guest"), later.first()) // SDK pehla
         // Safalta cooldown saaf kar deti hai
         health.record(BrainAttempt("gemini", "guest"), null, now + 2000)
         assertEquals(0L, health.cooldownUntil(BrainAttempt("gemini", "guest")))
@@ -159,18 +159,18 @@ class Brain2060Test {
     }
 
     @Test fun failParKhudDusraProvider() = runBlocking {
-        val fake = ScriptTransport { p, _ -> if (p == "gemini") "provider_unavailable" else "ok" }
+        val fake = ScriptTransport { p, _ -> if (p in setOf("geminisdk", "gemini")) "provider_unavailable" else "ok" }
         val out = BrainAdapter(fake, { BrainLaneProvider.AUTO }, { BrainMode.AUTO }, timeoutOverrideMs = 5000)
             .run(BrainWork.CHAT, "namaste")
         assertTrue(out is BrainOutcome.Success)
         assertEquals("jawab chatgpt", (out as BrainOutcome.Success).text)
-        assertEquals(listOf("gemini/guest", "chatgpt/guest"), fake.calls)
+        assertEquals(listOf("geminisdk/guest", "gemini/guest", "chatgpt/guest"), fake.calls)
     }
 
     @Test fun quotaParSwitchAurCooldownYaad() = runBlocking {
         val health = BrainHealth()
         var saved = ""
-        val fake = ScriptTransport { p, _ -> if (p == "gemini") "quota_exceeded" else "ok" }
+        val fake = ScriptTransport { p, _ -> if (p in setOf("geminisdk", "gemini")) "quota_exceeded" else "ok" }
         val adapter = BrainAdapter(fake, { BrainLaneProvider.AUTO }, { BrainMode.AUTO },
             timeoutOverrideMs = 5000,
             health = health, onHealthChanged = { saved = it.serialize() })
@@ -213,7 +213,7 @@ class Brain2060Test {
     }
 
     @Test fun khaaliJawabParSwitch() = runBlocking {
-        val fake = ScriptTransport { p, _ -> if (p == "gemini") "empty" else "ok" }
+        val fake = ScriptTransport { p, _ -> if (p in setOf("geminisdk", "gemini")) "empty" else "ok" }
         val out = BrainAdapter(fake, { BrainLaneProvider.AUTO }, { BrainMode.AUTO }, timeoutOverrideMs = 5000)
             .run(BrainWork.RESEARCH, "hi")
         assertTrue(out is BrainOutcome.Success)
@@ -221,7 +221,7 @@ class Brain2060Test {
     }
 
     @Test fun timeoutParSwitch() = runBlocking {
-        val fake = ScriptTransport { p, _ -> if (p == "gemini") "never" else "ok" }
+        val fake = ScriptTransport { p, _ -> if (p in setOf("geminisdk", "gemini")) "never" else "ok" }
         val out = BrainAdapter(fake, { BrainLaneProvider.AUTO }, { BrainMode.AUTO },
             timeoutOverrideMs = 400).run(BrainWork.CHAT, "hi")
         assertTrue(out is BrainOutcome.Success)

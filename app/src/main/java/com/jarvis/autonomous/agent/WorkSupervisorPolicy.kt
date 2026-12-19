@@ -52,7 +52,7 @@ object WorkSupervisorPolicy {
         return when {
             stuck && lastStep.isNotBlank() ->
                 "$base — atka laga, solution nikaal raha hun: $lastStep"
-            stuck -> "$base — atka laga, khud dusra tareeka nikaal raha hun"
+            stuck -> "$base — atka laga, solution nikaal raha hun, khud dusra tareeka chalega"
             lastStep.isNotBlank() -> "$base — $lastStep"
             else -> base
         }

@@ -389,7 +389,7 @@ class BrainAdapter(
                         onProgress(WorkSupervisorPolicy.statusLine(
                             work, now - start, stuck))
                     }
-                    delay(WorkSupervisorPolicy.TICK_MS)
+                    delay(statusTickMs) // default 1s, test me chhota
                 }
             }
             try {

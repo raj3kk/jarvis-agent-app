@@ -33,7 +33,10 @@ class Brain2070Test {
     }
 
     @Test fun videoBinaLoginKhaaliPlanLoginKeSaathFlow() {
-        assertTrue(plan(BrainWork.VIDEO, loggedIn = false).isEmpty())
+        // 2.3.0 video Flow fix plan bina login bhi Flow hi hai;
+        // asal lane human_required dega to signin khulega.
+        assertEquals(listOf("flow", "flow"),
+            plan(BrainWork.VIDEO, loggedIn = false).map { it.provider })
         val p = plan(BrainWork.VIDEO, loggedIn = true)
         assertEquals(listOf("flow", "flow"), p.map { it.provider })
         assertTrue(p.all { it.mode == "login" })
@@ -115,14 +118,15 @@ class Brain2070Test {
     }
 
     @Test fun videoBinaLoginHumanRequiredAurPopupTrigger() = runBlocking {
-        val fake = ScriptTransport { _, _ -> "ok" }
+        // Asal Flow lane bina login human_required deti hai.
+        val fake = ScriptTransport { p, _ -> if (p == "flow") "human" else "ok" }
         var popup = 0
         val out = BrainAdapter(fake, { BrainLaneProvider.AUTO }, { BrainMode.AUTO },
             timeoutOverrideMs = 5000, onLoginNeeded = { popup++ })
             .run(BrainWork.VIDEO, "baarish")
         assertTrue(out is BrainOutcome.Failure)
         assertEquals("human_required", (out as BrainOutcome.Failure).code)
-        assertTrue(fake.calls.isEmpty()) // login lane chala hi nahi
+        assertEquals(listOf("flow/login"), fake.calls) // Flow fix lane hi chali
         assertEquals(1, popup)
     }
 

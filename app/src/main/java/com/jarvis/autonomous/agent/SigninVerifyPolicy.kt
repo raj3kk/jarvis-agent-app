@@ -18,8 +18,7 @@ object SigninVerifyPolicy {
         if (h == "accounts.google.com") return false
         return when (provider.lowercase()) {
             "gemini" -> h == "gemini.google.com"
-            "flow" -> h == "labs.google" || h.endsWith(".labs.google") ||
-                h.endsWith(".google.com")
+            "flow" -> h == "labs.google" || h.endsWith(".labs.google")
             "chatgpt" -> h == "chatgpt.com" || h.endsWith(".chatgpt.com") ||
                 h == "chat.openai.com"
             "aistudio" -> h == "aistudio.google.com"
