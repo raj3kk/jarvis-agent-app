@@ -19,22 +19,24 @@ class Brain2060Test {
     ) = BrainAuto.plan(work, choice, mode, loggedIn, health, now)
 
     @Test fun kaamAnusarKram() {
-        assertEquals("gemini", plan(BrainWork.CHAT).first().provider)
-        assertEquals("chatgpt", plan(BrainWork.CODE).first().provider)
-        assertEquals("chatgpt", plan(BrainWork.WEBSITE).first().provider)
-        assertEquals("chatgpt", plan(BrainWork.LONGTERM).first().provider)
-        assertEquals("gemini", plan(BrainWork.RESEARCH).first().provider)
+        // 2.3.0: text kaam SDK guest lane pehle, fail par browser lane.
+        assertEquals("geminisdk", plan(BrainWork.CHAT).first().provider)
+        assertEquals("geminisdk", plan(BrainWork.CODE).first().provider)
+        assertEquals("geminisdk", plan(BrainWork.WEBSITE).first().provider)
+        assertEquals("geminisdk", plan(BrainWork.LONGTERM).first().provider)
+        assertEquals("geminisdk", plan(BrainWork.RESEARCH).first().provider)
         assertEquals("aimode", plan(BrainWork.LIVE_INFO).first().provider)
         assertEquals("guest", plan(BrainWork.LIVE_INFO).first().mode)
         assertEquals("gemini", plan(BrainWork.IMAGE).first().provider)
-        // 2.0.7 J3: bina login video plan khaali (login lane
-        // HUMAN_SIGNIN deta tha); login ke saath Flow x2 retry.
-        assertTrue(plan(BrainWork.VIDEO).isEmpty())
+        // 2.3.0: video Flow fix — bina login bhi Flow lane, human
+        // par full-screen signin khulega; login ke saath Flow x2.
+        assertEquals(listOf("flow", "flow"),
+            plan(BrainWork.VIDEO).map { it.provider })
         assertEquals(listOf("flow", "flow"),
             plan(BrainWork.VIDEO, loggedIn = true).map { it.provider })
         assertTrue(plan(BrainWork.VIDEO, loggedIn = true).all { it.mode == "login" })
         assertEquals("aimode", plan(BrainWork.FILE).first().provider)
-        assertEquals("gemini", plan(BrainWork.EXECUTOR).first().provider)
+        assertEquals("geminisdk", plan(BrainWork.EXECUTOR).first().provider)
         // Har kaam me rasta hai; login ke saath backup bhi
         // (2.0.7: bina login image/file guest-ekmatra sach hai).
         for (w in BrainWork.entries) {
@@ -45,7 +47,9 @@ class Brain2060Test {
 
     @Test fun modeAutoLoginHaalatDekhKar() {
         assertEquals("guest", plan(BrainWork.CHAT, loggedIn = false).first().mode)
-        assertEquals("login", plan(BrainWork.CHAT, loggedIn = true).first().mode)
+        // SDK guest pehla rasta login ho tab bhi (live partial tez).
+        assertEquals("guest", plan(BrainWork.CHAT, loggedIn = true).first().mode)
+        assertEquals("geminisdk", plan(BrainWork.CHAT, loggedIn = true).first().provider)
         // Guide-fix G-8: explicit mode STRICT, dusra mode backup nahi
         val guestFirst = plan(BrainWork.CHAT, mode = BrainMode.GUEST, loggedIn = true)
         assertTrue(guestFirst.all { it.mode == "guest" })
@@ -56,17 +60,18 @@ class Brain2060Test {
     @Test fun explicitProviderStrict() {
         val p = plan(BrainWork.CHAT, choice = BrainLaneProvider.CHATGPT)
         assertTrue(p.all { it.provider == "chatgpt" })
-        // Flow+Guest explicit combo chal nahi sakta — khaali plan, chup switch nahi
+        // 2.3.0: image Gemini fix explicit Flow choice se upar hai.
         val img = plan(BrainWork.IMAGE, choice = BrainLaneProvider.FLOW, mode = BrainMode.GUEST)
-        assertTrue(img.isEmpty())
+        assertTrue(img.isNotEmpty() && img.all { it.provider == "gemini" })
         // File LOGIN strict: guest upload kabhi nahi (G-9 privacy)
         val file = plan(BrainWork.FILE, mode = BrainMode.LOGIN)
         assertTrue(file.isNotEmpty() && file.all { it.mode == "login" })
         assertFalse(file.any { it.provider == "aimode" })
-        // Live explicit bhi strict
-        val live = plan(BrainWork.LIVE_INFO, choice = BrainLaneProvider.GEMINI,
-            mode = BrainMode.LOGIN)
-        assertEquals(listOf(BrainAttempt("gemini", "login")), live)
+        // 2.3.0: live research AI Mode guest fix — explicit Gemini
+        // choice bhi aimode guest hi chalega.
+        val live = plan(BrainWork.LIVE_INFO, choice = BrainLaneProvider.GEMINI)
+        assertTrue(live.isNotEmpty() &&
+            live.all { it.provider == "aimode" && it.mode == "guest" })
     }
 
     @Test fun cooldownWalaPeecheAurYaadPersist() {
@@ -81,7 +86,7 @@ class Brain2060Test {
         // Cooldown khatm hone par wapas pehle
         val later = plan(BrainWork.CHAT, health = health,
             now = now + BrainAuto.cooldownMs("quota_exceeded") + 1)
-        assertEquals(BrainAttempt("gemini", "guest"), later.first())
+        assertEquals(BrainAttempt("geminisdk", "guest"), later.first()) // SDK pehla
         // Safalta cooldown saaf kar deti hai
         health.record(BrainAttempt("gemini", "guest"), null, now + 2000)
         assertEquals(0L, health.cooldownUntil(BrainAttempt("gemini", "guest")))
@@ -154,18 +159,18 @@ class Brain2060Test {
     }
 
     @Test fun failParKhudDusraProvider() = runBlocking {
-        val fake = ScriptTransport { p, _ -> if (p == "gemini") "provider_unavailable" else "ok" }
+        val fake = ScriptTransport { p, _ -> if (p in setOf("geminisdk", "gemini")) "provider_unavailable" else "ok" }
         val out = BrainAdapter(fake, { BrainLaneProvider.AUTO }, { BrainMode.AUTO }, timeoutOverrideMs = 5000)
             .run(BrainWork.CHAT, "namaste")
         assertTrue(out is BrainOutcome.Success)
         assertEquals("jawab chatgpt", (out as BrainOutcome.Success).text)
-        assertEquals(listOf("gemini/guest", "chatgpt/guest"), fake.calls)
+        assertEquals(listOf("geminisdk/guest", "gemini/guest", "chatgpt/guest"), fake.calls)
     }
 
     @Test fun quotaParSwitchAurCooldownYaad() = runBlocking {
         val health = BrainHealth()
         var saved = ""
-        val fake = ScriptTransport { p, _ -> if (p == "gemini") "quota_exceeded" else "ok" }
+        val fake = ScriptTransport { p, _ -> if (p in setOf("geminisdk", "gemini")) "quota_exceeded" else "ok" }
         val adapter = BrainAdapter(fake, { BrainLaneProvider.AUTO }, { BrainMode.AUTO },
             timeoutOverrideMs = 5000,
             health = health, onHealthChanged = { saved = it.serialize() })
@@ -208,7 +213,7 @@ class Brain2060Test {
     }
 
     @Test fun khaaliJawabParSwitch() = runBlocking {
-        val fake = ScriptTransport { p, _ -> if (p == "gemini") "empty" else "ok" }
+        val fake = ScriptTransport { p, _ -> if (p in setOf("geminisdk", "gemini")) "empty" else "ok" }
         val out = BrainAdapter(fake, { BrainLaneProvider.AUTO }, { BrainMode.AUTO }, timeoutOverrideMs = 5000)
             .run(BrainWork.RESEARCH, "hi")
         assertTrue(out is BrainOutcome.Success)
@@ -216,7 +221,7 @@ class Brain2060Test {
     }
 
     @Test fun timeoutParSwitch() = runBlocking {
-        val fake = ScriptTransport { p, _ -> if (p == "gemini") "never" else "ok" }
+        val fake = ScriptTransport { p, _ -> if (p in setOf("geminisdk", "gemini")) "never" else "ok" }
         val out = BrainAdapter(fake, { BrainLaneProvider.AUTO }, { BrainMode.AUTO },
             timeoutOverrideMs = 400).run(BrainWork.CHAT, "hi")
         assertTrue(out is BrainOutcome.Success)

@@ -109,11 +109,13 @@ object Skydive213Policy {
     // G4: Live sach-line — 6 asal tool, audio Google, free-tier
     // data-use, 9-min cap. Purani "koi action nahi hoga" jhooth thi.
     fun liveTruthLine(): String =
-        "Live mode on hai — seedhi awaaz me baat hogi. Chhote kaam ho sakte hain: " +
-        "torch, volume, media control, Gmail padhna, Drive padhna aur website check. " +
-        "Paisa, send ya delete Live se nahi hoga. Tumhari awaaz Google ko jaati hai; " +
-        "free tier par Google data sudhaar ke liye use kar sakta hai. " +
-        "Ek session zyada se zyada 9 minute chalega."
+        "Live mode on hai bhai — Gemini 4 Live se seedhi awaaz me baat hogi, " +
+        "samajh ke bolega. Command doge to browser me kaam bhi karvayega " +
+        "(image Gemini, video Flow, live research AI Mode guest). Chhote kaam: " +
+        "torch, volume, media control, Gmail padhna, Drive padhna, website check. " +
+        "Paisa, send ya delete bina confirm nahi hoga. Tumhari awaaz Google ko " +
+        "jaati hai; free tier par Google data sudhaar ke liye use kar sakta hai. " +
+        "Ek session zyada se zyada 9 minute chalega, phir khud jud jayega."
 
     fun liveSettingsLine(): String =
         "ON = mic loop rukega, Gemini se seedhi awaaz me baat hogi. " +

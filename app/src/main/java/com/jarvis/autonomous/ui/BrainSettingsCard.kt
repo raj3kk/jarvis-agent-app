@@ -32,7 +32,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jarvis.autonomous.agent.AiStudioKeyFetcher
 import com.jarvis.autonomous.agent.BrainCallback
-import com.jarvis.autonomous.agent.BrainHudSignin
+import com.jarvis.autonomous.agent.SigninCoordinator
+import com.jarvis.autonomous.agent.SigninVerifyPolicy
+import com.jarvis.autonomous.agent.GeminiGuestSdkLane
+import com.jarvis.autonomous.agent.GeminiSdkPolicy
 import com.jarvis.autonomous.agent.JarvisBrainTestRunner
 import com.jarvis.autonomous.agent.PendingBrainTask
 import com.jarvis.autonomous.agent.BrainLaneProvider
@@ -255,69 +258,26 @@ fun BrainSettingsCard(prefs: JarvisPreferences) {
                 fontSize = 12.sp
             )
 
+            Text(
+                "Live bolna default hai bhai — mic tap par Gemini 4 Live " +
+                    "(tumhari apni key), na chale to Swara wajah ke saath. " +
+                    GeminiGuestSdkLane.versionLine() + ". " +
+                    GeminiSdkPolicy.sachLine(),
+                fontSize = 12.sp
+            )
+            // 2.3.0: ek hi signin rasta — full-screen kaam wala
+            // browser, user khud login, one tap teeno automatic.
             Button(
                 enabled = !busy,
                 onClick = {
-                    val activity = BrainHudSignin.unwrapActivity(context)
-                    busy = true
-                    status = "HUD popup khul raha hai — ek baar signin, teeno automatic."
-                    scope.launch {
-                        val result = BrainHudSignin(context, prefs).run(activity)
-                        withContext(Dispatchers.Main) {
-                            busy = false
-                            loggedIn = JarvisBrain.loggedIn()
-                            status = when (result) {
-                                is BrainHudSignin.Result.Success -> result.line
-                                is BrainHudSignin.Result.Failed -> result.line
-                                is BrainHudSignin.Result.NeedVisible -> result.line +
-                                    " Neeche wale button se visible login pura karo."
-                                BrainHudSignin.Result.Cancelled ->
-                                    "Signin band kar diya bhai — password save nahi hua."
-                            }
-                        }
+                    status = SigninVerifyPolicy.startLine()
+                    if (!SigninCoordinator.start(context)) {
+                        status = "Signin screen nahi khuli bhai — " +
+                            "Jarvis dobara khol kar try karo."
                     }
                 },
                 modifier = Modifier.fillMaxWidth()
-            ) { Text("Ek baar signin — HUD popup (teeno automatic, password save nahi)") }
-
-            OutlinedButton(
-                enabled = !busy,
-                onClick = {
-                    val activity = BrainHudSignin.unwrapActivity(context)
-                    if (activity == null) {
-                        status = "Login screen nahi khul payi bhai — Jarvis dobara kholo."
-                    } else {
-                        status = "Teeno login screen khul rahi hai — ek Google signin se " +
-                            "teeno jud jayenge, password Google page par khud dalo."
-                        JarvisBrain.login(activity, object : BrainCallback {
-                            override fun onResult(result: Map<String, Any?>) {
-                                scope.launch {
-                                    loggedIn = JarvisBrain.loggedIn()
-                                    val pending = if (loggedIn)
-                                        PendingBrainTask.runAfterLogin(prefs, context) else false
-                                    withContext(Dispatchers.Main) {
-                                        status = if (loggedIn) {
-                                            "Teeno login ho gaya ✅" +
-                                                if (pending) " Ruka hua kaam bhi pura kar diya." else ""
-                                        } else "Login pura nahi hua bhai — dobara try karo."
-                                    }
-                                }
-                            }
-                            override fun onError(code: String, wajah: String) {
-                                scope.launch(Dispatchers.Main) {
-                                    status = BrainRouting.errorLine(code, wajah)
-                                }
-                            }
-                            override fun onHumanRequired(wajah: String) {
-                                scope.launch(Dispatchers.Main) {
-                                    status = BrainRouting.errorLine("human_required", wajah)
-                                }
-                            }
-                        })
-                    }
-                },
-                modifier = Modifier.fillMaxWidth()
-            ) { Text("Google page par khud dalunga (visible login, dusra rasta)") }
+            ) { Text("Ek baar signin — pura browser (teeno automatic)") }
 
             Button(
                 enabled = !busy,

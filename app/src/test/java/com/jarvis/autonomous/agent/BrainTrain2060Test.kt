@@ -118,18 +118,13 @@ class BrainTrain2060Test {
     }
 
     @Test fun signinPolicy() {
-        assertTrue(BrainSigninPolicy.originAllowed("accounts.google.com"))
-        assertFalse(BrainSigninPolicy.originAllowed("evil.example.com"))
-        assertEquals(BrainSigninPolicy.PageState.CAPTCHA,
-            BrainSigninPolicy.classify(mapOf("captcha" to true), "accounts.google.com"))
-        assertEquals(BrainSigninPolicy.PageState.OTP,
-            BrainSigninPolicy.classify(mapOf("otp" to true), "accounts.google.com"))
-        assertEquals(BrainSigninPolicy.PageState.PASSWORD,
-            BrainSigninPolicy.classify(mapOf("password" to true), "accounts.google.com"))
-        assertTrue(BrainSigninPolicy.consentLine().contains("save nahi"))
-        val chars = "secret".toCharArray()
-        BrainSigninPolicy.wipe(chars)
-        assertTrue(chars.all { it == '\u0000' })
+        // 2.3.0: credential popup remove — host allowlist + sach line.
+        assertTrue(SigninVerifyPolicy.hostAllowed("flow", "labs.google"))
+        assertFalse(SigninVerifyPolicy.hostAllowed("gemini", "evil.example.com"))
+        assertFalse(SigninVerifyPolicy.hostAllowed("gemini", "accounts.google.com"))
+        assertTrue(SigninVerifyPolicy.startLine().contains("khud login"))
+        assertTrue(SigninVerifyPolicy.startLine().contains("save karta hi nahi"))
+        assertTrue(SigninVerifyPolicy.keyConsentLine().contains("API key"))
     }
 
     private class SlowTransport : BrainTransport {

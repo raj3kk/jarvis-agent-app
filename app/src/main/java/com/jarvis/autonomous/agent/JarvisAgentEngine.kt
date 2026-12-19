@@ -624,6 +624,56 @@ class JarvisAgentEngine(
                     }
                 }
             }
+            // 2.3.0 Live command bridge: Live munh, Executor haath.
+            // Kaam BrainAdapter se (fix routing: image Gemini,
+            // video Flow, live AI Mode guest; text SDK guest pehle).
+            // Paisa/send/delete confirm bina nahi — CONFIRM_NEEDED.
+            "do_task", "browser_task", "live_info", "generate_media" -> {
+                val goal = listOf(
+                    args.optString("goal", ""), args.optString("query", ""),
+                    args.optString("prompt", ""))
+                    .firstOrNull { it.isNotBlank() } ?: ""
+                if (goal.isBlank()) {
+                    "ERROR: kaam saaf nahi diya gaya — user se poochho."
+                } else if (com.jarvis.autonomous.voice.GeminiLivePolicy
+                        .needsConfirm(name, argsJson)) {
+                    "CONFIRM_NEEDED: ye sensitive kaam hai (paisa/send/" +
+                        "delete jaisa) — user se aloud confirm karo, " +
+                        "bina haan ke aage mat badho."
+                } else {
+                    val work = when (name) {
+                        "live_info" -> BrainWork.LIVE_INFO
+                        "generate_media" ->
+                            if (args.optString("kind", "image")
+                                    .lowercase() == "video")
+                                BrainWork.VIDEO else BrainWork.IMAGE
+                        "browser_task" -> BrainWork.EXECUTOR
+                        else -> BrainWork.CHAT
+                    }
+                    val prompt = if (name == "browser_task") {
+                        val hint = args.optString("url_hint", "")
+                        "Browser me ye kaam pura karo: $goal" +
+                            if (hint.isNotBlank()) " (URL ishara: $hint)" else ""
+                    } else goal
+                    when (val out = JarvisBrain.adapter(prefs).run(work, prompt)) {
+                        is BrainOutcome.Success ->
+                            "OK: " + out.text.take(1500).ifBlank {
+                                "kaam pura ho gaya bhai" }
+                        is BrainOutcome.Failure -> "ERROR: " + out.line
+                    }
+                }
+            }
+            "stop_current_task" -> {
+                StopSignal.requestStop()
+                cancelActiveTask("Live STOP")
+                "OK: chalta kaam rok diya bhai."
+            }
+            "translate_mode" -> {
+                val lang = args.optString("target_language", "en")
+                "OK: " + com.jarvis.autonomous.voice.GeminiLivePolicy
+                    .translateSachLine(lang) +
+                    " (Translate session alag se shuru hoga.)"
+            }
             else -> "ERROR: live mode me '$name' tool nahi hai."
         }
         JarvisStateRepository.addLog("Live tool: $name -> ${result.take(200)}")

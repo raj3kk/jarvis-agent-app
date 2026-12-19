@@ -85,7 +85,18 @@ object OwnLaneEngine {
     fun containerView(): FrameLayout? = container
 
     private fun ensureContainer(activity: Activity): FrameLayout {
-        container?.let { return it }
+        container?.let { c ->
+            // Signin screen se wapas: parent na ho to decor ke
+            // peeche phir lagao (session/lane zinda rehte hain).
+            if (c.parent == null && !activity.isFinishing &&
+                !activity.isDestroyed) {
+                val decor = activity.window.decorView as ViewGroup
+                decor.addView(c, 0, FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT))
+            }
+            return c
+        }
         val c = FrameLayout(activity).apply { tag = "jarvis-apna-alag-browser" }
         val decor = activity.window.decorView as ViewGroup
         decor.addView(c, 0, FrameLayout.LayoutParams(
@@ -125,6 +136,10 @@ object OwnLaneEngine {
                 useWideViewPort = true
                 allowFileAccess = false
                 allowContentAccess = false
+                // 2.3.0: OAuth popup (ChatGPT Continue with Google)
+                // lane ke andar hi khule, usi profile me.
+                javaScriptCanOpenWindowsAutomatically = true
+                setSupportMultipleWindows(true)
             }
             JarvisBrowserSetup.applyDesktopMode(wv)
             val cm = runCatching {
@@ -147,8 +162,83 @@ object OwnLaneEngine {
                     JarvisUploadBridge.signal(false)
                     return true
                 }
+
+                override fun onCreateWindow(
+                    view: WebView?, isDialog: Boolean,
+                    isUserGesture: Boolean,
+                    resultMsg: android.os.Message?
+                ): Boolean {
+                    val parent = view ?: return false
+                    val child = WebView(parent.context)
+                    child.layoutParams = FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.MATCH_PARENT)
+                    runCatching {
+                        if (androidx.webkit.WebViewFeature.isFeatureSupported(
+                                androidx.webkit.WebViewFeature.MULTI_PROFILE)) {
+                            val name = androidx.webkit.WebViewCompat
+                                .getProfile(parent).name
+                            androidx.webkit.WebViewCompat.setProfile(child, name)
+                        }
+                    }
+                    child.settings.apply {
+                        javaScriptEnabled = true
+                        domStorageEnabled = true
+                        javaScriptCanOpenWindowsAutomatically = true
+                        setSupportMultipleWindows(true)
+                    }
+                    JarvisBrowserSetup.applyDesktopMode(child)
+                    child.webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(
+                            v: WebView?,
+                            request: android.webkit.WebResourceRequest?
+                        ): Boolean {
+                            val url = request?.url?.toString() ?: return false
+                            if (v != null) JarvisBrowserSetup
+                                .ensureSignInMode(v, url)
+                            return false
+                        }
+                        override fun onPageFinished(v: WebView?, url: String?) {
+                            cm.flush()
+                        }
+                    }
+                    child.webChromeClient = object : WebChromeClient() {
+                        override fun onCloseWindow(window: WebView?) {
+                            (window?.parent as? ViewGroup)?.removeView(window)
+                            runCatching { window?.destroy() }
+                            showLane(laneKeyOf(parent))
+                        }
+                    }
+                    ensureContainer(activity).addView(child)
+                    child.bringToFront()
+                    val transport = resultMsg?.obj as?
+                        WebView.WebViewTransport ?: return false
+                    transport.webView = child
+                    resultMsg.sendToTarget()
+                    return true
+                }
             }
             wv.webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(
+                    view: WebView?,
+                    request: android.webkit.WebResourceRequest?
+                ): Boolean {
+                    // 2.3.0 Jad 4: Google signin URL par WhopClip UA,
+                    // baaki par desktop — Browser tab wala hi niyam.
+                    val url = request?.url?.toString() ?: return false
+                    if (view != null && request.isForMainFrame) {
+                        JarvisBrowserSetup.ensureSignInMode(view, url)
+                    }
+                    return false
+                }
+                override fun onPageStarted(
+                    view: WebView?, url: String?,
+                    favicon: android.graphics.Bitmap?
+                ) {
+                    if (view != null && url != null) {
+                        JarvisBrowserSetup.ensureSignInMode(view, url)
+                    }
+                }
                 override fun onPageFinished(view: WebView?, url: String?) {
                     cm.flush()
                 }
@@ -169,6 +259,117 @@ object OwnLaneEngine {
             androidx.webkit.WebViewCompat.getProfile(webView).name
         } else "default(no-multi-profile)"
     }.getOrDefault("?")
+
+    private fun laneKeyOf(wv: WebView): String =
+        lanes.entries.firstOrNull { it.value === wv }?.key ?: ""
+
+    /** 2.3.0: active lane saamne, baaki GONE — full-screen signin ke liye. */
+    fun showLane(key: String) {
+        scope.launch {
+            for ((k, wv) in lanes) {
+                wv.visibility = if (k == key) View.VISIBLE else View.GONE
+                if (k == key) wv.bringToFront()
+            }
+        }
+    }
+
+    fun showProviderLane(provider: String, mode: String = "login") =
+        showLane(OwnBrainPolicy.laneKey(provider, mode))
+
+    /** Container ko signin screen me le jao (wahi browser, alag nahi). */
+    fun attachContainerTo(parent: ViewGroup) {
+        val c = container ?: return
+        (c.parent as? ViewGroup)?.removeView(c)
+        c.visibility = View.VISIBLE
+        parent.addView(c, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT))
+    }
+
+    /** Signin band — container alag karo, lane destroy kabhi nahi.
+     *  Agli lane() call use Main decor ke peeche phir lagayegi. */
+    fun detachContainerToDecor(activity: Activity) {
+        val c = container ?: return
+        (c.parent as? ViewGroup)?.removeView(c)
+        for ((_, wv) in lanes) wv.visibility = View.VISIBLE
+    }
+
+    /** Profile sach — chup fallback band. */
+    fun profileSachLine(): String =
+        if (runCatching {
+                androidx.webkit.WebViewFeature.isFeatureSupported(
+                    androidx.webkit.WebViewFeature.MULTI_PROFILE)
+            }.getOrDefault(false))
+            "Profile: login (kaam wala browser)"
+        else
+            "Is phone par alag profile nahi banta bhai — session ek hi rahega."
+
+    /** Sign-in button click (EN+Hindi, contains) — credential kabhi nahi. */
+    suspend fun clickSignIn(wv: WebView): Boolean {
+        val raw = eval(wv, """
+            (function(){
+              var els=[...document.querySelectorAll('button,a,[role=button]')];
+              for(var e of els){
+                var x=((e.innerText||e.getAttribute('aria-label')||'')
+                  .trim().toLowerCase());
+                if(x.length>60) continue;
+                if(x==='sign in'||x==='log in'||x==='login'||
+                   x.indexOf('continue with google')>=0||
+                   x.indexOf('sign in with google')>=0||
+                   x.indexOf('log in with google')>=0||
+                   x.indexOf('google se sign in')>=0||
+                   x.indexOf('साइन इन')>=0||x.indexOf('लॉग इन')>=0){
+                  e.click(); return 'ok';
+                }
+              }
+              return 'no';
+            })()
+        """.trimIndent())
+        return raw.contains("ok")
+    }
+
+    /** Account chooser: ek hi tile ho to auto-click, zyada hon to user chune. */
+    suspend fun clickSingleAccountTile(wv: WebView): String {
+        val raw = eval(wv, """
+            (function(){
+              var tiles=[...document.querySelectorAll(
+                '[data-identifier],li[data-authuser],div[data-identifier]')];
+              if(tiles.length===1){tiles[0].click();return 'one';}
+              return tiles.length>1?'many':'none';
+            })()
+        """.trimIndent())
+        return when {
+            raw.contains("one") -> "one"
+            raw.contains("many") -> "many"
+            else -> "none"
+        }
+    }
+
+    /** Provider pakka hai kya — sahi host + 2 sanket (SigninVerifyPolicy). */
+    suspend fun probePakka(provider: String): Boolean {
+        val wv = lane(provider, "login") ?: return false
+        val probe = evalJson(wv, PROBE_JS)
+        val host = probe.optString("host", "")
+        val flags = mutableMapOf<String, Boolean>()
+        for (k in listOf("captcha", "secureBlock", "signInButton",
+            "accountBtn", "signedIn", "signOut", "composer",
+            "email", "password")) {
+            flags[k] = probe.optBoolean(k)
+        }
+        return SigninVerifyPolicy.pakka(provider, host, flags)
+    }
+
+    suspend fun probeFlags(provider: String): Pair<String, Map<String, Boolean>> {
+        val wv = lane(provider, "login") ?: return "" to emptyMap()
+        val probe = evalJson(wv, PROBE_JS)
+        val flags = mutableMapOf<String, Boolean>()
+        for (k in listOf("captcha", "secureBlock", "signInButton",
+            "accountBtn", "signedIn", "signOut", "composer",
+            "email", "password", "accountTiles")) {
+            flags[k] = probe.optBoolean(k)
+        }
+        return probe.optString("host", "") to flags
+    }
 
     // ---------- JS madad ----------
     suspend fun eval(webView: WebView, script: String): String =
@@ -682,16 +883,46 @@ object OwnLaneEngine {
       var captcha = !!document.querySelector(
         'iframe[src*="recaptcha"],iframe[src*="hcaptcha"]') ||
         t.indexOf('unusual traffic')>=0;
-      var signBtn=[...document.querySelectorAll('button,a')].some(function(e){
-        var x=(e.innerText||'').trim().toLowerCase();
-        return x==='sign in'||x==='log in'||x==='sign in with google'||
-               x==='continue with google';
+      var secureBlock = t.indexOf('this browser or app may not be secure')>=0 ||
+        t.indexOf('disallowed_useragent')>=0;
+      function btnText(e){
+        return ((e.innerText||e.getAttribute('aria-label')||'')
+          .trim().toLowerCase());
+      }
+      var btns=[...document.querySelectorAll('button,a,[role=button]')];
+      var signBtn=btns.some(function(e){
+        var x=btnText(e);
+        return x==='sign in'||x==='log in'||x==='login'||
+               x.indexOf('sign in with google')>=0||
+               x.indexOf('continue with google')>=0||
+               x.indexOf('साइन इन')>=0||x.indexOf('लॉग इन')>=0;
+      });
+      var accountBtn=btns.some(function(e){
+        var x=btnText(e);
+        return x.indexOf('google account')>=0||
+               x.indexOf('google खाता')>=0||
+               x.indexOf('account menu')>=0||
+               x.indexOf('profile')>=0 && x.length<40;
+      }) || !!document.querySelector(
+        'img[alt*="profile" i],button img[src*="googleusercontent"]');
+      var signedIn = !!document.querySelector(
+        '[data-identifier],img[src*="googleusercontent"]');
+      var signOut = btns.some(function(e){
+        var x=btnText(e);
+        return x==='sign out'||x==='log out'||x.indexOf('साइन आउट')>=0;
       });
       var composer=!!document.querySelector(
         'div[contenteditable="true"],textarea,#prompt-textarea');
-      return JSON.stringify({captcha:captcha,
+      var email=!!document.querySelector('input[type="email"]');
+      var password=!!document.querySelector('input[type="password"]');
+      var accountTiles=!!document.querySelector(
+        '[data-identifier],li[data-authuser]');
+      return JSON.stringify({captcha:captcha, secureBlock:secureBlock,
+        signInButton:signBtn, accountBtn:accountBtn, signedIn:signedIn,
+        signOut:signOut, composer:composer, email:email, password:password,
+        accountTiles:accountTiles,
         loginWall: signBtn && location.hostname.indexOf('google.com')<0,
-        composer:composer, host:location.hostname});
+        host:location.hostname});
     })()
     """
 }

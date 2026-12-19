@@ -172,12 +172,13 @@ class Brain2080Test {
         val p = BrainTestPolicy.autoPlan(BrainWork.CHAT, loggedIn = false)
         assertTrue(p.isNotEmpty())
         assertTrue(p.all { it.mode == "guest" })
-        assertEquals("gemini", p.first().provider)
+        assertEquals("geminisdk", p.first().provider) // SDK guest pehle
     }
 
     @Test fun autoPlanLoginParLoginPehle() {
         val p = BrainTestPolicy.autoPlan(BrainWork.CHAT, loggedIn = true)
-        assertEquals("login", p.first().mode)
+        assertEquals("geminisdk", p.first().provider)
+        assertEquals("guest", p.first().mode)
     }
 
     @Test fun autoPlanFileAiModeGuestPehle() {
@@ -187,7 +188,9 @@ class Brain2080Test {
     }
 
     @Test fun autoPlanVideoBinaLoginKhaali() {
-        assertTrue(BrainTestPolicy.autoPlan(BrainWork.VIDEO, false).isEmpty())
+        // Video Flow fix plan hai, asal lane human_required degi.
+        assertEquals("flow",
+            BrainTestPolicy.autoPlan(BrainWork.VIDEO, false).first().provider)
         val p = BrainTestPolicy.autoPlan(BrainWork.VIDEO, true)
         assertEquals("flow", p.first().provider)
         assertEquals("login", p.first().mode)
@@ -249,7 +252,8 @@ class Brain2080Test {
     }
 
     @Test fun chosenProviderLiveAurFailParAglaRasta() = runBlocking {
-        val transport = ScriptTransport(failProviders = setOf("gemini"))
+        val transport = ScriptTransport(
+            failProviders = setOf("geminisdk", "gemini"))
         val chosen = mutableListOf<String>()
         val start = System.currentTimeMillis()
         val adapter = BrainAdapter(
@@ -263,18 +267,19 @@ class Brain2080Test {
         assertTrue(out is BrainOutcome.Success)
         // Pehla gemini guest fail, agla feasible chatgpt guest — dono
         // chosen live callback me, 60s window ke andar.
-        assertEquals(listOf("gemini|guest", "chatgpt|guest"), chosen)
+        assertEquals(
+            listOf("geminisdk|guest", "gemini|guest", "chatgpt|guest"), chosen)
         assertEquals(chosen, transport.calls)
         assertTrue("elapsed ${elapsed}ms window andar", elapsed < 60_000L)
         val success = out as BrainOutcome.Success
         assertEquals("chatgpt", success.provider)
         assertEquals("guest", success.mode)
-        assertEquals(2, success.attempts)
+        assertEquals(3, success.attempts)
     }
 
     @Test fun sabFailToFailedAttemptsGine() = runBlocking {
         val transport = ScriptTransport(
-            failProviders = setOf("gemini", "chatgpt", "aimode"))
+            failProviders = setOf("geminisdk", "gemini", "chatgpt", "aimode"))
         val chosen = mutableListOf<String>()
         val adapter = BrainAdapter(
             transport, { BrainLaneProvider.AUTO }, { BrainMode.AUTO },

@@ -10,7 +10,7 @@ package com.jarvis.autonomous.agent
  */
 object OwnBrainPolicy {
 
-    const val VERSION = "2.2.0-apna"
+    const val VERSION = "2.3.0-apna"
 
     fun versionLine(): String = "Jarvis apna system v$VERSION"
 
@@ -49,9 +49,9 @@ object OwnBrainPolicy {
     /** Ek signin, phir teeno kram se Sign in with Google. */
     fun signinOrder(): List<String> = listOf("Gemini", "Flow", "ChatGPT")
 
-    /** loggedIn sirf pakka saboot par — Google + Gemini verify. */
+    /** 2.3.0: loggedIn sirf 3/3 par — partial par jhootha mark nahi. */
     fun shouldMarkLoggedIn(googlePakka: Boolean, verified: List<String>): Boolean =
-        googlePakka && verified.isNotEmpty()
+        googlePakka && SigninVerifyPolicy.shouldMarkLoggedIn(verified)
 
     /** API key khud create sirf login ke baad. */
     fun keyCreateAllowed(loggedIn: Boolean): Boolean = loggedIn

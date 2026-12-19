@@ -286,6 +286,11 @@ class JarvisForegroundService : Service() {
     @Volatile
     private var liveActive: Boolean = false
     private var liveSession: GeminiLiveSession? = null
+    // 2.3.0: Live / Translate mode + target bhasha.
+    @Volatile private var liveVoiceMode:
+        com.jarvis.autonomous.voice.GeminiLivePolicy.Mode =
+        com.jarvis.autonomous.voice.GeminiLivePolicy.Mode.LIVE
+    @Volatile private var liveTargetLanguage: String = "en"
     private var liveSnapshot: AlwaysOnMicManager.LivePauseSnapshot? = null
     private var liveRecord: AudioRecord? = null
     @Volatile
@@ -1888,6 +1893,21 @@ class JarvisForegroundService : Service() {
                             // 1.4.9 (Step 1g): mic is live now —
                             // qualify for the microphone type.
                             refreshForegroundTypes()
+                            // 2.3.0 Live DEFAULT: user ke mic tap
+                            // par pehle Gemini 4 Live (apni key ho
+                            // to), fail par Swara loop wapas —
+                            // chup kabhi nahi. Mic khud nahi khulta,
+                            // ye sirf user tap ka rasta hai.
+                            if (prefs.liveModeEnabled &&
+                                prefs.apiKey.isNotBlank() && !liveActive) {
+                                startLive()
+                            } else if (prefs.liveModeEnabled &&
+                                prefs.apiKey.isBlank()) {
+                                JarvisStateRepository.addChatMessage(
+                                    "Jarvis",
+                                    com.jarvis.autonomous.voice
+                                        .GeminiLivePolicy.noKeyLine())
+                            }
                         } else {
                             micArbiter.abandon(MicOwner.LOOP)
                             voiceManager.triggerManualVoiceCommand()
@@ -2537,7 +2557,7 @@ class JarvisForegroundService : Service() {
         override fun onSetupComplete() {
             JarvisStateRepository.addDiagnostic(
                 "live", "LIVE_STARTED",
-                "Live session ready (model gemini-2.5-flash-native-audio-dialog) — 6 live tools available (http_check, gmail_read, drive_read, set_torch, set_volume, media_control)."
+                "Live session ready (model gemini-4-live) — command tools + safe tools available."
             )
             serviceScope.launch {
                 startLiveCapture()
@@ -2575,6 +2595,24 @@ class JarvisForegroundService : Service() {
             // service scope; the session continues on the response.
             serviceScope.launch {
                 val session = liveSession ?: return@launch
+                if (name == "translate_mode") {
+                    // 2.3.0: asal Translate session switch.
+                    val lang = runCatching {
+                        org.json.JSONObject(argsJson)
+                            .optString("target_language", "en")
+                    }.getOrDefault("en")
+                    session.sendFunctionResponse(callId, name,
+                        "OK: " + com.jarvis.autonomous.voice
+                            .GeminiLivePolicy.translateSachLine(lang),
+                        scheduling = "INTERRUPT")
+                    stopLiveInternal(
+                        GeminiLiveSession.EndKind.MANUAL, fallback = false)
+                    prefs.liveModeEnabled = true
+                    startLive(
+                        com.jarvis.autonomous.voice.GeminiLivePolicy
+                            .Mode.TRANSLATE, lang)
+                    return@launch
+                }
                 val result = runCatching {
                     agentEngine?.executeLiveTool(name, argsJson)
                 }.getOrNull() ?: "ERROR: engine available nahi hai."
@@ -2586,6 +2624,23 @@ class JarvisForegroundService : Service() {
             serviceScope.launch {
                 stopLiveInternal(kind, fallback = true)
             }
+        }
+
+        // 2.3.0 shown=spoken: Live transcript chat me dikhega.
+        override fun onTranscript(isInput: Boolean, text: String) {
+            JarvisStateRepository.addChatMessage(
+                if (isInput) "Tum" else "Jarvis", text)
+        }
+
+        override fun onUsage(totalTokens: Long) {
+            JarvisStateRepository.addDiagnostic(
+                "live", "LIVE_USAGE", "tokens=$totalTokens")
+        }
+
+        override fun onToolCallCancellation(ids: List<String>) {
+            JarvisStateRepository.addDiagnostic(
+                "live", "LIVE_TOOL_CANCELLED",
+                "barge-in se radd calls=${ids.size}")
         }
     }
 
@@ -2613,7 +2668,13 @@ class JarvisForegroundService : Service() {
      * chain, or provider handling — Live reads ONLY
      * prefs.apiKey, plus the provider gate above.
      */
-    private fun startLive() {
+    private fun startLive(
+        mode: com.jarvis.autonomous.voice.GeminiLivePolicy.Mode =
+            com.jarvis.autonomous.voice.GeminiLivePolicy.Mode.LIVE,
+        targetLanguage: String = "en"
+    ) {
+        liveVoiceMode = mode
+        liveTargetLanguage = targetLanguage
         if (liveActive) {
             JarvisStateRepository.addDiagnostic(
                 "live", "LIVE_ALREADY",
@@ -2637,12 +2698,14 @@ class JarvisForegroundService : Service() {
             }
             return
         }
-        if (prefs.provider != AiProvider.GEMINI || prefs.apiKey.isBlank()) {
-            prefs.liveModeEnabled = false
+        if (prefs.apiKey.isBlank()) {
             JarvisStateRepository.addDiagnostic(
                 "live", "LIVE_REFUSED",
-                "Live refused: provider is not Gemini or no Gemini key saved."
+                "Live refused: apni Gemini key nahi hai — Swara fallback."
             )
+            JarvisStateRepository.addChatMessage(
+                "Jarvis",
+                com.jarvis.autonomous.voice.GeminiLivePolicy.noKeyLine())
             return
         }
         if (!::micManager.isInitialized || !micManager.isEnabled()) {
@@ -2742,8 +2805,10 @@ class JarvisForegroundService : Service() {
             startLivePlayback()
             val session = GeminiLiveSession()
             liveSession = session
-            val ok = runCatching { session.start(prefs.apiKey, liveListener) }
-                .getOrDefault(false)
+            val ok = runCatching {
+                session.start(prefs.apiKey, liveListener,
+                    liveVoiceMode, liveTargetLanguage)
+            }.getOrDefault(false)
             if (!ok) {
                 stopLiveInternal(
                     GeminiLiveSession.EndKind.ERROR, fallback = true
@@ -2826,6 +2891,13 @@ class JarvisForegroundService : Service() {
         livePlaybackThread = null
         liveSession?.stop()
         liveSession = null
+        runCatching {
+            val am = getSystemService(Context.AUDIO_SERVICE)
+                as android.media.AudioManager
+            if (am.mode == android.media.AudioManager.MODE_IN_COMMUNICATION) {
+                am.mode = android.media.AudioManager.MODE_NORMAL
+            }
+        }
         val snapshot = liveSnapshot
         liveSnapshot = null
         liveModelSpeaking = false
@@ -2896,7 +2968,9 @@ class JarvisForegroundService : Service() {
         if (minBuf <= 0) return null
         val record = runCatching {
             AudioRecord(
-                MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                // 2.3.0 echo: VOICE_COMMUNICATION + AEC/NS/AGC
+                // (VOICE_RECOGNITION par canceller arm nahi hota).
+                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
                 16_000, AudioFormat.CHANNEL_IN_MONO,
                 AudioFormat.ENCODING_PCM_16BIT, minBuf * 2
             )
@@ -2904,6 +2978,26 @@ class JarvisForegroundService : Service() {
         if (record == null || record.state != AudioRecord.STATE_INITIALIZED) {
             runCatching { record?.release() }
             return null
+        }
+        // 2.3.0 echo: AEC+NS+AGC audio session par (device support
+        // check karke). Vivo par asal asar phone test hi batayega.
+        runCatching {
+            val sessionId = record.audioSessionId
+            if (android.media.audiofx.AcousticEchoCanceler.isAvailable()) {
+                android.media.audiofx.AcousticEchoCanceler
+                    .create(sessionId)?.enabled = true
+            }
+            if (android.media.audiofx.NoiseSuppressor.isAvailable()) {
+                android.media.audiofx.NoiseSuppressor
+                    .create(sessionId)?.enabled = true
+            }
+            if (android.media.audiofx.AutomaticGainControl.isAvailable()) {
+                android.media.audiofx.AutomaticGainControl
+                    .create(sessionId)?.enabled = true
+            }
+            val am = getSystemService(Context.AUDIO_SERVICE)
+                as android.media.AudioManager
+            am.mode = android.media.AudioManager.MODE_IN_COMMUNICATION
         }
         return record
     }

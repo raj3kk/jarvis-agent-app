@@ -35,7 +35,7 @@ interface BrainTransport {
     fun image(provider: String, mode: String, prompt: String, cb: BrainCallback)
     fun imageSimple(prompt: String, cb: BrainCallback) = image("gemini", "login", prompt, cb)
     fun imageWithSettings(prompt: String, settings: Map<String, Any?>, cb: BrainCallback) =
-        image("flow", "login", prompt, cb)
+        image("gemini", "login", prompt, cb) // 2.3.0 image Gemini fix
     fun video(prompt: String, cb: BrainCallback)
     fun videoWithSettings(prompt: String, settings: Map<String, Any?>, cb: BrainCallback) =
         video(prompt, cb)
@@ -370,18 +370,26 @@ class BrainAdapter(
     private suspend fun <T> withStatusTicker(
         work: BrainWork,
         onProgress: ((String) -> Unit)?,
+        lastProgressMs: () -> Long = { nowMs() },
         block: suspend () -> T
     ): T {
         if (onProgress == null || statusTickMs <= 0) return block()
         return coroutineScope {
             val start = nowMs()
+            // 2.3.0 Supervisor: har second check SIRF kaam chalte
+            // hue (idle fetch 0), fasa lage to screen par sach
+            // status + solution line. Kaam khatm = ticker band.
             val ticker = launch {
-                while (isActive) {
+                while (isActive &&
+                    WorkSupervisorPolicy.shouldTick(workRunning = true)) {
+                    val now = nowMs()
+                    val stuck = WorkSupervisorPolicy.isStuck(
+                        true, lastProgressMs(), now)
                     runCatching {
-                        onProgress(BrainMediaPolicy.statusLine(
-                            work, nowMs() - start))
+                        onProgress(WorkSupervisorPolicy.statusLine(
+                            work, now - start, stuck))
                     }
-                    delay(statusTickMs)
+                    delay(statusTickMs) // default 1s, test me chhota
                 }
             }
             try {
@@ -484,8 +492,15 @@ class BrainAdapter(
         val fullPrompt = BrainRouting.promptPrefix(work) + clean
         return deduped(work, fullPrompt) {
           queued(work, onProgress) {
-            val first = withStatusTicker(work, onProgress) {
-                autoLoop(work, onPartial, onProgress, goal = clean) { attempt, cb ->
+            val lastProgress = java.util.concurrent.atomic.AtomicLong(nowMs())
+            val partialTap: ((String) -> Unit)? = onPartial?.let { orig ->
+                { text: String ->
+                    lastProgress.set(nowMs()); orig(text)
+                }
+            }
+            val first = withStatusTicker(
+                work, onProgress, { lastProgress.get() }) {
+                autoLoop(work, partialTap, onProgress, goal = clean) { attempt, cb ->
                 when (work) {
                     BrainWork.IMAGE ->
                         transport.image(attempt.provider, attempt.mode, fullPrompt, cb)

@@ -19,9 +19,9 @@ class Brain2070BadaTest {
             loggedIn, BrainHealth(), 1_000_000L)
 
     @Test fun simpleBestRouting() {
-        // Image: Gemini/ChatGPT login pehle, Flow auto me nahi.
+        // 2.3.0 image Gemini fix hi, dusra provider nahi.
         val img = plan(BrainWork.IMAGE, loggedIn = true)
-        assertEquals(listOf("gemini", "chatgpt"),
+        assertEquals(listOf("gemini"),
             img.map { it.provider }.distinct())
         assertTrue(img.first().mode == "login")
         // Bina login: guest jo chal sake wahi (gemini guest), login nahi.
@@ -33,8 +33,8 @@ class Brain2070BadaTest {
         val file = plan(BrainWork.FILE, loggedIn = false)
         assertEquals("aimode", file.first().provider)
         assertEquals("guest", file.first().mode)
-        // Chat: Gemini/ChatGPT.
-        assertEquals(listOf("gemini", "chatgpt"),
+        // Chat: SDK guest pehle, phir Gemini/ChatGPT browser lane.
+        assertEquals(listOf("geminisdk", "gemini", "chatgpt"),
             plan(BrainWork.CHAT, true).map { it.provider }.distinct())
     }
 
@@ -154,7 +154,9 @@ class Brain2070BadaTest {
             { BrainMode.AUTO }, timeoutOverrideMs = 10_000)
             .run(BrainWork.LIVE_INFO, "aaj ka bhav",
                 onProgress = { progress.add(it) })
-        assertTrue(out is BrainOutcome.Success)
+        // Live AI Mode guest fix: helper+retry ke baad bhi fail
+        // ho to sach failure, SDK/gemini jawab live bol ke nahi.
+        assertTrue(out is BrainOutcome.Failure)
         assertEquals(1, fake.selfHelpCalls)
         assertTrue("progress=$progress",
             progress.any { it.contains("helper", ignoreCase = true) })

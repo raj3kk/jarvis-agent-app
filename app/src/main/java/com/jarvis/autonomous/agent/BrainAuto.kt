@@ -65,16 +65,18 @@ object BrainAuto {
 
     /** Kaam ke anusar provider kram (pehla sabse sahi jagah). */
     private fun providersFor(work: BrainWork): List<String> = when (work) {
+        // 2.3.0: text kaam SDK guest lane pehle (live streaming
+        // partial, bina login), fail par Gemini browser lane.
         BrainWork.CHAT, BrainWork.DECIDE, BrainWork.EXECUTOR ->
-            listOf("gemini", "chatgpt")
+            listOf("geminisdk", "gemini", "chatgpt")
         BrainWork.RESEARCH, BrainWork.DETAILS ->
-            listOf("gemini", "chatgpt", "aimode")
+            listOf("geminisdk", "gemini", "chatgpt")
         BrainWork.CODE, BrainWork.WEBSITE, BrainWork.LONGTERM ->
-            listOf("chatgpt", "gemini")
-        BrainWork.LIVE_INFO -> listOf("aimode", "gemini", "chatgpt")
-        // 2.0.7 bada order simple-best: image Gemini/ChatGPT login;
-        // Flow sirf explicit choice par (video ka kaam Flow hai).
-        BrainWork.IMAGE -> listOf("gemini", "chatgpt")
+            listOf("geminisdk", "chatgpt", "gemini")
+        // 2.3.0 routing pakki: live research AI Mode guest fix,
+        // image Gemini fix, video Flow fix — fallback usi lane me.
+        BrainWork.LIVE_INFO -> listOf("aimode")
+        BrainWork.IMAGE -> listOf("gemini")
         BrainWork.VIDEO -> listOf("flow")
         BrainWork.FILE -> listOf("aimode", "gemini", "chatgpt")
     }
@@ -92,6 +94,7 @@ object BrainAuto {
     /** Provider par chal sakne wala mode — jo chal hi nahi sakta wo nahi. */
     private fun capableModes(work: BrainWork, provider: String): List<String> = when (provider) {
         "aimode" -> listOf("guest")
+        "geminisdk" -> listOf("guest")
         "flow" -> listOf("login")
         else -> when {
             work == BrainWork.FILE -> listOf("login")
@@ -116,7 +119,9 @@ object BrainAuto {
         health: BrainHealth,
         nowMs: Long
     ): List<BrainAttempt> {
-        val explicitProvider = choiceProvider(work, choice)
+        // 2.3.0: fix routing explicit choice se upar hai.
+        val explicitProvider = FixedRoutingPolicy.fixedProvider(work)
+            ?: choiceProvider(work, choice)
         val explicitMode = when (mode) {
             BrainMode.LOGIN -> "login"
             BrainMode.GUEST -> "guest"
@@ -139,8 +144,13 @@ object BrainAuto {
                 // video lane_busy retry chhod kar).
                 val chosen = when {
                     explicitProvider != null && explicitMode == null ->
-                        listOf(if (loggedIn && "login" in modes) "login" else modes.firstOrNull())
-                            .filterNotNull()
+                        listOf(when {
+                            loggedIn && "login" in modes -> "login"
+                            // Fix lane bina login: guest pehle (image),
+                            // login-only (video) par login hi sach hai.
+                            !loggedIn && "guest" in modes -> "guest"
+                            else -> modes.firstOrNull()
+                        }).filterNotNull()
                     else -> modes.take(1)
                 }
                 chosen.map { BrainAttempt(p, it) }
@@ -172,8 +182,9 @@ object BrainAuto {
                 .filter { loggedIn || it.mode != "login" }
         }
         var result = attempts
-        if (work == BrainWork.VIDEO && result.isNotEmpty()) {
-            result = result + result // lane_busy par ek retry, dusra provider hai hi nahi
+        if (FixedRoutingPolicy.isFixed(work) && result.isNotEmpty()) {
+            // Fix lane me hi ek retry — dusra provider hai hi nahi.
+            result = result + result
         }
         val available = result.filter { health.cooldownUntil(it) <= nowMs }
         val cooling = result.filter { health.cooldownUntil(it) > nowMs }
@@ -276,13 +287,15 @@ object BrainAuto {
         val base = when (code.trim().lowercase()) {
             "human_required", "login_chahiye", "login_required" ->
                 if (work == BrainWork.VIDEO) {
-                    "Video ke liye login chahiye bhai — HUD popup me ek baar " +
-                        "email-password dalo (save nahi hoga), ek signin se teeno " +
-                        "automatic jud jayenge aur video khud bana dunga."
+                    "Video ke liye login chahiye bhai — pura browser khulega, " +
+                        "Google page par khud login karo (main password padhta/" +
+                        "save karta hi nahi), ek signin se teeno automatic jud " +
+                        "jayenge aur video khud bana dunga."
                 } else {
-                    "Is kaam ke liye login chahiye bhai — HUD popup me ek baar " +
-                        "email-password dalo (save nahi hoga), ek signin se teeno " +
-                        "automatic jud jayenge, phir kaam khud pura kar dunga."
+                    "Is kaam ke liye login chahiye bhai — pura browser khulega, " +
+                        "Google page par khud login karo (main password padhta/" +
+                        "save karta hi nahi), ek signin se teeno automatic jud " +
+                        "jayenge, phir kaam khud pura kar dunga."
                 }
             "quota_exceeded", "quota" ->
                 "Abhi muft seema (quota) khatm ho gayi hai bhai — kuch der baad " +

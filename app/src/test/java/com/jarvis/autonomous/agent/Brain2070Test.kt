@@ -33,7 +33,10 @@ class Brain2070Test {
     }
 
     @Test fun videoBinaLoginKhaaliPlanLoginKeSaathFlow() {
-        assertTrue(plan(BrainWork.VIDEO, loggedIn = false).isEmpty())
+        // 2.3.0 video Flow fix plan bina login bhi Flow hi hai;
+        // asal lane human_required dega to signin khulega.
+        assertEquals(listOf("flow", "flow"),
+            plan(BrainWork.VIDEO, loggedIn = false).map { it.provider })
         val p = plan(BrainWork.VIDEO, loggedIn = true)
         assertEquals(listOf("flow", "flow"), p.map { it.provider })
         assertTrue(p.all { it.mode == "login" })
@@ -53,28 +56,29 @@ class Brain2070Test {
         assertTrue(BrainAuto.totalBudgetMs(BrainWork.RESEARCH) >= 240_000L)
     }
 
-    @Test fun finalLineHudPopupKaNaam() {
+    @Test fun finalLineFullBrowserKaNaam() {
+        // 2.3.0: HUD popup remove, pura browser sach line.
         val line = BrainAuto.finalLine(BrainWork.CHAT, "human_required", "")
-        assertTrue(line.contains("HUD popup", ignoreCase = true))
-        assertFalse(line.contains("password sirf tum", ignoreCase = true))
+        assertTrue(line.contains("pura browser", ignoreCase = true))
+        assertFalse(line.contains("HUD popup", ignoreCase = true))
     }
 
     @Test fun popupThrottlePolicy() {
         val now = 10_000_000L
-        assertTrue(BrainSigninPolicy.shouldAutoPopup(
-            lastShownMs = 0L, nowMs = now, loggedIn = false, alreadyRunning = false))
+        assertTrue(SigninVerifyPolicy.shouldAutoOpen(
+            lastShownMs = 0L, nowMs = now, loggedIn = false, alreadyOpen = false))
         // Band karne ke baad 10min tak tang nahi
-        assertFalse(BrainSigninPolicy.shouldAutoPopup(
+        assertFalse(SigninVerifyPolicy.shouldAutoOpen(
             lastShownMs = now - 60_000L, nowMs = now,
-            loggedIn = false, alreadyRunning = false))
-        assertTrue(BrainSigninPolicy.shouldAutoPopup(
+            loggedIn = false, alreadyOpen = false))
+        assertTrue(SigninVerifyPolicy.shouldAutoOpen(
             lastShownMs = now - 11 * 60_000L, nowMs = now,
-            loggedIn = false, alreadyRunning = false))
+            loggedIn = false, alreadyOpen = false))
         // Login hai ya popup chal raha hai to nahi
-        assertFalse(BrainSigninPolicy.shouldAutoPopup(
-            lastShownMs = 0L, nowMs = now, loggedIn = true, alreadyRunning = false))
-        assertFalse(BrainSigninPolicy.shouldAutoPopup(
-            lastShownMs = 0L, nowMs = now, loggedIn = false, alreadyRunning = true))
+        assertFalse(SigninVerifyPolicy.shouldAutoOpen(
+            lastShownMs = 0L, nowMs = now, loggedIn = true, alreadyOpen = false))
+        assertFalse(SigninVerifyPolicy.shouldAutoOpen(
+            lastShownMs = 0L, nowMs = now, loggedIn = false, alreadyOpen = true))
     }
 
     private class ScriptTransport(
@@ -114,14 +118,15 @@ class Brain2070Test {
     }
 
     @Test fun videoBinaLoginHumanRequiredAurPopupTrigger() = runBlocking {
-        val fake = ScriptTransport { _, _ -> "ok" }
+        // Asal Flow lane bina login human_required deti hai.
+        val fake = ScriptTransport { p, _ -> if (p == "flow") "human" else "ok" }
         var popup = 0
         val out = BrainAdapter(fake, { BrainLaneProvider.AUTO }, { BrainMode.AUTO },
             timeoutOverrideMs = 5000, onLoginNeeded = { popup++ })
             .run(BrainWork.VIDEO, "baarish")
         assertTrue(out is BrainOutcome.Failure)
         assertEquals("human_required", (out as BrainOutcome.Failure).code)
-        assertTrue(fake.calls.isEmpty()) // login lane chala hi nahi
+        assertEquals(listOf("flow/login"), fake.calls) // Flow fix lane hi chali
         assertEquals(1, popup)
     }
 
