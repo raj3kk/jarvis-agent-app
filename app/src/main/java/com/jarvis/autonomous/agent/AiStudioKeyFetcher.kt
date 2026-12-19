@@ -112,6 +112,17 @@ class AiStudioKeyFetcher(
         return Result.Saved(AiStudioKeyPolicy.successLine())
     }
 
+    /** 2.3.1: purani key pehle verify — sahi ho to wahi rakho
+     *  (line sach: purani verify), galat ho to nayi banao. */
+    suspend fun verifyExistingOrFetch(): Pair<Result, Boolean> {
+        val existing = prefs.apiKey
+        if (existing.isNotBlank() && verifyKey(existing)) {
+            return Result.Saved(
+                "Pehle wali API key check karke sahi mili bhai.") to false
+        }
+        return fetchAndSave() to true
+    }
+
     suspend fun fetchAndSave(): Result {
         return try {
             var state = runProbe(null)

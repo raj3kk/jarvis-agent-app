@@ -182,9 +182,12 @@ class Brain2080Test {
     }
 
     @Test fun autoPlanFileAiModeGuestPehle() {
-        val p = BrainTestPolicy.autoPlan(BrainWork.FILE, loggedIn = false)
-        assertEquals(BrainAttempt("aimode", "guest"), p.first())
-        assertTrue(p.all { it.mode == "guest" })
+        // 2.3.1 naam purana, sach naya: file login lane hi.
+        assertTrue(BrainTestPolicy.autoPlan(
+            BrainWork.FILE, loggedIn = false).isEmpty())
+        val p = BrainTestPolicy.autoPlan(BrainWork.FILE, loggedIn = true)
+        assertEquals(BrainAttempt("gemini", "login"), p.first())
+        assertTrue(p.all { it.mode == "login" })
     }
 
     @Test fun autoPlanVideoBinaLoginKhaali() {
@@ -304,7 +307,8 @@ class Brain2080Test {
         )
         val out = adapter.fileChat("ye padho",
             listOf("a.pdf" to byteArrayOf(1, 2, 3)))
-        assertTrue(out is BrainOutcome.Success)
-        assertEquals(listOf("aimode|guest"), chosen)
+        // 2.3.1 bina login file guest nahi jayegi — sach fail.
+        assertTrue(out is BrainOutcome.Failure)
+        assertTrue(chosen.isEmpty())
     }
 }

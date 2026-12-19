@@ -28,6 +28,13 @@ object GeminiGuestSdkLane {
         private set
     private val generation = AtomicLong(0L)
     @Volatile private var lastSection: String = ""
+    // 2.3.1 captcha dobara-ask: solve ke baad wahi sawal ek baar.
+    private data class PendingCaptcha(
+        val prompt: String, val work: BrainWork,
+        val cb: BrainCallback, val deep: Boolean, val gen: Long)
+    @Volatile private var pendingCaptcha: PendingCaptcha? = null
+    @Volatile private var activeDone: AtomicBoolean? = null
+    @Volatile private var activeCb: BrainCallback? = null
 
     fun init(context: Context) {
         val activity = context as? Activity ?: return
@@ -41,6 +48,19 @@ object GeminiGuestSdkLane {
                     JarvisStateRepository.addDiagnostic(
                         "brain", "SDK_GUEST_READY",
                         "GeminiBrainSDK ${GeminiBrain.version()} taiyaar")
+                    // Captcha solve hua: browser chhupao, wahi
+                    // sawal dobara chalao (jhoothi line sach bani).
+                    val pending = pendingCaptcha
+                    if (pending != null && captchaNeeded) {
+                        pendingCaptcha = null
+                        captchaNeeded = false
+                        runCatching { b.hideBrowser() }
+                        pending.cb.onProgress(
+                            "Captcha ho gaya — wahi sawal dobara " +
+                                "bhej raha hun…")
+                        chatInternal(pending.prompt, pending.work,
+                            pending.cb, pending.deep, captchaRetries = 1)
+                    }
                 }
                 override fun onCaptchaNeeded(message: String?) {
                     captchaNeeded = true
@@ -56,11 +76,12 @@ object GeminiGuestSdkLane {
                         (message ?: "sdk error").take(160))
                 }
             })
-            if (!attached) {
-                val decor = activity.window.decorView as ViewGroup
-                b.attachTo(decor)
-                attached = true
-            }
+            // 2.3.1: activity recreate ho to mare decor par atka
+            // na rahe — har init par taaza decor se attach.
+            runCatching { b.detach() }
+            val decor = activity.window.decorView as ViewGroup
+            b.attachTo(decor)
+            attached = true
         }.onFailure { e ->
             JarvisStateRepository.addDiagnostic(
                 "brain", "SDK_GUEST_INIT_FAIL",
@@ -90,9 +111,20 @@ object GeminiGuestSdkLane {
         runCatching { brain?.newChat() }
     }
 
-    /** STOP: SDK me cancel API nahi — result ignore, lane dusri milegi. */
+    /** STOP asal: generation badhe + active callback ko cancelled
+     *  turant mile (adapter 90s atka na rahe), peeche ka result
+     *  generation se ignore hoga. */
     fun stopCurrent() {
         generation.incrementAndGet()
+        pendingCaptcha = null
+        val done = activeDone; val cb = activeCb
+        activeDone = null; activeCb = null
+        if (done != null && cb != null &&
+            done.compareAndSet(false, true)) {
+            runCatching { cb.onError("cancelled", "Kaam rok diya bhai.") }
+        }
+        runCatching { brain?.hideBrowser() }
+        captchaNeeded = false
     }
 
     fun detach() {
@@ -105,7 +137,15 @@ object GeminiGuestSdkLane {
      * Queue seema Jarvis pehle roke (SDK 20 se pehle), taaki IP
      * garam na ho. Error par code sach ke saath, fallback upar.
      */
-    fun chat(prompt: String, work: BrainWork, cb: BrainCallback) {
+    fun chat(
+        prompt: String, work: BrainWork, cb: BrainCallback,
+        deep: Boolean = false
+    ) = chatInternal(prompt, work, cb, deep, captchaRetries = 0)
+
+    private fun chatInternal(
+        prompt: String, work: BrainWork, cb: BrainCallback,
+        deep: Boolean, captchaRetries: Int
+    ) {
         val b = brain
         if (b == null || !attached) {
             cb.onError("provider_unavailable",
@@ -120,7 +160,10 @@ object GeminiGuestSdkLane {
         }
         val gen = generation.get()
         val done = AtomicBoolean(false)
-        val model = GeminiSdkPolicy.modelFor(work)
+        activeDone = done; activeCb = cb
+        val model = GeminiSdkPolicy.modelFor(work, deep)
+        cb.onProgress("Model: " +
+            GeminiSdkPolicy.modelLabel(model))
         cb.onProgress("Gemini guest lane jawab de rahi hai…")
         runCatching {
             b.ask(model, prompt, object : GeminiBrain.Callback {
@@ -152,7 +195,23 @@ object GeminiGuestSdkLane {
                         GeminiSdkPolicy.FailKind.CAPTCHA -> {
                             captchaNeeded = true
                             runCatching { b.showBrowser() }
-                            cb.onHumanRequired(GeminiSdkPolicy.captchaLine())
+                            if (MissFix231Policy.captchaRetryAllowed(
+                                    captchaRetries)) {
+                                // Callback zinda rakho: solve par
+                                // onReady wahi sawal dobara chalega.
+                                // Signin screen nahi khulegi.
+                                done.set(false)
+                                pendingCaptcha = PendingCaptcha(
+                                    prompt, work, cb, deep, gen)
+                                cb.onProgress(
+                                    GeminiSdkPolicy.captchaLine())
+                            } else {
+                                cb.onHumanRequired(
+                                    "Captcha dobara aaya bhai — " +
+                                        "browser me solve karke " +
+                                        "phir bolo, main kabhi " +
+                                        "solve nahi karta.")
+                            }
                         }
                         GeminiSdkPolicy.FailKind.RATE_LIMIT ->
                             cb.onError("quota_exceeded", wajah)

@@ -28,6 +28,10 @@ interface BrainCallback {
 /** Embedded SDK ke saare kaam — Jarvis ke andar se. */
 interface BrainTransport {
     fun chat(provider: String, mode: String, prompt: String, cb: BrainCallback)
+    // 2.3.1: work bhi jaye taaki SDK model chunav asal ho
+    // (decide=flash-lite, deep=thinking-lite, baaki default).
+    fun chatWork(work: BrainWork, provider: String, mode: String,
+        prompt: String, cb: BrainCallback) = chat(provider, mode, prompt, cb)
     fun chatSimple(prompt: String, cb: BrainCallback) = chat("auto", "guest", prompt, cb)
     fun chatWithSettings(provider: String, mode: String, prompt: String,
         settings: Map<String, Any?>, cb: BrainCallback) =
@@ -274,7 +278,8 @@ class BrainAdapter(
         while (remaining.isNotEmpty()) {
             val attempt = remaining.first()
             remaining = remaining.drop(1)
-            if (attempt == previous && lastFailure?.code != "lane_busy") continue
+            // 2.3.1: fix-lane retry skip band — duplicate attempt
+            // asal retry hai, chalega (supervisor RETRY_SAME_LANE).
             val remainingMs = deadline - nowMs()
             if (tried > 0 && remainingMs <= 0) break
             if (tried > 0) {
@@ -321,10 +326,17 @@ class BrainAdapter(
                     // Guide R1/R6: human/kill/bad_request par wahi ruko —
                     // dusra login try aur captcha bulana band (G-11).
                     if (outcome.code in setOf(
-                            "human_required", "login_chahiye", "login_required")) {
-                        // 2.0.7: purana SDK message nahi — HUD popup khule.
+                            "human_required", "login_chahiye", "login_required") &&
+                        !outcome.wajah.contains("captcha", ignoreCase = true)) {
+                        // Captcha par signin screen NAHI — captcha
+                        // browser me solve hoga, login alag baat hai.
                         runCatching { onLoginNeeded() }
                     }
+                    // 2.3.1 Supervisor solution kram ASAL execute:
+                    // helper->retry usi lane->alternative->blocker.
+                    val solution = WorkSupervisorPolicy.nextSolution(tried, work)
+                    runCatching { onProgress?.invoke(
+                        "Supervisor: $solution kadam chal raha hai…") }
                     // 2.0.7 bada order: AI Mode guest atke/problem par
                     // helper se live puchho — kahan hai, kya kar raha,
                     // aage kya kare — phir agle raste par badho. Ek baar.
@@ -371,6 +383,7 @@ class BrainAdapter(
         work: BrainWork,
         onProgress: ((String) -> Unit)?,
         lastProgressMs: () -> Long = { nowMs() },
+        lastStep: () -> String = { "" },
         block: suspend () -> T
     ): T {
         if (onProgress == null || statusTickMs <= 0) return block()
@@ -379,15 +392,24 @@ class BrainAdapter(
             // 2.3.0 Supervisor: har second check SIRF kaam chalte
             // hue (idle fetch 0), fasa lage to screen par sach
             // status + solution line. Kaam khatm = ticker band.
+            var stuckEpisodes = 0
+            var wasStuck = false
             val ticker = launch {
                 while (isActive &&
                     WorkSupervisorPolicy.shouldTick(workRunning = true)) {
                     val now = nowMs()
                     val stuck = WorkSupervisorPolicy.isStuck(
                         true, lastProgressMs(), now)
+                    if (stuck && !wasStuck) stuckEpisodes++
+                    wasStuck = stuck
+                    val step = if (stuck)
+                        WorkSupervisorPolicy.nextSolution(
+                            stuckEpisodes, work).name +
+                            " — " + lastStep()
+                    else lastStep()
                     runCatching {
                         onProgress(WorkSupervisorPolicy.statusLine(
-                            work, now - start, stuck))
+                            work, now - start, stuck, step))
                     }
                     delay(statusTickMs) // default 1s, test me chhota
                 }
@@ -492,37 +514,67 @@ class BrainAdapter(
         val fullPrompt = BrainRouting.promptPrefix(work) + clean
         return deduped(work, fullPrompt) {
           queued(work, onProgress) {
+            val runStart = nowMs()
             val lastProgress = java.util.concurrent.atomic.AtomicLong(nowMs())
-            val partialTap: ((String) -> Unit)? = onPartial?.let { orig ->
-                { text: String ->
-                    lastProgress.set(nowMs()); orig(text)
+            val lastStep = java.util.concurrent.atomic.AtomicReference("")
+            val firstPartialMs = java.util.concurrent.atomic.AtomicLong(-1L)
+            // 2.3.1 choice sach line asal dikhe (chup switch nahi).
+            val sach = FixedRoutingPolicy.choiceSachLine(
+                work, when (choice()) {
+                    BrainLaneProvider.CHATGPT -> "chatgpt"
+                    BrainLaneProvider.GEMINI -> "gemini"
+                    BrainLaneProvider.FLOW -> "flow"
+                    BrainLaneProvider.AI_MODE -> "aimode"
+                    BrainLaneProvider.AUTO -> ""
+                })
+            if (sach.isNotBlank()) runCatching { onProgress?.invoke(sach) }
+            val progressTap: ((String) -> Unit)? = onProgress?.let { orig ->
+                { line: String ->
+                    lastProgress.set(nowMs())
+                    if (line.isNotBlank()) lastStep.set(line.take(60))
+                    orig(line)
                 }
             }
+            val partialTap: ((String) -> Unit)? = { text: String ->
+                lastProgress.set(nowMs())
+                if (text.isNotBlank() && firstPartialMs.get() < 0L)
+                    firstPartialMs.set(nowMs() - runStart)
+                onPartial?.invoke(text)
+            }
+            fun dispatch(prompt: String): (BrainAttempt, BrainCallback) -> Unit =
+                { attempt, cb ->
+                    when (work) {
+                        BrainWork.IMAGE ->
+                            transport.image(attempt.provider, attempt.mode, prompt, cb)
+                        BrainWork.VIDEO -> transport.videoWithSettings(
+                            prompt,
+                            mapOf("flow_settings" to mapOf(
+                                "ratio" to "9:16", "count" to "x1",
+                                "model" to "Veo 3.1 Lite"
+                            )), cb)
+                        else -> transport.chatWork(
+                            work, attempt.provider, attempt.mode, prompt, cb)
+                    }
+                }
             val first = withStatusTicker(
-                work, onProgress, { lastProgress.get() }) {
-                autoLoop(work, partialTap, onProgress, goal = clean) { attempt, cb ->
-                when (work) {
-                    BrainWork.IMAGE ->
-                        transport.image(attempt.provider, attempt.mode, fullPrompt, cb)
-                    BrainWork.VIDEO -> transport.videoWithSettings(
-                        fullPrompt,
-                        mapOf("flow_settings" to mapOf(
-                            "ratio" to "9:16", "count" to "x1", "model" to "Veo 3.1 Lite"
-                        )),
-                        cb
-                    )
-                    else -> transport.chat(attempt.provider, attempt.mode, fullPrompt, cb)
-                }
-                }
+                work, onProgress, { lastProgress.get() },
+                { lastStep.get() }) {
+                autoLoop(work, partialTap, progressTap, goal = clean,
+                    startFor = dispatch(fullPrompt))
             }
-            // bad_request: prompt saaf karke EK baar, saare provider nahi ghumana.
-            if (first is BrainOutcome.Failure && first.code == "bad_request" &&
-                clean.length > 120) {
-                val simple = clean.take(500)
-                autoLoop(work, onPartial, onProgress) { attempt, cb ->
-                    transport.chat(attempt.provider, attempt.mode, simple, cb)
-                }
+            // bad_request: prompt saaf karke EK baar USI kaam ka
+            // retry — image/video/live chat NAHI banega (P0).
+            val out = if (first is BrainOutcome.Failure &&
+                first.code == "bad_request" && clean.length > 120) {
+                autoLoop(work, partialTap, progressTap,
+                    startFor = dispatch(clean.take(500)))
             } else first
+            // Fast naap number me (daava nahi) — diag report me.
+            if (out is BrainOutcome.Success && firstPartialMs.get() >= 0L)
+                out.copy(settingsReport = out.settingsReport.ifBlank {
+                    MissFix231Policy.timingLine(
+                        work, firstPartialMs.get(), nowMs() - runStart) })
+            else out
           }
         }
     }
@@ -565,13 +617,16 @@ class BrainAdapter(
             it.first + ":" + it.second.size }
         return deduped(BrainWork.FILE, fileKey) {
         queued(BrainWork.FILE, onProgress) {
-          withStatusTicker(BrainWork.FILE, onProgress) {
-            autoLoop(BrainWork.FILE, onPartial, onProgress, goal = clean) { attempt, cb ->
-            if (attempt.provider == "aimode" && attempt.mode == "guest") {
-                transport.chatWithFilesGuest(clean, files, cb)
-            } else {
+          val lastProgress = java.util.concurrent.atomic.AtomicLong(nowMs())
+          val progressTap: ((String) -> Unit)? = onProgress?.let { orig ->
+            { line: String -> lastProgress.set(nowMs()); orig(line) } }
+          val partialTap: ((String) -> Unit)? = { text: String ->
+            lastProgress.set(nowMs()); onPartial?.invoke(text) }
+          withStatusTicker(BrainWork.FILE, onProgress,
+              { lastProgress.get() }) {
+            // 2.3.1: file sirf login lane (asal upload).
+            autoLoop(BrainWork.FILE, partialTap, progressTap, goal = clean) { attempt, cb ->
                 transport.chatWithFiles(attempt.provider, attempt.mode, clean, files, cb)
-            }
             }
           }
         }

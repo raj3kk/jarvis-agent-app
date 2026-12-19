@@ -29,10 +29,11 @@ class Brain2070BadaTest {
         assertTrue(imgGuest.isNotEmpty() && imgGuest.none { it.mode == "login" })
         // Video: Flow hi.
         assertTrue(plan(BrainWork.VIDEO, true).all { it.provider == "flow" })
-        // File analysis: AI Mode guest pehle (bina login bhi).
-        val file = plan(BrainWork.FILE, loggedIn = false)
-        assertEquals("aimode", file.first().provider)
-        assertEquals("guest", file.first().mode)
+        // 2.3.1 File: login lane hi (guest upload hota nahi tha).
+        assertTrue(plan(BrainWork.FILE, loggedIn = false).isEmpty())
+        val file = plan(BrainWork.FILE, loggedIn = true)
+        assertEquals("gemini", file.first().provider)
+        assertEquals("login", file.first().mode)
         // Chat: SDK guest pehle, phir Gemini/ChatGPT browser lane.
         assertEquals(listOf("geminisdk", "gemini", "chatgpt"),
             plan(BrainWork.CHAT, true).map { it.provider }.distinct())

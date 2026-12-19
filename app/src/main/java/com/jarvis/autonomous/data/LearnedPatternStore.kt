@@ -324,6 +324,23 @@ class LearnedPatternStore(private val storage: PatternStorage) {
         synchronized(lock) {
             rebuildIndexesIfNeededLocked()
             val index = loadInstructionIndexLocked()
+            // 2.3.1 dedup: wahi instruction dobara nahi judegi —
+            // useCount badhega, store duplicate se nahi bharega.
+            val existing = index.instructions.values.firstOrNull {
+                it.enabled && it.text.equals(record.text, ignoreCase = true)
+            }
+            if (existing != null) {
+                val old = getInstruction(existing.id)
+                if (old != null) {
+                    val updated = old.copy(
+                        useCount = old.useCount + 1, lastUsedAtMs = now)
+                    storage.writeInstruction(updated.id,
+                        updated.toJson().toString())
+                    index.instructions[updated.id] = metaOf(updated)
+                    saveInstructionIndexLocked(index)
+                    return updated
+                }
+            }
             if (index.instructions.size >= MAX_INSTRUCTIONS) return null
             if (!storage.writeInstruction(id, record.toJson().toString())) return null
             index.instructions[id] = metaOf(record)

@@ -285,11 +285,12 @@ class Brain2050Test {
             .fileChat("saar batao", listOf("a.pdf" to byteArrayOf(1, 2)))
         assertTrue(out is BrainOutcome.Failure)
         assertEquals(0, fake.calls)
-        // Auto file guest AI Mode pehle
+        // 2.3.1 Auto file bina login: guest upload band, sach
+        // human_required, koi lane nahi chalegi.
         val fake2 = FakeTransport("ok")
         val out2 = BrainAdapter(fake2, { BrainLaneProvider.AUTO }, { BrainMode.AUTO })
             .fileChat("saar batao", listOf("a.pdf" to byteArrayOf(1, 2)))
-        assertTrue(out2 is BrainOutcome.Success)
-        assertEquals("aimode", fake2.lastProvider)
+        assertTrue(out2 is BrainOutcome.Failure)
+        assertEquals(0, fake2.calls)
     }
 }

@@ -4646,7 +4646,9 @@ fun AiBrainSettingsScreen(
                 prefs.confirmSensitiveActions = confirmSensitive
                 prefs.speakIntermediateSteps = speakIntermediate
                 prefs.swaraEnabled = swaraOn
-                prefs.liveModeEnabled = liveOn
+                // 2.3.1: stale toggle Save par wapas na likhe —
+                // sirf chhua gaya toggle hi default badle.
+                if (liveTouched) prefs.liveModeEnabled = liveOn
                 prefs.stepDelayMs = stepDelay.toLong()
                 onSettingsUpdated()
                 // 1.4.5 (item 6): the OFF card reads this flow —

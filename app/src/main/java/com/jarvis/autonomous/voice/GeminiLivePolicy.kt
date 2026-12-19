@@ -70,9 +70,14 @@ object GeminiLivePolicy {
     /** Sensitive tool Live se seedha kabhi nahi — confirm+STOP Executor me. */
     fun needsConfirm(toolName: String, argsJson: String): Boolean {
         val a = argsJson.lowercase()
-        return listOf("paisa", "payment", "upi", "delete", "bhejo",
-            "send", "otp", "password", "pin").any { a.contains(it) } &&
-            toolName in setOf("do_task", "browser_task")
+        // 2.3.1 shabd-seema: "sendwich" par confirm nahi,
+        // "send karo" par hai. generate_media/live_info bhi gate me.
+        val sensitive = Regex(
+            "\\b(paisa|payment|upi|delete|bhejo|send|otp|password|pin)\\b")
+            .containsMatchIn(a)
+        return sensitive &&
+            toolName in setOf("do_task", "browser_task",
+                "generate_media", "live_info")
     }
 
     /** Error pehchan — key galat / project permission / quota alag sach. */

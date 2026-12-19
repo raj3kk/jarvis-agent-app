@@ -35,12 +35,14 @@ class Brain2060Test {
         assertEquals(listOf("flow", "flow"),
             plan(BrainWork.VIDEO, loggedIn = true).map { it.provider })
         assertTrue(plan(BrainWork.VIDEO, loggedIn = true).all { it.mode == "login" })
-        assertEquals("aimode", plan(BrainWork.FILE).first().provider)
+        assertTrue(plan(BrainWork.FILE).isEmpty()) // 2.3.1 file login bina nahi
+        assertEquals("gemini", plan(BrainWork.FILE, loggedIn = true).first().provider)
         assertEquals("geminisdk", plan(BrainWork.EXECUTOR).first().provider)
         // Har kaam me rasta hai; login ke saath backup bhi
         // (2.0.7: bina login image/file guest-ekmatra sach hai).
         for (w in BrainWork.entries) {
-            if (w != BrainWork.VIDEO) assertTrue("$w rasta", plan(w).isNotEmpty())
+            if (w != BrainWork.VIDEO && w != BrainWork.FILE)
+                assertTrue("$w rasta", plan(w).isNotEmpty())
             assertTrue("$w backup login-ke-saath", plan(w, loggedIn = true).size >= 2)
         }
     }
@@ -257,14 +259,14 @@ class Brain2060Test {
     }
 
     @Test fun fileFailParDusraRasta() = runBlocking {
-        val fake = ScriptTransport { p, _ -> if (p == "aimode") "provider_unavailable" else "ok" }
+        val fake = ScriptTransport { p, _ -> if (p == "gemini") "provider_unavailable" else "ok" }
         // 2.0.7: login backup raste tabhi jab session ho; bina
         // login file guest-ekmatra hai (login lane HUMAN_SIGNIN).
         val out = BrainAdapter(fake, { BrainLaneProvider.AUTO }, { BrainMode.AUTO },
             timeoutOverrideMs = 5000, loggedIn = { true })
             .fileChat("saar", listOf("a.pdf" to byteArrayOf(1)))
         assertTrue(out is BrainOutcome.Success)
-        assertEquals("aimode/guest", fake.calls.first())
+        assertEquals("gemini/login", fake.calls.first())
         assertTrue(fake.calls.size >= 2)
     }
 

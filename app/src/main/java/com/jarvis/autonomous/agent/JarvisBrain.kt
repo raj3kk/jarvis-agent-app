@@ -131,11 +131,19 @@ object JarvisBrain : BrainTransport {
         return p to OwnBrainPolicy.resolveMode(p, mode, loggedIn())
     }
 
-    override fun chat(provider: String, mode: String, prompt: String, cb: BrainCallback) {
-        // 2.3.0: SDK guest lane — text chat pehla rasta, streaming
-        // partial turant. Fail par BrainAuto khud agla rasta lega.
+    override fun chat(provider: String, mode: String, prompt: String, cb: BrainCallback) =
+        chatWork(BrainWork.CHAT, provider, mode, prompt, cb)
+
+    override fun chatWork(
+        work: BrainWork, provider: String, mode: String,
+        prompt: String, cb: BrainCallback
+    ) {
+        // 2.3.1: asal chat section badla ho to SDK newChat.
+        GeminiGuestSdkLane.onSection(
+            JarvisStateRepository.currentSectionId())
         if (provider.lowercase() == "geminisdk") {
-            GeminiGuestSdkLane.chat(prompt, BrainWork.CHAT, cb)
+            GeminiGuestSdkLane.chat(prompt, work, cb,
+                MissFix231Policy.deepAsked(prompt))
             return
         }
         val (p, m) = resolve(provider, mode)
@@ -164,7 +172,8 @@ object JarvisBrain : BrainTransport {
     override fun chatWithSettings(
         provider: String, mode: String, prompt: String,
         settings: Map<String, Any?>, cb: BrainCallback
-    ) = chat(provider, mode, prompt, cb)
+    ) = chat(provider, mode,
+        prompt + MissFix231Policy.chatSettingsPromptSuffix(settings), cb)
 
     override fun image(provider: String, mode: String, prompt: String, cb: BrainCallback) {
         // 2.3.0 routing pakki: image hamesha Gemini fix.
@@ -182,7 +191,8 @@ object JarvisBrain : BrainTransport {
 
     override fun imageWithSettings(
         prompt: String, settings: Map<String, Any?>, cb: BrainCallback
-    ) = image("gemini", "login", prompt, cb) // image Gemini fix, Flow video ka hai
+    ) = image("gemini", "login",
+        prompt + MissFix231Policy.chatSettingsPromptSuffix(settings), cb)
 
     override fun video(prompt: String, cb: BrainCallback) {
         if (!loggedIn()) {
@@ -195,13 +205,25 @@ object JarvisBrain : BrainTransport {
 
     override fun videoWithSettings(
         prompt: String, settings: Map<String, Any?>, cb: BrainCallback
-    ) = video(prompt, cb)
+    ) {
+        // 2.3.1: save Flow settings padh kar lagu — naam-matra band.
+        val saved = MissFix231Policy.parseSettingsRaw(
+            prefs()?.brainFlowSettingsRaw.orEmpty())
+        val given = (settings["flow_settings"] as? Map<*, *>)
+            ?.entries?.associate { it.key.toString() to it.value.toString() }
+            ?: settings.entries.associate { it.key to it.value.toString() }
+        video(prompt + MissFix231Policy.flowSettingsPromptSuffix(
+            saved + given), cb)
+    }
 
     override fun decide(trigger: String, context: String, cb: BrainCallback) {
         val prompt = "Faisla karo. Sirf JSON do: " +
             "{\"action\":\"...\",\"reason\":\"...\",\"needs_human\":false}\n" +
             "Trigger: $trigger\nContext: $context"
-        chat("auto", "auto", prompt, cb)
+        // 2.3.1: decide chhota kaam — SDK flash-lite pehle.
+        if (GeminiGuestSdkLane.isReady())
+            GeminiGuestSdkLane.chat(prompt, BrainWork.DECIDE, cb)
+        else chat("auto", "auto", prompt, cb)
     }
 
     override fun chatWithFiles(
@@ -219,8 +241,12 @@ object JarvisBrain : BrainTransport {
     override fun chatWithFilesGuest(
         prompt: String, files: List<Pair<String, ByteArray>>, cb: BrainCallback
     ) {
-        // AI Mode guest file: guest lane, sach ke saath.
-        OwnLaneEngine.run("aimode", "guest", prompt, "file", files, cb)
+        // 2.3.1 P0: guest lane file upload hota hi nahi tha —
+        // bina-file jawab Success banta tha. Sach blocker.
+        cb.onError("human_required",
+            "File dekhne ke liye login chahiye bhai — guest lane " +
+                "file upload nahi karti, bina file dekhe jawab " +
+                "nahi dunga. Ek baar signin karo, phir file bhej do.")
     }
 
     fun chatWithUris(
@@ -241,7 +267,16 @@ object JarvisBrain : BrainTransport {
 
     override fun analyze(
         fileName: String, bytes: ByteArray, question: String, cb: BrainCallback
-    ) = chatWithFilesGuest(question, listOf(fileName to bytes), cb)
+    ) {
+        if (!loggedIn()) {
+            cb.onHumanRequired(
+                "File dekhne ke liye login chahiye bhai — ek baar " +
+                    "signin karo, phir file khud dekh kar bataunga.")
+            return
+        }
+        chatWithFiles("gemini", "login", question,
+            listOf(fileName to bytes), cb)
+    }
 
     override fun section(
         provider: String, mode: String, section: String, cb: BrainCallback
@@ -269,7 +304,8 @@ object JarvisBrain : BrainTransport {
             settings.entries.joinToString(";") { "${it.key}=${it.value}" }
         cb.onResult(mapOf(
             "state" to "done",
-            "reply" to "Flow settings Jarvis me save ho gayi bhai.",
+            "reply" to "Flow settings save ho gayi bhai — agle video " +
+                "me yahi settings lagu hongi.",
             "settings_report" to settings.keys.joinToString(",")))
     }
 
@@ -294,12 +330,16 @@ object JarvisBrain : BrainTransport {
     }
 
     override fun command(command: String, confirmed: Boolean, cb: BrainCallback) {
-        val prompt = "User command: $command\n" +
-            if (confirmed) "User ne haan bol diya hai. Kaam ka plan " +
-                "aur natija saaf likho."
-            else "Agar ye sensitive hai (paisa/delete/send) to " +
-                "confirmation maango, warna plan saaf likho."
-        chat("auto", "auto", prompt, cb)
+        val sensitive = com.jarvis.autonomous.voice.GeminiLivePolicy
+            .needsConfirm("do_task", command)
+        if (sensitive && !confirmed) {
+            cb.onHumanRequired(
+                "Ye sensitive kaam hai bhai (paisa/send/delete jaisa) — " +
+                    "haan bolo to pura karunga, bina haan ke nahi.")
+            return
+        }
+        chatWork(BrainWork.EXECUTOR, "auto", "auto",
+            "User command pura karo: $command", cb)
     }
 
     fun commandSimple(command: String, cb: BrainCallback) =
@@ -318,33 +358,78 @@ object JarvisBrain : BrainTransport {
         }
     }
 
+    // 2.3.1: profiles ek se zyada, apply asal pref badle.
+    private fun profilesMap(): MutableMap<String, Map<String, String>> {
+        val raw = prefs()?.brainSettingProfilesRaw.orEmpty()
+        val out = mutableMapOf<String, Map<String, String>>()
+        if (raw.isBlank()) return out
+        if (!raw.contains("{")) {
+            val name = raw.substringBefore("=", "jarvis-default")
+            out[name] = MissFix231Policy.parseSettingsRaw(
+                raw.substringAfter("=", ""))
+            return out
+        }
+        Regex("([^{}]+)\\{([^{}]*)\\}").findAll(raw).forEach { m ->
+            out[m.groupValues[1].trim()] =
+                MissFix231Policy.parseSettingsRaw(m.groupValues[2])
+        }
+        return out
+    }
+
+    private fun saveProfilesMap(map: Map<String, Map<String, String>>) {
+        prefs()?.brainSettingProfilesRaw = map.entries.joinToString("") {
+            (name, settings) ->
+                name + "{" + settings.entries.joinToString(";") {
+                    "${it.key}=${it.value}" } + "}"
+        }
+    }
+
     override fun saveSettingProfile(profile: Map<String, Any?>, cb: BrainCallback) {
         val name = (profile["name"] as? String)?.ifBlank { "jarvis-default" }
             ?: "jarvis-default"
-        prefs()?.brainSettingProfilesRaw =
-            name + "=" + profile.entries.joinToString(";") {
-                "${it.key}=${it.value}" }
+        val map = profilesMap()
+        map[name] = profile.entries
+            .filter { it.key != "name" && it.value != null }
+            .associate { it.key to it.value.toString() }
+        saveProfilesMap(map)
         cb.onResult(mapOf("state" to "done",
             "reply" to "Setting profile '$name' save ho gaya bhai."))
     }
 
     override fun settingProfiles(cb: BrainCallback) {
-        val raw = prefs()?.brainSettingProfilesRaw.orEmpty()
+        val names = profilesMap().keys
         cb.onResult(mapOf("state" to "done",
-            "reply" to if (raw.isBlank()) "Koi setting profile nahi hai bhai."
-            else "Setting profile: ${raw.substringBefore("=")}"))
+            "reply" to if (names.isEmpty()) "Koi setting profile nahi hai bhai."
+            else "Setting profile: " + names.joinToString(", ")))
     }
 
     override fun applySettingProfile(name: String, cb: BrainCallback) {
-        val raw = prefs()?.brainSettingProfilesRaw.orEmpty()
-        if (raw.startsWith("$name=")) cb.onResult(mapOf(
-            "state" to "done", "reply" to "Profile '$name' lagu ho gaya bhai."))
-        else cb.onError("bad_request", "Profile '$name' mila nahi bhai")
+        val settings = profilesMap()[name]
+        if (settings == null) {
+            cb.onError("bad_request", "Profile '$name' mila nahi bhai")
+            return
+        }
+        prefs()?.brainFlowSettingsRaw =
+            settings.entries.joinToString(";") { "${it.key}=${it.value}" }
+        cb.onResult(mapOf("state" to "done",
+            "reply" to "Profile '$name' lagu ho gaya bhai — " +
+                settings.entries.joinToString(", ") {
+                    "${it.key}=${it.value}" } +
+                ". Agla kaam inhi settings se hoga."))
     }
 
     override fun chatWithSettingProfile(
         profileName: String, prompt: String, cb: BrainCallback
-    ) = chat("auto", "auto", prompt, cb)
+    ) {
+        val settings = profilesMap()[profileName]
+        if (settings == null) {
+            cb.onError("bad_request", "Profile '$profileName' mila nahi bhai")
+            return
+        }
+        chat("auto", "auto", prompt +
+            MissFix231Policy.chatSettingsPromptSuffix(
+                settings.mapValues { it.value as Any? }), cb)
+    }
 
     @Volatile private var sharedHealth: BrainHealth? = null
 

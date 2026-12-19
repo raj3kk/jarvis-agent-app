@@ -21,6 +21,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
@@ -49,6 +51,8 @@ object OwnLaneEngine {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val lanes = ConcurrentHashMap<String, WebView>()
+    // 2.3.1 per-lane lock: ek WebView par do kaam takraye nahi.
+    private val laneLocks = ConcurrentHashMap<String, Mutex>()
     @Volatile private var container: FrameLayout? = null
     @Volatile private var appContext: Context? = null
     @Volatile private var activityRef: java.lang.ref.WeakReference<Activity>? = null
@@ -109,7 +113,15 @@ object OwnLaneEngine {
     /** Lane lao/banao — main thread par hi asal kaam. */
     suspend fun lane(provider: String, mode: String): WebView? {
         val key = OwnBrainPolicy.laneKey(provider, mode)
-        lanes[key]?.let { return it }
+        lanes[key]?.let { existing ->
+            // 2.3.1: signin ke baad container detached na rahe —
+            // existing lane par bhi decor ke peeche wapas lagao.
+            val act = activityRef?.get()
+            if (act != null && !act.isFinishing && !act.isDestroyed) {
+                withContext(Dispatchers.Main) { ensureContainer(act) }
+            }
+            return existing
+        }
         val activity = activityRef?.get() ?: return null
         if (activity.isFinishing || activity.isDestroyed) return null
         return withContext(Dispatchers.Main) {
@@ -292,6 +304,13 @@ object OwnLaneEngine {
         val c = container ?: return
         (c.parent as? ViewGroup)?.removeView(c)
         for ((_, wv) in lanes) wv.visibility = View.VISIBLE
+        // 2.3.1: hata kar chhodna nahi — Main decor ke peeche
+        // asal wapas lagao (JS timer/media zinda rahe).
+        val main = activityRef?.get()
+        if (main != null && !main.isFinishing && !main.isDestroyed &&
+            main !== activity) {
+            ensureContainer(main)
+        }
     }
 
     /** Profile sach — chup fallback band. */
@@ -308,6 +327,13 @@ object OwnLaneEngine {
     suspend fun clickSignIn(wv: WebView): Boolean {
         val raw = eval(wv, """
             (function(){
+              // 2.3.1: user password/OTP bhar raha ho ya captcha
+              // ho to Jarvis click karke page na ghumaye.
+              if(document.querySelector(
+                'input[type=password],input[type=email],' +
+                'iframe[src*=recaptcha],iframe[src*=hcaptcha],' +
+                'iframe[src*=turnstile],iframe[src*=cloudflare]'))
+                return 'guard';
               var els=[...document.querySelectorAll('button,a,[role=button]')];
               for(var e of els){
                 var x=((e.innerText||e.getAttribute('aria-label')||'')
@@ -414,11 +440,15 @@ object OwnLaneEngine {
             return
         }
         scope.launch {
-            runCatching { runInner(provider, mode, prompt, kind, files, cb) }
-                .onFailure { e ->
-                    cb.onError("provider_unavailable",
-                        e.message ?: "apna lane kaam ruk gaya")
-                }
+            val lock = laneLocks.getOrPut(
+                OwnBrainPolicy.laneKey(provider, mode)) { Mutex() }
+            lock.withLock {
+                runCatching { runInner(provider, mode, prompt, kind, files, cb) }
+                    .onFailure { e ->
+                        cb.onError("provider_unavailable",
+                            e.message ?: "apna lane kaam ruk gaya")
+                    }
+            }
         }
     }
 
@@ -475,7 +505,15 @@ object OwnLaneEngine {
             }
         }
         cb.onProgress("Jawab aa raha hai — turant fetch chal raha hai…")
-        awaitReply(wv, provider, prompt, kind, cb)
+        // 2.3.1 purani media baseline: page par pehle se padi
+        // tasveer/video naye kaam ka result nahi banegi.
+        val baseline = if (kind == "image" || kind == "video") {
+            val o = evalJson(wv, extractJs(provider))
+            o.optJSONArray("media")?.let { arr ->
+                (0 until arr.length()).map { arr.optString(it) }
+            } ?: emptyList()
+        } else emptyList()
+        awaitReply(wv, provider, prompt, kind, cb, baseline)
     }
 
     /** C5: cookie/modal popup band — Reject/Close pehle, khatarnak kabhi nahi. */
@@ -644,11 +682,14 @@ object OwnLaneEngine {
 
     private suspend fun awaitReply(
         wv: WebView, provider: String, prompt: String,
-        kind: String, cb: BrainCallback
+        kind: String, cb: BrainCallback,
+        baselineMedia: List<String> = emptyList()
     ) {
         val done = AtomicBoolean(false)
         var lastText = ""
         var stableCount = 0
+        var mediaStableCount = 0
+        var lastNewMedia: List<String> = emptyList()
         var lastMedia: List<String> = emptyList()
         var lastLinks: List<String> = emptyList()
 
@@ -661,7 +702,14 @@ object OwnLaneEngine {
             val links = o.optJSONArray("links")?.let { arr ->
                 (0 until arr.length()).map { arr.optString(it) }
             } ?: emptyList()
-            if (media.isNotEmpty()) lastMedia = media
+            val newMedia = MissFix231Policy.newMediaUrls(
+                baselineMedia, media)
+            if (newMedia.isNotEmpty()) lastMedia = newMedia
+            if (newMedia.isNotEmpty() && newMedia == lastNewMedia &&
+                !generating) mediaStableCount++
+            else if (newMedia != lastNewMedia) {
+                lastNewMedia = newMedia; mediaStableCount = 0
+            }
             if (links.isNotEmpty()) lastLinks = links
             val clean = if (OwnBrainPolicy.isEcho(text, prompt)) "" else text
             if (clean.isNotBlank() && clean != lastText) {
@@ -671,15 +719,16 @@ object OwnLaneEngine {
             } else if (clean.isNotBlank() && clean == lastText && !generating) {
                 stableCount++
             }
-            val mediaReady = (kind == "image" || kind == "video") &&
-                lastMedia.any { OwnBrainPolicy.mediaKind(it) == kind ||
-                    it.startsWith("blob:") }
+            // 2.3.1 P0: media finish text par atka nahi —
+            // nayi media sthir ho to text bina bhi finish.
+            val mediaReady = MissFix231Policy.mediaFinishReady(
+                kind, lastMedia, mediaStableCount, generating)
             val textReady = clean.isNotBlank() &&
                 OwnBrainPolicy.replyStable(lastText, clean, generating) &&
                 stableCount >= OwnBrainPolicy.STABLE_POLLS
-            if ((textReady || (mediaReady && stableCount >= 2)) &&
+            if ((textReady || mediaReady) &&
                 done.compareAndSet(false, true)) {
-                finishResult(provider, kind, lastText, lastMedia, lastLinks, cb)
+                finishResult(wv, provider, kind, lastText, lastMedia, lastLinks, cb)
                 return true
             }
             return false
@@ -724,9 +773,21 @@ object OwnLaneEngine {
                 helperTried = true
                 cb.onProgress("30 second atka — AI Mode helper se " +
                     "solution puchh raha hun…")
-                stuckHelper(provider, kind, prompt, cb)
-                closePopups(wv)
-                if (provider != "aimode") fillAndSend(wv, provider, OwnBrainPolicy.longContextPrompt(prompt))
+                val salah = stuckHelper(provider, kind, prompt, cb)
+                // 2.3.1 salah anusar kadam; duplicate resend band.
+                when (MissFix231Policy.helperAction(salah)) {
+                    MissFix231Policy.HelperAction.RESEND_ONCE -> {
+                        closePopups(wv)
+                        if (provider != "aimode") fillAndSend(
+                            wv, provider,
+                            OwnBrainPolicy.longContextPrompt(prompt))
+                    }
+                    MissFix231Policy.HelperAction.CLOSE_POPUPS ->
+                        closePopups(wv)
+                    MissFix231Policy.HelperAction.WAIT -> delay(10_000L)
+                    MissFix231Policy.HelperAction.NO_RESEND ->
+                        closePopups(wv)
+                }
             }
         }
         withContext(Dispatchers.Main) {
@@ -736,7 +797,7 @@ object OwnLaneEngine {
             if (lastText.isNotBlank()) {
                 // Dikh raha jawab catch — gira nahi.
                 done.set(true)
-                finishResult(provider, kind, lastText, lastMedia, lastLinks, cb)
+                finishResult(wv, provider, kind, lastText, lastMedia, lastLinks, cb)
             } else if (kind == "chat" && provider != "aimode") {
                 // C12: alternative tareeka khud khoj aage badhe.
                 cb.onProgress("$provider atka — AI Mode guest " +
@@ -772,7 +833,7 @@ object OwnLaneEngine {
     /** C10: atke to AI Mode guest helper — kahan/kya/solution. */
     private suspend fun stuckHelper(
         provider: String, kind: String, prompt: String, cb: BrainCallback
-    ) {
+    ): String {
         val d = CompletableDeferred<String>()
         run("aimode", "guest",
             "Main Jarvis assistant hun. Main $provider par $kind kaam " +
@@ -798,16 +859,17 @@ object OwnLaneEngine {
         if (salah.isNotBlank()) {
             cb.onProgress("Helper salah: ${salah.take(200)}")
         }
+        return salah
     }
 
     private suspend fun finishResult(
-        provider: String, kind: String, text: String,
+        wv: WebView, provider: String, kind: String, text: String,
         mediaUrls: List<String>, links: List<String>, cb: BrainCallback
     ) {
         val files = mutableListOf<Map<String, Any?>>()
         if (kind == "image" || kind == "video") {
             for (url in mediaUrls.takeLast(3)) {
-                downloadMedia(url, kind)?.let { files.add(it) }
+                downloadMedia(wv, url, kind)?.let { files.add(it) }
             }
         }
         val result = mutableMapOf<String, Any?>(
@@ -828,8 +890,8 @@ object OwnLaneEngine {
                     com.jarvis.autonomous.data.LearnedPatternStore(
                         com.jarvis.autonomous.data.FilePatternStorage(ctx))
                         .saveInstruction(
-                            "$provider par $kind kaam apni lane se hua; " +
-                                "turant fetch se jawab pakda gaya.",
+                            MissFix231Policy.patternLine(
+                                provider, kind, files.size, text.length),
                             listOf(provider, kind, "apna-browser"),
                             listOf("PLAN", "LOOP"))
                 }
@@ -841,21 +903,60 @@ object OwnLaneEngine {
         cb.onResult(result)
     }
 
+    /** blob: URL page ke andar fetch karke base64 lao. */
+    private suspend fun blobToDataUrl(wv: WebView, url: String): String {
+        val d = CompletableDeferred<String>()
+        withContext(Dispatchers.Main) {
+            runCatching { wv.removeJavascriptInterface("JarvisBlob") }
+            wv.addJavascriptInterface(object {
+                @JavascriptInterface
+                fun onBlob(data: String) { d.complete(data) }
+            }, "JarvisBlob")
+        }
+        eval(wv, """
+            (function(){
+              fetch(${JSONObject.quote(url)}).then(function(r){
+                return r.blob();
+              }).then(function(b){
+                var fr=new FileReader();
+                fr.onload=function(){ JarvisBlob.onBlob(fr.result); };
+                fr.onerror=function(){ JarvisBlob.onBlob(''); };
+                fr.readAsDataURL(b);
+              }).catch(function(){ JarvisBlob.onBlob(''); });
+              return 'fetching';
+            })()
+        """.trimIndent())
+        val out = withTimeoutOrNull(20_000L) { d.await() }.orEmpty()
+        withContext(Dispatchers.Main) {
+            runCatching { wv.removeJavascriptInterface("JarvisBlob") }
+        }
+        return out
+    }
+
     private suspend fun downloadMedia(
-        url: String, kind: String
-    ): Map<String, Any?>? = withContext(Dispatchers.IO) {
+        wv: WebView, url: String, kind: String
+    ): Map<String, Any?>? {
+        val effective = if (url.startsWith("blob:"))
+            blobToDataUrl(wv, url) else url
+        if (effective.isBlank()) return null
+        return withContext(Dispatchers.IO) {
         runCatching {
             val ctx = appContext ?: return@runCatching null
             val ext = if (kind == "video") "mp4" else "png"
             val dir = File(ctx.getExternalFilesDir(null), "own-media")
                 .apply { mkdirs() }
             val f = File(dir, "jarvis-${System.currentTimeMillis()}.$ext")
-            if (url.startsWith("data:")) {
-                val b64 = url.substringAfter("base64,", "")
+            if (effective.startsWith("data:")) {
+                val b64 = effective.substringAfter("base64,", "")
                 f.writeBytes(android.util.Base64.decode(b64, 0))
             } else {
-                val cookie = CookieManager.getInstance().getCookie(url)
-                val req = Request.Builder().url(url)
+                // 2.3.1 login-profile cookie (default jar nahi).
+                val cookie = runCatching {
+                    androidx.webkit.WebViewCompat.getProfile(wv)
+                        .cookieManager.getCookie(effective)
+                }.getOrNull() ?: CookieManager.getInstance()
+                    .getCookie(effective)
+                val req = Request.Builder().url(effective)
                     .header("User-Agent", "Mozilla/5.0")
                     .apply { if (!cookie.isNullOrBlank()) header("Cookie", cookie) }
                     .build()
@@ -875,14 +976,18 @@ object OwnLaneEngine {
                 "mime" to if (kind == "video") "video/mp4" else "image/png",
                 "size" to f.length())
         }.getOrNull()
+        }
     }
 
     private const val PROBE_JS = """
     (function(){
       var t=(document.body?document.body.innerText:'').toLowerCase();
       var captcha = !!document.querySelector(
-        'iframe[src*="recaptcha"],iframe[src*="hcaptcha"]') ||
-        t.indexOf('unusual traffic')>=0;
+        'iframe[src*="recaptcha"],iframe[src*="hcaptcha"],' +
+        'iframe[src*="turnstile"],iframe[src*="challenges.cloudflare"]') ||
+        t.indexOf('unusual traffic')>=0 ||
+        t.indexOf('verify you are human')>=0 ||
+        t.indexOf('checking your browser')>=0;
       var secureBlock = t.indexOf('this browser or app may not be secure')>=0 ||
         t.indexOf('disallowed_useragent')>=0;
       function btnText(e){
