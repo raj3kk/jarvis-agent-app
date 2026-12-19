@@ -33,8 +33,8 @@ class Brain2070BadaTest {
         val file = plan(BrainWork.FILE, loggedIn = false)
         assertEquals("aimode", file.first().provider)
         assertEquals("guest", file.first().mode)
-        // Chat: Gemini/ChatGPT.
-        assertEquals(listOf("gemini", "chatgpt"),
+        // Chat: SDK guest pehle, phir Gemini/ChatGPT browser lane.
+        assertEquals(listOf("geminisdk", "gemini", "chatgpt"),
             plan(BrainWork.CHAT, true).map { it.provider }.distinct())
     }
 
