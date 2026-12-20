@@ -26,7 +26,8 @@ phone-verified. Install OVER 2.3.1, kabhi uninstall nahi.
   tests, CI vc-floor 181, signing debug fallback band
   (keystore na mile release fail-loud).
 - Live voice (user jod 07:37): 30 awaaz select Settings me
-  (Charon/Fenrir/Orus/Puck/Kore/Sulafat/Gacrux aage), setup
+  (Charon/Fenrir/Orus/Puck/Kore/Sulafat/Gacrux aage;
+  default Achernar, user faisla 07:45), setup
   speechConfig me asal; bolte hue function-calling command
   (NON_BLOCKING); system instruction trained (Hinglish,
   bhai, chhota jawab, kaam par command, paise/OTP par ruke).

@@ -179,10 +179,10 @@ class PuraAudit232Test {
             listOf("Charon", "Fenrir", "Orus", "Puck", "Kore",
                 "Sulafat", "Gacrux"),
             LiveVoice232.VOICES.take(7))
-        assertEquals("Charon", LiveVoice232.DEFAULT)
+        assertEquals("Achernar", LiveVoice232.DEFAULT)
         assertEquals("Kore", LiveVoice232.validate("Kore"))
-        assertEquals("Charon", LiveVoice232.validate("galat-naam"))
-        assertEquals("Charon", LiveVoice232.validate(""))
+        assertEquals("Achernar", LiveVoice232.validate("galat-naam"))
+        assertEquals("Achernar", LiveVoice232.validate(""))
         assertEquals("Fenrir", LiveVoice232.validate(" fenrir "))
     }
 

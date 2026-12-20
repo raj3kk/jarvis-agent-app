@@ -23,10 +23,12 @@ object LiveVoice232 {
         "Vindemiatrix", "Sadachbia", "Sadaltager"
     )
 
-    const val DEFAULT = "Charon"
+    // User faisla 2026-12-20 07:45: default awaaz Achernar.
+    const val DEFAULT = "Achernar"
 
     /**
-     * Saved naam jaanch ke do — galat/khaali naam default par
+     * Saved naam jaanch ke do — galat/khaali naam default
+     * (Achernar) par
      * gire, session galat awaaz par fail kabhi nahi. Case aur
      * aas-paas ki jagah maaf.
      */

@@ -271,7 +271,7 @@ class JarvisPreferences(context: Context) {
         set(value) = prefs.edit().putBoolean("live_mode_enabled", value).apply()
 
     // 2.3.2 user jod 07:37: Live awaaz chunav (30 awaaz,
-    // LiveVoice232). Galat naam default Charon par girta hai.
+    // LiveVoice232). Galat naam default Achernar par girta hai (user faisla 07:45).
     var liveVoiceName: String
         get() = com.jarvis.autonomous.voice.LiveVoice232.validate(
             prefs.getString("live_voice_name", ""))
