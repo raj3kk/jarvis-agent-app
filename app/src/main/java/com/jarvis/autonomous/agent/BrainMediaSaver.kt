@@ -15,6 +15,16 @@ import java.io.File
  */
 object BrainMediaSaver {
 
+    /** 2.4.4 P12: copy safal tabhi jab asal bytes gaye
+     *  (0-byte khaali file safalta nahi). Pure. */
+    fun saveSafal(copiedBytes: Long): Boolean = copiedBytes > 0L
+
+    /** Item 17 tick: video mime + asal bytes dono. Pure.
+     *  Seema: mime naam/policy se aata hai, file ke andar
+     *  ka codec jaancha nahi jata — naam saboot jitna. */
+    fun tickChale(mime: String, copiedBytes: Long): Boolean =
+        mime.startsWith("video/") && saveSafal(copiedBytes)
+
     fun saveToGallery(context: Context, media: BrainMedia): String? {
         val name = media.fileName.ifBlank {
             media.localPath.substringAfterLast('/')
@@ -38,29 +48,34 @@ object BrainMediaSaver {
             }
             val uri = resolver.insert(collection, values)
                 ?: return@runCatching null
-            val copied = resolver.openOutputStream(uri, "wt")?.use { out ->
-                when {
-                    media.localPath.isNotBlank() &&
-                        File(media.localPath).isFile ->
-                        File(media.localPath).inputStream().use {
-                            it.copyTo(out)
-                        }
-                    media.fileUri.isNotBlank() ->
-                        resolver.openInputStream(Uri.parse(media.fileUri))
-                            ?.use { it.copyTo(out) }
-                            ?: return@runCatching null
-                    else -> return@runCatching null
-                }
-                true
-            } ?: false
-            if (copied) {
-                // 2.4.2 P1: asal video file gallery me gayi
-                // tabhi phone-test item 17 khud-tick.
-                if (mime.startsWith("video/")) {
+            // 2.4.4 P12: copied bytes gino — 0-byte copy
+            // par safalta/tick jhooth hoga, khaali gallery
+            // entry bhi saaf karo.
+            val copiedBytes = resolver.openOutputStream(uri, "wt")
+                ?.use { out ->
+                    when {
+                        media.localPath.isNotBlank() &&
+                            File(media.localPath).isFile ->
+                            File(media.localPath).inputStream()
+                                .use { it.copyTo(out) }
+                        media.fileUri.isNotBlank() ->
+                            resolver.openInputStream(
+                                Uri.parse(media.fileUri))
+                                ?.use { it.copyTo(out) } ?: -1L
+                        else -> -1L
+                    }
+                } ?: -1L
+            if (saveSafal(copiedBytes)) {
+                // Asal video bytes gallery me gaye tabhi
+                // phone-test item 17 khud-tick.
+                if (tickChale(mime, copiedBytes)) {
                     PhoneTest242.signal(context, "video_bana")
                 }
                 "$relPath/$name"
-            } else null
+            } else {
+                runCatching { resolver.delete(uri, null, null) }
+                null
+            }
         }.getOrNull()
     }
 

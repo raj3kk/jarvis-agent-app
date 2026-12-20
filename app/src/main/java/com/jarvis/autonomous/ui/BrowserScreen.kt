@@ -325,6 +325,44 @@ data class ForegroundCallbacks(
 )
 
 /**
+ * 2.4.4 G1 pure faisla: popup profile parent jaisa hi.
+ * Guest parent ka popup guest jar me, login ka login me;
+ * default jar (multi nahi, ek jar) = login. Ajnabi/
+ * jaanch-fail (null) = popup band (null), login jar par
+ * chupke kabhi nahi. Cap/fail par sach line, chup false
+ * nahi. Tab id seq se takraav-band.
+ */
+internal object PopupTab244 {
+    fun popupProfile(parentProfile: String?): String? =
+        when (parentProfile?.trim()?.lowercase()) {
+            "guest" -> "guest"
+            "login", "default" -> "login"
+            else -> null
+        }
+
+    fun capLine(maxTabs: Int): String =
+        "$maxTabs live tabs pure hain bhai — popup nahi " +
+            "khula, pehle ek tab band karo (partial sach)."
+
+    fun failLine(wajah: String): String =
+        "Popup nahi khula bhai — $wajah jaanch fail, " +
+            "galat jar par nahi kholunga (partial sach)."
+
+    fun nextTabId(
+        prefix: String, millis: Long, seq: Long,
+        existing: Set<String>
+    ): String {
+        var n = seq
+        var id = "$prefix$millis-$n"
+        while (id in existing) {
+            n++
+            id = "$prefix$millis-$n"
+        }
+        return id
+    }
+}
+
+/**
  * Retained, headless-capable browser engine.
  *
  * HOSTING (refinement spec, R3.4 tabs): one DWebView instance per
@@ -392,10 +430,27 @@ object JarvisBackgroundBrowser {
         // released when the tab closes (a leaked Presentation
         // keeps the display alive).
         val displayId: Int = android.view.Display.DEFAULT_DISPLAY,
-        var virtualDisplayHost: com.jarvis.autonomous.browser.VirtualDisplayHost? = null
+        var virtualDisplayHost: com.jarvis.autonomous.browser.VirtualDisplayHost? = null,
+        // 2.4.4 G1: tab ka asal profile tab par bandha —
+        // guest popup persist/restore/crash par login tab
+        // banke na uthe. Guest tab save hi nahi hota.
+        val profile: String =
+            com.jarvis.autonomous.browser.EkBrowser235.LOGIN_PROFILE
     )
 
     const val MAX_TABS = 5
+
+    // 2.4.4 G1: tab id seq — purana millis+tabs.size band-
+    // khol par takra sakta tha (ek hi millis, wahi size).
+    private val tabSeq244 =
+        java.util.concurrent.atomic.AtomicLong(0L)
+
+    private fun nayaTabId(prefix: String): String =
+        PopupTab244.nextTabId(
+            prefix, System.currentTimeMillis(),
+            tabSeq244.incrementAndGet(),
+            tabs.map { it.id }.toSet() +
+                savedTabStates.map { it.tabId }.toSet())
 
     /** Live tabs (a loaded WebView each). The invariant is live WebViews ≤ 5 (§1.2). */
     private val tabs = mutableListOf<BrowserTab>()
@@ -517,6 +572,19 @@ object JarvisBackgroundBrowser {
         }
         val tab = tabs.removeAt(idx)
         savedTabStates.removeAll { it.tabId == tabId }
+        if (tab.profile == com.jarvis.autonomous.browser
+                .EkBrowser235.GUEST_PROFILE) {
+            // 2.4.4 G1: guest tab saved record nahi banta
+            // (restore login jar par khulta) — destroy hi.
+            runCatching { tab.webView.stopLoading() }
+            runCatching { tab.webView.destroy() }
+            if (activeTabId == tabId) {
+                activeTabId = tabs.firstOrNull()?.id
+            }
+            tabsVersion++
+            profileSach237 = PopupTab244.capLine(MAX_TABS)
+            return
+        }
         savedTabStates.add(tab.toState().copy(lastUsedMs = System.currentTimeMillis()))
         runCatching { tab.virtualDisplayHost?.release() }
         runCatching { tab.webView.stopLoading() }
@@ -535,7 +603,7 @@ object JarvisBackgroundBrowser {
         goal: String = ""
     ): BrowserTab? {
         if (tabs.size >= MAX_TABS) return null
-        val id = "tab-bg-" + System.currentTimeMillis() + "-" + tabs.size
+        val id = nayaTabId("tab-bg-")
         // 1.65.0: a virtual-display tab's WebView is created with
         // the display's context and hosted via Presentation; when
         // the display is gone (helper down) the tab falls back to
@@ -639,7 +707,9 @@ object JarvisBackgroundBrowser {
             webView = webView,
             kind = BrowserTabKind.HIDDEN_BACKEND,
             taskId = "ai-mode-backend",
-            purpose = "ai-mode"
+            purpose = "ai-mode",
+            profile = com.jarvis.autonomous.browser
+                .EkBrowser235.GUEST_PROFILE
         )
         tabs.add(tab)
         return tab
@@ -721,21 +791,60 @@ object JarvisBackgroundBrowser {
      * tab starts blank (Google on first load, same as the old
      * single-tab behaviour in JarvisWebView).
      */
-    fun newTab(context: Context, isPopup: Boolean = false, purpose: String = ""): BrowserTab? {
-        if (tabs.size >= MAX_TABS) return null
-        val id = "tab-" + System.currentTimeMillis() + "-" + tabs.size
+    fun newTab(
+        context: Context, isPopup: Boolean = false,
+        purpose: String = "",
+        // 2.4.4 G1: profile param — guest popup guest jar
+        // me hi khulega, purana default LOGIN fail-open band.
+        profile: String = com.jarvis.autonomous.browser
+            .EkBrowser235.LOGIN_PROFILE,
+        activate: Boolean = true,
+        kind: BrowserTabKind = BrowserTabKind.FOREGROUND,
+        taskId: String? = null
+    ): BrowserTab? {
+        if (!com.jarvis.autonomous.browser.EkStrip236
+                .validProfile(profile)) {
+            profileSach237 = PopupTab244.failLine("profile")
+            JarvisStateRepository.addDiagnostic(
+                "browser", "POPUP_PROFILE_GALAT",
+                "galat profile '$profile', tab roka")
+            return null
+        }
+        if (tabs.size >= MAX_TABS) {
+            // Cap par chup null nahi — sach line UI me.
+            profileSach237 = PopupTab244.capLine(MAX_TABS)
+            JarvisStateRepository.addDiagnostic(
+                "browser", "TAB_CAP",
+                "tab cap $MAX_TABS, naya tab roka")
+            return null
+        }
+        val id = nayaTabId("tab-")
         val wv = createTabWebView(
-            context.applicationContext, id, isPopup) ?: return null
+            context.applicationContext, id, isPopup,
+            profile = profile) ?: return null
         val tab = BrowserTab(
             id = id,
             webView = wv,
-            purpose = purpose.take(TabPurposePolicy.MAX_PURPOSE_CHARS)
+            kind = kind,
+            taskId = taskId,
+            purpose = purpose.take(TabPurposePolicy.MAX_PURPOSE_CHARS),
+            profile = profile
         )
         tabs.add(tab)
-        activeTabId = tab.id
+        if (activate) activeTabId = tab.id
+        // Cap sach line safal tab ke baad stale na rahe
+        // (profile-fail sach line createTabWebView ki hai,
+        // wo nahi mit ti).
+        if (profileSach237 == PopupTab244.capLine(MAX_TABS)) {
+            profileSach237 = ""
+        }
         tabsVersion++
         startTabSaveTimer(context)
-        persistTabsSoon(context)
+        // Guest tab persist nahi (saveTabsNow bhi rokta hai).
+        if (profile != com.jarvis.autonomous.browser
+                .EkBrowser235.GUEST_PROFILE) {
+            persistTabsSoon(context)
+        }
         return tab
     }
 
@@ -767,7 +876,12 @@ object JarvisBackgroundBrowser {
         }
         val tab = tabs.removeAt(idx)
         val ctx = tab.webView.context
-        recordClosedTab(tab.toState())
+        // 2.4.4 G1: guest tab recently-closed me nahi —
+        // wahan se restore login jar par khulta.
+        if (tab.profile != com.jarvis.autonomous.browser
+                .EkBrowser235.GUEST_PROFILE) {
+            recordClosedTab(tab.toState())
+        }
         runCatching { tab.virtualDisplayHost?.release() }
         runCatching { tab.webView.stopLoading() }
         runCatching { tab.webView.destroy() }
@@ -951,7 +1065,10 @@ object JarvisBackgroundBrowser {
             kind = state.kind,
             taskId = state.taskId,
             purpose = state.purpose,
-            lastUsedMs = System.currentTimeMillis()
+            lastUsedMs = System.currentTimeMillis(),
+            profile = EkStrip236.profileFor(
+                EkStrip236.entryForTabKind(
+                    state.kind.name, state.tabId))
         )
         tabs.add(tab)
         savedTabStates.removeAll { it.tabId == state.tabId }
@@ -1026,6 +1143,11 @@ object JarvisBackgroundBrowser {
             if (!EkStrip236.persistDecision(
                     EkStrip236.entryForTabKind(
                         tab.kind.name, tab.id)).allowed) continue
+            // 2.4.4 G1: guest-profile tab (guest popup) bhi
+            // persist nahi — restart par login tab banke
+            // na uthe.
+            if (tab.profile == com.jarvis.autonomous.browser
+                    .EkBrowser235.GUEST_PROFILE) continue
             val scroll = runCatching {
                 val raw = evaluateJs(tab.webView, "(window.scrollX||0)+'|'+(window.scrollY||0)")
                 val parts = raw.split("|")
@@ -1350,16 +1472,10 @@ object JarvisBackgroundBrowser {
      *  'text' = a simple distorted-text captcha (img/input carrying
      *  "captcha" in src/name/id). reCAPTCHA/hCaptcha are checked
      *  first, so their pages never fall through to 'text'. */
-    private val CAPTCHA_CHECK_JS = """
-        (function(){var d=document;function q(s){try{return !!d.querySelector(s)}catch(e){return false}}
-        if(q('iframe[src*="challenges.cloudflare.com"],[class*="cf-turnstile"]'))return 'turnstile';
-        if(q('iframe[src*="recaptcha"],.g-recaptcha'))return 'recaptcha';
-        if(q('iframe[src*="hcaptcha"],.h-captcha'))return 'hcaptcha';
-        if(q('iframe[src*="geetest"],[class*="geetest"]'))return 'geetest';
-        if(q('[class*="slider-captcha"],[class*="slide-verify"],[class*="captcha-slider"],[id*="slider-captcha"]'))return 'slider';
-        if(q('img[src*="captcha"],input[name*="captcha"],input[id*="captcha"]'))return 'text';
-        if(q('[data-sitekey]'))return 'unknown';return 'none';})()
-    """.trimIndent()
+    // 2.4.4 G4: ek hi marker soochi JobCaptcha244 —
+    // JobEngine bhi wahi JS, slider/geetest dono jagah.
+    private val CAPTCHA_CHECK_JS =
+        com.jarvis.autonomous.browser.JobCaptcha244.JS
 
     private suspend fun checkCaptcha(webView: WebView, url: String): String {
         // 2.4.2 P2-2: eval fail/null/khaali = jaanch-fail,
@@ -1810,8 +1926,13 @@ object JarvisBackgroundBrowser {
         // B2: naya WebView pehle banao — guest profile fail
         // par null mile to recovery roko (login jar par guest
         // tab kabhi nahi), sach profileSach237 me.
+        // 2.4.4 G1: guest popup crash par guest hi rahe —
+        // kind se rec.profile login deta tha.
+        val asalProfile = if (old.profile ==
+            com.jarvis.autonomous.browser.EkBrowser235.GUEST_PROFILE)
+            old.profile else rec.profile
         val fresh = createTabWebView(
-            ctx.applicationContext, tabId, profile = rec.profile)
+            ctx.applicationContext, tabId, profile = asalProfile)
             ?: return false
         runCatching { (old.webView.parent as? ViewGroup)?.removeView(old.webView) }
         runCatching { old.webView.stopLoading() }
@@ -2805,9 +2926,55 @@ object JarvisBackgroundBrowser {
             isUserGesture: Boolean,
             resultMsg: Message?
         ): Boolean {
-            val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
-            val context = view?.context ?: return false
-            val popupTab = newTab(context, isPopup = true) ?: return false
+            val transport = resultMsg?.obj as? WebView.WebViewTransport
+            if (transport == null || view == null) {
+                // Chup false nahi — sach line + diagnostic.
+                profileSach237 = PopupTab244.failLine("transport")
+                JarvisStateRepository.addDiagnostic(
+                    "browser", "POPUP_TRANSPORT_NULL",
+                    "popup transport/parent nahi mila, popup roka")
+                return false
+            }
+            val context = view.context
+            // 2.4.4 G1: parent tab ka profile hi popup ka —
+            // guest (hidden) tab ka popup LOGIN jar me khul
+            // jata tha (fail-open). Parent pehchan: tabId se
+            // tab, warna WebView profile; jaanch-fail par
+            // popup band sach ke saath, default jar nahi.
+            val parentTab = tabs.firstOrNull { it.id == tabId }
+                ?: tabs.firstOrNull { it.webView === view }
+            val parentProfile = parentTab?.profile
+                ?: runCatching {
+                    if (androidx.webkit.WebViewFeature
+                            .isFeatureSupported(
+                                androidx.webkit.WebViewFeature
+                                    .MULTI_PROFILE))
+                        androidx.webkit.WebViewCompat
+                            .getProfile(view).name
+                    else "default"
+                }.getOrNull()
+            val popupProfile = PopupTab244
+                .popupProfile(parentProfile)
+            if (popupProfile == null) {
+                profileSach237 = PopupTab244.failLine("profile")
+                JarvisStateRepository.addDiagnostic(
+                    "browser", "POPUP_PROFILE_JAANCH_FAIL",
+                    "parent profile jaanch fail, popup roka")
+                return false
+            }
+            // Hidden/background parent ka popup peeche hi
+            // khule (user ka active tab na chhine); guest
+            // popup background + guest profile, persist nahi.
+            val peeche = parentTab != null &&
+                parentTab.kind != BrowserTabKind.FOREGROUND
+            val popupTab = newTab(
+                context, isPopup = true,
+                profile = popupProfile,
+                activate = !peeche,
+                kind = if (peeche) BrowserTabKind.BACKGROUND
+                    else BrowserTabKind.FOREGROUND,
+                taskId = if (peeche) parentTab?.taskId else null
+            ) ?: return false
             transport.webView = popupTab.webView
             resultMsg.sendToTarget()
             return true

@@ -116,7 +116,7 @@ class SkillsClientTest {
     }
 
     @Test
-    fun parseCatalogJsonGateUnknownReadsAsNone() {
+    fun parseCatalogJsonGateUnknownApprovalFailClosed() {
         val json = JSONObject(
             """{"ok":true,"plan_tier":"pro","skills":[{
               "id": "x", "name": "x", "installed": true,
@@ -124,7 +124,7 @@ class SkillsClientTest {
             }]}"""
         )
         val skill = SkillsClient.parseCatalogJson(json).skills[0]
-        assertEquals("none", skill.gate)
+        assertEquals("approval", skill.gate)
         assertEquals("2.0.0", skill.version)
         assertEquals("x", skill.trigger)
     }
@@ -135,7 +135,7 @@ class SkillsClientTest {
         // manifest fields default, flat fields survive.
         val skill = SkillsClient.parseCatalogJson(catalogJson).skills[0]
         assertEquals("", skill.trigger)
-        assertEquals("none", skill.gate)
+        assertEquals("approval", skill.gate)
         assertEquals("1.0.0", skill.version)
         assertTrue(skill.allowedTools.isEmpty())
         assertTrue(skill.instructions.isEmpty())
@@ -143,13 +143,16 @@ class SkillsClientTest {
     }
 
     @Test
-    fun normalizeGateAcceptsKnownGatesOnly() {
-        assertEquals("none", SkillsClient.normalizeGate(""))
+    fun normalizeGateFailClosedGarbageApproval() {
+        // 2.4.4: khaali/garbage = approval (fail-closed),
+        // explicit none hi none hai.
+        assertEquals("approval", SkillsClient.normalizeGate(""))
         assertEquals("none", SkillsClient.normalizeGate("NONE"))
         assertEquals("confirm", SkillsClient.normalizeGate("confirm"))
         assertEquals("confirm", SkillsClient.normalizeGate(" Confirm "))
         assertEquals("approval", SkillsClient.normalizeGate("APPROVAL"))
-        assertEquals("none", SkillsClient.normalizeGate("admin-only"))
+        assertEquals("approval",
+            SkillsClient.normalizeGate("admin-only"))
     }
 
     @Test

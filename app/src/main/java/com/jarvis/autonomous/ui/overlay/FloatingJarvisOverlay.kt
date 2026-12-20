@@ -89,6 +89,21 @@ import kotlin.math.abs
  * so the EditTexts take focus + keyboard, and restored on collapse
  * (keyboard hidden, focus cleared).
  */
+/**
+ * 2.4.4 P12 — HUD draw tick ka pure faisla: shape bane +
+ * container VISIBLE + overlay root window se attached,
+ * teeno ho tabhi item 20 khud-tick. Window asal user ko
+ * dikha ya nahi wo phone-dekhna hai (naam seema).
+ */
+object HudDrawTick244 {
+    fun chale(
+        shapeCount: Int,
+        containerDikha: Boolean,
+        rootAttached: Boolean
+    ): Boolean =
+        shapeCount > 0 && containerDikha && rootAttached
+}
+
 class FloatingJarvisOverlay(
     private val context: Context,
     private val onMicTap: () -> Unit,
@@ -817,10 +832,20 @@ class FloatingJarvisOverlay(
         drawTitleView?.text = sach
         drawCanvasView?.setCommands(effective)
         drawContainer?.visibility = View.VISIBLE
-        // 2.4.2 P1: asal shape HUD canvas par draw hue
-        // (effective khaali nahi, container dikha) tabhi
-        // phone-test item 20 khud-tick.
-        PhoneTest242.signal(context, "hud_draw")
+        // 2.4.4 P12: tick tabhi jab shape bane + container
+        // VISIBLE + overlay root window se attached ho —
+        // sirf container VISIBLE asal dikhne ka saboot
+        // nahi tha. Seema: window asal screen par user ko
+        // dikha ya nahi, wo phone par dekhna haath ka hai
+        // (item 20 naam wahi bolta hai).
+        if (HudDrawTick244.chale(
+                shapeCount = effective.size,
+                containerDikha =
+                    drawContainer?.visibility == View.VISIBLE,
+                rootAttached =
+                    rootView?.isAttachedToWindow == true)) {
+            PhoneTest242.signal(context, "hud_draw")
+        }
         // Nayi drawing (overlay khulne ke baad aayi) square
         // khol ke dikhe; purani replay par HUD khud nahi khulta.
         if (request.atMs >= overlayShownAtMs &&

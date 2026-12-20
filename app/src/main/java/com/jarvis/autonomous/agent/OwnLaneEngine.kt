@@ -36,6 +36,28 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
+
+/**
+ * 2.4.4 P14 pure sach line: popup transport-null, nested
+ * popup, cookie-manager null — teeno pehle chup fail the
+ * (child host me jud ke leak / dusra popup gayab / cookie
+ * na lage to login chup fail). Ab sach line UI tak.
+ */
+internal object OwnLanePopup244 {
+    fun transportNullLine(): String =
+        "Popup nahi khula bhai — transport nahi mila " +
+            "(jaanch-fail, popup band, child saaf kar diya)."
+
+    fun nestedLine(): String =
+        "nested popup band hai bhai — popup ke andar dusra " +
+            "popup nahi khulega (partial sach), pehle wala " +
+            "popup band karke phir try karo."
+
+    fun cmNullLine(kahan: String): String =
+        "$kahan cookie jar nahi mila bhai — cookie setting " +
+            "nahi lagi, login/session pakka nahi (partial sach)."
+}
+
 /**
  * 2.2.0 — Jarvis ka KHUD ka lane engine (SDK pura hata).
  * Apni WebView lanes: login profile ek (ek signin = sab session),
@@ -130,9 +152,18 @@ object OwnLaneEngine {
         JarvisBrowserSetup.ensureSignInMode(wv, url)
         val cm = runCatching {
             androidx.webkit.WebViewCompat.getProfile(wv).cookieManager
-        }.getOrNull() ?: return
+        }.getOrNull()
+        if (cm == null) {
+            // 2.4.4 P14: cm null chup skip nahi — sach line.
+            lastLaneSach237 = OwnLanePopup244.cmNullLine("lane")
+            return
+        }
         cm.setAcceptCookie(true)
         cm.setAcceptThirdPartyCookies(wv, true)
+        // cm wapas mil gaya to purani cm-null line stale nahi.
+        if (lastLaneSach237 == OwnLanePopup244.cmNullLine("lane")) {
+            lastLaneSach237 = ""
+        }
     }
 
     private fun uaModeOf(wv: WebView): String = when {
@@ -143,10 +174,17 @@ object OwnLaneEngine {
 
     /** Cookie flush profile jar par (session disk par pakka). */
     fun flushCookies() {
-        for ((_, wv) in lanes) {
-            runCatching {
+        for ((key, wv) in lanes) {
+            val flushed = runCatching {
                 androidx.webkit.WebViewCompat.getProfile(wv)
                     .cookieManager.flush()
+            }
+            if (flushed.isFailure) {
+                // 2.4.4 P14: flush fail chup nahi — sach line.
+                lastLaneSach237 = OwnLanePopup244.cmNullLine("lane")
+                JarvisStateRepository.addDiagnostic(
+                    "brain", "OWN_LANE_FLUSH_FAIL",
+                    "lane=$key cookie flush fail")
             }
         }
         // 2.4.3 L2: default jar seedha flush nahi — jar
@@ -304,6 +342,15 @@ object OwnLaneEngine {
             val cm = runCatching {
                 androidx.webkit.WebViewCompat.getProfile(wv).cookieManager
             }.getOrNull()
+            if (cm == null) {
+                // 2.4.4 P14: cm null par lane aage badhe to
+                // sach line saath (cookie na lage to login
+                // chup fail na ho).
+                lastLaneSach237 = OwnLanePopup244.cmNullLine("lane")
+                JarvisStateRepository.addDiagnostic(
+                    "brain", "OWN_LANE_CM_NULL",
+                    "lane=$key cookie jar nahi mila")
+            }
             cm?.setAcceptCookie(true)
             cm?.setAcceptThirdPartyCookies(wv, true)
             wv.webChromeClient = object : WebChromeClient() {
@@ -327,7 +374,29 @@ object OwnLaneEngine {
                     isUserGesture: Boolean,
                     resultMsg: android.os.Message?
                 ): Boolean {
-                    val parent = view ?: return false
+                    val parent = view
+                    if (parent == null) {
+                        lastLaneSach237 =
+                            OwnLanePopup244.transportNullLine()
+                        JarvisStateRepository.addDiagnostic(
+                            "brain", "OWN_LANE_POPUP_PARENT_NULL",
+                            "popup parent nahi mila, popup roka")
+                        return false
+                    }
+                    // 2.4.4 P14: transport PEHLE jaancho —
+                    // purana child host me judne ke BAAD
+                    // transport null par return false karta
+                    // tha, child destroy/remove bina leak.
+                    val transport = resultMsg?.obj as?
+                        WebView.WebViewTransport
+                    if (transport == null) {
+                        lastLaneSach237 =
+                            OwnLanePopup244.transportNullLine()
+                        JarvisStateRepository.addDiagnostic(
+                            "brain", "OWN_LANE_POPUP_TRANSPORT_NULL",
+                            "popup transport nahi mila, popup roka")
+                        return false
+                    }
                     val child = EkHost239.create(parent.context)
                     child.layoutParams = FrameLayout.LayoutParams(
                         FrameLayout.LayoutParams.MATCH_PARENT,
@@ -378,6 +447,8 @@ object OwnLaneEngine {
                         if (!PlanHandler239.popupChale(
                                 popupSetOk, parentNaam, popupAsal)) {
                             runCatching { child.destroy() }
+                            lastLaneSach237 = Profile241
+                                .jaanchFailSachLine("popup")
                             JarvisStateRepository.addDiagnostic(
                                 "brain", "OWN_LANE_POPUP_PROFILE_FAIL",
                                 "popup child profile fail, popup roka")
@@ -404,6 +475,14 @@ object OwnLaneEngine {
                         androidx.webkit.WebViewCompat.getProfile(child)
                             .cookieManager
                     }.getOrNull()
+                    if (childCm == null) {
+                        // 2.4.4 P14: childCm null chup nahi.
+                        lastLaneSach237 =
+                            OwnLanePopup244.cmNullLine("popup")
+                        JarvisStateRepository.addDiagnostic(
+                            "brain", "OWN_LANE_POPUP_CM_NULL",
+                            "popup cookie jar nahi mila")
+                    }
                     childCm?.setAcceptCookie(true)
                     childCm?.setAcceptThirdPartyCookies(child, true)
                     JarvisStateRepository.addDiagnostic(
@@ -459,6 +538,21 @@ object OwnLaneEngine {
                         }
                     }
                     child.webChromeClient = object : WebChromeClient() {
+                        // 2.4.4 P14: nested popup pehle chup fail
+                        // tha (onCreateWindow hi nahi tha) — ab
+                        // band + sach line, jhootha khula nahi.
+                        override fun onCreateWindow(
+                            view: WebView?, isDialog: Boolean,
+                            isUserGesture: Boolean,
+                            resultMsg: android.os.Message?
+                        ): Boolean {
+                            lastLaneSach237 =
+                                OwnLanePopup244.nestedLine()
+                            JarvisStateRepository.addDiagnostic(
+                                "brain", "OWN_LANE_POPUP_NESTED_ROKA",
+                                "nested popup roka, sach line di")
+                            return false
+                        }
                         override fun onCloseWindow(window: WebView?) {
                             (window?.parent as? ViewGroup)?.removeView(window)
                             runCatching { window?.destroy() }
@@ -475,8 +569,8 @@ object OwnLaneEngine {
                         ?: ensureContainer(activity)
                     hostParent.addView(child)
                     child.bringToFront()
-                    val transport = resultMsg?.obj as?
-                        WebView.WebViewTransport ?: return false
+                    // Transport upar pehle jaancha ja chuka
+                    // (2.4.4 P14) — yahan null leak nahi.
                     transport.webView = child
                     resultMsg.sendToTarget()
                     return true

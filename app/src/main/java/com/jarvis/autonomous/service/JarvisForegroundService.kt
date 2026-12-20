@@ -325,9 +325,26 @@ class JarvisForegroundService : Service() {
     // 9-minute wall-clock cap, measured from setupComplete.
     private val liveCapMs: Long = 9 * 60 * 1000L
     // Cooldown anchor: set ONLY on fallback ends (cap/error),
-    // never on manual ends — a re-toggle within 60 s of a
+    // never on manual ends — a re-toggle within
+    // GeminiBaat242.LIVE_COOLDOWN_MS (15s, P2 sach) of a
     // fallback is refused with the cooldown string.
     private var lastLiveFallbackMs: Long = 0L
+    // 2.4.4 Lane B k1/P1/G2/P3: chal rahe session ki
+    // pehchan — token (event guard), setup token
+    // (duplicate setupComplete rok), start par bandhi
+    // validated awaaz (achernar tick), aur session
+    // settings se chala ya mic-tap se (STOP tick sach).
+    // Band/abort par sab saaf; token 0 = koi session nahi.
+    @Volatile private var liveSessionToken: Long = 0L
+    private var liveSessionTokenAgla: Long = 0L
+    @Volatile private var liveSetupToken: Long = 0L
+    @Volatile private var liveSessionVoiceName: String? = null
+    @Volatile private var liveSessionSettingsSe: Boolean = false
+    // m4/P4: asal fallback speak chal raha hai ya nahi —
+    // playbackState andaza nahi, speakWrapped ke andar
+    // voiceManager.speakAndWait ke aas-paas ginti hai.
+    private val fallbackSpeakChalRaha =
+        java.util.concurrent.atomic.AtomicInteger(0)
     // 2.3.1 Live default: session-band != default-band.
     @Volatile private var liveStartGen: Long = 0L
     @Volatile private var lastLiveActivityMs: Long = 0L
@@ -513,6 +530,9 @@ class JarvisForegroundService : Service() {
             }
             if (::micManager.isInitialized) {
                 micManager.setSpeaking(true, text)
+                // m4/P4: asal fallback bolna yahi hai —
+                // STOP_TASK bol-roka isi ginti par sach.
+                fallbackSpeakChalRaha.incrementAndGet()
                 try {
                     runCatching { voiceManager.speakAndWait(text, priority) }.getOrElse { t ->
                         JarvisStateRepository.addDiagnostic(
@@ -522,6 +542,7 @@ class JarvisForegroundService : Service() {
                         false
                     }
                 } finally {
+                    fallbackSpeakChalRaha.decrementAndGet()
                     micManager.setSpeaking(false)
                     // WAVE-2 (§D-8): cleared in speakWrapped's
                     // finally — runs before the mutex releases,
@@ -532,12 +553,17 @@ class JarvisForegroundService : Service() {
                     )
                 }
             } else {
-                val result = runCatching { voiceManager.speakAndWait(text, priority) }.getOrElse { t ->
-                    JarvisStateRepository.addDiagnostic(
-                        "tts", "SPK_START",
-                        "Speak failed at start: ${t.javaClass.simpleName}: ${t.message ?: ""}"
-                    )
-                    false
+                fallbackSpeakChalRaha.incrementAndGet()
+                val result = try {
+                    runCatching { voiceManager.speakAndWait(text, priority) }.getOrElse { t ->
+                        JarvisStateRepository.addDiagnostic(
+                            "tts", "SPK_START",
+                            "Speak failed at start: ${t.javaClass.simpleName}: ${t.message ?: ""}"
+                        )
+                        false
+                    }
+                } finally {
+                    fallbackSpeakChalRaha.decrementAndGet()
                 }
                 // WAVE-2 (§D-8): same in-mutex clear as the
                 // mic branch's finally (no mic manager here).
@@ -1788,7 +1814,14 @@ class JarvisForegroundService : Service() {
             ACTION_SPEAK_TEST -> "speak_test"
             else -> null
         }
-        if (speakIntentText != null) {
+        // m6/P5: live-start-fail line dedupe se nahi
+        // rukegi — 2s me dusra asal fail bhi bolega.
+        // Aam speak_text/FCM/test par dedupe kayam.
+        val dedupeChale = intent?.action != ACTION_SPEAK_TEXT ||
+            GeminiBaat242.speakDedupeChale(
+                intent.getStringExtra(
+                    GeminiBaat242.EXTRA_SPEAK_ORIGIN))
+        if (speakIntentText != null && dedupeChale) {
             val nowMs = System.currentTimeMillis()
             if (com.jarvis.autonomous.agent.PhoneReport2020Policy.isDuplicateSpeakIntent(
                     lastSpeakIntentAction, lastSpeakIntentHash, lastSpeakIntentAtMs,
@@ -2308,7 +2341,8 @@ class JarvisForegroundService : Service() {
                 // saaf nahi karega (M3).
                 val keyGreeting = intent.getBooleanExtra(
                     "key_greeting", false)
-                if (GeminiBaat242.nayiKeyRestartChahiye(
+                val restartHai = GeminiBaat242
+                    .nayiKeyRestartChahiye(
                         keyGreeting = keyGreeting,
                         liveActive = liveActive,
                         liveSessionHai = liveSession != null,
@@ -2316,8 +2350,18 @@ class JarvisForegroundService : Service() {
                             .liveStartChalRaha(
                                 liveStartInFlightGen,
                                 liveStartGen))
-                ) {
+                if (restartHai) {
                     prefs.liveModeEnabled = true
+                    // k2: restart par purani fallback
+                    // pre-line band (epoch bump + chalti
+                    // awaaz cut) — nayi Live greeting
+                    // overlap nahi bolegi.
+                    if (GeminiBaat242.preLineCancelChahiye(
+                            keyGreeting = keyGreeting,
+                            restartHai = restartHai)
+                    ) {
+                        voiceManager.stopSpeaking("nayi-key-live-restart")
+                    }
                     stopLiveInternal(
                         GeminiLiveSession.EndKind.MANUAL,
                         fallback = false)
@@ -2330,7 +2374,9 @@ class JarvisForegroundService : Service() {
                 } else if (keyGreeting) {
                     pendingKeyGreetingGen = liveStartGen
                 }
-                startLive()
+                // P3: ye rasta settings/key-card ka hai —
+                // session origin settings bandha rahega.
+                startLive(settingsSe = true)
             }
 
             ACTION_STOP_LIVE -> {
@@ -2339,17 +2385,24 @@ class JarvisForegroundService : Service() {
                 // Live — only this action, the overlay tap,
                 // mic-off, destroy, cap, goAway, or an error do.
                 // 2.4.3 L1: STOP tick iraade par nahi, asal
-                // ruka par hi — pehle session tha tabhi, aur
-                // settings Live-off Save par tick kabhi nahi
-                // (Save pehle liveModeEnabled=false likhta
-                // hai, phir ye intent bhejta hai).
+                // ruka par hi — pehle session tha tabhi.
+                // P3: settings-off andaza sirf settings-se-
+                // chale session par — mic-tap session ko
+                // settings off se band karna asal STOP hai,
+                // tick miss nahi hoga (Save pehle
+                // liveModeEnabled=false likhta hai, phir
+                // ye intent bhejta hai).
                 // 2.4.3 k3: async start chal raha ho to STOP
                 // asal me start abort karta hai — wo bhi
                 // asal-ruka hai, tick miss nahi hoga.
                 val liveTha = liveActive || liveSession != null ||
                     GeminiBaat242.liveStartChalRaha(
                         liveStartInFlightGen, liveStartGen)
-                val settingsLiveOff = !prefs.liveModeEnabled
+                val settingsLiveOff = GeminiBaat242
+                    .stopLiveSettingsOffSach(
+                        prefLiveOff = !prefs.liveModeEnabled,
+                        sessionSettingsSe =
+                            liveSessionSettingsSe)
                 stopLiveInternal(
                     GeminiLiveSession.EndKind.MANUAL, fallback = false
                 )
@@ -2365,14 +2418,17 @@ class JarvisForegroundService : Service() {
                 // 2.4.3 L1: asal haalat STOP se PEHLE pakdo
                 // (game band hone ke baad hasWork jhooth
                 // bolega), tick sab rokne ke BAAD, shart par
-                // hi. Bol-roka: fallback bol raha tha aur
-                // stopSpeaking ne roka — Live ki awaaz is
-                // STOP se nahi rukti, isliye liveActive par
-                // bol-roka tick nahi (jhootha tick nahi).
+                // hi. m4/P4 bol-roka asal saboot: asal
+                // fallback speak chal raha tha (ginti,
+                // playbackState andaza nahi — stale
+                // non-IDLE par jhootha tick nahi) AUR
+                // stopSpeaking se epoch badla. Live ki
+                // awaaz is STOP se nahi rukti, isliye
+                // liveActive par bol-roka tick nahi.
                 val hadWork = agentEngine.hasWorkToStop()
-                val bolRahaTha = !liveActive &&
-                    JarvisStateRepository.playbackState.value !=
-                    com.jarvis.autonomous.data.PlaybackState.IDLE
+                val asalBolRahaTha = !liveActive &&
+                    fallbackSpeakChalRaha.get() > 0
+                val epochPehle = fgsSpeakEpoch
                 // 2.1.3 G3: instant stop + ghera/note turant hate.
                 com.jarvis.autonomous.agent.StopSignal.requestStop()
                 // 2.3.7 L2: game loop ek-tap STOP par turant band.
@@ -2380,6 +2436,11 @@ class JarvisForegroundService : Service() {
                     .bandKaro()
                 TapCursorOverlay.hideAll(this)
                 voiceManager.stopSpeaking("user STOP_TASK")
+                val bolRahaTha = GeminiBaat242
+                    .stopTaskBolRokaSach(
+                        asalBolRahaTha = asalBolRahaTha,
+                        epochPehle = epochPehle,
+                        epochBaad = fgsSpeakEpoch)
                 // 1.36.12 (C1): same confirmation as the HUD pill —
                 // speak "rok diya" when work stopped without an
                 // Executor command (no bus CANCELLED line then).
@@ -2802,8 +2863,34 @@ class JarvisForegroundService : Service() {
     }
 
     // ---- 1.4.17 Live mode implementation ----
-    private val liveListener = object : GeminiLiveSession.Listener {
+    // k1/P1: har session ka apna listener, pehchan token
+    // bandha hua — purane session ka der se aaya event
+    // (onEnded/onSetupComplete/frame/tool) naye session
+    // ko nahi chhedega. Shared listener gaya.
+    private fun liveListenerBanao(
+        token: Long,
+    ): GeminiLiveSession.Listener =
+        object : GeminiLiveSession.Listener {
+        private fun apnaEvent(): Boolean =
+            GeminiBaat242.liveSessionEventSach(
+                token, liveSessionToken)
+
         override fun onSetupComplete() {
+            // P1: sirf apne session ka pehla
+            // setupComplete — duplicate par capture/cap/
+            // silence-checker dobara nahi banege.
+            if (!GeminiBaat242.setupCompleteChale(
+                    eventToken = token,
+                    currentToken = liveSessionToken,
+                    setupToken = liveSetupToken)
+            ) {
+                JarvisStateRepository.addDiagnostic(
+                    "live", "LIVE_SETUP_STALE",
+                    "Purana/duplicate setupComplete " +
+                        "chhoda gaya (token mel nahi).")
+                return
+            }
+            liveSetupToken = token
             JarvisStateRepository.addDiagnostic(
                 "live", "LIVE_STARTED",
                 "Live session ready (model gemini-4-live) — command tools + safe tools available."
@@ -2856,13 +2943,19 @@ class JarvisForegroundService : Service() {
                         .freeTierLine())
             }
             serviceScope.launch {
+                // Session beech me band/badla ho to cap/
+                // silence is token ke liye na bane.
+                if (!apnaEvent()) return@launch
                 if (!liveCaptureRunning) startLiveCapture()
                 liveCapRunnable?.let { wakeLockHandler.removeCallbacks(it) }
                 val cap = Runnable {
-                    serviceScope.launch {
-                        stopLiveInternal(
-                            GeminiLiveSession.EndKind.CAP, fallback = true
-                        )
+                    // k1: cap sirf apne session ko band kare.
+                    if (apnaEvent()) {
+                        serviceScope.launch {
+                            stopLiveInternal(
+                                GeminiLiveSession.EndKind.CAP, fallback = true
+                            )
+                        }
                     }
                 }
                 liveCapRunnable = cap
@@ -2870,7 +2963,10 @@ class JarvisForegroundService : Service() {
                 // 120s khamoshi par session band (quota/battery).
                 val silenceCheck = object : Runnable {
                     override fun run() {
-                        if (!liveActive) return
+                        // k1/P1: purane session ka checker
+                        // naye ko na band kare, dobara
+                        // post bhi na ho.
+                        if (!liveActive || !apnaEvent()) return
                         if (com.jarvis.autonomous.voice.GeminiLivePolicy
                                 .shouldCloseForSilence(
                                     lastLiveActivityMs,
@@ -2890,7 +2986,7 @@ class JarvisForegroundService : Service() {
         }
 
         override fun onAudioFrame(pcm: ByteArray) {
-            if (!liveActive) return
+            if (!liveActive || !apnaEvent()) return
             // 2.4.2 P1 asal signal: pehla Live audio frame
             // ek hi baar tick kare.
             if (GeminiBaat242.pehlaFrameSignal(
@@ -2899,10 +2995,11 @@ class JarvisForegroundService : Service() {
                 liveAwaazSignalHua = true
                 PhoneTest242.signal(
                     this@JarvisForegroundService, "live_awaaz")
-                // Awaaz Achernar chunav par aayi ho tabhi
-                // alag saboot signal (session wahi voice
-                // naam leta hai jo prefs me hai).
-                if (prefs.liveVoiceName == "Achernar") {
+                // G2: achernar tick session start par
+                // bandhi validated awaaz par — frame ke
+                // samay ka pref nahi (beech me pref badle
+                // to galat tick/miss nahi).
+                if (GeminiBaat242.achernarTickSach(liveSessionVoiceName)) {
                     PhoneTest242.signal(
                         this@JarvisForegroundService,
                         "achernar_awaaz")
@@ -2922,15 +3019,19 @@ class JarvisForegroundService : Service() {
         }
 
         override fun onInterrupted() {
+            if (!apnaEvent()) return
             interruptLivePlayback()
         }
 
         override fun onToolCall(callId: String, name: String, argsJson: String) {
+            // k1: purane session ka tool call naye par nahi.
+            if (!apnaEvent()) return
             // R3.6: dispatch through the engine (gate-checked) and
             // answer EVERY call with a function response — even a
             // refusal, or the model's turn stalls. Runs in the
             // service scope; the session continues on the response.
             val job = serviceScope.launch {
+                if (!apnaEvent()) return@launch
                 val session = liveSession ?: return@launch
                 if (name == "translate_mode") {
                     // 2.3.0: asal Translate session switch.
@@ -2942,11 +3043,15 @@ class JarvisForegroundService : Service() {
                         "OK: " + com.jarvis.autonomous.voice
                             .GeminiLivePolicy.translateSachLine(lang),
                         scheduling = "INTERRUPT")
+                    // P3: translate switch session origin
+                    // wahi rakhe (stop se pehle pakdo).
+                    val originSettingsSe = liveSessionSettingsSe
                     stopLiveInternal(
                         GeminiLiveSession.EndKind.MANUAL, fallback = false)
                     startLive(
                         com.jarvis.autonomous.voice.GeminiLivePolicy
-                            .Mode.TRANSLATE, lang)
+                            .Mode.TRANSLATE, lang,
+                        settingsSe = originSettingsSe)
                     return@launch
                 }
                 lastLiveActivityMs = System.currentTimeMillis()
@@ -2975,13 +3080,27 @@ class JarvisForegroundService : Service() {
         }
 
         override fun onEnded(kind: GeminiLiveSession.EndKind) {
+            // k1: purane session ka natural-end der se
+            // aaye to naya session fallback se band na ho.
+            if (!apnaEvent()) {
+                JarvisStateRepository.addDiagnostic(
+                    "live", "LIVE_ENDED_STALE",
+                    "Purane session ka onEnded chhoda " +
+                        "gaya (token mel nahi).")
+                return
+            }
             serviceScope.launch {
-                stopLiveInternal(kind, fallback = true)
+                // Launch tak session badal gaya ho to
+                // bhi naya na band ho.
+                if (apnaEvent()) {
+                    stopLiveInternal(kind, fallback = true)
+                }
             }
         }
 
         // 2.3.0 shown=spoken: Live transcript chat me dikhega.
         override fun onTranscript(isInput: Boolean, text: String) {
+            if (!apnaEvent()) return
             lastLiveActivityMs = System.currentTimeMillis()
             synchronized(liveTranscriptBuf) {
                 liveTranscriptBuf[isInput] =
@@ -2992,11 +3111,13 @@ class JarvisForegroundService : Service() {
         }
 
         override fun onUsage(totalTokens: Long) {
+            if (!apnaEvent()) return
             JarvisStateRepository.addDiagnostic(
                 "live", "LIVE_USAGE", "tokens=$totalTokens")
         }
 
         override fun onToolCallCancellation(ids: List<String>) {
+            if (!apnaEvent()) return
             // Asal cancel: chalta tool coroutine ruke, purana
             // result baad me function-response ban kar na jaye.
             ids.forEach { id -> liveToolJobs.remove(id)?.cancel() }
@@ -3006,11 +3127,13 @@ class JarvisForegroundService : Service() {
         }
 
         override fun onResumptionHandle(handle: String) {
+            if (!apnaEvent()) return
             JarvisStateRepository.addDiagnostic(
                 "live", "LIVE_RESUMPTION", "handle mila (value log nahi)")
         }
 
         override fun onTurnComplete() {
+            if (!apnaEvent()) return
             flushLiveTranscript()
         }
     }
@@ -3053,7 +3176,8 @@ class JarvisForegroundService : Service() {
      * the cooldown and task-running refusals, which speak
      * their exact strings):
      * already live, a task already running, provider != GEMINI
-     * or blank Gemini key, mic loop off, or within 60 s of a
+     * or blank Gemini key, mic loop off, or within
+     * GeminiBaat242.LIVE_COOLDOWN_MS (15s) of a
      * fallback end. A task-running refusal never cancels the
      * running task. The task gate is also re-checked inside
      * the start coroutine just before pauseForLive(), to close
@@ -3066,7 +3190,7 @@ class JarvisForegroundService : Service() {
      * pauseForLive hands the mic over (pump-drain proven
      * there); Live AudioRecord + AudioTrack are created only
      * after the pump is proven dead. Capture starts only after
-     * setupComplete (see liveListener). This never touches
+     * setupComplete (see liveListenerBanao). This never touches
      * speakMutex state, LlmClient, modelName, the fallback
      * chain, or provider handling — Live reads ONLY
      * prefs.apiKey, plus the provider gate above.
@@ -3074,7 +3198,10 @@ class JarvisForegroundService : Service() {
     private fun startLive(
         mode: com.jarvis.autonomous.voice.GeminiLivePolicy.Mode =
             com.jarvis.autonomous.voice.GeminiLivePolicy.Mode.LIVE,
-        targetLanguage: String = "en"
+        targetLanguage: String = "en",
+        // P3: session origin — settings/key-card rasta
+        // true, mic-tap false. STOP tick sach isi par.
+        settingsSe: Boolean = false
     ) {
         liveVoiceMode = mode
         liveTargetLanguage = targetLanguage
@@ -3121,12 +3248,12 @@ class JarvisForegroundService : Service() {
                 "live", "LIVE_TASK_RUNNING",
                 "Live refused: a task is already running — let it finish or stop it first, then turn Live on."
             )
+            // P2 shown=spoken: line chat me bhi, awaaz me bhi.
+            val line = "Ek kaam abhi chal raha hai — pehle use poora hone do ya roko, phir Live on karo."
+            JarvisStateRepository.addChatMessage("Jarvis", line)
             serviceScope.launch {
                 runCatching {
-                    speakWrapped(
-                        "Ek kaam abhi chal raha hai — pehle use poora hone do ya roko, phir Live on karo.",
-                        "live-task-running"
-                    )
+                    speakWrapped(line, "live-task-running")
                 }
             }
             return
@@ -3182,19 +3309,24 @@ class JarvisForegroundService : Service() {
             return
         }
         val nowMs = System.currentTimeMillis()
-        if (lastLiveFallbackMs > 0L && nowMs - lastLiveFallbackMs < 15_000L) {
+        // P2: asal seema 15s (LIVE_COOLDOWN_MS) — diagnostic
+        // aur line dono wahi sach, purana jhooth gaya.
+        if (GeminiBaat242.cooldownRokaSach(
+                lastLiveFallbackMs, nowMs)) {
             pendingGreetingEvent(
                 GeminiBaat242.PendingGreetingEvent.REFUSAL)
             JarvisStateRepository.addDiagnostic(
                 "live", "LIVE_COOLDOWN",
-                "Live re-toggle refused within 60s of a fallback end."
+                "Live re-toggle refused within " +
+                    "${GeminiBaat242.LIVE_COOLDOWN_MS / 1000}s " +
+                    "of a fallback end."
             )
+            // P2 shown=spoken: chat me bhi, awaaz me bhi.
+            val line = "Live abhi thodi der ke liye band hai — kuch second baad phir try karo."
+            JarvisStateRepository.addChatMessage("Jarvis", line)
             serviceScope.launch {
                 runCatching {
-                    speakWrapped(
-                        "Live abhi thodi der ke liye band hai — kuch second baad phir try karo.",
-                        "live-cooldown"
-                    )
+                    speakWrapped(line, "live-cooldown")
                 }
             }
             return
@@ -3207,6 +3339,9 @@ class JarvisForegroundService : Service() {
         // hua coroutine naye start ka nishaan nahi
         // mitayega (liveStartInFlightKhatam).
         liveStartInFlightGen = startGen
+        // P3: origin start ke saath bandha — async window
+        // me STOP aaye to tick sach isi par hoga.
+        liveSessionSettingsSe = settingsSe
         serviceScope.launch {
             try {
                 // 2.4.2 P0: key greeting pending ho to pehli
@@ -3240,6 +3375,7 @@ class JarvisForegroundService : Service() {
                     pendingGreetingEvent(
                         GeminiBaat242.PendingGreetingEvent.ABORT,
                         eventGen = startGen)
+                    liveSessionSettingsSe = false
                     return@launch
                 }
                 // Second task-gate check: a task may have started
@@ -3255,11 +3391,13 @@ class JarvisForegroundService : Service() {
                         "live", "LIVE_TASK_RUNNING",
                         "Live refused: a task started during Live start — let it finish or stop it first, then turn Live on."
                     )
+                    // P2 shown=spoken: chat + awaaz dono.
+                    val line = "Ek kaam abhi chal raha hai — pehle use poora hone do ya roko, phir Live on karo."
+                    JarvisStateRepository.addChatMessage(
+                        "Jarvis", line)
+                    liveSessionSettingsSe = false
                     runCatching {
-                        speakWrapped(
-                            "Ek kaam abhi chal raha hai — pehle use poora hone do ya roko, phir Live on karo.",
-                            "live-task-running"
-                        )
+                        speakWrapped(line, "live-task-running")
                     }
                     return@launch
                 }
@@ -3293,7 +3431,11 @@ class JarvisForegroundService : Service() {
                 // stream owns the mic) aborts the start and the loop
                 // is restored from the snapshot.
                 if (!micArbiter.acquire(MicOwner.GEMINI_LIVE)) {
-                    abortLiveStart(snapshot, startGen)
+                    // G3: record/track identity ke saath —
+                    // abort unhe stop/release karega, field
+                    // stale nahi bachege.
+                    abortLiveStart(snapshot, startGen,
+                        record = record, track = track)
                     return@launch
                 }
                 liveActive = true
@@ -3306,13 +3448,25 @@ class JarvisForegroundService : Service() {
                 val session = GeminiLiveSession()
                 liveSession = session
                 currentLiveSession = session
+                // k1/G2: session pehchan token + start par
+                // bandhi validated awaaz. Session asal me
+                // yahi awaaz leta hai (galat/khaali pref
+                // validate se Achernar) — tick bhi isi par.
+                val sessionToken = ++liveSessionTokenAgla
+                liveSessionToken = sessionToken
+                liveSetupToken = 0L
+                val sessionVoiceName =
+                    com.jarvis.autonomous.voice.LiveVoice232.validate(
+                        prefs.liveVoiceName)
+                liveSessionVoiceName = sessionVoiceName
                 // B1 checker-fix: YouTube viewer chat is tool-wale
                 // Live session me kabhi inject nahi hoga (public
                 // prompt-injection). Chat jawab LLM+Swara hi hai.
                 val ok = runCatching {
-                    session.start(prefs.apiKey, liveListener,
+                    session.start(prefs.apiKey,
+                        liveListenerBanao(sessionToken),
                         liveVoiceMode, liveTargetLanguage,
-                        voiceName = prefs.liveVoiceName)
+                        voiceName = sessionVoiceName)
                 }.getOrDefault(false)
                 if (!ok) {
                     stopLiveInternal(
@@ -3329,13 +3483,20 @@ class JarvisForegroundService : Service() {
 
     /**
      * 1.4.17: failed-start path — no session ever became live,
-     * so there is no cap/queue to tear down: just resume the
+     * so there is no cap/queue to tear down: resume the
      * loop (when a snapshot exists), mark the cooldown, and
      * speak the generic fallback AFTER the loop resumes.
+     * G3: poori safai — field me rakhe apne record/track
+     * stop/release, stale field saaf, snapshot ek hi baar
+     * resume (dobara resume kabhi nahi). Identity se
+     * faisla (abortSafaiPlan): purana abort naye session
+     * ke field na chhede.
      */
     private fun abortLiveStart(
         snapshot: AlwaysOnMicManager.LivePauseSnapshot?,
         startGen: Long,
+        record: AudioRecord? = null,
+        track: AudioTrack? = null,
     ) {
         // 2.4.3 L1: snapshot/record/track/arbiter fail sab
         // yahi se guzarte hain — pending greeting saaf,
@@ -3346,7 +3507,45 @@ class JarvisForegroundService : Service() {
         pendingGreetingEvent(
             GeminiBaat242.PendingGreetingEvent.ABORT,
             eventGen = startGen)
-        if (snapshot != null) {
+        val plan = GeminiBaat242.abortSafaiPlan(
+            snapshotHai = snapshot != null,
+            snapshotFieldMe = snapshot != null &&
+                liveSnapshot === snapshot,
+            fieldSnapshotHai = liveSnapshot != null,
+            recordFieldMe = record != null &&
+                liveRecord === record,
+            trackFieldMe = track != null &&
+                liveTrack === track)
+        if (plan.recordBand) {
+            val r = liveRecord
+            liveRecord = null
+            runCatching { r?.stop() }
+            runCatching { r?.release() }
+        }
+        if (plan.trackBand) {
+            val t = liveTrack
+            liveTrack = null
+            runCatching { t?.stop() }
+            runCatching { t?.flush() }
+            runCatching { t?.release() }
+        }
+        // Snapshot field resume se PEHLE saaf — beech me
+        // stopLiveInternal aaye to wahi snapshot dobara
+        // resume nahi hoga.
+        if (plan.snapshotFieldSaaf) liveSnapshot = null
+        // Session pehchan bhi saaf: abort ke baad koi
+        // stale token/awaaz/origin na bache. (Session
+        // bana hi nahi tha is rasta par; field me dusra
+        // session ho to uski pehchan plan ke identity
+        // sach se bachi rehti hai — yahan sirf tab saaf
+        // jab koi session field me nahi hai.)
+        if (liveSession == null && startGen == liveStartGen) {
+            liveSessionToken = 0L
+            liveSetupToken = 0L
+            liveSessionVoiceName = null
+            liveSessionSettingsSe = false
+        }
+        if (plan.snapshotResume && snapshot != null) {
             runCatching { micManager.resumeFromLive(snapshot) }
             refreshForegroundTypes()
         }
@@ -3376,7 +3575,8 @@ class JarvisForegroundService : Service() {
      * the fallback line is spoken only AFTER the loop resumes.
      * Manual ends (fallback=false) speak nothing, set no
      * cooldown, and reset the persisted toggle. Fallback ends
-     * set the 60 s cooldown and speak the exact §(e) string
+     * set the 15s cooldown (LIVE_COOLDOWN_MS) and speak the
+     * exact string
      * for the kind. ACTION_STOP_TASK deliberately never calls
      * this. Idempotent: a second call with no live state is a
      * no-op (the session's own onEnded cannot re-enter after
@@ -3404,8 +3604,21 @@ class JarvisForegroundService : Service() {
         // apne finally me sirf apna nishaan saaf karega.
         pendingGreetingEvent(
             GeminiBaat242.PendingGreetingEvent.STOP)
-        if (!liveActive && liveSession == null && liveSnapshot == null) return
+        if (!liveActive && liveSession == null && liveSnapshot == null) {
+            // k1/G3: stale pehchan bachi na rahe — purana
+            // event ab token 0 se kabhi sach nahi hoga.
+            liveSessionToken = 0L
+            liveSetupToken = 0L
+            liveSessionVoiceName = null
+            return
+        }
         liveActive = false
+        // k1: pehchan pehle saaf — band hote session ke
+        // der se aaye event naye ko na chhedein.
+        liveSessionToken = 0L
+        liveSetupToken = 0L
+        liveSessionVoiceName = null
+        liveSessionSettingsSe = false
         liveCapRunnable?.let { wakeLockHandler.removeCallbacks(it) }
         liveCapRunnable = null
         liveCaptureRunning = false
@@ -3478,47 +3691,47 @@ class JarvisForegroundService : Service() {
         // GeminiBaat242.fallbackWajahLine se, chat me bhi
         // dikhe aur fallback awaaz bole (shown=spoken).
         // Purani GeminiLivePolicy.errorLine gayi.
-        val (text, code, chatMeDikhao) = when (kind) {
+        // P2 shown=spoken bandish se: har fallback
+        // line chat me bhi dikhe, awaaz me bhi bole —
+        val (text, code) = when (kind) {
             GeminiLiveSession.EndKind.CAP,
-            GeminiLiveSession.EndKind.LIMIT -> Triple(
+            GeminiLiveSession.EndKind.LIMIT -> Pair(
                 "Live limit par pahunch gaya hai — normal mic par wapas aa gaya hoon. Thodi der baad phir Live try karna.",
-                "LIVE_FALLBACK_LIMIT", false
+                "LIVE_FALLBACK_LIMIT"
             )
-            GeminiLiveSession.EndKind.KEY_GALAT -> Triple(
+            GeminiLiveSession.EndKind.KEY_GALAT -> Pair(
                 GeminiBaat242.fallbackWajahLine(
                     GeminiBaat242.FallbackWajah.KEY_GALAT),
-                "LIVE_FALLBACK_KEY", true
+                "LIVE_FALLBACK_KEY"
             )
-            GeminiLiveSession.EndKind.PROJECT_PERMISSION -> Triple(
+            GeminiLiveSession.EndKind.PROJECT_PERMISSION -> Pair(
                 GeminiBaat242.fallbackWajahLine(
                     GeminiBaat242.FallbackWajah
                         .PROJECT_PERMISSION),
-                "LIVE_FALLBACK_PERMISSION", true
+                "LIVE_FALLBACK_PERMISSION"
             )
-            GeminiLiveSession.EndKind.QUOTA -> Triple(
+            GeminiLiveSession.EndKind.QUOTA -> Pair(
                 GeminiBaat242.fallbackWajahLine(
                     GeminiBaat242.FallbackWajah.QUOTA),
-                "LIVE_FALLBACK_QUOTA", true
+                "LIVE_FALLBACK_QUOTA"
             )
-            GeminiLiveSession.EndKind.NETWORK -> Triple(
+            GeminiLiveSession.EndKind.NETWORK -> Pair(
                 "Live connection toot gaya hai — normal mic par wapas aa gaya hoon.",
-                "LIVE_FALLBACK_NETWORK", false
+                "LIVE_FALLBACK_NETWORK"
             )
             GeminiLiveSession.EndKind.GOAWAY,
-            GeminiLiveSession.EndKind.TIMEOUT -> Triple(
+            GeminiLiveSession.EndKind.TIMEOUT -> Pair(
                 "Live session khatam ho gayi hai — normal mic par wapas aa gaya hoon.",
-                "LIVE_FALLBACK_TIMEOUT", false
+                "LIVE_FALLBACK_TIMEOUT"
             )
-            else -> Triple(
+            else -> Pair(
                 GeminiBaat242.fallbackWajahLine(
                     GeminiBaat242.FallbackWajah.LIVE_FAIL),
-                "LIVE_FALLBACK_ERROR", true
+                "LIVE_FALLBACK_ERROR"
             )
         }
-        JarvisStateRepository.addDiagnostic("live", code, "Live fallback spoken after loop resume.")
-        if (chatMeDikhao) {
-            JarvisStateRepository.addChatMessage("Jarvis", text)
-        }
+        JarvisStateRepository.addDiagnostic("live", code, "Live fallback shown+spoken after loop resume.")
+        JarvisStateRepository.addChatMessage("Jarvis", text)
         serviceScope.launch {
             runCatching { speakWrapped(text, "live-fallback") }
         }

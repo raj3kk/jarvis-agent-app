@@ -77,7 +77,8 @@ object SkillsClient {
      * ("" when the manifest carries none) — kept as text so this
      * data class stays free of org.json in its equals/hashCode.
      * `gate` is normalised to "none" | "confirm" | "approval"
-     * (anything else reads as "none" — see [normalizeGate]).
+     * (2.4.4: khaali/garbage "approval" fail-closed — see
+     * [normalizeGate]; explicit "none" hi none hai).
      * `steps` holds the step ACTION names in order
      * (e.g. ["follow-skill-instructions"]).
      */
@@ -92,7 +93,7 @@ object SkillsClient {
         val instructions: String = "",
         val allowedTools: List<String> = emptyList(),
         val steps: List<String> = emptyList(),
-        val gate: String = "none",
+        val gate: String = "approval",
         val argsJson: String = "",
         val version: String = "1.0.0"
     )
@@ -148,11 +149,15 @@ object SkillsClient {
     fun installAllPayloadRaw(tenantId: String): String =
         "catalog-install-all:$tenantId"
 
-    /** Gate values the hub may send (skills-catalog.ts SkillGate). */
-    fun normalizeGate(raw: String): String = when (raw.trim().lowercase()) {
-        "confirm", "approval" -> raw.trim().lowercase()
-        else -> "none"
-    }
+    /** Gate values the hub may send (skills-catalog.ts
+     *  SkillGate). 2.4.4 jad fix: garbage/khaali gate
+     *  "none" fail-open tha — ab raw gate SkillGate244
+     *  faisle tak jata hai aur approval banta hai;
+     *  explicit none/confirm/approval waisa hi. Asal
+     *  caller parseCatalogSkill (catalog/install) hai,
+     *  wahan se snapshot/UI/engine sab approval dekhenge. */
+    fun normalizeGate(raw: String): String =
+        SkillGate244.faisla(raw, known = true)
 
     /**
      * The `args` schema's top-level property names, sorted — what
@@ -863,7 +868,8 @@ object SkillsClient {
             // small, bounded by PROMPT_CONTEXT_MAX_CHARS).
             append("- ${skill.id} (${skill.name}): $whenToUse.")
             if (playbook.isNotBlank()) append(" Instructions: $playbook")
-            append(" Tools: $tools. Gate: ${skill.gate.ifBlank { "none" }}.")
+            append(" Tools: $tools. Gate: " +
+                "${SkillGate244.faisla(skill.gate, known = true)}.")
             if (action != null) {
                 if (action == "EXECUTE_SKILL") {
                     append(" Action: EXECUTE_SKILL (run this skill's steps with skillId \"${skill.id}\").")

@@ -338,4 +338,130 @@ object GeminiBaat242 {
      */
     fun liveStartFailBypass(origin: String): Boolean =
         origin == SPEAK_ORIGIN_LIVE_START_FAIL
+
+    // ---- 2.4.4 Lane B: G2/G3/k1/k2/P1-P5/m4/m6 pure
+    // faisle, har ek ka asal service caller
+    // (caller-dead = tick nahi). ----
+
+    /**
+     * G2: achernar tick asal session awaaz par — session
+     * start par bandha (validated) voiceName, frame ke
+     * samay ka pref nahi. Beech me pref badlo to tick
+     * jhootha/miss nahi hoga.
+     */
+    fun achernarTickSach(sessionVoiceName: String?): Boolean =
+        sessionVoiceName?.trim() == "Achernar"
+
+    /**
+     * k1: session event pehchan token — purane session
+     * ka der se aaya onEnded/onSetupComplete/frame naye
+     * session ko na chhede. Band session ka token 0 hai,
+     * wo kabhi sach nahi.
+     */
+    fun liveSessionEventSach(
+        eventToken: Long,
+        currentToken: Long,
+    ): Boolean = eventToken > 0L && eventToken == currentToken
+
+    /**
+     * P1: setupComplete sirf apne session ka pehla wala
+     * chale — duplicate setupComplete capture/cap/
+     * silence-checker dobara na banaye, purane session
+     * ka setupComplete naye par na chale.
+     */
+    fun setupCompleteChale(
+        eventToken: Long,
+        currentToken: Long,
+        setupToken: Long,
+    ): Boolean =
+        liveSessionEventSach(eventToken, currentToken) &&
+            setupToken != eventToken
+
+    /** G3 abort safai ka faisla — identity service deta hai. */
+    data class AbortSafaiPlan(
+        val snapshotResume: Boolean,
+        val snapshotFieldSaaf: Boolean,
+        val recordBand: Boolean,
+        val trackBand: Boolean,
+    )
+
+    /**
+     * G3: arbiter/record/track fail par poori safai.
+     * Record/track sirf tab band jab field me wahi
+     * (identity) hon — purana abort naye session ke
+     * record/track na mare. Snapshot resume ek hi baar:
+     * field me wahi ho to field pehle saaf (dobara
+     * resume nahi), field khaali ho to local snapshot
+     * resume, field me dusra (naya) snapshot ho to
+     * purana resume kabhi nahi.
+     */
+    fun abortSafaiPlan(
+        snapshotHai: Boolean,
+        snapshotFieldMe: Boolean,
+        fieldSnapshotHai: Boolean,
+        recordFieldMe: Boolean,
+        trackFieldMe: Boolean,
+    ): AbortSafaiPlan = AbortSafaiPlan(
+        snapshotResume = snapshotHai &&
+            (snapshotFieldMe || !fieldSnapshotHai),
+        snapshotFieldSaaf = snapshotFieldMe,
+        recordBand = recordFieldMe,
+        trackBand = trackFieldMe,
+    )
+
+    /**
+     * k2: nayi key restart par purani fallback pre-line
+     * band — Live greeting uske upar overlap na bole.
+     * Bina restart aam bolna band nahi hota.
+     */
+    fun preLineCancelChahiye(
+        keyGreeting: Boolean,
+        restartHai: Boolean,
+    ): Boolean = keyGreeting && restartHai
+
+    /**
+     * m4/P4: STOP_TASK bol-roka asal saboot par — asal
+     * fallback speak chal raha tha AUR stop epoch badla
+     * (stopSpeaking asal chala). Stale non-IDLE
+     * playbackState par jhootha tick nahi.
+     */
+    fun stopTaskBolRokaSach(
+        asalBolRahaTha: Boolean,
+        epochPehle: Long,
+        epochBaad: Long,
+    ): Boolean =
+        asalBolRahaTha && epochBaad != epochPehle
+
+    /**
+     * P3: STOP_LIVE settings-off andaza sirf tab jab
+     * session settings se chala tha. Mic-tap session ko
+     * settings off se band karna asal STOP hai — tick
+     * miss nahi hoga. Session tha hi nahi to liveTha
+     * gate tick rokta hai (stopLiveTickSach kayam).
+     */
+    fun stopLiveSettingsOffSach(
+        prefLiveOff: Boolean,
+        sessionSettingsSe: Boolean,
+    ): Boolean = prefLiveOff && sessionSettingsSe
+
+    /** P2: asal cooldown seema 15s hai, 60s jhooth tha. */
+    const val LIVE_COOLDOWN_MS: Long = 15_000L
+
+    /** Fallback end ke [LIVE_COOLDOWN_MS] andar re-toggle roka. */
+    fun cooldownRokaSach(
+        lastFallbackMs: Long,
+        nowMs: Long,
+    ): Boolean =
+        lastFallbackMs > 0L &&
+            nowMs - lastFallbackMs in 0 until LIVE_COOLDOWN_MS
+
+    /**
+     * m6/P5: live-start-fail line launch-bounce dedupe
+     * se nahi rukegi — 2s me dusra asal fail bhi
+     * bolega, chup nahi. Aam speak_text par dedupe
+     * kayam hai.
+     */
+    fun speakDedupeChale(originRaw: String?): Boolean =
+        speakTextOriginSach(originRaw) !=
+            SPEAK_ORIGIN_LIVE_START_FAIL
 }

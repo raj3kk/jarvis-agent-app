@@ -21,8 +21,9 @@ import org.robolectric.annotation.Config
  * network). The Store is NOT loaded in these tests, so the
  * SharedPreferences fallback path is exercised (the Store path is
  * the same JSON through JarvisStore.setSection/getSection).
- * Covers: uninitialised defaults (never crash, never block),
- * persistOne/snapshot round-trip, gateForSkill default "none",
+ * Covers: uninitialised defaults (never crash, fail-closed:
+ * 2.4.4 G5 ajnabee gate approval, isEnabled false),
+ * persistOne/snapshot round-trip, snapshot gate fail-closed,
  * disable/enable, local-only remove, and the pure JSON seam.
  */
 @RunWith(RobolectricTestRunner::class)
@@ -81,11 +82,13 @@ class InstalledSkillsTest {
 
     @Test
     fun uninitialisedReadsAreSafeDefaults() {
-        // No init() call at all: snapshot empty, gate "none",
-        // enabled true — never a crash, never a block.
+        // No init() call at all: snapshot empty, ajnabee
+        // gate approval (fail-closed), enabled false —
+        // never a crash, kabhi fail-open nahi.
         assertTrue(InstalledSkills.snapshot().isEmpty())
-        assertEquals("none", InstalledSkills.gateForSkill("cat-email-management"))
-        assertTrue(InstalledSkills.isEnabled("cat-email-management"))
+        assertEquals("approval",
+            SkillGate244.faisla(null, known = false))
+        assertFalse(InstalledSkills.isEnabled("cat-email-management"))
         assertEquals(0L, InstalledSkills.syncedAtMs())
         assertFalse(InstalledSkills.remove("cat-email-management"))
     }
@@ -107,13 +110,30 @@ class InstalledSkillsTest {
     }
 
     @Test
-    fun gateForSkillReturnsStoredGateAndNoneForUnknown() {
+    fun snapshotGateStoredAurAjnabeeFailClosed() {
         InstalledSkills.init(context)
         InstalledSkills.persistOne(context, emailSkill())
         InstalledSkills.persistOne(context, schedulingSkill())
-        assertEquals("approval", InstalledSkills.gateForSkill("cat-email-management"))
-        assertEquals("confirm", InstalledSkills.gateForSkill("cat-scheduling"))
-        assertEquals("none", InstalledSkills.gateForSkill("cat-nope"))
+        val gateById = InstalledSkills.snapshot()
+            .associate { it.id to it.gate }
+        assertEquals("approval", gateById["cat-email-management"])
+        assertEquals("confirm", gateById["cat-scheduling"])
+        // Ajnabee skill: snapshot me hai hi nahi, gate
+        // faisla approval, enabled false (fail-closed).
+        assertEquals(null, gateById["cat-nope"])
+        assertEquals("approval",
+            SkillGate244.faisla("none", known = false))
+        assertFalse(InstalledSkills.isEnabled("cat-nope"))
+        // Garbage/khaali gate wali asal skill bhi approval;
+        // explicit "none" wali waisi hi (sahi skill na toote).
+        InstalledSkills.persistOne(context, emailSkill()
+            .copy(id = "cat-garbage", gate = "admin-only"))
+        InstalledSkills.persistOne(context, emailSkill()
+            .copy(id = "cat-explicit-none", gate = "none"))
+        val gate2 = InstalledSkills.snapshot()
+            .associate { it.id to it.gate }
+        assertEquals("approval", gate2["cat-garbage"])
+        assertEquals("none", gate2["cat-explicit-none"])
     }
 
     @Test
@@ -188,7 +208,11 @@ class InstalledSkillsTest {
         assertEquals(7L, parsed.second)
         assertEquals(1, parsed.first.size)
         assertEquals("ok", parsed.first[0].skill.id)
-        assertEquals("none", parsed.first[0].skill.gate)
+        // 2.4.4: raw gate khaali rehta hai (normalizeGate
+        // "none" fail-open band); snapshot faisla approval.
+        assertEquals("", parsed.first[0].skill.gate)
+        assertEquals("approval", SkillGate244.faisla(
+            parsed.first[0].skill.gate, known = true))
         assertTrue(InstalledSkills.parseSectionJson(null).first.isEmpty())
     }
 }

@@ -80,15 +80,24 @@ class Cycle243L3Test {
     }
 
     @Test fun puranaLoginTeenoTickNayeItemKoTickNahi() {
-        // Purana ghula signal sirf purane item 7 ka hai —
-        // naye login item 36-38 usse khud-tick nahi hote
-        // (store key auto_N number se bandhi hai).
-        assertEquals(
-            7, PhoneTest242.itemForSignal("login_teeno")?.number)
+        // 2.4.4: ghula login_teeno signal band hi hai —
+        // item7 sirf haath tick, purana auto_7 store tick
+        // decode par reject, 36-38 usse tick nahi hote.
+        // 36-38 naam record saboot jitna (session zinda
+        // saboot nahi).
+        assertNull(PhoneTest242.itemForSignal("login_teeno"))
+        assertNull(PhoneTest242.items[6].signalId)
+        listOf(36, 37, 38).forEach { number ->
+            val naam = PhoneTest242.items
+                .first { it.number == number }.naam
+            assertTrue(naam, naam.contains("verify record tick"))
+            assertTrue(naam, naam.contains(
+                "session zinda saboot nahi"))
+        }
         val puranaState = mapOf(
             7 to PhoneTest242.TickState(
                 autoSignal = PhoneTest242.decodeAuto(
-                    "login_teeno|123")))
+                    "login_teeno|123", 7)))
         listOf(36, 37, 38).forEach { number ->
             val item = PhoneTest242.items
                 .first { it.number == number }
@@ -98,7 +107,7 @@ class Cycle243L3Test {
         }
         // Ajnabi signal tick kabhi nahi.
         assertNull(PhoneTest242.itemForSignal("login_sab"))
-        assertNull(PhoneTest242.decodeAuto("login_sab|123"))
+        assertNull(PhoneTest242.decodeAuto("login_sab|123", 36))
     }
 
     // ---- Consent asal record pure faisla ----

@@ -85,7 +85,9 @@ object LiveStreamCoordinator {
         val settings: LiveSettings = LiveSettings(),
         val destinations: Set<LiveDestination> = setOf(LiveDestination.YOUTUBE),
         val chatId: String = "",
-        val autoReply: Boolean = true,
+        // 2.4.4 N2: default OFF — auto-jawab bina spasht
+        // opt-in chalu nahi milega (saved haan kayam).
+        val autoReply: Boolean = false,
         val instagramServerUrl: String = "",
     )
 
@@ -365,11 +367,22 @@ object LiveStreamCoordinator {
         }.getOrDefault("")
     }
 
+    /** 2.4.4 N2 pure faisla: saved haan ho tabhi ON;
+     *  pehli baar (saved nahi) ya load-fail = OFF
+     *  (fail-closed, band kiya ON nahi dikhega). */
+    fun autoReplyLoadFaisla(
+        hasSaved: Boolean,
+        saved: Boolean
+    ): Boolean = hasSaved && saved
+
     fun loadAutoReply(context: Context): Boolean {
         return runCatching {
-            context.getSharedPreferences(SETTINGS_FILE, Context.MODE_PRIVATE)
-                .getBoolean(KEY_AUTO_REPLY, true)
-        }.getOrDefault(true)
+            val prefs = context.getSharedPreferences(
+                SETTINGS_FILE, Context.MODE_PRIVATE)
+            autoReplyLoadFaisla(
+                prefs.contains(KEY_AUTO_REPLY),
+                prefs.getBoolean(KEY_AUTO_REPLY, false))
+        }.getOrDefault(false)
     }
 
     fun loadInstagramUrl(context: Context): String {

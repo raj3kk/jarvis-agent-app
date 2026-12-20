@@ -22,10 +22,12 @@ import org.json.JSONObject
  * (same dual-path pattern as LearnedRoutineStore). Storage is
  * LOCAL only: manifests never leave the phone from here.
  *
- * Failure posture (fail-closed, never crash, never block): every
- * public read returns a safe default when nothing is synced yet —
- * [snapshot] is an empty list, [gateForSkill] is "none", [isEnabled]
- * is true. A sync that fails leaves the last good local copy in
+ * Failure posture (fail-closed, never crash): 2.4.4 G5 — ajnabee/
+ * fail skill ka gate sabse sakht ("approval") aur [isEnabled]
+ * false hai; purana gate-"none"/enabled-true fail-open band.
+ * Asal skill ka likha gate waisa hi rehta hai (explicit "none"
+ * bhi), snapshot wahi gate deta hai jise engine enforce karta
+ * hai. A sync that fails leaves the last good local copy in
  * place; the planner keeps working offline on stale manifests
  * rather than on nothing.
  *
@@ -76,6 +78,30 @@ data class InstalledSkill(
     val category: String = ""
 )
 
+
+/**
+ * 2.4.4 G5 pure faisla: skill gate/enabled fail-closed.
+ * Ajnabi skill (known=false) ya khaali/garbage gate =
+ * "approval" (sabse sakht) — purana "none" fail-open tha,
+ * aur gateForSkill caller-dead tha isliye hata diya; asal
+ * enforcement engine snapshot().gate par karta hai, aur
+ * snapshot gate yahi se guzarta hai. Explicit "none" asal
+ * skill par waisa hi (maujooda sahi skill nahi tootta).
+ */
+internal object SkillGate244 {
+    fun faisla(storedGate: String?, known: Boolean): String {
+        if (!known) return "approval"
+        return when (storedGate?.trim()?.lowercase()) {
+            "none", "confirm", "approval" ->
+                storedGate.trim().lowercase()
+            else -> "approval"
+        }
+    }
+
+    fun enabledFaisla(known: Boolean, storedEnabled: Boolean?): Boolean =
+        known && storedEnabled == true
+}
+
 object InstalledSkills {
 
     /** One stored entry: the full catalog skill + its local toggle. */
@@ -121,7 +147,7 @@ object InstalledSkills {
                 description = s.description,
                 instructions = s.instructions,
                 allowedTools = s.allowedTools,
-                gate = s.gate,
+                gate = SkillGate244.faisla(s.gate, known = true),
                 version = s.version,
                 updateAvailable = stored.updateAvailable,
                 latestVersion = stored.latestVersion,
@@ -145,24 +171,19 @@ object InstalledSkills {
         loadStored().first.firstOrNull { it.skill.id == skillId }?.latestVersion ?: ""
     }.getOrDefault("")
 
-    /**
-     * 1.30.0 (S4) — the execution gate stored for one installed
-     * skill: "none" | "confirm" | "approval". Unknown skill (or
-     * nothing synced) reads as "none" — a skill the phone does not
-     * know cannot demand a gate it never stored. Enforcement lives
-     * in the planner/executor (parent's job); this only stores +
-     * exposes the gate.
-     */
-    fun gateForSkill(skillId: String): String = runCatching {
-        loadStored().first.firstOrNull { it.skill.id == skillId }?.skill?.gate
-            ?.takeIf { it.isNotBlank() }
-            ?: "none"
-    }.getOrDefault("none")
+    // 2.4.4 G5: gateForSkill hata diya — main me asal caller
+    // 0 tha (caller-dead), aur ajnabee par "none" fail-open
+    // tha. Gate snapshot().gate se aata hai (SkillGate244
+    // fail-closed), engine wahi enforce karta hai.
 
-    /** Local disable toggle. Unknown skill counts as enabled. */
+    /** Local disable toggle. 2.4.4 G5 fail-closed: ajnabee
+     * skill / store-fail = false (purana true fail-open band).
+     * Asal caller snapshot ke id hi dete hain, wo nahi tootte. */
     fun isEnabled(skillId: String): Boolean = runCatching {
-        loadStored().first.firstOrNull { it.skill.id == skillId }?.enabled ?: true
-    }.getOrDefault(true)
+        val stored = loadStored().first
+            .firstOrNull { it.skill.id == skillId }
+        SkillGate244.enabledFaisla(stored != null, stored?.enabled)
+    }.getOrDefault(false)
 
     /** Local disable/enable for one installed skill. No-op when unknown. */
     fun setEnabled(skillId: String, enabled: Boolean) {
@@ -427,7 +448,10 @@ object InstalledSkills {
             instructions = obj.optString("instructions", ""),
             allowedTools = allowedTools,
             steps = steps,
-            gate = SkillsClient.normalizeGate(obj.optString("gate", "none")),
+            // 2.4.4 G5: raw gate rakho — khaali/garbage ko
+            // normalizeGate "none" bana deta tha (fail-open);
+            // snapshot me SkillGate244 use approval karega.
+            gate = obj.optString("gate", ""),
             argsJson = obj.optString("argsJson", ""),
             version = obj.optString("version", "1.0.0").ifBlank { "1.0.0" }
         )

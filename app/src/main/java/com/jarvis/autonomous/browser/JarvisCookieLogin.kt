@@ -20,6 +20,34 @@ import android.webkit.CookieManager
  * deta hai, bina diye login (purane caller wahi). Profile fail
  * chup nahi — [sachLine] UI ko wahi bolegi.
  */
+
+/**
+ * 2.4.4 P15 pure faisla: cookie naam segment-exact mel.
+ * Purana substring mel "xsid=" me "sid=" dhoondh leta tha —
+ * session jhootha sach. Ab har segment ka naam (pehle '='
+ * se pehle) pura mel + value khaali na ho. Value kabhi
+ * bahar nahi, sirf boolean.
+ */
+internal object Cookie244 {
+    fun naamMila(raw: String?, names: List<String>): Boolean {
+        if (raw.isNullOrBlank() || names.isEmpty()) return false
+        val maujood = raw.split(';').mapNotNull { segment ->
+            val eq = segment.indexOf('=')
+            if (eq <= 0) null else {
+                val naam = segment.substring(0, eq).trim()
+                val value = segment.substring(eq + 1).trim()
+                if (naam.isEmpty() || value.isEmpty()) null
+                else naam.lowercase()
+            }
+        }.toSet()
+        return names.all { it.trim().lowercase() in maujood }
+    }
+
+    /** Dono jar ki fail line jodo — ek dusri ko mitaye nahi. */
+    fun failSachJodo(failLines: List<String>): String =
+        failLines.filter { it.isNotBlank() }.joinToString(" | ")
+}
+
 object JarvisCookieLogin {
 
     /** Profile-jar sach: aakhri jar haalat. Value kabhi bahar nahi. */
@@ -31,6 +59,28 @@ object JarvisCookieLogin {
     /** Aakhri jar jaanch fail hui thi — sachLine wahi bolegi,
      * purani supported haalat se jhootha daava nahi. */
     @Volatile private var jarJaanchFail: Boolean = false
+
+    // 2.4.4 P15: har profile ki apni sach/fail haalat —
+    // purana ek global guest/login jaanch ek dusre ki sach
+    // line overwrite kar deta tha (flushAll me login safal
+    // ke baad guest fail sachLine ko fail dikhata tha, login
+    // safal gayab). Ab sachLine saari fail line jodti hai,
+    // sachLineFor(profile) usi jar ki haalat deti hai.
+    private data class JarHaal(val sach: String, val fail: Boolean)
+    private val jarHaal = mutableMapOf<String, JarHaal>()
+
+    private fun haalRakho(profile: String, sach: String, fail: Boolean) {
+        synchronized(jarHaal) {
+            // Ajnabee naam unbounded na badein: sirf aakhri
+            // ajnabee haalat rakho, login/guest hamesha.
+            if (!EkStrip236.validProfile(profile)) {
+                jarHaal.keys.removeAll { !EkStrip236.validProfile(it) }
+            }
+            jarHaal[profile] = JarHaal(sach, fail)
+            jarJaanchFail = jarHaal.values.any { it.fail }
+        }
+        profileJarSach = sach
+    }
 
     /**
      * 2.4.3 L2 fail-closed: jar pakka na mile to null —
@@ -44,9 +94,8 @@ object JarvisCookieLogin {
         profile: String = EkStrip236.LOGIN_PROFILE
     ): CookieManager? {
         if (!EkStrip236.validProfile(profile)) {
-            jarJaanchFail = true
-            profileJarSach = "galat profile naam '$profile' — " +
-                "jar band (jaanch-fail, default jar nahi chhua)"
+            haalRakho(profile, "galat profile naam '$profile' — " +
+                "jar band (jaanch-fail, default jar nahi chhua)", true)
             return null
         }
         return try {
@@ -56,29 +105,26 @@ object JarvisCookieLogin {
             multiProfileSupported = supported
             if (!com.jarvis.autonomous.agent.Profile243
                     .jarChale(profile, supported)) {
-                jarJaanchFail = true
-                profileJarSach = "multi-profile nahi — guest jar " +
+                haalRakho(profile, "multi-profile nahi — guest jar " +
                     "band (jaanch-fail, default/login jar nahi " +
-                    "chhua; guest alag nahi rahega)"
+                    "chhua; guest alag nahi rahega)", true)
                 null
             } else if (supported) {
-                jarJaanchFail = false
-                profileJarSach = "profile=$profile jar"
+                haalRakho(profile, "profile=$profile jar", false)
                 androidx.webkit.ProfileStore.getInstance()
                     .getOrCreateProfile(profile).cookieManager
             } else {
                 // Sirf login + multi sach me nahi: ek hi jar.
-                jarJaanchFail = false
-                profileJarSach =
-                    "multi-profile nahi — default jar (guest alag nahi rahega)"
+                haalRakho(profile,
+                    "multi-profile nahi — default jar (guest alag nahi rahega)",
+                    false)
                 CookieManager.getInstance()
             }
         } catch (e: Exception) {
             // Jaanch fail: multi pakka nahi, dono band.
-            jarJaanchFail = true
-            profileJarSach = "profile=$profile jar jaanch-fail " +
+            haalRakho(profile, "profile=$profile jar jaanch-fail " +
                 "(${e.javaClass.simpleName}) — jar band, " +
-                "default jar nahi chhua (partial sach)"
+                "default jar nahi chhua (partial sach)", true)
             null
         }
     }
@@ -88,7 +134,23 @@ object JarvisCookieLogin {
      * profile na ho to guest alag NAHI hai, line wahi bolegi.
      * Jar abhi chhua hi na ho to daava nahi — pehle jar lo.
      */
+    /** Ek profile ke jar ki sach haalat (dusra jar use
+     * overwrite nahi karta). Jaanch hi na hui ho to wahi
+     * sach, daava nahi. */
+    fun sachLineFor(profile: String): String {
+        val haal = synchronized(jarHaal) { jarHaal[profile] }
+        if (haal != null) return haal.sach
+        return "Profile jar abhi check nahi hua bhai."
+    }
+
     fun sachLine(): String {
+        // 2.4.4 P15: saari fail line jod ke — guest fail
+        // login safal ko, login fail guest ko na mitaye.
+        val failLines = synchronized(jarHaal) {
+            jarHaal.values.filter { it.fail }.map { it.sach }
+        }
+        if (failLines.isNotEmpty())
+            return Cookie244.failSachJodo(failLines)
         if (jarJaanchFail) return profileJarSach
         val supported = multiProfileSupported
             ?: return "Profile jar abhi check nahi hua bhai."
@@ -118,7 +180,8 @@ object JarvisCookieLogin {
     /**
      * True when the URL has session cookies IN [profile]'s jar.
      * With no [names], any non-empty cookie string counts; with
-     * names, ALL of them must be present (`name=` boundary).
+     * names, ALL of them must be present (segment-exact
+     * naam, khaali value nahi — 2.4.4 P15).
      * Guest jar me login cookie kabhi nahi padhi jayegi —
      * profile hi suraksha hai.
      */
@@ -129,8 +192,9 @@ object JarvisCookieLogin {
         val raw = rawCookies(url, profile)
         if (raw.isBlank()) return false
         if (names.isEmpty()) return true
-        val lower = raw.lowercase()
-        return names.all { lower.contains("${it.lowercase()}=") }
+        // 2.4.4 P15: segment-exact naam mel (xsid me sid
+        // nahi), khaali value session nahi.
+        return Cookie244.naamMila(raw, names.toList())
     }
 
     /** Login jar wala purana sawal (caller bina profile ke). */
