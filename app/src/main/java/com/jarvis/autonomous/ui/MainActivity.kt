@@ -4591,12 +4591,29 @@ fun AiBrainSettingsScreen(
                         if (!it) {
                             liveOn = false
                             liveGateMessage = ""
-                        } else if (!JarvisStateRepository.micLoopEnabled.value) {
-                            liveGateMessage = "Pehle mic on karo, phir Live on karo"
-                        } else if (selectedProvider != AiProvider.GEMINI ||
-                            apiKey.isBlank()
+                        } else if (com.jarvis.autonomous.agent
+                                .LiveKey232.gate(
+                                    savedKey = prefs.apiKey,
+                                    fieldKey = apiKey,
+                                    micOn = JarvisStateRepository
+                                        .micLoopEnabled.value) !=
+                            com.jarvis.autonomous.agent
+                                .LiveKey232.Gate.OK
                         ) {
-                            liveGateMessage = "Live sirf Gemini key par chalta hai — AI Brain me Gemini key save karo"
+                            // 2.3.2 bug 08:22: provider Live ka
+                            // gate nahi — ek hi saved key Live
+                            // bolegi, wajah sach wali.
+                            liveGateMessage =
+                                com.jarvis.autonomous.agent
+                                    .LiveKey232.gateLine(
+                                        com.jarvis.autonomous.agent
+                                            .LiveKey232.gate(
+                                                savedKey = prefs.apiKey,
+                                                fieldKey = apiKey,
+                                                micOn =
+                                                    JarvisStateRepository
+                                                        .micLoopEnabled
+                                                        .value))
                         } else {
                             liveOn = true
                             liveGateMessage = ""
@@ -4679,6 +4696,13 @@ fun AiBrainSettingsScreen(
                 // BYOK key ko mitaye nahi (executor usi se chalta hai).
                 if (selectedProvider != AiProvider.BRAIN || apiKey.isNotBlank()) {
                     prefs.apiKey = apiKey
+                    // 2.3.2 bug 08:22: save sach verify —
+                    // readback wahi key na ho to chup nahi.
+                    if (!com.jarvis.autonomous.agent.LiveKey232
+                            .saveOk(apiKey, prefs.apiKey)) {
+                        liveGateMessage = com.jarvis.autonomous
+                            .agent.LiveKey232.saveFailLine()
+                    }
                 }
                 prefs.modelName = modelName
                 prefs.languageMode = languageMode
