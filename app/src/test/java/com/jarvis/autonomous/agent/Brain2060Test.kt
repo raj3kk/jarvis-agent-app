@@ -134,8 +134,10 @@ class Brain2060Test {
     // ---- Mock lane: khud switch asal chala kar ----
 
     private class ScriptTransport(
-        val script: (provider: String, mode: String) -> String,
-        val humanWajah: String = "login karo"
+        // script AAKHRI param — trailing lambda wale caller
+        // script ko hi bandhein, humanWajah ko nahi (CI jad).
+        val humanWajah: String = "login karo",
+        val script: (provider: String, mode: String) -> String
     ) : BrainTransport {
         val calls = mutableListOf<String>()
         private fun handle(provider: String, mode: String, cb: BrainCallback) {
@@ -203,7 +205,7 @@ class Brain2060Test {
         // Checker Bug-1: asal videoLoginLine generic captcha
         // shabd rakhti hai — signin khulna chahiye, ek call.
         var signin = 0
-        val fake = ScriptTransport({ _, _ -> "human" },
+        val fake = ScriptTransport(script = { _, _ -> "human" },
             humanWajah = RootFix235.videoLoginLine())
         val out = BrainAdapter(fake, { BrainLaneProvider.AUTO },
             { BrainMode.AUTO }, timeoutOverrideMs = 5000,
