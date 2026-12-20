@@ -87,6 +87,17 @@ import kotlinx.coroutines.withTimeoutOrNull
 class JarvisForegroundService : Service() {
 
     companion object {
+        // 2.3.7 L2: bahar ke hook (VideoPump237 consent UI) ke
+        // liye zinda Gemini Live session provider. Session bante
+        // hi set, band hote hi null — purana session frame/chat
+        // kabhi nahi lega.
+        @Volatile
+        var currentLiveSession: GeminiLiveSession? = null
+            private set
+
+        fun liveSessionProvider(): GeminiLiveSession? =
+            currentLiveSession
+
         const val CHANNEL_ID = "jarvis_autonomous_channel"
         const val NOTIFICATION_ID = 1001
 
@@ -2183,6 +2194,9 @@ class JarvisForegroundService : Service() {
             ACTION_STOP_TASK -> {
                 // 2.1.3 G3: instant stop + ghera/note turant hate.
                 com.jarvis.autonomous.agent.StopSignal.requestStop()
+                // 2.3.7 L2: game loop ek-tap STOP par turant band.
+                com.jarvis.autonomous.agent.GameLoopRunner237
+                    .bandKaro()
                 TapCursorOverlay.hideAll(this)
                 voiceManager.stopSpeaking("user STOP_TASK")
                 // 1.36.12 (C1): same confirmation as the HUD pill —
@@ -2975,6 +2989,10 @@ class JarvisForegroundService : Service() {
             startLivePlayback()
             val session = GeminiLiveSession()
             liveSession = session
+            currentLiveSession = session
+            // B1 checker-fix: YouTube viewer chat is tool-wale
+            // Live session me kabhi inject nahi hoga (public
+            // prompt-injection). Chat jawab LLM+Swara hi hai.
             val ok = runCatching {
                 session.start(prefs.apiKey, liveListener,
                     liveVoiceMode, liveTargetLanguage,
@@ -3066,6 +3084,7 @@ class JarvisForegroundService : Service() {
         liveToolJobs.clear()
         liveSession?.stop()
         liveSession = null
+        currentLiveSession = null
         runCatching {
             val am = getSystemService(Context.AUDIO_SERVICE)
                 as android.media.AudioManager

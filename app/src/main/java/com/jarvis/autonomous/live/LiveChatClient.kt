@@ -21,12 +21,9 @@ import java.time.Instant
  *   snippet{liveChatId, type:textMessageEvent,
  *   textMessageDetails{messageText}} — 20 units.
  *
- * Auth: OAuth 2.0 access token with the `youtube` scope, from
- * [tokenProvider]. There is NO token provider wired yet — the hub
- * has no YouTube scope and the GCP project has no YouTube Data
- * API enabled (see LiveChatPolicy). Until the L0 user step lands,
- * every call returns [ListResult.NoToken] / [PostResult.NoToken]
- * and the Live tab says so honestly. The token is NEVER logged.
+ * Auth: OAuth access token [tokenProvider] se (encrypted store,
+ * 2.3.6 wire). User GCP setup na kare to NoToken sach. Token
+ * kabhi log nahi hota.
  */
 class LiveChatClient(private val tokenProvider: () -> String?) {
 

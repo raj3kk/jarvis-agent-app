@@ -14,6 +14,20 @@ object MusePattern235 {
             "+ deferred prompt, ek ApprovalCard, engine tukdo me " +
             "kaatna, run-history sach, upkeep halka."
 
+    /** 2.3.7 L4 + checker-fix sach: upkeep runner (lock ke
+     * saath) + BLOCKED producer (purana-plan guard) + gate
+     * record + FactRecord store/delete/citation UI + deferred
+     * planner call-site (LlmClient) asal caller ke saath.
+     * Baki naam se partial — engine poora kaatna,
+     * BrainSettingsCard gate record UI, DELEGATE/UPDATE_PLAN/
+     * HIDDEN_DISPLAY_RUN plan handler. */
+    const val PARTIAL_237 =
+        "2.3.7 partial naam se: engine poora kaatna baki " +
+            "(pehla tukda EngineUpkeep237), BrainSettingsCard " +
+            "gate record UI baki, teen plan handler baki. " +
+            "Deferred planner call-site, citation UI aur fact " +
+            "delete lag chuke hain."
+
     // ---- P1 TaskWindow bandhan ----
     enum class WindowDecision {
         /** Wahi window continue — context wahi, restart nahi. */

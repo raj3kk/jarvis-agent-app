@@ -111,6 +111,7 @@ import com.jarvis.autonomous.data.LearnedRoutine
 import com.jarvis.autonomous.data.LearnedRoutineStore
 import com.jarvis.autonomous.data.LearnedStep
 import com.jarvis.autonomous.data.MemoryIndex
+import com.jarvis.autonomous.data.MemoryMap
 import com.jarvis.autonomous.data.MemoryKeywords
 import com.jarvis.autonomous.data.ProjectPreviewServer
 import com.jarvis.autonomous.data.ProjectBundle2100
@@ -1103,20 +1104,42 @@ class JarvisAgentEngine(
                     // (tap/swipe/app) — browser-chat jhooth band.
                     // Result loop khud bolega; yahan sirf sach
                     // "shuru" hai, "kar diya" nahi.
-                    if (LiveHaathPolicy.isGameGoal(goal)) {
-                        gameMode235 = true
-                    }
                     StopSignal.clear()
-                    val job = scope.launch {
-                        runAutonomousLoop(goal, "", isChatTurn = false)
+                    if (LiveHaathPolicy.isGameGoal(goal)) {
+                        // 2.3.7 L2: game goal asal GameLoopRunner
+                        // (capture->vision decide->paisa gate->act
+                        // ->frame-diff). STOP/ek-tap bandKaro har
+                        // jagah wire hai. Paisa point par tap
+                        // kabhi nahi (runner gate, confirm bypass
+                        // hai hi nahi).
+                        gameMode235 = true
+                        val line = GameLoopRunner237.shuru(
+                            scope, goal,
+                            decide = { g, kadam ->
+                                gameDecide237(g, kadam)
+                            },
+                            onLine = { l ->
+                                JarvisStateRepository.addLog(l)
+                                JarvisStateRepository
+                                    .setHudSubagentLine(l.take(90))
+                            })
+                        JarvisStateRepository.addDiagnostic(
+                            "live", "LIVE_HAATH_GAME",
+                            "do_task game loop gaya")
+                        "OK: $line"
+                    } else {
+                        val job = scope.launch {
+                            runAutonomousLoop(goal, "",
+                                isChatTurn = false)
+                        }
+                        setActiveTaskJob(job)
+                        JarvisStateRepository.addDiagnostic(
+                            "live", "LIVE_HAATH_PHONE",
+                            "do_task phone loop gaya game=$gameMode235")
+                        "OK: phone par kaam shuru kar diya bhai — " +
+                            "asal tap/app chalega, result hote hi " +
+                            "bolunga. Rukna ho to STOP bolo."
                     }
-                    setActiveTaskJob(job)
-                    JarvisStateRepository.addDiagnostic(
-                        "live", "LIVE_HAATH_PHONE",
-                        "do_task phone loop gaya game=$gameMode235")
-                    "OK: phone par kaam shuru kar diya bhai — " +
-                        "asal tap/app chalega, result hote hi " +
-                        "bolunga. Rukna ho to STOP bolo."
                 } else {
                     val work = when (name) {
                         "live_info" -> BrainWork.LIVE_INFO
@@ -1244,6 +1267,7 @@ class JarvisAgentEngine(
             "stop_current_task" -> {
                 ApprovalGate.stopAll()
                 StopSignal.requestStop()
+                GameLoopRunner237.bandKaro()
                 gameMode235 = false
                 cancelActiveTask("Live STOP")
                 "OK: chalta kaam rok diya bhai."
@@ -1279,6 +1303,45 @@ class JarvisAgentEngine(
      */
     @Volatile var gameMode235: Boolean = false
         private set
+
+    /**
+     * 2.3.7 L2 game decide: maujooda vision rasta hi —
+     * a11y screenshot (captureScreenshotBase64, engine loop
+     * wala) + LlmClient.answerWithVision. Jawab SIRF ek-line
+     * action (GameLoopPolicy.parseAction format); galat jawab
+     * runner parse par act nahi karega. Screenshot save/log
+     * kabhi nahi. Paisa/password screen par model ko bhi
+     * "stuck" bolna hai, aur runner ka hit-label gate alag
+     * se har point rokta hai — dohri suraksha.
+     */
+    private suspend fun gameDecide237(
+        goal: String, kadam: Int,
+    ): String? {
+        if (StopSignal.isStopped()) return "stuck"
+        val shot = JarvisAccessibilityService.instance
+            ?.captureScreenshotBase64() ?: return "stuck"
+        val prompt = "Tum phone par game khel rahe ho. " +
+            "Goal: $goal. Ye kadam number $kadam hai. " +
+            "Screenshot dekh kar SIRF ek line me agla action " +
+            "do, is format me: 'tap x y' ya 'swipe x1 y1 x2 y2' " +
+            "ya 'multi_tap x,y;x,y' ya 'joystick cx cy dx dy' " +
+            "ya 'wait' ya 'done' ya 'stuck'. Coord 0-1000 " +
+            "(x baayein se daayein, y upar se neeche). " +
+            "Paisa/payment/password/OTP dikhe to 'stuck' do, " +
+            "kabhi tap mat karo. Goal pura ho gaya ho to " +
+            "'done'. Koi aur text mat likho."
+        return when (val ans = llmClient.answerWithVision(
+            shot, prompt)) {
+            is VisionAnswer.Answered -> ans.answer
+                .lineSequence().firstOrNull { it.isNotBlank() }
+                ?.trim()?.lowercase()
+            is VisionAnswer.Failed -> {
+                JarvisStateRepository.addLog(
+                    "Game decide fail: ${ans.reason.take(120)}")
+                "stuck"
+            }
+        }
+    }
     // 2.0.6 Brain.command confirmation_chahiye ka pending command.
     @Volatile private var pendingBrainCommand: String? = null
 
@@ -1854,6 +1917,19 @@ class JarvisAgentEngine(
     )
 
     init {
+        // 2.3.7 L4: app khulne par upkeep (din me ek baar,
+        // policy bandhan) — kaam-khatm trigger executor me
+        // pehle se hai, ye dusra mauka hai. Report chat line,
+        // bolna nahi. Background me, khulna slow nahi.
+        scope.launch {
+            runCatching {
+                EngineUpkeep237.runIfDue(
+                    context, kaamKhatmHua = true)
+            }.getOrNull()?.let {
+                JarvisStateRepository.addChatMessage(
+                    "Jarvis", it.line)
+            }
+        }
         // 2.0.4 TRAINING PACK (user: "Jarvis ko trained kr do"):
         // 10 kaam-pattern ek baar learned-instruction store me
         // seed (Trained tab me dikhenge, personal detail nahi).
@@ -3368,6 +3444,9 @@ class JarvisAgentEngine(
      */
     fun cancelActiveTask(reason: String = "Task stopped by user."): Boolean {
         stopRequested = true
+        // 2.3.7 L2: har STOP rasta (HUD/main/voice/Live) yahi
+        // se guzarta hai — game loop turant band, hamesha.
+        GameLoopRunner237.bandKaro()
         gameMode235 = false
         // F1: STOP pending approval card + bandha kaam bhi cancel.
         ApprovalGate.stopAll()
@@ -3427,7 +3506,8 @@ class JarvisAgentEngine(
      *  plain (non-Executor) task was stopped (the bus only speaks
      *  CANCELLED for Executor commands). */
     fun hasWorkToStop(): Boolean =
-        activeExecutorCommand != null || isTaskRunning() ||
+        GameLoopRunner237.isRunning() ||
+            activeExecutorCommand != null || isTaskRunning() ||
             parkedTalkQueue.depth() > 0 || browserTaskJobs.isNotEmpty() ||
             sideChannelJobs.any { it.isActive } || delayedSpeakJob?.isActive == true
 
@@ -7431,6 +7511,15 @@ class JarvisAgentEngine(
         // Long-term fact: 'yaad rakho...' turant persist.
         ContextKeeper2040.extractFact(trimmed)?.let { fact ->
             keeperUpdate { ContextKeeper2040.rememberFact(it, fact) }
+            // 2.3.7 L4: provenance ke saath fact (USER_BOLA +
+            // samay + section) — citation UI yahi dikhayegi.
+            // recordFact sanitize karta hai, secret yaad me nahi.
+            runCatching {
+                MemoryMap.recordFact(MemoryMap.FactRecord(
+                    fact, MemoryMap.Source.USER_BOLA,
+                    System.currentTimeMillis(),
+                    JarvisStateRepository.currentSectionId()))
+            }
             JarvisStateRepository.addDiagnostic(
                 "keeper", "FACT_SAVED", "long-term fact persist hua")
             if (Samajh2040.norm(trimmed).startsWith("yaad rakho")) {
@@ -13494,10 +13583,12 @@ class JarvisAgentEngine(
                 )
                 recordAutomationRun(
                     automation, startedAtMs,
-                    if (StopSignal.isStopped())
-                        AutomationStore.RunOutcome.CANCELLED
-                    else AutomationStore.RunOutcome.OK,
-                    "Variables bhar ke command planner ko diya."
+                    BlockedRun237.outcomeAfterCommand(
+                        context, StopSignal.isStopped(),
+                        effectiveCommand, startedAtMs),
+                    BlockedRun237.planBlockedReason(
+                        context, effectiveCommand, startedAtMs)
+                        ?: "Variables bhar ke command planner ko diya."
                 )
                 return
             }
@@ -13534,10 +13625,12 @@ class JarvisAgentEngine(
                 )
                 recordAutomationRun(
                     automation, startedAtMs,
-                    if (StopSignal.isStopped())
-                        AutomationStore.RunOutcome.CANCELLED
-                    else AutomationStore.RunOutcome.OK,
-                    "Command planner ko diya — result chat me dekho."
+                    BlockedRun237.outcomeAfterCommand(
+                        context, StopSignal.isStopped(),
+                        automation.command, startedAtMs),
+                    BlockedRun237.planBlockedReason(
+                        context, automation.command, startedAtMs)
+                        ?: "Command planner ko diya — result chat me dekho."
                 )
             }
             AutomationStore.AutomationKind.FLOW_POST -> runFlowPostChain(automation, startedAtMs)

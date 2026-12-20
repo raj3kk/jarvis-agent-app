@@ -539,6 +539,15 @@ class JarvisJobEngine(private val ctx: Context) {
     // re-injected. The trailing `module.exports=bridge` (UMD tail) is
     // wrapped in a local `module` object so it cannot throw in a plain
     // page (no module loader).
+    // 2.3.7 L3: is job ki strip entry + profile sach.
+    // run() job ke "profile"/"lane_provider" se tay karta
+    // hai; goto/cookie/crash faisle EkStrip236 se hote hain.
+    @Volatile
+    private var jobEntry: EkStrip236.Entry =
+        EkStrip236.Entry.TaskTab("job")
+    @Volatile
+    private var jobProfileSach: String = ""
+
     @Volatile
     private var dsBridgeInjected = false
     @Volatile
@@ -608,24 +617,38 @@ class JarvisJobEngine(private val ctx: Context) {
     """.trimIndent()
 
     @SuppressLint("SetJavaScriptEnabled")
-    private fun makeWebView(): DWebView {
+    private fun makeWebView(
+        profile: String = EkStrip236.LOGIN_PROFILE
+    ): DWebView {
         val wv = DWebView(ctx.applicationContext)
-        // 2.3.6 L3: headless bhi wahi login session (load se pehle
-        // set+verify); guest job explicit param agla cycle.
-        val profileOk = runCatching {
-            if (androidx.webkit.WebViewFeature.isFeatureSupported(
-                    androidx.webkit.WebViewFeature.MULTI_PROFILE)) {
-                androidx.webkit.ProfileStore.getInstance()
-                    .getOrCreateProfile(
-                        com.jarvis.autonomous.browser.EkStrip236.LOGIN_PROFILE)
-                androidx.webkit.WebViewCompat.setProfile(wv,
-                    com.jarvis.autonomous.browser.EkStrip236.LOGIN_PROFILE)
-                androidx.webkit.WebViewCompat.getProfile(wv).name ==
-                    com.jarvis.autonomous.browser.EkStrip236.LOGIN_PROFILE
-            } else false
+        // 2.3.7 L3: headless wahi profile jo job ne manga —
+        // login job login session me, guest job guest jar me
+        // (login cookie guest me kabhi nahi). Load se pehle
+        // set+verify; fail chup nahi, sach jobProfileSach me.
+        val multi = runCatching {
+            androidx.webkit.WebViewFeature.isFeatureSupported(
+                androidx.webkit.WebViewFeature.MULTI_PROFILE)
         }.getOrDefault(false)
+        val asalProfile = runCatching {
+            if (multi) {
+                androidx.webkit.ProfileStore.getInstance()
+                    .getOrCreateProfile(profile)
+                androidx.webkit.WebViewCompat.setProfile(wv, profile)
+                androidx.webkit.WebViewCompat.getProfile(wv).name
+            } else "default"
+        }.getOrDefault("default")
+        val profileOk = asalProfile == profile
+        jobProfileSach = EkStrip236.profileFailSachLine(
+            profile, asalProfile, multi)
         com.jarvis.autonomous.data.JarvisStateRepository.addDiagnostic(
-            "browser", "EK_JOBENGINE_PROFILE", "profile=login ok=$profileOk")
+            "browser", "EK_JOBENGINE_PROFILE",
+            "profile=$profile asal=$asalProfile ok=$profileOk")
+        if (!profileOk && profile == EkStrip236.GUEST_PROFILE) {
+            // Guest fail = login jar me guest kaam — suraksha
+            // tod, job yahi roko, sach ke saath.
+            runCatching { wv.destroy() }
+            throw JobFailed("guest_profile_fail: $jobProfileSach")
+        }
         wv.settings.javaScriptEnabled = true
         wv.settings.domStorageEnabled = true
         wv.settings.mediaPlaybackRequiresUserGesture = false
@@ -1189,15 +1212,79 @@ class JarvisJobEngine(private val ctx: Context) {
             val loginCookieNames = job.optJSONArray("login_cookies")?.let { arr ->
                 (0 until arr.length()).map { arr.optString(it) }.filter { it.isNotBlank() }
             } ?: emptyList()
+            // 2.3.7 L3 strip entry: job "lane_provider" de to
+            // lane niyam (navigate sirf provider host), warna
+            // task tab. "profile":"guest" = guest jar; ajnabee
+            // profile naam job fail (chup login nahi banega).
+            val jobProfile = job.optString("profile", "")
+                .trim().lowercase()
+                .ifBlank { EkStrip236.LOGIN_PROFILE }
+            if (!EkStrip236.validProfile(jobProfile)) {
+                setCurrentJob(null)
+                throw JobFailed(
+                    "galat profile '$jobProfile' — sirf login ya guest chalta hai")
+            }
+            val laneProvider = job.optString("lane_provider", "")
+                .trim().lowercase()
+            jobEntry = if (laneProvider.isNotBlank())
+                EkStrip236.Entry.LaneTab(laneProvider,
+                    if (jobProfile == EkStrip236.GUEST_PROFILE)
+                        "guest" else "login")
+            else if (jobProfile == EkStrip236.GUEST_PROFILE)
+                EkStrip236.Entry.HiddenGuestTab
+            else EkStrip236.Entry.TaskTab(jobId.ifBlank { "job" })
+            if (jobProfile == EkStrip236.GUEST_PROFILE &&
+                loginUrl.isNotBlank()) {
+                // Guest job me login session mangna suraksha
+                // tod hai — login cookie guest me nahi ghusegi.
+                setCurrentJob(null)
+                throw JobFailed(
+                    "guest job me login_url nahi chalega bhai — " +
+                        "guest bina login ke hai, login kaam login profile me karo")
+            }
             var needsAutoLogin = false
             if (loginUrl.isNotBlank()) {
-                JarvisCookieLogin.flush()
-                if (!JarvisCookieLogin.hasSessionCookies(loginUrl, *loginCookieNames.toTypedArray())) {
+                JarvisCookieLogin.flush(jobProfile)
+                if (!JarvisCookieLogin.hasSessionCookiesFor(
+                        jobProfile, loginUrl,
+                        *loginCookieNames.toTypedArray())) {
                     needsAutoLogin = true
                 }
             }
 
             val wv: WebView = if (externalWebView != null) {
+                // 2.3.7: bahari tab ka asal profile padho —
+                // guest tab par login job (ya ulta) chupke
+                // nahi chalega, sach ke saath roko.
+                val tabProfile = suspendCancellableCoroutine<String> { cont ->
+                    mainHandler.post {
+                        cont.resume(runCatching {
+                            if (androidx.webkit.WebViewFeature
+                                    .isFeatureSupported(
+                                        androidx.webkit.WebViewFeature
+                                            .MULTI_PROFILE))
+                                androidx.webkit.WebViewCompat
+                                    .getProfile(externalWebView).name
+                            else "default"
+                        }.getOrDefault("default"))
+                    }
+                }
+                // B2 fail-closed: bahari tab "default" jar par
+                // ho to guest job kabhi nahi (default me login
+                // cookie ho sakti hai). Login job default par
+                // chal sakta hai (wahi purana login jar).
+                if ((jobProfile == EkStrip236.GUEST_PROFILE &&
+                        tabProfile != EkStrip236.GUEST_PROFILE) ||
+                    (tabProfile != "default" &&
+                        tabProfile != jobProfile)) {
+                    setCurrentJob(null)
+                    throw JobFailed(
+                        "profile takraav: tab '$tabProfile' profile par hai, " +
+                            "job '$jobProfile' mang raha hai — " +
+                            "guest/login ghulne nahi dunga bhai")
+                }
+                jobProfileSach = EkStrip236.profileFailSachLine(
+                    jobProfile, tabProfile, tabProfile != "default")
                 suspendCancellableCoroutine { cont ->
                     mainHandler.post {
                         externalWebView.addJavascriptObject(JsApi(), "JarvisBridge")
@@ -1210,14 +1297,31 @@ class JarvisJobEngine(private val ctx: Context) {
                 externalWebView
             } else {
                 var created: WebView? = null
+                var createError: String? = null
                 suspendCancellableCoroutine<Unit> { cont ->
                     mainHandler.post {
-                        created = makeWebView()
+                        // Guest-profile fail yahi throw hota
+                        // hai — main thread par crash nahi,
+                        // pakad ke job fail banao.
+                        try {
+                            created = makeWebView(jobProfile)
+                        } catch (e: JobFailed) {
+                            createError = e.message
+                        }
                         cont.resume(Unit)
                     }
                 }
+                createError?.let {
+                    setCurrentJob(null)
+                    throw JobFailed(it)
+                }
                 created ?: throw JobFailed("webview init failed")
             }
+
+            // 2.3.7: profile sach result me bhi — caller/UI
+            // ko dikhe, sirf diagnostic me chhupa na rahe.
+            extracted.put("profile", jobProfile)
+            extracted.put("profile_sach", jobProfileSach)
 
             // 1.51.0 (P1-3): auto-login attempt (see the pre-check
             // above). One attempt on this job's WebView; Google hosts
@@ -1228,8 +1332,10 @@ class JarvisJobEngine(private val ctx: Context) {
             // job's own cookie names, exactly as before.
             if (needsAutoLogin) {
                 val outcome = AutoLoginRunner.attemptLogin(ctx, wv, loginUrl, loadFirst = true)
-                JarvisCookieLogin.flush()
-                if (!JarvisCookieLogin.hasSessionCookies(loginUrl, *loginCookieNames.toTypedArray())) {
+                JarvisCookieLogin.flush(jobProfile)
+                if (!JarvisCookieLogin.hasSessionCookiesFor(
+                        jobProfile, loginUrl,
+                        *loginCookieNames.toTypedArray())) {
                     setCurrentJob(null)
                     throw JobFailed(
                         "session_expired: no session cookies for $loginUrl — " +
@@ -1299,6 +1405,15 @@ class JarvisJobEngine(private val ctx: Context) {
                     when (action) {
                         "goto" -> {
                             val url = resolveGotoUrl(s.getString("url"), extracted)
+                            // 2.3.7 L3 asal route: navigate
+                            // faisla EkStrip se — lane job
+                            // provider se bahar nahi jayega,
+                            // javascript:/file: har jagah roko.
+                            val nav = EkStrip236.navigateDecision(
+                                jobEntry, url)
+                            if (!nav.allowed)
+                                throw JobFailed(
+                                    "navigate roka: ${nav.sach}")
                             lastFinalUrl = url
                             if (ownsWebView) {
                                 val latch = CountDownLatch(1)
@@ -2095,11 +2210,18 @@ class JarvisJobEngine(private val ctx: Context) {
                         // the cookie store.
                         "cookies_count" -> {
                             val url = resolveGotoUrl(s.getString("url"), extracted)
-                            extracted.put("cookies_count", JarvisCookieLogin.cookieCount(url))
+                            // 2.3.7: usi jar ka count jo job
+                            // ka profile hai — guest count
+                            // login jar se nahi.
+                            extracted.put("cookies_count",
+                                JarvisCookieLogin.cookieCountFor(
+                                    jobProfile, url))
                         }
                         "cookies_clear" -> {
                             val url = resolveGotoUrl(s.getString("url"), extracted)
-                            extracted.put("cookies_cleared", JarvisCookieLogin.clearSiteCookies(url))
+                            extracted.put("cookies_cleared",
+                                JarvisCookieLogin.clearSiteCookiesFor(
+                                    jobProfile, url))
                         }
                         // ---- 1.36.13 (vc 95): vision actions ----
                         "tap_xy" -> {
@@ -2306,8 +2428,33 @@ class JarvisJobEngine(private val ctx: Context) {
                         }
                         else -> throw JobFailed("unknown action: $action")
                     }
-                    if (JarvisBrowserSetup.consumeRenderGone())
-                        throw JobFailed("renderer_gone: browser renderer crash ho gaya (step $i: $action)")
+                    // 2.3.7: click/js/redirect se lane bahar
+                    // gaya to wahi pakdo — goto check akela
+                    // kaafi nahi. Sirf lane/hidden entry par.
+                    if (jobEntry is EkStrip236.Entry.LaneTab ||
+                        jobEntry is EkStrip236.Entry.HiddenGuestTab) {
+                        val nowUrl = readCurrentUrl(wv).orEmpty()
+                        if (nowUrl.isNotBlank() &&
+                            nowUrl != "about:blank") {
+                            val navNow = EkStrip236
+                                .navigateDecision(jobEntry, nowUrl)
+                            if (!navNow.allowed)
+                                throw JobFailed(
+                                    "lane bahar gaya: ${navNow.sach}")
+                        }
+                    }
+                    if (JarvisBrowserSetup.consumeRenderGone()) {
+                        // 2.3.7 crash sach EkStrip se: wahi
+                        // profile me phir banega, guest login
+                        // par nahi utrega. Job yahan fail —
+                        // lane/tab registry recovery UI hook
+                        // partial naam se (L3 note).
+                        val rec = EkStrip236.crashRecovery(
+                            jobEntry, lastFinalUrl, 0)
+                        throw JobFailed(
+                            "renderer_gone: ${rec.sach} " +
+                                "(step $i: $action)")
+                    }
                     Log.i(TAG, "step $i ok: $action")
                     // Per-step persistence: the step is DONE only once
                     // it is on disk — a kill one second later resumes

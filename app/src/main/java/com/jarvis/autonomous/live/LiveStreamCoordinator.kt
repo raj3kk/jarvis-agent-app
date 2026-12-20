@@ -61,6 +61,18 @@ object LiveStreamCoordinator {
         _agentConfirmRequest.value = false
     }
 
+    /**
+     * 2.3.7 L1: taiyaar broadcast ke transition ki sach-line
+     * (LIVE hua / nahi hua / complete hua / Studio se karo).
+     * LiveScreen dikhata hai; isme key/token kabhi nahi aata.
+     */
+    private val _broadcastSach = MutableStateFlow("")
+    val broadcastSach: StateFlow<String> = _broadcastSach.asStateFlow()
+
+    internal fun setBroadcastSach(line: String) {
+        _broadcastSach.value = line
+    }
+
     /** Set by MainActivity in onCreate: launches the system
      *  screen-capture consent dialog (MediaProjectionManager
      *  .createScreenCaptureIntent). */

@@ -58,9 +58,8 @@ object LiveChatCoordinator {
     private val _status = MutableStateFlow(ChatStatus(ChatState.NOT_CONFIGURED))
     val status: StateFlow<ChatStatus> = _status.asStateFlow()
 
-    /** Set by the app when a YouTube OAuth token exists. Null
-     *  today (no `youtube` scope anywhere yet — see the file
-     *  header). The client calls it fresh on every request. */
+    /** [wireTokenProvider] se lagta hai; client har request par
+     *  fresh bulata hai. Token kabhi log/show nahi. */
     var tokenProvider: (() -> String?)? = null
 
     /** 2.3.6 L1: asal wire — encrypted store se valid token.
@@ -239,6 +238,8 @@ object LiveChatCoordinator {
         answering = true
         try {
             lastReplyAtMs = System.currentTimeMillis()
+            // B1: viewer text Live session ko nahi — sirf
+            // LLM+Swara (tool-bina rasta). Upar header sach.
             val prompt = "You are Jarvis, live on YouTube. A viewer named ${message.author} " +
                 "asked in the live chat: \"${message.text}\". Answer in 1-2 short sentences " +
                 "in Hinglish, under 200 characters. No links, no JSON, no process talk."

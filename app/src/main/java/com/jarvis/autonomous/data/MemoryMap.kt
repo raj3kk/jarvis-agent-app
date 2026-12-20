@@ -1,5 +1,7 @@
 package com.jarvis.autonomous.data
 
+import org.json.JSONArray
+
 /** 2.3.6 L4 MemoryMap: yaad ka naksha (registry, data nahi).
  * Koi migration nahi, kuch delete nahi, install-OVER safe. */
 object MemoryMap {
@@ -64,7 +66,7 @@ object MemoryMap {
         Entry(Layer.USER_FACT, JarvisStore.SEC_MEMORY_INDEX, "MemoryIndex",
             "MemoryUiScreen", true, false),
         Entry(Layer.USER_FACT, JarvisStore.SEC_MEMORY_FACTS_V2, "MemoryMap",
-            "MemoryUiScreen", true, false),
+            "MemoryUiScreen fact delete + sab-bhool-jao", true, false),
         Entry(Layer.USER_FACT, JarvisStore.SEC_FIELDS, "FieldStore",
             "TrainedJarvisScreen", true, false),
         Entry(Layer.TRAINED_PATTERN, JarvisStore.SEC_LEARNED_PATTERNS,
@@ -115,4 +117,103 @@ object MemoryMap {
 
     fun coveredSections(): Set<String> =
         REGISTRY.map { it.section }.toSet() + BAHAR_WAJAH.keys
+
+    // ---- 2.3.7 L4: FactRecord asal store + citation caller ----
+    // SEC_MEMORY_FACTS_V2 me encoded FactRecord ki list. Personal
+    // fact sirf USER_BOLA source se; Jarvis-nikala kaam-kagaz alag
+    // source se, citation me sach dikhe. Hub sync kabhi nahi
+    // (REGISTRY entry hubSync=false).
+
+    const val MAX_FACTS = 100
+
+    fun loadFacts(): List<FactRecord> {
+        val arr = JarvisStore.getSection(JarvisStore.SEC_MEMORY_FACTS_V2)
+            as? JSONArray ?: return emptyList()
+        return (0 until arr.length())
+            .mapNotNull { FactRecord.decode(arr.optString(it)) }
+    }
+
+    private fun saveFacts(facts: List<FactRecord>): Boolean =
+        JarvisStore.setSection(
+            JarvisStore.SEC_MEMORY_FACTS_V2,
+            JSONArray(facts.takeLast(MAX_FACTS).map { it.encode() }))
+
+    /** Fact record karo — wahi text+source dobara nahi, cap 100.
+     * Phone/email/link/token sanitize hoke jaye (yaad me secret
+     * kabhi nahi). */
+    fun recordFact(fact: FactRecord): Boolean {
+        val clean = fact.copy(
+            text = AutomationStore.sanitizeRunDetail(fact.text.trim()))
+        if (clean.text.isBlank()) return false
+        val existing = loadFacts()
+        if (existing.any {
+                it.source == clean.source &&
+                    it.text.equals(clean.text, ignoreCase = true)
+            }) return false
+        return saveFacts(existing + clean)
+    }
+
+    /** Kaam atka — provenance ke saath yaad (JARVIS_NIKALA, user
+     * ka bola kabhi daava nahi). Citation line wapas. */
+    fun recordBlockedKaam(
+        goal: String, reason: String, sectionId: String = "",
+        nowMs: Long = System.currentTimeMillis(),
+    ): String {
+        val fact = FactRecord(
+            text = "Kaam atka: ${goal.take(80)} — ${reason.take(120)}",
+            source = Source.JARVIS_NIKALA, atMs = nowMs,
+            sectionId = sectionId)
+        recordFact(fact)
+        return citationLine(fact)
+    }
+
+    /** Section ke facts citation ke saath (Memory screen hook). */
+    fun citationLines(sectionId: String = ""): List<String> =
+        loadFacts()
+            .filter { sectionId.isBlank() || it.sectionId == sectionId }
+            .map { citationLine(it) }
+
+    /** ContextKeeper ke purane plain facts: source/samajh record
+     * nahi tha — provenance sach "purani yaad", jhoothi tareekh
+     * kabhi nahi. */
+    fun provenanceLines(keeperFacts: List<String>): List<String> =
+        keeperFacts.filter { it.isNotBlank() }
+            .map { citationLine(FactRecord.purana(it.trim())) }
+
+    /** M4 pure: target fact bina list (ek hi occurrence —
+     * wahi text/source/samay/section wala). */
+    fun binaFact(
+        facts: List<FactRecord>, target: FactRecord,
+    ): List<FactRecord> {
+        val idx = facts.indexOf(target)
+        if (idx < 0) return facts
+        return facts.toMutableList().also { it.removeAt(idx) }
+    }
+
+    /** M4: ek fact asal me hatao (Memory screen button).
+     * True = hata, false = mila hi nahi/save fail. */
+    fun deleteFact(target: FactRecord): Boolean {
+        val existing = loadFacts()
+        val kept = binaFact(existing, target)
+        if (kept.size == existing.size) return false
+        return saveFacts(kept)
+    }
+
+    /** M4: saare fact hatao ("Sab bhool jao" me summary ke
+     * saath ye bhi). Hataaye gaye fact ki ginati. */
+    fun clearAllFacts(): Int {
+        val n = loadFacts().size
+        if (n == 0) return 0
+        return if (saveFacts(emptyList())) n else 0
+    }
+
+    /** Corrupt encoded fact hatao (upkeep caller). Ginati wapas. */
+    fun compactFacts(): Int {
+        val arr = JarvisStore.getSection(JarvisStore.SEC_MEMORY_FACTS_V2)
+            as? JSONArray ?: return 0
+        val decoded = loadFacts()
+        val dropped = arr.length() - decoded.size
+        if (dropped > 0) saveFacts(decoded)
+        return dropped.coerceAtLeast(0)
+    }
 }

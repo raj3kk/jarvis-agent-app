@@ -42,6 +42,8 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import com.jarvis.autonomous.live.BroadcastStore
+import com.jarvis.autonomous.live.BroadcastTransitionPolicy
 import com.jarvis.autonomous.live.LiveChatCoordinator
 import com.jarvis.autonomous.live.LiveChatMessage
 import com.jarvis.autonomous.live.LiveDestination
@@ -55,6 +57,8 @@ import com.jarvis.autonomous.live.YouTubeAuthSession
 import com.jarvis.autonomous.live.YouTubeBroadcastClient
 import com.jarvis.autonomous.live.YouTubeOAuthPolicy
 import com.jarvis.autonomous.live.YouTubeTokenStore
+import com.jarvis.autonomous.service.JarvisForegroundService
+import com.jarvis.autonomous.voice.VideoPump237
 import androidx.activity.result.IntentSenderRequest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -121,6 +125,10 @@ fun LiveScreen() {
     var broadcastTitle by remember { mutableStateOf("") }
     var broadcastPrivacy by remember { mutableStateOf("unlisted") }
     var showBroadcastConfirm by remember { mutableStateOf(false) }
+    // 2.3.7 L1: taiyaar broadcast record + stream list line
+    var prepared by remember { mutableStateOf(BroadcastStore.load(context)) }
+    var streamListLine by remember { mutableStateOf("") }
+    val broadcastSach by LiveStreamCoordinator.broadcastSach.collectAsState()
     val ytSession = remember { YouTubeAuthSession() }
     val ytResolutionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartIntentSenderForResult()
@@ -142,6 +150,32 @@ fun LiveScreen() {
             ytBusy = false
         }
     }
+    // 2.3.7 L1 silent re-auth asal caller: token expire hone
+    // wala ho to bina UI khole naya token (grant pehle se ho
+    // tabhi). Na mile to kuch nahi — Connect button sach bolega.
+    // Token kabhi show/log nahi hota.
+    suspend fun silentReauthIfNeeded() {
+        val activity = context as? android.app.Activity ?: return
+        val meta = YouTubeTokenStore.meta(context)
+        if (!meta.has || meta.scopes.isEmpty()) return
+        val bachaMs = meta.expiryMs - System.currentTimeMillis()
+        if (bachaMs > 10L * 60L * 1000L) return
+        if (ytSession.silentRefresh(activity, meta.scopes.toList())) {
+            ytMeta = YouTubeTokenStore.meta(context)
+        }
+    }
+    LaunchedEffect(Unit) { silentReauthIfNeeded() }
+    // Live ke beech token expire na mare: har 5 minute jaanch.
+    LaunchedEffect(status.state) {
+        if (status.state == LiveState.LIVE ||
+            status.state == LiveState.PREPARING
+        ) {
+            while (true) {
+                delay(5L * 60L * 1000L)
+                silentReauthIfNeeded()
+            }
+        }
+    }
     fun sha1Fingerprint(): String = runCatching {
         if (android.os.Build.VERSION.SDK_INT < 28) return@runCatching ""
         val info = context.packageManager.getPackageInfo(
@@ -152,6 +186,15 @@ fun LiveScreen() {
         java.security.MessageDigest.getInstance("SHA-1").digest(cert)
             .joinToString(":") { "%02X".format(it) }
     }.getOrDefault("")
+    // 2.3.7 L2b: Gemini Live ko screen video — consent sirf
+    // is Switch ke tap se, bina haan frame kabhi nahi.
+    var videoConsent by remember {
+        mutableStateOf(VideoPump237.consentHai())
+    }
+    var videoSach by remember { mutableStateOf("") }
+    LaunchedEffect(status.state) {
+        videoConsent = VideoPump237.consentHai()
+    }
     var showResumeConfirm by remember { mutableStateOf(false) }
     var replyTarget by remember { mutableStateOf<LiveChatMessage?>(null) }
     var replyText by remember { mutableStateOf("") }
@@ -209,6 +252,57 @@ fun LiveScreen() {
             fontSize = 13.sp,
             color = JarvisTheme.Muted
         )
+
+        // ---- 2.3.7 L2b Gemini Live screen-video consent ----
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(
+                containerColor = JarvisTheme.Surface)
+        ) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Gemini Live ko screen dikhao",
+                        fontSize = 13.sp,
+                        color = JarvisTheme.Ink
+                    )
+                    Switch(
+                        checked = videoConsent,
+                        onCheckedChange = { checked ->
+                            videoConsent = checked
+                            if (checked) {
+                                videoSach = VideoPump237
+                                    .consentAurShuru(
+                                        scope,
+                                        { JarvisForegroundService
+                                            .liveSessionProvider() }
+                                    ) { line -> videoSach = line }
+                            } else {
+                                VideoPump237.consentWapas()
+                                videoSach =
+                                    "Screen video band kar diya bhai."
+                            }
+                        }
+                    )
+                }
+                Text(
+                    text = VideoPump237.PRIVACY_SACH,
+                    fontSize = 12.sp,
+                    color = JarvisTheme.Muted
+                )
+                if (videoSach.isNotBlank()) {
+                    Text(videoSach, fontSize = 12.sp,
+                        color = JarvisTheme.Ink)
+                }
+            }
+        }
 
         // ---- SL-17 indicator (required while live) ----
         if (status.state == LiveState.LIVE) {
@@ -343,6 +437,26 @@ fun LiveScreen() {
 
         message?.let {
             Text(text = it, fontSize = 13.sp, color = JarvisTheme.Ink)
+        }
+        // 2.3.7 L1: broadcast transition ki sach-line
+        if (broadcastSach.isNotBlank()) {
+            Text(text = broadcastSach, fontSize = 13.sp,
+                fontWeight = FontWeight.Bold, color = JarvisTheme.Ink)
+        }
+        prepared?.let { prep ->
+            val line = when (prep.state) {
+                BroadcastTransitionPolicy.STATE_PREPARED ->
+                    "Taiyaar broadcast hai — Go Live use YouTube par LIVE karega, " +
+                        "Stop Live use band (complete) karega."
+                BroadcastTransitionPolicy.STATE_LIVE ->
+                    "Taiyaar broadcast YouTube par LIVE hai — Stop Live use band karega."
+                BroadcastTransitionPolicy.STATE_COMPLETED ->
+                    "Pichhla broadcast band ho chuka hai — naya live chahiye to naya broadcast banao."
+                else ->
+                    "Taiyaar broadcast auto-LIVE nahi hoga (key haath se badli gayi) — " +
+                        "Studio se LIVE karo ya naya broadcast banao."
+            }
+            Text(text = line, fontSize = 12.sp, color = JarvisTheme.Muted)
         }
 
         // ---- Source + picture settings ----
@@ -506,6 +620,10 @@ fun LiveScreen() {
                                 LiveStreamKeyStore.putFor(
                                     context, LiveDestination.YOUTUBE, ytKeyInput
                                 )
+                                // Haath wali key taiyaar broadcast
+                                // ki nahi ho sakti — auto-LIVE band.
+                                BroadcastStore.invalidate(context)
+                                prepared = BroadcastStore.load(context)
                                 ytKeyInput = ""
                                 ytKeySaved = true
                                 message = "YouTube key save ho gayi (encrypted)."
@@ -516,6 +634,8 @@ fun LiveScreen() {
                         OutlinedButton(
                             onClick = {
                                 LiveStreamKeyStore.clearFor(context, LiveDestination.YOUTUBE)
+                                BroadcastStore.invalidate(context)
+                                prepared = BroadcastStore.load(context)
                                 ytKeySaved = false
                                 message = "YouTube key hata di gayi."
                             }
@@ -755,6 +875,7 @@ fun LiveScreen() {
                 OutlinedButton(onClick = {
                     // Test button: token hai to active broadcast/chatId jaanch
                     scope.launch {
+                        silentReauthIfNeeded()
                         val r = withContext(Dispatchers.IO) {
                             LiveChatCoordinator.wireTokenProvider(context)
                             YouTubeBroadcastClient {
@@ -778,6 +899,34 @@ fun LiveScreen() {
                         }
                     }
                 }) { Text("Setup test karo") }
+                // 2.3.7 streamList: title+status hi dikhta hai,
+                // stream key manga hi nahi jata.
+                OutlinedButton(onClick = {
+                    scope.launch {
+                        silentReauthIfNeeded()
+                        val r = withContext(Dispatchers.IO) {
+                            YouTubeBroadcastClient {
+                                YouTubeTokenStore.getValid(context)
+                            }.listStreams()
+                        }
+                        streamListLine = when (r) {
+                            is YouTubeBroadcastClient.Result.Ok ->
+                                if (r.value.isEmpty()) "Koi stream nahi mila."
+                                else r.value.joinToString("\n") {
+                                    "• ${it.title.ifBlank { "(bina title)" }} — ${it.status.ifBlank { "?" }}"
+                                }
+                            is YouTubeBroadcastClient.Result.NoToken ->
+                                "Token nahi hai — pehle Connect karo (GCP setup)."
+                            is YouTubeBroadcastClient.Result.HttpError ->
+                                YouTubeOAuthPolicy.errorSach(r.code, r.reason)
+                            is YouTubeBroadcastClient.Result.NetworkError ->
+                                "Network fail — dobara koshish karo."
+                        }
+                    }
+                }) { Text("Mere streams dekho") }
+                if (streamListLine.isNotBlank()) {
+                    Text(streamListLine, fontSize = 12.sp, color = JarvisTheme.Muted)
+                }
                 Text("Broadcast banao (confirm ke baad hi; default Unlisted, " +
                     "autoStart band — live Go Live dialog se hi hoga)",
                     fontSize = 13.sp, fontWeight = FontWeight.Bold,
@@ -932,48 +1081,54 @@ fun LiveScreen() {
             text = { Text(
                 "Title: $broadcastTitle\nPrivacy: $broadcastPrivacy\n" +
                 YouTubeOAuthPolicy.AI_DISCLOSURE + "\n" +
-                "Ye sirf broadcast taiyaar karega — Go Live se ye broadcast LIVE nahi hoga; " +
-                "LIVE karna abhi YouTube Studio se hai (transition caller agla kadam). " +
-                "Go Live stream key se alag live bhejega. Preview nahi milega " +
+                "Ye broadcast taiyaar karega aur uski stream key save karega. " +
+                "Phir Go Live dabane par yahi broadcast YouTube par LIVE hoga " +
+                "aur Stop Live use band (complete) karega. Preview nahi milega " +
                 "(monitor band hai), isiliye default Unlisted hai.") },
             confirmButton = {
                 TextButton(onClick = {
                     showBroadcastConfirm = false
                     ytBusy = true
                     scope.launch {
+                        silentReauthIfNeeded()
                         val plan = YouTubeOAuthPolicy.BroadcastPlan(
                             broadcastTitle, "", broadcastPrivacy)
+                        var nayaChatId = ""
                         val out = withContext(Dispatchers.IO) {
                             val client = YouTubeBroadcastClient {
                                 YouTubeTokenStore.getValid(context) }
                             when (val b = client.createBroadcast(plan)) {
                                 is YouTubeBroadcastClient.Result.Ok -> {
-                                    when (val s = client.createStream(broadcastTitle)) {
+                                    if (b.value.broadcastId.isBlank()) {
+                                        "Broadcast ka id nahi mila — Studio me check karo, dobara koshish karo."
+                                    } else when (val s = client.createStream(broadcastTitle)) {
                                         is YouTubeBroadcastClient.Result.Ok -> {
-                                            when (client.bind(b.value.broadcastId, s.value.streamId)) {
+                                            // Khaali id/key par bind/store
+                                            // kabhi nahi — purani key na ude.
+                                            val secret = s.value.key.revealForStore()
+                                            if (s.value.streamId.isBlank() || secret.isBlank()) {
+                                                "Stream ki key nahi mili — kuch save nahi hua, purani key surakshit hai. Dobara koshish karo."
+                                            } else when (client.bind(b.value.broadcastId, s.value.streamId)) {
                                                 is YouTubeBroadcastClient.Result.Ok -> {
                                                     // streamName SECRET: bind safal ke BAAD
                                                     // hi key store (purani key pehle na ude)
                                                     LiveStreamKeyStore.putFor(context,
-                                                        LiveDestination.YOUTUBE,
-                                                        s.value.key.revealForStore())
-                                                    if (b.value.liveChatId.isNotBlank()) {
-                                                        chatId = b.value.liveChatId
-                                                        chatIdInput = b.value.liveChatId
-                                                        LiveStreamCoordinator.saveChatConfig(
-                                                            context, b.value.liveChatId,
-                                                            autoReply, instagramUrl)
+                                                        LiveDestination.YOUTUBE, secret)
+                                                    nayaChatId = b.value.liveChatId
+                                                    if (nayaChatId.isBlank()) {
+                                                        // liveChatId auto fallback
+                                                        val r = client.resolveLiveChatId()
+                                                        if (r is YouTubeBroadcastClient.Result.Ok) {
+                                                            nayaChatId = r.value ?: ""
+                                                        }
                                                     }
-                                                    context.getSharedPreferences(
-                                                        "jarvis_live_broadcast",
-                                                        android.content.Context.MODE_PRIVATE)
-                                                        .edit()
-                                                        .putString("broadcast_id", b.value.broadcastId)
-                                                        .putString("rtmps", s.value.rtmpsAddress)
-                                                        .apply()
-                                                    "Broadcast taiyaar hai bhai — LIVE YouTube Studio se karna hai; Go Live se ye broadcast LIVE nahi hoga."
+                                                    BroadcastStore.savePrepared(
+                                                        context, b.value.broadcastId,
+                                                        s.value.streamId, nayaChatId,
+                                                        s.value.rtmpsAddress)
+                                                    "Broadcast taiyaar hai bhai — ab Go Live dabao, yahi broadcast LIVE hoga; Stop Live use band karega."
                                                 }
-                                                else -> "Broadcast bana par bind fail — YouTube Studio me jaakar check/hata sakte ho (id: ${b.value.broadcastId})."
+                                                else -> "Broadcast bana par bind fail — key save nahi hui. YouTube Studio me jaakar check/hata sakte ho (id: ${b.value.broadcastId})."
                                             }
                                         }
                                         is YouTubeBroadcastClient.Result.HttpError ->
@@ -988,6 +1143,15 @@ fun LiveScreen() {
                                 else -> "Broadcast nahi bana — network/setup check karo."
                             }
                         }
+                        if (nayaChatId.isNotBlank()) {
+                            chatId = nayaChatId
+                            chatIdInput = nayaChatId
+                            LiveStreamCoordinator.saveChatConfig(
+                                context, nayaChatId, autoReply, instagramUrl)
+                        }
+                        prepared = BroadcastStore.load(context)
+                        ytKeySaved = LiveStreamKeyStore.hasFor(
+                            context, LiveDestination.YOUTUBE)
                         message = out
                         ytBusy = false
                     }
@@ -1008,6 +1172,9 @@ fun LiveScreen() {
             title = { Text("LIVE jao?") },
             text = {
                 Text(
+                    (if (prepared?.state ==
+                        BroadcastTransitionPolicy.STATE_PREPARED)
+                        "Taiyaar broadcast YouTube par LIVE hoga. " else "") +
                     "Ye PUBLIC live hoga — " +
                         if (settings.source == LiveVideoSource.CAMERA) "camera jo dikha raha hai"
                         else "screen par jo kuch dikh raha hai (browser, chats, notifications)" +

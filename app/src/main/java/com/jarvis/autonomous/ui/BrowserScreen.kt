@@ -28,7 +28,6 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebView.HitTestResult
 import android.webkit.WebViewClient
-import android.webkit.CookieManager
 import wendu.dsbridge.DWebView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -90,6 +89,7 @@ import com.jarvis.autonomous.agent.OwnBrainPolicy
 import com.jarvis.autonomous.agent.OwnLaneEngine
 import com.jarvis.autonomous.agent.SigninCoordinator
 import com.jarvis.autonomous.browser.BrowserLane233
+import com.jarvis.autonomous.browser.EkStrip236
 import com.jarvis.autonomous.agent.BrowserSearchAnswer
 import com.jarvis.autonomous.browser.BrowserFlowTrace
 import com.jarvis.autonomous.browser.BrowserFlowTracer
@@ -822,6 +822,14 @@ object JarvisBackgroundBrowser {
     private fun evictTabToSaved(tabId: String) {
         val idx = tabs.indexOfFirst { it.id == tabId }
         if (idx < 0) return
+        // 2.3.7 L3: lane/hidden evict kabhi nahi (EkStrip faisla)
+        val evict = EkStrip236.evictDecision(
+            EkStrip236.entryForTabKind(tabs[idx].kind.name, tabId))
+        if (!evict.allowed) {
+            JarvisStateRepository.addDiagnostic(
+                "browser", "EK_STRIP_EVICT_ROKA", evict.sach)
+            return
+        }
         val tab = tabs.removeAt(idx)
         savedTabStates.removeAll { it.tabId == tabId }
         savedTabStates.add(tab.toState().copy(lastUsedMs = System.currentTimeMillis()))
@@ -850,15 +858,17 @@ object JarvisBackgroundBrowser {
         // never a main-display tab for a hidden run (the caller
         // checks displayId on the returned tab).
         var host: com.jarvis.autonomous.browser.VirtualDisplayHost? = null
-        val webView = if (displayId != android.view.Display.DEFAULT_DISPLAY) {
+        val webViewOrNull = if (displayId != android.view.Display.DEFAULT_DISPLAY) {
             val dm = context.getSystemService(android.hardware.display.DisplayManager::class.java)
             val display = dm?.getDisplay(displayId)
             if (display != null) {
                 val displayContext = context.createDisplayContext(display)
                 val wv = createTabWebView(displayContext, id)
-                host = com.jarvis.autonomous.browser.VirtualDisplayHost(context, displayId)
-                if (!host.host(wv)) {
-                    host = null
+                if (wv != null) {
+                    host = com.jarvis.autonomous.browser.VirtualDisplayHost(context, displayId)
+                    if (!host.host(wv)) {
+                        host = null
+                    }
                 }
                 wv
             } else {
@@ -867,6 +877,9 @@ object JarvisBackgroundBrowser {
         } else {
             createTabWebView(context.applicationContext, id)
         }
+        // B2: guest profile fail = tab hi nahi (login/default
+        // jar par guest kaam kabhi nahi); sach profileSach237 me.
+        val webView = webViewOrNull ?: return null
         val tab = BrowserTab(
             id = id,
             webView = webView,
@@ -897,9 +910,25 @@ object JarvisBackgroundBrowser {
      */
     fun acquireHiddenBackendTab(context: Context): BrowserTab? {
         tabs.firstOrNull { it.kind == BrowserTabKind.HIDDEN_BACKEND }
-            ?.let {
-                it.lastUsedMs = System.currentTimeMillis()
-                return it
+            ?.let { existing ->
+                // B2: zinda hidden tab bhi guest profile par
+                // pakka ho tabhi reuse — warna hatao, AI Mode
+                // login jar par kabhi nahi chalega.
+                val asal = runCatching {
+                    androidx.webkit.WebViewCompat
+                        .getProfile(existing.webView).name
+                }.getOrDefault("default")
+                if (asal != com.jarvis.autonomous.browser
+                        .EkBrowser235.GUEST_PROFILE) {
+                    tabs.remove(existing)
+                    runCatching { existing.webView.destroy() }
+                    profileSach237 = EkStrip236
+                        .profileFailSachLine(
+                            EkStrip236.GUEST_PROFILE, asal, true)
+                    return null
+                }
+                existing.lastUsedMs = System.currentTimeMillis()
+                return existing
             }
         if (tabs.size >= MAX_TABS) {
             // Evict an idle background tab; never foreground,
@@ -914,8 +943,12 @@ object JarvisBackgroundBrowser {
         // 2.3.6: hidden-backend AI Mode guest profile par
         // (login pehchan chhupe kaam me nahi). Zinda purana tab
         // restart tak purane profile par — partial naam se.
+        // B2 fail-closed: guest profile na lage to hidden tab
+        // hi nahi banta, AI Mode login jar par kabhi nahi
+        // chalega. Sach profileSach237 UI line me hai.
         val webView = createTabWebView(context.applicationContext, id,
             profile = com.jarvis.autonomous.browser.EkBrowser235.GUEST_PROFILE)
+            ?: return null
         val tab = BrowserTab(
             id = id,
             webView = webView,
@@ -929,6 +962,11 @@ object JarvisBackgroundBrowser {
 
     /** Bumped on every tab add/close/switch so the tab strip recomposes. */
     var tabsVersion by mutableStateOf(0)
+        private set
+
+    // 2.3.7 L3 hook7: profile-fail sach line (createTabWebView
+    // set kare, BrowserScreen laneSach ke neeche dikhaye).
+    var profileSach237 by mutableStateOf("")
         private set
 
     // 1.91.0: bumped when a crashed tab's WebView is recreated,
@@ -995,9 +1033,11 @@ object JarvisBackgroundBrowser {
     fun newTab(context: Context, isPopup: Boolean = false, purpose: String = ""): BrowserTab? {
         if (tabs.size >= MAX_TABS) return null
         val id = "tab-" + System.currentTimeMillis() + "-" + tabs.size
+        val wv = createTabWebView(
+            context.applicationContext, id, isPopup) ?: return null
         val tab = BrowserTab(
             id = id,
-            webView = createTabWebView(context.applicationContext, id, isPopup),
+            webView = wv,
             purpose = purpose.take(TabPurposePolicy.MAX_PURPOSE_CHARS)
         )
         tabs.add(tab)
@@ -1011,9 +1051,22 @@ object JarvisBackgroundBrowser {
     /** Close a tab: destroy its WebView, activate a neighbour. A saved (not yet live) tab closes from its record. */
     fun closeTab(tabId: String) {
         val idx = tabs.indexOfFirst { it.id == tabId }
+        // 2.3.7 L3: hidden guest tab band kabhi nahi (suraksha);
+        // task tab ka x-guard TabStripRow me hai — engine ka
+        // TAB_CLOSE khatm hue background tab ko band kar sake.
+        if (idx >= 0 && tabs[idx].kind ==
+            BrowserTabKind.HIDDEN_BACKEND) {
+            JarvisStateRepository.addDiagnostic(
+                "browser", "EK_STRIP_CLOSE_ROKA",
+                EkStrip236.closeDecision(
+                    EkStrip236.Entry.HiddenGuestTab).sach)
+            return
+        }
         if (idx < 0) {
             // Saved tab: drop the record (kept in recently-closed for re-open).
             val saved = savedTabStates.firstOrNull { it.tabId == tabId }
+            if (saved != null && saved.kind ==
+                BrowserTabKind.HIDDEN_BACKEND) return
             if (saved != null) {
                 savedTabStates.removeAll { it.tabId == tabId }
                 recordClosedTab(saved)
@@ -1193,9 +1246,17 @@ object JarvisBackgroundBrowser {
                 ?: return null
             evictTabToSaved(victim.tabId)
         }
+        // B2: saved guest tab guest profile fail par uthega hi
+        // nahi (record saved me bacha rahega, login jar par
+        // guest page kabhi nahi khulega).
+        val wv = createTabWebView(
+            context.applicationContext, state.tabId,
+            profile = EkStrip236.profileFor(
+                EkStrip236.entryForTabKind(
+                    state.kind.name, state.tabId))) ?: return null
         val tab = BrowserTab(
             id = state.tabId,
-            webView = createTabWebView(context.applicationContext, state.tabId),
+            webView = wv,
             kind = state.kind,
             taskId = state.taskId,
             purpose = state.purpose,
@@ -1269,6 +1330,11 @@ object JarvisBackgroundBrowser {
     suspend fun saveTabsNow(context: Context) {
         val states = ArrayList<BrowserTabState>()
         for (tab in tabs.toList()) {
+            // 2.3.7 L3: hidden guest/lane persist nahi (restart
+            // par login tab banke na uthe).
+            if (!EkStrip236.persistDecision(
+                    EkStrip236.entryForTabKind(
+                        tab.kind.name, tab.id)).allowed) continue
             val scroll = runCatching {
                 val raw = evaluateJs(tab.webView, "(window.scrollX||0)+'|'+(window.scrollY||0)")
                 val parts = raw.split("|")
@@ -1284,7 +1350,11 @@ object JarvisBackgroundBrowser {
             states.add(state)
         }
         val liveIds = states.map { it.tabId }.toSet()
-        states.addAll(savedTabStates.filterNot { it.tabId in liveIds })
+        states.addAll(savedTabStates.filter {
+            it.tabId !in liveIds && EkStrip236.persistDecision(
+                EkStrip236.entryForTabKind(
+                    it.kind.name, it.tabId)).allowed
+        })
         // 1.36.2 (F5b): the cookie flush is its own step — a
         // Store-write failure must never silently skip it (the old
         // single runCatching skipped the flush when setSection
@@ -1293,7 +1363,9 @@ object JarvisBackgroundBrowser {
         try {
             JarvisStore.setSection(JarvisStore.SEC_BROWSER_TABS, BrowserTabStore.encode(states))
         } finally {
-            runCatching { CookieManager.getInstance().flush() }
+            // 2.3.7 L3: dono jar flush (login+guest), default
+            // jar akela nahi.
+            runCatching { JarvisCookieLogin.flushAll() }
         }
     }
 
@@ -1783,10 +1855,14 @@ object JarvisBackgroundBrowser {
      * call into the app on its own.
      */
     @SuppressLint("SetJavaScriptEnabled")
+    /** B2 fail-closed: guest profile na lage to null — caller
+     * tab/lane/AI Mode rokega, guest kaam login/default jar
+     * par kabhi nahi. Login profile fail par default jar hi
+     * purana login jar hai, sach line ke saath tab banta hai. */
     private fun createTabWebView(
         appContext: Context, tabId: String, isPopup: Boolean = false,
         profile: String = com.jarvis.autonomous.browser.EkBrowser235.LOGIN_PROFILE,
-    ): DWebView {
+    ): DWebView? {
         val created = DWebView(appContext)
         // Ek hi browser shareer: aam tab "login" profile par
         // (signin lane wahi session), hidden-backend AI Mode
@@ -1808,6 +1884,24 @@ object JarvisBackgroundBrowser {
         JarvisStateRepository.addDiagnostic(
             "browser", "EK_BROWSER_TAB_PROFILE",
             "tab=$tabId profile=$profile ok=$profileOk")
+        // 2.3.7 L3 hook7: fail par sach line UI ke liye state
+        // me (jhootha "ek jagah" daava kabhi nahi).
+        if (!profileOk) {
+            val multi = runCatching {
+                androidx.webkit.WebViewFeature.isFeatureSupported(
+                    androidx.webkit.WebViewFeature.MULTI_PROFILE)
+            }.getOrDefault(false)
+            val asal = runCatching {
+                androidx.webkit.WebViewCompat.getProfile(created).name
+            }.getOrDefault("default")
+            profileSach237 = EkStrip236.profileFailSachLine(
+                profile, asal, multi)
+            if (profile ==
+                com.jarvis.autonomous.browser.EkBrowser235.GUEST_PROFILE) {
+                runCatching { created.destroy() }
+                return null
+            }
+        }
         created.apply {
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1931,16 +2025,34 @@ object JarvisBackgroundBrowser {
         if (!BrowserRecovery1910.shouldRecover(times, now)) return false
         times.add(now)
         val old = tabs[idx]
+        // 2.3.7 L3: crash recovery WAHI profile me — guest tab
+        // crash ke baad login profile par utarna suraksha tod
+        // tha, ab band. Bahar ka URL restore nahi.
+        val rec = EkStrip236.crashRecovery(
+            EkStrip236.entryForTabKind(old.kind.name, tabId),
+            crashedUrl, times.size - 1)
+        if (!rec.recreate) {
+            profileSach237 = rec.sach
+            return false
+        }
         val ctx = old.webView.context
+        // B2: naya WebView pehle banao — guest profile fail
+        // par null mile to recovery roko (login jar par guest
+        // tab kabhi nahi), sach profileSach237 me.
+        val fresh = createTabWebView(
+            ctx.applicationContext, tabId, profile = rec.profile)
+            ?: return false
         runCatching { (old.webView.parent as? ViewGroup)?.removeView(old.webView) }
         runCatching { old.webView.stopLoading() }
         runCatching { old.webView.destroy() }
-        val fresh = createTabWebView(ctx.applicationContext, tabId)
         tabs[idx] = old.copy(webView = fresh, lastUsedMs = now)
         recoveryGeneration++
         tabsVersion++
-        if (crashedUrl.isNotBlank()) {
-            runCatching { fresh.loadUrl(crashedUrl) }
+        JarvisStateRepository.addDiagnostic(
+            "browser", "EK_STRIP_CRASH_RECOVERY", rec.sach)
+        val restoreUrl = rec.restoreUrl
+        if (!restoreUrl.isNullOrBlank()) {
+            runCatching { fresh.loadUrl(restoreUrl) }
         }
         persistTabsSoon(ctx)
         return true
@@ -2627,7 +2739,7 @@ object JarvisBackgroundBrowser {
                 // 1.36.2 (F5a): flush cookies directly here — not
                 // only inside saveTabsNow's runCatching (F5b), so a
                 // flush never waits on the next tab-save trigger.
-                runCatching { CookieManager.getInstance().flush() }
+                runCatching { JarvisCookieLogin.flushAll() }
                 // 1.36.2 (F5c): login detection — the previous
                 // finished page was a login page, this page is not,
                 // and the cookie jar has cookies for this host: the
@@ -3361,12 +3473,74 @@ private fun WebViewBrowserScreen(
     }
 
     // --- Helpers (after the state they mutate).
+    // 2.3.7 L3: dikh raha WebView (borrowed lane pehle) +
+    // control faisla ek jagah — controls user tab par chupke
+    // na jayein jab lane dikh raha ho.
+    fun shownWv237(): android.webkit.WebView? =
+        borrowedLaneWv ?: webViewHolder[0]
+
+    fun stripEntry237(): EkStrip236.Entry =
+        EkStrip236.entryForLane(
+            laneState233.selected,
+            JarvisBackgroundBrowser.activeTabId())
+
+    fun control237(control: String): Boolean {
+        // M3: automationRunning sirf EXECUTING_STEP nahi —
+        // THINKING, chalta browser job, chalta lane kaam bhi.
+        val state237 = JarvisStateRepository.agentState.value
+        val ctl = EkStrip236.controlDecision(
+            stripEntry237(), control,
+            automationRunning =
+                state237 == com.jarvis.autonomous.data
+                    .AgentRunState.EXECUTING_STEP ||
+                state237 == com.jarvis.autonomous.data
+                    .AgentRunState.THINKING ||
+                com.jarvis.autonomous.browser.JarvisJobEngine
+                    .currentJobInfo() != null ||
+                OwnLaneEngine.kuchChalRahaHai())
+        if (!ctl.allowed) {
+            statusMessage = ctl.sach
+            return false
+        }
+        if (ctl.pauseAutomation) {
+            // M3: user control jeeta — chalti automation
+            // asal me ruke (STOP signal) + sach dikhe, chup
+            // takraav nahi. Naya kaam user ke kehne par hi.
+            com.jarvis.autonomous.agent.StopSignal.requestStop()
+            if (ctl.sach.isNotBlank()) statusMessage = ctl.sach
+        }
+        return true
+    }
+
     fun navigateTo(raw: String) {
         // 1.4.7 (C): search text goes to Google (see
         // browserTargetForInput); URLs/domains load as before.
         val normalized = browserTargetForInput(raw)
         if (normalized.isEmpty()) {
             statusMessage = "Ye URL nahi khol sakta — sirf http/https pages allowed hain."
+            return
+        }
+        // 2.3.7 L3 hook1: lane dikh raha ho to navigate lane
+        // me hi, EkStrip faisle se — user tab peeche nahi
+        // badlega, lane ajnabee site par nahi jayega.
+        val entry237 = stripEntry237()
+        val nav237 = EkStrip236.navigateDecision(
+            entry237, normalized)
+        if (!nav237.allowed) {
+            statusMessage = nav237.sach
+            return
+        }
+        if (entry237 is EkStrip236.Entry.LaneTab) {
+            val laneWv = borrowedLaneWv
+            if (laneWv == null) {
+                statusMessage =
+                    "Lane abhi dikh nahi raha bhai — chip tap karke kholo."
+                return
+            }
+            JarvisBrowserSetup.ensureSignInMode(
+                laneWv, normalized)
+            laneWv.loadUrl(normalized)
+            statusMessage = ""
             return
         }
         // 1.36.17 — a Google sign-in URL typed in the bar loads
@@ -3414,6 +3588,8 @@ private fun WebViewBrowserScreen(
     // the toggle never breaks a sign-in. Declared AFTER navigateTo
     // and BEFORE the layout that calls it (declaration order).
     fun toggleDesktopMode() {
+        // 2.3.7 L3: lane par desktop control band + sach.
+        if (!control237("desktop")) return
         val newMode = !desktopMode
         desktopMode = newMode
         prefs.browserDesktopMode = newMode
@@ -3574,7 +3750,8 @@ private fun WebViewBrowserScreen(
     // WebView. A blank query clears the highlights instead of
     // searching for nothing.
     fun applyFindQuery() {
-        val webView = webViewHolder[0] ?: return
+        if (!control237("find")) return
+        val webView = shownWv237() ?: return
         if (findQuery.isBlank()) {
             webView.clearMatches()
             findMatchText = ""
@@ -3585,7 +3762,10 @@ private fun WebViewBrowserScreen(
 
     // 1.28.4 (G4): close the find bar and clear the highlights.
     fun closeFindBar() {
-        webViewHolder[0]?.clearMatches()
+        // Lane par find band hai — lane ke matches chhuo mat.
+        if (stripEntry237() is EkStrip236.Entry.UserTab) {
+            shownWv237()?.clearMatches()
+        }
         findQuery = ""
         findMatchText = ""
         showFindBar = false
@@ -3742,6 +3922,16 @@ private fun WebViewBrowserScreen(
                 if (browserTabs.size > 1) {
                     OutlinedButton(
                         onClick = {
+                            // 2.3.7 L3: kaam wala/hidden tab x se
+                            // band nahi — sach dikhao.
+                            val close237 =
+                                EkStrip236.closeDecision(
+                                    EkStrip236.entryForTabKind(
+                                        tab.kind.name, tab.tabId))
+                            if (!close237.allowed) {
+                                statusMessage = close237.sach
+                                return@OutlinedButton
+                            }
                             JarvisBackgroundBrowser.closeTab(tab.tabId)
                             val shown = JarvisBackgroundBrowser.activeTabUrl()
                             currentUrl = shown ?: ""
@@ -3757,6 +3947,41 @@ private fun WebViewBrowserScreen(
                         }
                     ) {
                         Text("×", fontSize = 11.sp)
+                    }
+                }
+            }
+            // 2.3.7 L3 hook3: ek hi Row me asal bani lane ke
+            // chip stripModel se (hidden kabhi nahi, lane x
+            // nahi). User tab upar wale loop se (saved/task
+            // label kayam); lane chip tap switchLane233.
+            // Top lane Row pehli-baar lane kholne ke liye
+            // kayam hai — stripModel sirf bani lane dikhata
+            // hai, wo hata dein to lane pehli baar khule hi
+            // nahi (partial naam se report me).
+            val chips237 = EkStrip236.stripModel(
+                browserTabs.map { t ->
+                    t.tabId to (t.purpose.ifBlank { t.title })
+                },
+                OwnLaneEngine.laneKeys(),
+                stripEntry237())
+            for (chip in chips237) {
+                val laneEntry = chip.entry as?
+                    EkStrip236.Entry.LaneTab ?: continue
+                val lane237 = when (
+                    laneEntry.provider.lowercase()) {
+                    "gemini" -> BrowserLane233.Lane.JARVIS
+                    "flow" -> BrowserLane233.Lane.FLOW
+                    "chatgpt" -> BrowserLane233.Lane.CHATGPT
+                    else -> BrowserLane233.Lane.GUEST
+                }
+                if (chip.active) {
+                    Button(onClick = { switchLane233(lane237) }) {
+                        Text("● " + chip.label, fontSize = 11.sp)
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = { switchLane233(lane237) }) {
+                        Text(chip.label, fontSize = 11.sp)
                     }
                 }
             }
@@ -4503,31 +4728,52 @@ private fun WebViewBrowserScreen(
                     .horizontalScroll(rememberScrollState())
             ) {
                 OutlinedButton(
-                    enabled = canGoBack,
+                    enabled = borrowedLaneWv?.canGoBack()
+                        ?: canGoBack,
                     onClick = {
-                        val webView = webViewHolder[0]
-                        if (webView != null && webView.canGoBack()) {
-                            webView.goBack()
+                        if (control237("back")) {
+                            val webView = shownWv237()
+                            if (webView != null &&
+                                webView.canGoBack()) {
+                                webView.goBack()
+                            }
                         }
                     }
                 ) { Text("Back", fontSize = 12.sp) }
                 OutlinedButton(
-                    enabled = canGoForward,
+                    enabled = borrowedLaneWv?.canGoForward()
+                        ?: canGoForward,
                     onClick = {
-                        val webView = webViewHolder[0]
-                        if (webView != null && webView.canGoForward()) {
-                            webView.goForward()
+                        if (control237("forward")) {
+                            val webView = shownWv237()
+                            if (webView != null &&
+                                webView.canGoForward()) {
+                                webView.goForward()
+                            }
                         }
                     }
                 ) { Text("Forward", fontSize = 12.sp) }
                 OutlinedButton(
-                    onClick = { webViewHolder[0]?.reload() }
+                    onClick = {
+                        if (control237("reload")) {
+                            shownWv237()?.reload()
+                        }
+                    }
                 ) { Text("Reload", fontSize = 12.sp) }
                 OutlinedButton(
                     onClick = { showTabStripOverlay = !showTabStripOverlay }
                 ) { Text("Tabs", fontSize = 12.sp) }
                 OutlinedButton(
-                    onClick = { showFindBar = !showFindBar }
+                    onClick = {
+                        // M3: khula find bar band karna hamesha;
+                        // kholna control faisle se hi (lane par
+                        // find bypass band).
+                        if (showFindBar) {
+                            closeFindBar()
+                        } else if (control237("find")) {
+                            showFindBar = true
+                        }
+                    }
                 ) { Text("Find", fontSize = 12.sp) }
                 // 1.39.0: Desktop/Mobile toggle — the label shows the
                 // CURRENT mode; tap switches it (persisted, reloads
@@ -4596,6 +4842,14 @@ private fun WebViewBrowserScreen(
                 },
                 fontSize = 11.sp
             )
+            // 2.3.7 L3 hook7: profile sach — fail line pehle,
+            // warna cookie jar sach. Jhootha "ek jagah" nahi.
+            val profileSach237 = listOf(
+                JarvisBackgroundBrowser.profileSach237,
+                OwnLaneEngine.lastLaneSach237,
+            ).firstOrNull { it.isNotBlank() }
+                ?: JarvisCookieLogin.sachLine()
+            Text(profileSach237, fontSize = 11.sp)
             if (showTabStripOverlay) {
                 TabStripRow()
                 // 1.34.0 (multitask §2.3): History dialog.
@@ -4701,10 +4955,18 @@ private fun WebViewBrowserScreen(
                         )
                     }
                     OutlinedButton(
-                        onClick = { webViewHolder[0]?.findNext(false) }
+                        onClick = {
+                            if (control237("find")) {
+                                shownWv237()?.findNext(false)
+                            }
+                        }
                     ) { Text("↑", fontSize = 12.sp) }
                     OutlinedButton(
-                        onClick = { webViewHolder[0]?.findNext(true) }
+                        onClick = {
+                            if (control237("find")) {
+                                shownWv237()?.findNext(true)
+                            }
+                        }
                     ) { Text("↓", fontSize = 12.sp) }
                     OutlinedButton(
                         onClick = { closeFindBar() }

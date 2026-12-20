@@ -1,6 +1,7 @@
 package com.jarvis.autonomous.agent
 
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * 2.3.6 L2 GameLoop alag: capture -> halka decide -> sensitive
@@ -38,7 +39,11 @@ class GameLoop(
             if (!GameLoopPolicy.mayProceed(GameLoopPolicy.Phase.DECIDE, isStopped())) {
                 return Result(kadam, "STOP — game ruk gaya bhai ($kadam kadam).")
             }
-            val action = decide(kadam)?.trim().orEmpty()
+            // 2.3.7: decide deadline asal — atka decide loop ko
+            // hamesha ke liye nahi rokega; timeout = stuck sach.
+            val action = withTimeoutOrNull(
+                GameLoopPolicy.DECIDE_DEADLINE_MS) { decide(kadam) }
+                ?.trim()?.lowercase().orEmpty()
             if (action.isBlank() || action == "stuck") {
                 return Result(kadam, "Game me aage ka kadam nahi mila bhai — ruk gaya ($kadam kadam).")
             }
@@ -50,6 +55,11 @@ class GameLoop(
             }
             val ok = act(action)
             kadam++
+            // 2.3.7: VERIFY phase me bhi STOP — band ke baad
+            // capture/verify bhi nahi, turant sach rukna.
+            if (!GameLoopPolicy.mayProceed(GameLoopPolicy.Phase.VERIFY, isStopped())) {
+                return Result(kadam, "STOP — game ruk gaya bhai ($kadam kadam).")
+            }
             delay(300)
             val post = captureGray()
             val verdict = FrameDiffPolicy.verdict(pre1, pre2, post)

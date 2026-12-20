@@ -33,6 +33,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 
 /**
  * 1.37.0 (YouTube Live v1) + 1.53.0 (Live L2 + multistream +
@@ -63,9 +64,9 @@ import kotlinx.coroutines.cancel
  * the mic toggle), [LiveMicCapture] feeds the mic and the two
  * are mixed half-duplex ([LiveAudioMixer]: mic ducked while
  * Jarvis speaks — no echo loop). The speaker+mic re-capture
- * path is NEVER used. Live-mode TTS (Gemini Live session voice)
- * does not flow through the TTS tap, so it is not in the stream
- * (honest limit, v1).
+ * path is NEVER used. Gemini Live session ki awaaz bhi
+ * [LiveVoiceTap] se wahi resampler/mixer raste stream me jati
+ * hai (2.3.6; echo phone-proof baki).
  *
  * L2 chat: while LIVE, [LiveChatCoordinator] polls YouTube Live
  * Chat and speaks voice replies into the stream (same TTS tap).
@@ -154,6 +155,12 @@ class LiveStreamService : Service() {
             ds.state = LiveState.LIVE
             publishStatus()
             refreshNotification()
+            // 2.3.7 L1: PREPARING -> live asal caller. RTMP jud
+            // gaya; taiyaar broadcast ho to stream active hote
+            // hi transition "live" (driver poll karta hai).
+            if (dest == LiveDestination.YOUTUBE) {
+                maybeTransitionBroadcastLive()
+            }
         }
 
         override fun onNewBitrate(bitrate: Long) {
@@ -207,6 +214,145 @@ class LiveStreamService : Service() {
     private val handler = Handler(Looper.getMainLooper())
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var privacyWatch: LivePrivacyWatch? = null
+
+    // 2.3.7 L1 broadcast transition: service band hone ke baad
+    // bhi "complete" ja sake, isiliye alag scope (onDestroy
+    // serviceScope cancel karta hai, ye nahi). Process zinda
+    // rehta hai aam taur; sach-line Live tab par dikhti hai.
+    private val broadcastScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Volatile private var broadcastTransitionStarted = false
+    @Volatile private var broadcastLiveConfirmed = false
+    @Volatile private var broadcastCompleteStarted = false
+    // M7: har startLive par generation badhta hai — purane
+    // session ka background outcome naye session ke flag/
+    // record/sach par kabhi nahi lagega.
+    private val broadcastGeneration =
+        java.util.concurrent.atomic.AtomicInteger(0)
+
+    private fun broadcastDriver(): BroadcastLifecycleDriver =
+        BroadcastLifecycleDriver(YouTubeBroadcastClient {
+            YouTubeTokenStore.getValid(applicationContext)
+        })
+
+    /** Taiyaar broadcast ko LIVE karo (ek session me ek baar;
+     * reconnect par dobara nahi). Taiyaar na ho / purana ho /
+     * key haath se badli ho to chhuo mat — sach bol do. */
+    private fun maybeTransitionBroadcastLive() {
+        if (broadcastTransitionStarted || userStopped) return
+        val gen = broadcastGeneration.get()
+        val prep = BroadcastStore.load(this) ?: return
+        if (!BroadcastTransitionPolicy.shouldAutoTransition(
+                prep.state, prep.preparedAtMs, System.currentTimeMillis())
+        ) {
+            if (prep.state == BroadcastTransitionPolicy.STATE_PREPARED) {
+                LiveStreamCoordinator.setBroadcastSach(
+                    "Taiyaar broadcast purana hai — auto-LIVE nahi kiya. " +
+                        "YouTube Studio se LIVE karo ya naya broadcast banao.")
+            }
+            return
+        }
+        broadcastTransitionStarted = true
+        LiveStreamCoordinator.setBroadcastSach(
+            "Taiyaar broadcast ko LIVE kiya ja raha hai…")
+        broadcastScope.launch {
+            // M7: outcome sirf apni generation par lage.
+            val apnaSession = { broadcastGeneration.get() == gen }
+            when (val out = broadcastDriver().awaitStreamAndGoLive(
+                prep.broadcastId, prep.streamId,
+                isCancelled = { userStopped },
+            )) {
+                is BroadcastLifecycleDriver.Outcome.Live,
+                is BroadcastLifecycleDriver.Outcome.AlreadyLive -> {
+                    if (apnaSession()) {
+                        broadcastLiveConfirmed = true
+                        // Record wahi broadcast ka ho tabhi mark.
+                        if (BroadcastStore.load(applicationContext)
+                                ?.broadcastId == prep.broadcastId) {
+                            BroadcastStore.markLive(applicationContext)
+                        }
+                        LiveStreamCoordinator.setBroadcastSach(
+                            "Taiyaar broadcast YouTube par LIVE ho gaya bhai.")
+                        // Stop transition ke beech me aa gaya tha
+                        // to ab complete bhi bhejo — LIVE latka
+                        // na rahe.
+                        if (userStopped) completeBroadcast(prep, gen)
+                    } else if (BroadcastStore.load(applicationContext)
+                            ?.broadcastId != prep.broadcastId) {
+                        // Naya session dusre broadcast par hai —
+                        // purana LIVE latka na rahe, use complete
+                        // karo (naye record ko chhuo mat).
+                        completeBroadcast(prep, gen)
+                    }
+                }
+                is BroadcastLifecycleDriver.Outcome.Cancelled ->
+                    if (apnaSession()) LiveStreamCoordinator.setBroadcastSach(
+                        "Broadcast LIVE nahi kiya gaya (live band ho gaya) — " +
+                            "taiyaar broadcast YouTube par pada hai.")
+                is BroadcastLifecycleDriver.Outcome.NoToken ->
+                    if (apnaSession()) LiveStreamCoordinator.setBroadcastSach(
+                        "YouTube token nahi hai — broadcast LIVE nahi hua. " +
+                            "Live tab me Connect karo ya Studio se LIVE karo.")
+                is BroadcastLifecycleDriver.Outcome.Failed ->
+                    if (apnaSession())
+                        LiveStreamCoordinator.setBroadcastSach(out.sach)
+                is BroadcastLifecycleDriver.Outcome.Skipped ->
+                    if (apnaSession())
+                        LiveStreamCoordinator.setBroadcastSach(out.sach)
+                else -> Unit
+            }
+        }
+    }
+
+    /** STOP -> complete (ek baar). Local stream pehle band
+     * hota hai; ye background me jata hai, STOP kabhi rukta nahi. */
+    private fun completeBroadcast(
+        prep: BroadcastStore.Prepared,
+        gen: Int = broadcastGeneration.get(),
+    ) {
+        val apnaSession = gen == broadcastGeneration.get()
+        // M7: complete-started flag sirf apni generation ka;
+        // purani generation ka complete naye session ka flag
+        // na khaye, na uske record par lage.
+        if (apnaSession && broadcastCompleteStarted) return
+        if (!BroadcastTransitionPolicy.shouldComplete(
+                // Record wahi broadcast ka ho to uski state,
+                // warna prep ki apni state (naye ka nahi).
+                BroadcastStore.load(this)
+                    ?.takeIf { it.broadcastId == prep.broadcastId }
+                    ?.state ?: prep.state,
+                // Purani generation: transition outcome ne LIVE
+                // pakka kiya tha, isiliye yahan aaya hai.
+                broadcastLiveConfirmed || !apnaSession)
+        ) return
+        if (apnaSession) broadcastCompleteStarted = true
+        broadcastScope.launch {
+            when (val out = broadcastDriver().completeOnStop(prep.broadcastId)) {
+                is BroadcastLifecycleDriver.Outcome.Completed,
+                is BroadcastLifecycleDriver.Outcome.AlreadyCompleted -> {
+                    if (BroadcastStore.load(applicationContext)
+                            ?.broadcastId == prep.broadcastId) {
+                        BroadcastStore.markCompleted(applicationContext)
+                    }
+                    if (gen == broadcastGeneration.get()) {
+                        LiveStreamCoordinator.setBroadcastSach(
+                            "Broadcast YouTube par band (complete) ho gaya bhai.")
+                    }
+                }
+                is BroadcastLifecycleDriver.Outcome.NoToken ->
+                    if (gen == broadcastGeneration.get())
+                        LiveStreamCoordinator.setBroadcastSach(
+                            "YouTube token nahi hai — broadcast band nahi hua. " +
+                                "YouTube Studio se End karo.")
+                is BroadcastLifecycleDriver.Outcome.Failed ->
+                    if (gen == broadcastGeneration.get())
+                        LiveStreamCoordinator.setBroadcastSach(out.sach)
+                is BroadcastLifecycleDriver.Outcome.Skipped ->
+                    if (gen == broadcastGeneration.get())
+                        LiveStreamCoordinator.setBroadcastSach(out.sach)
+                else -> Unit
+            }
+        }
+    }
 
     // ---- Audio: TTS tap + mic mixer ----
     // The TTS tap runs on the TTS drain thread; the mic runs on
@@ -323,7 +469,13 @@ class LiveStreamService : Service() {
 
     private fun startLive(intent: Intent) {
         if (destStreams.any { it.stream.isStreaming }) return
+        // M7: naya session = nayi generation, purane background
+        // outcome ab is session par nahi lagenge.
+        broadcastGeneration.incrementAndGet()
         userStopped = false
+        broadcastTransitionStarted = false
+        broadcastLiveConfirmed = false
+        broadcastCompleteStarted = false
         pausedForPrivacy = false
         privacyKind = ""
         liveStartedAtMs = 0L
@@ -648,6 +800,12 @@ class LiveStreamService : Service() {
      *  is a human line shown on the Live tab — never a key or a
      *  URL. */
     private fun stopLive(error: String?) {
+        // 2.3.7 L1: STOP complete transition ka caller. Record
+        // pehle pakdo; local band turant hota hai, complete
+        // background me jata hai (STOP kabhi intezaar nahi karta).
+        // Privacy-pause yahan aata hi nahi — wahi broadcast
+        // resume hota hai, complete wahan galat hota.
+        val prepForComplete = BroadcastStore.load(this)
         userStopped = true
         pausedForPrivacy = false
         for ((_, runnable) in reconnectRunnables) {
@@ -686,6 +844,12 @@ class LiveStreamService : Service() {
             else LiveStatus(LiveState.ERROR, lastError = error)
         )
         runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+        // Broadcast asal LIVE hua tha to YouTube par complete
+        // bhejo; transition abhi chal raha ho to uske Live
+        // outcome par complete chalega (maybeTransition...).
+        if (prepForComplete != null && broadcastLiveConfirmed) {
+            completeBroadcast(prepForComplete)
+        }
         stopSelf()
     }
 

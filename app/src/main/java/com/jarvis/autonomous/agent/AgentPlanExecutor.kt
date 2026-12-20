@@ -19,6 +19,7 @@ import com.jarvis.autonomous.data.JarvisEventLog
 import com.jarvis.autonomous.data.JarvisStateRepository
 import com.jarvis.autonomous.data.LearnedStep
 import com.jarvis.autonomous.data.LocalScheduler
+import com.jarvis.autonomous.data.MemoryMap
 import com.jarvis.autonomous.data.PlanRecall
 import com.jarvis.autonomous.data.PlanState
 import com.jarvis.autonomous.data.PlanStep
@@ -608,7 +609,14 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
                     }
                 }
                 "SCHEDULE_LIST" -> null
-                else -> "kaam $n: kind unknown hai: ${draft.kind}"
+                // 2.3.7 L4: FILE_*/HAND_TO_USER pehle validation me
+                // the hi nahi — planner ye kind deta to poora plan
+                // "unknown kind" se reject hota, dispatch hote hue
+                // bhi. Ab ArgSpec schema se required arg check.
+                else -> if (ToolSchema237.handles(draft.kind)) {
+                    ToolSchema237.missingRequired(draft.kind, detail)
+                        ?.let { "kaam $n (${draft.kind}): $it= nahi diya gaya" }
+                } else "kaam $n: kind unknown hai: ${draft.kind}"
             }
             if (problem != null) return problem
         }
@@ -1566,6 +1574,14 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
             if (allDone) "done" else if (continuable) "continuable" else "stopped",
             summary.take(300)
         )
+        // 2.3.7 L4: StatusBus ek sach + upkeep runner ka asal
+        // kaam-khatm trigger (din me ek baar, report chat me).
+        MusePattern235.StatusBus.publish(
+            "plan",
+            if (allDone) "Kaam poora: ${effectivePlan.goal.take(80)}"
+            else if (continuable) "Kaam jaari: ${effectivePlan.goal.take(80)}"
+            else "Kaam ruka: ${effectivePlan.goal.take(80)}")
+        upkeepAfterKaam(context)
         // 1.36.19 (C3): a CONTINUABLE plan resumes (backstop / FGS
         // start) — it does NOT chain phase 2 or start the next
         // queued goal now. Those run when the plan actually
@@ -1722,6 +1738,24 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
         JarvisStateRepository.setAgentState(AgentRunState.IDLE, "Plan blocked — ${reason.take(80)}")
         JarvisStateRepository.setCurrentGoal("")
         engine.planClearTaskState()
+        // 2.3.7 L4 BLOCKED producer asal caller: automation ka
+        // RUNNING run khula ho to run-history me BLOCKED terminal
+        // (OK ka jhooth nahi) + report; provenance fact citation
+        // ke saath; StatusBus ek sach. Sab best-effort — park ka
+        // asal kaam inpar atke nahi.
+        runCatching {
+            BlockedRun237.recordBlockedForGoal(context, plan.goal, reason)
+        }
+        runCatching {
+            val citation = MemoryMap.recordBlockedKaam(
+                plan.goal, reason, plan.sectionId)
+            JarvisStateRepository.addDiagnostic(
+                "memory", "BLOCKED_FACT", citation.take(200))
+        }
+        MusePattern235.StatusBus.publish(
+            "plan", "Kaam atka: ${reason.take(120)}",
+            agliChaal = "user ka haath chahiye")
+        upkeepAfterKaam(context)
         // 1.30.0 (T-5): a parked plan NOTIFIES, not just a chat
         // line — a BLOCKED plan used to wait silently for days.
         // notifyOnly dedupes once per day per plan (the chat line
@@ -1847,6 +1881,19 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
      * (a CONFIRM ask there is not enough for uninstall/clear/disable
      * without needsGate).
      */
+    /** 2.3.7 L4 upkeep asal trigger: kaam khatm/atka — din me
+     * ek baar safai, report sirf chat line (bolna filler nahi).
+     * Best-effort: upkeep fail ho to kaam ka nateeja na badle. */
+    private fun upkeepAfterKaam(context: Context) {
+        runCatching {
+            EngineUpkeep237.runIfDue(context, kaamKhatmHua = true)
+                ?.let { report ->
+                    JarvisStateRepository.addChatMessage("Jarvis", report.line)
+                    engine.planPersistChat()
+                }
+        }
+    }
+
     private suspend fun gateStep(step: PlanStep, planId: String): GateResult {
         val payLike = PAY_WORDS.any {
             step.detail.lowercase().contains(it) || step.title.lowercase().contains(it)
@@ -1870,13 +1917,28 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
             return GateResult.Allow
         }
         gateAskedSteps.add(askedKey)
-        return when (val ans = askUserOnce(
+        // 2.3.7 L4: deferred tool detail diagnostic me (schema
+        // asal call-site) — user ko step/schema kabhi nahi dikhta.
+        JarvisStateRepository.addDiagnostic(
+            "plan", "GATE_TOOL", ToolSchema237.detailLine(step.kind).take(200))
+        val result = when (val ans = askUserOnce(
             "'${step.title}' sensitive hai — ${step.detail.take(120)}. Kar dun?"
         )) {
             is AskResult.Answered -> if (engine.planIsDecline(ans.answer)) GateResult.Abort else GateResult.Allow
             is AskResult.Declined -> GateResult.Abort
             is AskResult.NoReply -> GateResult.Pause("sensitive kaam ka sawal poocha, jawab nahi aaya")
         }
+        // 2.3.7 L4 gate record: faisla hash ke saath record,
+        // title/detail text kabhi store nahi.
+        runCatching {
+            EngineUpkeep237.recordGateDecision(
+                kind = gate.name, tool = step.kind,
+                actionHash = ApprovalGate.hashOf(
+                    step.kind, step.title + "|" + step.detail),
+                via = "PLAN_ASK",
+                approved = result == GateResult.Allow)
+        }
+        return result
     }
 
     // ---- Step dispatch (R2.7: ToolRegistry resolve + trajectory) ----
@@ -1986,6 +2048,14 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
             "FILE_LIST", "FILE_READ", "FILE_WRITE", "FILE_COPY",
             "FILE_MOVE", "FILE_DELETE", "FILE_SEARCH", "FILE_INSTALL_APK" ->
                 executeFile(step)
+            // 2.3.7 L4: HAND_TO_USER plan me asal park — login/
+            // captcha/OTP/paise par kaam user ke haath, BLOCKED
+            // producer yahi se (parkBlocked run-history likhta hai).
+            "HAND_TO_USER" -> StepOutcome.Blocked(
+                parseDetailRest(step.detail, "handReason")
+                    ?: step.detail.ifBlank {
+                        "Ye kaam aapko khud karna hai bhai."
+                    })
             // Unreachable after the registry resolve above (kept as a
             // safety net — see the T-NO-HANDLER comment there).
             else -> StepOutcome.Failed("Unknown kaam kind: ${step.kind} (T-NO-HANDLER)")
