@@ -610,6 +610,22 @@ class JarvisJobEngine(private val ctx: Context) {
     @SuppressLint("SetJavaScriptEnabled")
     private fun makeWebView(): DWebView {
         val wv = DWebView(ctx.applicationContext)
+        // 2.3.6 L3: headless bhi wahi login session (load se pehle
+        // set+verify); guest job explicit param agla cycle.
+        val profileOk = runCatching {
+            if (androidx.webkit.WebViewFeature.isFeatureSupported(
+                    androidx.webkit.WebViewFeature.MULTI_PROFILE)) {
+                androidx.webkit.ProfileStore.getInstance()
+                    .getOrCreateProfile(
+                        com.jarvis.autonomous.browser.EkStrip236.LOGIN_PROFILE)
+                androidx.webkit.WebViewCompat.setProfile(wv,
+                    com.jarvis.autonomous.browser.EkStrip236.LOGIN_PROFILE)
+                androidx.webkit.WebViewCompat.getProfile(wv).name ==
+                    com.jarvis.autonomous.browser.EkStrip236.LOGIN_PROFILE
+            } else false
+        }.getOrDefault(false)
+        com.jarvis.autonomous.data.JarvisStateRepository.addDiagnostic(
+            "browser", "EK_JOBENGINE_PROFILE", "profile=login ok=$profileOk")
         wv.settings.javaScriptEnabled = true
         wv.settings.domStorageEnabled = true
         wv.settings.mediaPlaybackRequiresUserGesture = false

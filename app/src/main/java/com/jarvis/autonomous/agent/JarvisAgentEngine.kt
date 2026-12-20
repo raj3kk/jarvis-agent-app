@@ -410,6 +410,19 @@ class JarvisAgentEngine(
                 snap.elements.map { it.text.ifBlank { it.contentDesc } }
             )
         val preSignature = signatureOf(preSnapshot)
+        // 2.3.6 frame-diff: canvas par pre do frame (animation pehchan)
+        suspend fun captureGray236(): IntArray? = runCatching {
+            val bmp = acc.captureScreenshotBitmap() ?: return@runCatching null
+            val small = android.graphics.Bitmap.createScaledBitmap(bmp, 64, 36, true)
+            val px = IntArray(64 * 36)
+            small.getPixels(px, 0, 64, 0, 0, 64, 36)
+            if (small !== bmp) small.recycle()
+            bmp.recycle()
+            FrameDiffPolicy.toGray(px)
+        }.getOrNull()
+        val preFrame1 = if (canvasGame) captureGray236() else null
+        if (canvasGame) kotlinx.coroutines.delay(250)
+        val preFrame2 = if (canvasGame) captureGray236() else null
         var snapshot = preSnapshot
         repeat(2) { attempt ->
             // Re-resolve identity in the CURRENT snapshot.
@@ -454,11 +467,14 @@ class JarvisAgentEngine(
                 }
             }.getOrDefault(false)
             if (canvasGame) {
-                // Ek hi tap — label-verify par dobara kabhi nahi.
+                // Ek hi tap — frame-diff verify, dobara tap kabhi nahi.
+                kotlinx.coroutines.delay(300)
+                val postFrame = captureGray236()
+                val verdict = FrameDiffPolicy.verdict(preFrame1, preFrame2, postFrame)
                 return ActionResult(
                     ok,
                     "$label -> canvas game tap success=$ok (ek tap, " +
-                        "frame verify partial — agla kadam screen dekh ke)")
+                        "frame-diff $verdict — ${FrameDiffPolicy.sachLine(verdict)})")
             }
             if (!ok && attempt == 1) {
                 return ActionResult(
@@ -559,7 +575,65 @@ class JarvisAgentEngine(
      * evidence on success, or an "ERROR: ..." string the model can
      * speak as the function response.
      */
-    suspend fun executeLiveTool(name: String, argsJson: String): String {
+    suspend fun executeLiveTool(name: String, argsJson: String): String =
+        executeLiveTool236(name, argsJson, approvalConsumedHash = null)
+
+    /** 2.3.6 F1: sensitive kaam ka card banao, kaam bandho, app
+     * saamne lao, kaam ROKO. Pending pehle se ho ya na ho — dono
+     * haal me yahi rasta; confirmed=true akela kabhi nahi chalta.
+     * Screen tap approve safal ho tab host bandha kaam ek baar
+     * approvalConsumedHash ke saath chalata hai. */
+    private fun approvalCard236(
+        name: String, argsJson: String, kind: ApprovalGate.Kind,
+        title: String, kisko: String,
+    ): String {
+        val req = ApprovalGate.request(
+            kind = kind, title = title,
+            kisko = kisko.replace(Regex("\\d{4,}"), "****").take(90),
+            kyaHoga = "Ye kaam screen tap ki haan ke baad ek hi baar hoga; " +
+                "voice/model haan akela kaafi nahi.",
+            tool = name, canonicalArgs = argsJson)
+        ApprovalGate.registerWork(req.id) {
+            executeLiveTool236(name, argsJson, req.actionHash)
+        }
+        runCatching {
+            val intent = android.content.Intent(
+                context,
+                com.jarvis.autonomous.ui.MainActivity::class.java
+            ).addFlags(
+                android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
+                    android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            context.startActivity(intent)
+        }
+        JarvisStateRepository.addDiagnostic(
+            "approval", "APPROVAL_CARD_ROKA",
+            "tool=$name kind=$kind id=${req.id}")
+        return "CONFIRM_NEEDED: sensitive kaam roka hai bhai — screen par " +
+            "ApprovalCard khul gaya hai (card ${req.id}). Wahan 'Haan, karo' " +
+            "tap hoga tabhi ye ek baar chalega; confirmed=true ya voice " +
+            "haan akela kabhi nahi chalega."
+    }
+
+    private fun kindForGoal236(goal: String): ApprovalGate.Kind {
+        val g = goal.lowercase()
+        return when {
+            Regex("\\b(paisa|payment|upi|pay|kharid)\\b").containsMatchIn(g) ->
+                ApprovalGate.Kind.MONEY
+            Regex("\\b(public|publish|post)\\b").containsMatchIn(g) ->
+                ApprovalGate.Kind.PUBLIC
+            Regex("\\b(delete|hatao|mitao)\\b").containsMatchIn(g) ->
+                ApprovalGate.Kind.DELETE
+            Regex("\\b(otp|password|pin|login)\\b").containsMatchIn(g) ->
+                ApprovalGate.Kind.LOGIN
+            else -> ApprovalGate.Kind.SEND
+        }
+    }
+
+    private suspend fun executeLiveTool236(
+        name: String, argsJson: String, approvalConsumedHash: String?,
+    ): String {
+        val approvalOk236 = approvalConsumedHash != null &&
+            approvalConsumedHash == ApprovalGate.hashOf(name, argsJson)
         val args = runCatching { JSONObject(argsJson) }.getOrNull()
             ?: return "ERROR: args parse nahi hue"
         val result = when (name) {
@@ -699,12 +773,18 @@ class JarvisAgentEngine(
                         when {
                             px < 0 || py < 0 ->
                                 "ERROR: tap coord 0-1000 ke bahar hai bhai."
-                            sensitive &&
-                                !args.optBoolean("confirmed", false) ->
-                                "CONFIRM_NEEDED: ye paisa/delete jaisa " +
-                                    "button hai ('$hitLabel') — user se " +
-                                    "aloud confirm karo, haan kahe to " +
-                                    "tap_screen dobara confirmed=true se."
+                            sensitive && ApprovalGate.faisla236(
+                                true, args.optBoolean("confirmed", false),
+                                approvalConsumedHash,
+                                ApprovalGate.hashOf(name, argsJson)) ==
+                                ApprovalGate.Faisla236.CARD_BANAO_ROKO ->
+                                approvalCard236(
+                                    name, argsJson,
+                                    if (snap?.hasSensitivePaymentPrompt == true)
+                                        ApprovalGate.Kind.MONEY
+                                    else ApprovalGate.Kind.DELETE,
+                                    "Sensitive button tap confirm karo",
+                                    hitLabel.ifBlank { label })
                             else -> {
                                 if (args.optBoolean("game", false)) {
                                     gameMode235 = true
@@ -735,8 +815,30 @@ class JarvisAgentEngine(
                             args.optInt("x2", -1), size.first)
                         val y2 = LiveHaathPolicy.toPx(
                             args.optInt("y2", -1), size.second)
+                        // 2.3.6 swipeSensitive236: start+end hit-label
+                        val swipeSnap = runCatching {
+                            acc.captureScreenSnapshot() }.getOrNull()
+                        fun hitAt(px: Int, py: Int) = swipeSnap?.elements
+                            ?.firstOrNull { px in it.bounds.left..it.bounds.right &&
+                                py in it.bounds.top..it.bounds.bottom }
+                            ?.let { it.text.ifBlank { it.contentDesc } }.orEmpty()
+                        val swipeSensitive236 = LiveHaathPolicy.sensitiveLabel(
+                            hitAt(x1, y1) + " " + hitAt(x2, y2)) ||
+                            (swipeSnap?.hasSensitivePaymentPrompt == true)
                         if (listOf(x1, y1, x2, y2).any { it < 0 }) {
                             "ERROR: swipe coord 0-1000 ke bahar hai bhai."
+                        } else if (swipeSensitive236 && ApprovalGate.faisla236(
+                                true, args.optBoolean("confirmed", false),
+                                approvalConsumedHash,
+                                ApprovalGate.hashOf(name, argsJson)) ==
+                                ApprovalGate.Faisla236.CARD_BANAO_ROKO) {
+                            approvalCard236(
+                                name, argsJson,
+                                if (swipeSnap?.hasSensitivePaymentPrompt == true)
+                                    ApprovalGate.Kind.MONEY
+                                else ApprovalGate.Kind.DELETE,
+                                "Sensitive swipe confirm karo",
+                                hitAt(x1, y1) + " " + hitAt(x2, y2))
                         } else {
                             if (args.optBoolean("game", false)) {
                                 gameMode235 = true
@@ -747,6 +849,116 @@ class JarvisAgentEngine(
                                     args.optInt("duration_ms", 350)))
                             if (ok) "OK: swipe ho gaya bhai."
                             else "ERROR: swipe nahi hua bhai."
+                        }
+                    }
+                }
+            }
+            "multi_tap_screen" -> {
+                val acc = JarvisAccessibilityService.instance
+                val size = acc?.displaySize(android.view.Display.DEFAULT_DISPLAY)
+                if (acc == null || size == null) {
+                    "ERROR: Accessibility band hai bhai — multi-tap nahi lagega."
+                } else {
+                    val arr = runCatching {
+                        org.json.JSONArray(args.optString("points", "[]"))
+                    }.getOrNull()
+                    val strokes = mutableListOf<GesturePlanPolicy.Stroke>()
+                    if (arr != null) for (i in 0 until arr.length()) {
+                        val o = arr.optJSONObject(i) ?: continue
+                        strokes.add(GesturePlanPolicy.Stroke(
+                            listOf(o.optInt("x", -1) to o.optInt("y", -1)),
+                            0L, o.optLong("hold_ms", 120L).coerceIn(50L, 3000L)))
+                    }
+                    val snap = runCatching { acc.captureScreenSnapshot() }.getOrNull()
+                    val sensitive = strokes.any { s ->
+                        val (nx, ny) = s.pointsNorm.first()
+                        val px = LiveHaathPolicy.toPx(nx, size.first)
+                        val py = LiveHaathPolicy.toPx(ny, size.second)
+                        val hit = snap?.elements?.firstOrNull {
+                            px in it.bounds.left..it.bounds.right &&
+                                py in it.bounds.top..it.bounds.bottom }
+                            ?.let { it.text.ifBlank { it.contentDesc } }.orEmpty()
+                        LiveHaathPolicy.sensitiveLabel(hit)
+                    } || (snap?.hasSensitivePaymentPrompt == true)
+                    when (val v = GesturePlanPolicy.validate(
+                        strokes, sensitive, approvalOk236)) {
+                        is GesturePlanPolicy.Verdict.Stop ->
+                            if (sensitive && !approvalOk236 &&
+                                v.wajah.startsWith("CONFIRM_NEEDED")) approvalCard236(
+                                name, argsJson,
+                                if (snap?.hasSensitivePaymentPrompt == true)
+                                    ApprovalGate.Kind.MONEY
+                                else ApprovalGate.Kind.DELETE,
+                                "Sensitive multi-tap confirm karo",
+                                "${strokes.size} jagah tap")
+                            else v.wajah
+                        GesturePlanPolicy.Verdict.Go -> {
+                            if (args.optBoolean("game", false)) gameMode235 = true
+                            val pxStrokes = strokes.map { s ->
+                                Triple(s.pointsNorm.map { (nx, ny) ->
+                                    LiveHaathPolicy.toPx(nx, size.first) to
+                                        LiveHaathPolicy.toPx(ny, size.second)
+                                }, s.startDelayMs, s.durationMs)
+                            }
+                            if (pxStrokes.any { it.first.any { p -> p.first < 0 || p.second < 0 } }) {
+                                "ERROR: multi-tap coord 0-1000 ke bahar hai bhai."
+                            } else if (acc.multiGesture(pxStrokes)) {
+                                "OK: ${strokes.size} jagah ek saath tap lag gaya bhai."
+                            } else "ERROR: multi-tap nahi laga bhai."
+                        }
+                    }
+                }
+            }
+            "joystick_screen" -> {
+                val acc = JarvisAccessibilityService.instance
+                val size = acc?.displaySize(android.view.Display.DEFAULT_DISPLAY)
+                if (acc == null || size == null) {
+                    "ERROR: Accessibility band hai bhai — joystick nahi chalega."
+                } else {
+                    val cx = args.optInt("cx", -1); val cy = args.optInt("cy", -1)
+                    val stroke = GesturePlanPolicy.joystickStroke(
+                        cx, cy, args.optInt("dx", 0), args.optInt("dy", 0),
+                        args.optLong("hold_ms", 800L))
+                    val snap = runCatching { acc.captureScreenSnapshot() }.getOrNull()
+                    fun hitNorm(nx: Int, ny: Int): String {
+                        val px = LiveHaathPolicy.toPx(nx, size.first)
+                        val py = LiveHaathPolicy.toPx(ny, size.second)
+                        return snap?.elements?.firstOrNull {
+                            px in it.bounds.left..it.bounds.right &&
+                                py in it.bounds.top..it.bounds.bottom }
+                            ?.let { it.text.ifBlank { it.contentDesc } }.orEmpty()
+                    }
+                    val joyLabels = hitNorm(stroke.pointsNorm.first().first,
+                        stroke.pointsNorm.first().second) + " " +
+                        hitNorm(stroke.pointsNorm.last().first,
+                            stroke.pointsNorm.last().second)
+                    val sensitive = LiveHaathPolicy.sensitiveLabel(joyLabels) ||
+                        (snap?.hasSensitivePaymentPrompt == true)
+                    when (val v = GesturePlanPolicy.validate(
+                        listOf(stroke), sensitive, approvalOk236)) {
+                        is GesturePlanPolicy.Verdict.Stop ->
+                            if (sensitive && !approvalOk236 &&
+                                v.wajah.startsWith("CONFIRM_NEEDED")) approvalCard236(
+                                name, argsJson,
+                                if (snap?.hasSensitivePaymentPrompt == true)
+                                    ApprovalGate.Kind.MONEY
+                                else ApprovalGate.Kind.DELETE,
+                                "Sensitive joystick confirm karo", joyLabels)
+                            else v.wajah
+                        GesturePlanPolicy.Verdict.Go -> {
+                            if (args.optBoolean("game", false)) gameMode235 = true
+                            val (sx, sy) = stroke.pointsNorm.first()
+                            val (ex, ey) = stroke.pointsNorm.last()
+                            // F3: reactive joystick asal caller
+                            // (hold->move segments->release).
+                            val ok = acc.joystickReactive236(
+                                LiveHaathPolicy.toPx(sx, size.first),
+                                LiveHaathPolicy.toPx(sy, size.second),
+                                LiveHaathPolicy.toPx(ex, size.first),
+                                LiveHaathPolicy.toPx(ey, size.second),
+                                stroke.durationMs)
+                            if (ok) "OK: joystick ghuma diya bhai."
+                            else "ERROR: joystick nahi chala bhai."
                         }
                     }
                 }
@@ -850,15 +1062,22 @@ class JarvisAgentEngine(
                     .firstOrNull { it.isNotBlank() } ?: ""
                 if (goal.isBlank()) {
                     "ERROR: kaam saaf nahi diya gaya — user se poochho."
-                } else if (com.jarvis.autonomous.voice.GeminiLivePolicy
-                        .needsConfirm(name, argsJson) &&
-                    !args.optBoolean("confirmed", false)) {
-                    // 2.3.1 dead-end band: haan ke baad confirmed=true
-                    // se dobara call, kaam pura hoga.
-                    "CONFIRM_NEEDED: ye sensitive kaam hai (paisa/send/" +
-                        "delete jaisa) — user se aloud confirm karo. " +
-                        "User haan kahe to wahi tool dobara call karo " +
-                        "confirmed=true ke saath, tab kaam pura hoga."
+                } else if (ApprovalGate.faisla236(
+                        needsConfirm = com.jarvis.autonomous.voice
+                            .GeminiLivePolicy.needsConfirm(name, argsJson) ||
+                            Regex("\\b(public|publish|post karo)\\b")
+                                .containsMatchIn(goal.lowercase()),
+                        confirmedFlag = args.optBoolean("confirmed", false),
+                        approvalConsumedHash = approvalConsumedHash,
+                        actionHash = ApprovalGate.hashOf(name, argsJson)) ==
+                        ApprovalGate.Faisla236.CARD_BANAO_ROKO) {
+                    // F1 fix: pending ho ya na ho, confirmed=true
+                    // pehli call par bhi card banta hai aur kaam
+                    // rukta hai. Screen tap approve ke baad host
+                    // wahi kaam ek baar chalata hai.
+                    approvalCard236(
+                        name, argsJson, kindForGoal236(goal),
+                        "Sensitive kaam confirm karo", goal)
                 } else if (name == "do_task" &&
                     LiveHaathPolicy.routeDoTask(goal) ==
                     LiveHaathPolicy.Route.YOUTUBE_LIVE) {
@@ -1015,6 +1234,7 @@ class JarvisAgentEngine(
                 }
             }
             "stop_current_task" -> {
+                ApprovalGate.stopAll()
                 StopSignal.requestStop()
                 gameMode235 = false
                 cancelActiveTask("Live STOP")
@@ -2016,6 +2236,29 @@ class JarvisAgentEngine(
      * (or path, or platform set) must never also confirm a
      * different one.
      */
+    /** F2: MULTI_TAP points (0-1000) ke neeche wale asal button
+     * label — gate paisa button pehchan sake, model text par
+     * bharosa nahi. */
+    private fun multiTapLabels236(d: AgentDecision): String {
+        val acc = com.jarvis.autonomous.service
+            .JarvisAccessibilityService.instance ?: return ""
+        val metrics = context.resources.displayMetrics
+        val arr = runCatching {
+            org.json.JSONArray(d.text.ifBlank { d.strokesJson })
+        }.getOrNull() ?: return ""
+        val labels = mutableListOf<String>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val px = LiveHaathPolicy.toPx(o.optInt("x", -1), metrics.widthPixels)
+            val py = LiveHaathPolicy.toPx(o.optInt("y", -1), metrics.heightPixels)
+            if (px < 0 || py < 0) continue
+            acc.elementAt(px, py)?.let {
+                labels.add(it.text.ifBlank { it.contentDesc })
+            }
+        }
+        return labels.joinToString(" ")
+    }
+
     private fun sensitiveKeyFor(d: AgentDecision): String {
         return if (d.action == "UPI_HELPER") {
             "UPI_HELPER:${d.upiPayee}:${d.upiAmount}"
@@ -2029,6 +2272,11 @@ class JarvisAgentEngine(
             )
         } else if (d.action == "AUTOMATION") {
             "AUTOMATION:delete:${d.automationName}"
+        } else if (d.action == "MULTI_TAP") {
+            // F2: haan sirf inhi points ke liye, har multi-tap ke liye nahi.
+            "MULTI_TAP:${ApprovalGate.hashOf("MULTI_TAP", d.text + d.strokesJson)}"
+        } else if (d.action == "JOYSTICK") {
+            "JOYSTICK:${d.x},${d.y}->${d.endX},${d.endY}"
         } else if (d.action == "CAFE") {
             "CAFE:delete-person:${d.cafePerson}:${d.cafeArgs}"
         } else {
@@ -2902,6 +3150,17 @@ class JarvisAgentEngine(
                     ?.let { it.text.ifBlank { it.contentDesc } }
                     ?: ""
             "BROWSER_CLICK" -> d.text
+            // F2: MULTI_TAP/JOYSTICK/SWIPE par bhi asal hit-label —
+            // paisa button par bina confirm gesture nahi jayega.
+            "MULTI_TAP" -> multiTapLabels236(d)
+            "JOYSTICK", "SWIPE" -> {
+                val acc = com.jarvis.autonomous.service
+                    .JarvisAccessibilityService.instance
+                listOf(d.x to d.y, d.endX to d.endY).mapNotNull { (px, py) ->
+                    acc?.elementAt(px, py)
+                        ?.let { it.text.ifBlank { it.contentDesc } }
+                }.joinToString(" ")
+            }
             else -> ""
         }
         val combinedRisk = GateLabel232.combinedRisk(
@@ -2921,7 +3180,9 @@ class JarvisAgentEngine(
         val isSensitive = (combinedRisk.needsConfirm &&
             d.action !in setOf("HAND_TO_USER", "UPDATE_PLAN", "DELEGATE")) ||
             GateLabel232.isSensitiveAction(d.action) ||
-            (payLike && d.action in setOf("TAP_NODE", "TAP_XY", "TYPE_TEXT")) ||
+            (payLike && d.action in setOf(
+                "TAP_NODE", "TAP_XY", "TYPE_TEXT",
+                "MULTI_TAP", "JOYSTICK", "SWIPE")) ||
             // 1.36.10: a UPI pay is money leaving the user's
             // account — it always asks first, even though the
             // planner already validated payee + amount. Spending
@@ -3100,6 +3361,8 @@ class JarvisAgentEngine(
     fun cancelActiveTask(reason: String = "Task stopped by user."): Boolean {
         stopRequested = true
         gameMode235 = false
+        // F1: STOP pending approval card + bandha kaam bhi cancel.
+        ApprovalGate.stopAll()
         // 2.1.3 G3: instant-stop signal — gesture/type ke beech
         // wala check bhi turant rukega; goal park takeover-resume ke liye.
         StopSignal.requestStop()
@@ -7896,6 +8159,36 @@ class JarvisAgentEngine(
         if (pendingCmd != null &&
             (lower in setOf("haan karo", "han karo", "haan", "confirm", "kar do"))) {
             pendingBrainCommand = null
+            // F1: paisa/public par voice/typed haan akela nahi —
+            // ApprovalCard screen tap lazmi, tabhi command chalega.
+            val kind236 = kindForGoal236(pendingCmd)
+            if (kind236 == ApprovalGate.Kind.MONEY ||
+                kind236 == ApprovalGate.Kind.PUBLIC) {
+                val req = ApprovalGate.request(
+                    kind = kind236, title = "Sensitive command confirm karo",
+                    kisko = pendingCmd.replace(Regex("\\d{4,}"), "****")
+                        .take(90),
+                    kyaHoga = "Ye command screen tap ki haan ke baad ek hi baar chalega.",
+                    tool = "brain_command", canonicalArgs = pendingCmd)
+                ApprovalGate.registerWork(req.id) {
+                    val out = JarvisBrain.adapter(prefs)
+                        .command(pendingCmd, confirmed = true)
+                    when (out) {
+                        is BrainOutcome.Success ->
+                            out.text.ifBlank { "Command ho gaya bhai." }
+                        is BrainOutcome.Failure -> out.line
+                    }
+                }
+                val line = "Paisa/public wala command hai bhai — screen par " +
+                    "ApprovalCard me 'Haan, karo' tap karo, tabhi chalega. " +
+                    "Voice haan akela nahi chalega."
+                JarvisStateRepository.addChatMessage("Jarvis", line)
+                persistChat()
+                scope.launch {
+                    speak(line, alreadyPostedToChat = true, terminal = true)
+                }
+                return true
+            }
             scope.launch {
                 val out = JarvisBrain.adapter(prefs).command(pendingCmd, confirmed = true)
                 val line = when (out) {
@@ -13184,6 +13477,7 @@ class JarvisAgentEngine(
                     RunOrigin.Attendance.UNATTENDED,
                     automation.executionSurface.ifBlank { "foreground" }
                 )
+                startAutomationRun236(automation, startedAtMs)
                 handleUserCommand(
                     effectiveCommand,
                     RunOrigin.Origin.TRIGGER,
@@ -13192,7 +13486,9 @@ class JarvisAgentEngine(
                 )
                 recordAutomationRun(
                     automation, startedAtMs,
-                    AutomationStore.RunOutcome.OK,
+                    if (StopSignal.isStopped())
+                        AutomationStore.RunOutcome.CANCELLED
+                    else AutomationStore.RunOutcome.OK,
                     "Variables bhar ke command planner ko diya."
                 )
                 return
@@ -13210,6 +13506,9 @@ class JarvisAgentEngine(
             RunOrigin.Attendance.UNATTENDED,
             automation.executionSurface.ifBlank { "foreground" }
         )
+        // F4: asal run shuru hone par RUNNING record pehle —
+        // app kill ho to history me sach dikhega, ghayab nahi.
+        startAutomationRun236(automation, startedAtMs)
         when (automation.kind) {
             AutomationStore.AutomationKind.COMMAND -> {
                 // Replay through the planner (same as a routine
@@ -13227,7 +13526,9 @@ class JarvisAgentEngine(
                 )
                 recordAutomationRun(
                     automation, startedAtMs,
-                    AutomationStore.RunOutcome.OK,
+                    if (StopSignal.isStopped())
+                        AutomationStore.RunOutcome.CANCELLED
+                    else AutomationStore.RunOutcome.OK,
                     "Command planner ko diya — result chat me dekho."
                 )
             }
@@ -13611,6 +13912,17 @@ class JarvisAgentEngine(
         return allOk
     }
 
+    /** F4: RUNNING record asal shuruaat par (applyStartRun). */
+    private fun startAutomationRun236(
+        automation: AutomationStore.Automation, startedAtMs: Long,
+    ) {
+        val updated = AutomationStore.applyStartRun(
+            AutomationStore.list(context), automation.id, startedAtMs)
+        updated.firstOrNull { it.id == automation.id }?.let {
+            AutomationStore.update(context, it)
+        }
+    }
+
     /** 1.52.0: append a run record to an automation (durable — survives a kill mid-chain). */
     private fun recordAutomationRun(
         automation: AutomationStore.Automation,
@@ -13629,7 +13941,9 @@ class JarvisAgentEngine(
             outcome = outcome,
             detail = (detail + surfaceNote).take(200)
         )
-        val updated = AutomationStore.applyRecordRun(
+        // F4: khatm par wahi RUNNING record terminal banta hai
+        // (applyFinishRun; RUNNING na ho to append fallback).
+        val updated = AutomationStore.applyFinishRun(
             AutomationStore.list(context), automation.id, run
         )
         updated.firstOrNull { it.id == automation.id }?.let {
@@ -13640,7 +13954,7 @@ class JarvisAgentEngine(
         // Fires once, when the streak first reaches 3.
         val streak = updated.firstOrNull { it.id == automation.id }?.failureStreak ?: 0
         if (outcome == AutomationStore.RunOutcome.FAILED && streak == AutomationStore.MAX_FAILURE_STREAK) {
-            // 1.83.0 (vc148): asal auto-pause — applyRecordRun ne
+            // 1.83.0 (vc148): asal auto-pause — applyFinishRun ne
             // enabled=false kar diya; yahan firing bhi band karo
             // (alarm cancel / geofence remove) taaki band
             // automation dobara fire na ho.
@@ -16411,6 +16725,106 @@ class JarvisAgentEngine(
                             LiveHaathPolicy.swipeDurationMs(
                                 if (d.waitMs in 80..2000) d.waitMs
                                 else 350))
+                    }
+                }
+            }
+
+            "MULTI_TAP" -> {
+                if (acc == null) {
+                    ActionResult(false, "MULTI_TAP -> Accessibility band hai bhai")
+                } else {
+                    val size = acc.displaySize(android.view.Display.DEFAULT_DISPLAY)
+                    val arr = runCatching {
+                        org.json.JSONArray(d.text.ifBlank { d.strokesJson })
+                    }.getOrNull()
+                    val strokes = mutableListOf<GesturePlanPolicy.Stroke>()
+                    if (arr != null) for (i in 0 until arr.length()) {
+                        val o = arr.optJSONObject(i) ?: continue
+                        strokes.add(GesturePlanPolicy.Stroke(
+                            listOf(o.optInt("x", -1) to o.optInt("y", -1)),
+                            0L, o.optLong("hold_ms", 120L).coerceIn(50L, 3000L)))
+                    }
+                    // F2: asal sensitive — hit-label + payment
+                    // prompt; confirmed sirf gate ki haan (exact
+                    // points wala key), hardcode kabhi nahi.
+                    val snap236 = runCatching {
+                        acc.captureScreenSnapshot() }.getOrNull()
+                    val multiSensitive236 = strokes.any { st ->
+                        val (nx, ny) = st.pointsNorm.first()
+                        val px = LiveHaathPolicy.toPx(nx, size?.first ?: 0)
+                        val py = LiveHaathPolicy.toPx(ny, size?.second ?: 0)
+                        val hit = snap236?.elements?.firstOrNull {
+                            px in it.bounds.left..it.bounds.right &&
+                                py in it.bounds.top..it.bounds.bottom }
+                            ?.let { it.text.ifBlank { it.contentDesc } }
+                            .orEmpty()
+                        LiveHaathPolicy.sensitiveLabel(hit)
+                    } || (snap236?.hasSensitivePaymentPrompt == true)
+                    val verdict = GesturePlanPolicy.validate(
+                        strokes, multiSensitive236,
+                        sensitiveKeyFor(d) in confirmedSensitiveKeys)
+                    if (size == null || verdict is GesturePlanPolicy.Verdict.Stop) {
+                        ActionResult(false, "MULTI_TAP -> " +
+                            ((verdict as? GesturePlanPolicy.Verdict.Stop)?.wajah
+                                ?: "screen size nahi mila"))
+                    } else {
+                        tapActionWithVerify(acc, "MULTI_TAP(${strokes.size})", null) {
+                            acc.multiGesture(strokes.map { s ->
+                                Triple(s.pointsNorm.map { (nx, ny) ->
+                                    LiveHaathPolicy.toPx(nx, size.first) to
+                                        LiveHaathPolicy.toPx(ny, size.second)
+                                }, s.startDelayMs, s.durationMs)
+                            })
+                        }
+                    }
+                }
+            }
+
+            "JOYSTICK" -> {
+                if (acc == null) {
+                    ActionResult(false, "JOYSTICK -> Accessibility band hai bhai")
+                } else {
+                    // F2: JOYSTICK par bhi validate — hit-label
+                    // (start+end) + payment prompt sensitive,
+                    // confirmed sirf gate ki exact-coord haan.
+                    val size = acc.displaySize(
+                        android.view.Display.DEFAULT_DISPLAY)
+                    val snap236 = runCatching {
+                        acc.captureScreenSnapshot() }.getOrNull()
+                    fun hitPx(px: Int, py: Int) = snap236?.elements
+                        ?.firstOrNull {
+                            px in it.bounds.left..it.bounds.right &&
+                                py in it.bounds.top..it.bounds.bottom }
+                        ?.let { it.text.ifBlank { it.contentDesc } }
+                        .orEmpty()
+                    val joystickSensitive236 = LiveHaathPolicy
+                        .sensitiveLabel(
+                            hitPx(d.x, d.y) + " " + hitPx(d.endX, d.endY)) ||
+                        (snap236?.hasSensitivePaymentPrompt == true)
+                    fun norm(v: Int, total: Int) =
+                        if (total > 0) v * 1000 / total else -1
+                    val stroke236 = GesturePlanPolicy.Stroke(
+                        listOf(
+                            norm(d.x, size?.first ?: 0) to
+                                norm(d.y, size?.second ?: 0),
+                            norm(d.endX, size?.first ?: 0) to
+                                norm(d.endY, size?.second ?: 0)),
+                        0L,
+                        if (d.waitMs in 50..3000) d.waitMs.toLong() else 800L)
+                    val verdict = GesturePlanPolicy.validate(
+                        listOf(stroke236), joystickSensitive236,
+                        sensitiveKeyFor(d) in confirmedSensitiveKeys)
+                    if (size == null || verdict is GesturePlanPolicy.Verdict.Stop) {
+                        ActionResult(false, "JOYSTICK -> " +
+                            ((verdict as? GesturePlanPolicy.Verdict.Stop)?.wajah
+                                ?: "screen size nahi mila"))
+                    } else {
+                        tapActionWithVerify(acc,
+                            "JOYSTICK(${d.x},${d.y}->${d.endX},${d.endY})", null) {
+                            // F3: reactive chain asal caller.
+                            acc.joystickReactive236(d.x, d.y, d.endX, d.endY,
+                                stroke236.durationMs)
+                        }
                     }
                 }
             }

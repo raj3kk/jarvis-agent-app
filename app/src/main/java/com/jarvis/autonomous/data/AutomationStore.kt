@@ -99,7 +99,10 @@ object AutomationStore {
 
     /** Terminal outcome of one run (stored, shown in the list). */
     enum class RunOutcome {
-        OK, FAILED, SKIPPED_DISABLED, WAITING_APPROVAL, BLOCKED_NO_SESSION
+        OK, FAILED, SKIPPED_DISABLED, WAITING_APPROVAL, BLOCKED_NO_SESSION,
+        // 2.3.6: RUNNING pehle record, captcha/login ruka alag,
+        // STOP alag (purane JSON bina badle padhe jayein)
+        RUNNING, BLOCKED_USER_ACTION, CANCELLED
     }
 
     data class AutomationRun(
@@ -539,6 +542,71 @@ object AutomationStore {
     fun applySetSchedulerJobId(existing: List<Automation>, id: String, jobId: String?): List<Automation> =
         existing.map { if (it.id == id.trim()) it.copy(schedulerJobId = jobId) else it }
 
+    /** 2.3.6 pure sanitizer: phone/email/URL/token mask, cap 200. */
+    fun sanitizeRunDetail(detail: String): String = detail
+        .replace(Regex("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+"), "[email]")
+        .replace(Regex("https?://\\S+"), "[link]")
+        .replace(Regex("\\+?\\d[\\d -]{8,}\\d"), "[phone]")
+        .replace(Regex("(?i)(token|key|secret)\\s*[:=]\\s*\\S+"), "$1=[chhupa]")
+        .take(200)
+
+    fun resumeLine(outcome: RunOutcome): String = when (outcome) {
+        RunOutcome.BLOCKED_USER_ACTION ->
+            "Login/captcha khud karke Chalu karo bhai."
+        RunOutcome.CANCELLED -> "STOP se ruka tha — bolo to dobara chalau."
+        RunOutcome.RUNNING -> "Chal raha tha — app band hua to record yahi dikhega."
+        else -> ""
+    }
+
+    /** 2.3.6: shuru me RUNNING record (kill ho to ghayab nahi). */
+    fun applyStartRun(existing: List<Automation>, id: String, startedAtMs: Long):
+        List<Automation> = existing.map {
+            if (it.id != id.trim()) it else it.copy(
+                runs = (it.runs + AutomationRun(
+                    startedAtMs, 0L, RunOutcome.RUNNING, "chal raha hai"))
+                    .takeLast(MAX_RUNS_KEPT))
+        }
+
+    /** Khatm par wahi RUNNING record terminal outcome se update. */
+    fun applyFinishRun(existing: List<Automation>, id: String, run: AutomationRun):
+        List<Automation> = existing.map { auto ->
+            if (auto.id != id.trim()) auto else {
+                val clean = run.copy(detail = sanitizeRunDetail(run.detail))
+                val idx = auto.runs.indexOfLast {
+                    it.outcome == RunOutcome.RUNNING &&
+                        it.startedAtMs == run.startedAtMs }
+                val runs = if (idx >= 0) {
+                    auto.runs.toMutableList().also { it[idx] = clean }
+                } else (auto.runs + clean).takeLast(MAX_RUNS_KEPT)
+                // F4: finish par wahi streak/auto-pause hisaab jo
+                // applyRecordRun karta tha — start/finish rasta
+                // purani suraksha kamzor nahi karega.
+                auto.copy(
+                    lastRunMs = clean.startedAtMs,
+                    runCount = auto.runCount + 1,
+                    runs = runs,
+                    lastError = if (clean.outcome == RunOutcome.OK) null
+                        else clean.detail,
+                    failureStreak = when (clean.outcome) {
+                        RunOutcome.OK -> 0
+                        RunOutcome.FAILED -> auto.failureStreak + 1
+                        else -> auto.failureStreak
+                    },
+                    enabled = if (
+                        clean.outcome == RunOutcome.FAILED &&
+                        auto.failureStreak + 1 >= MAX_FAILURE_STREAK
+                    ) false else auto.enabled
+                )
+            }
+        }
+
+    fun historyLine(auto: Automation): String {
+        val last = auto.runs.lastOrNull() ?: return "Abhi koi run nahi."
+        val resume = resumeLine(last.outcome)
+        return "${last.outcome.name}: ${sanitizeRunDetail(last.detail)}" +
+            if (resume.isNotBlank()) " $resume" else ""
+    }
+
     /** Pure: append a run record (capped at [MAX_RUNS_KEPT]) and bump the counters. */
     fun applyRecordRun(existing: List<Automation>, id: String, run: AutomationRun): List<Automation> =
         existing.map {
@@ -546,7 +614,7 @@ object AutomationStore {
                 lastRunMs = run.startedAtMs,
                 runCount = it.runCount + 1,
                 runs = (it.runs + run).takeLast(MAX_RUNS_KEPT),
-                lastError = if (run.outcome == RunOutcome.OK) null else run.detail.take(200),
+                lastError = if (run.outcome == RunOutcome.OK) null else sanitizeRunDetail(run.detail),
                 // 1.65.0: the failure streak — OK resets it, FAILED
                 // grows it, any other outcome leaves it alone. The
                 // scheduler stops re-firing at MAX_FAILURE_STREAK.
@@ -669,6 +737,7 @@ object AutomationStore {
             AutomationKind.FLOW_POST -> "Flow video (${automation.videoDurationSec}s) → ${automation.platforms.joinToString(", ")}"
         }
         return "${automation.name} — ${automation.scheduleRaw} — $what — $next — $last — " +
+            "history: ${historyLine(automation)} — " +
             "mode: ${AutomationNeev.Mode.byId(automation.mode).label} — " +
             if (automation.enabled) "Chalu" else "Band"
     }

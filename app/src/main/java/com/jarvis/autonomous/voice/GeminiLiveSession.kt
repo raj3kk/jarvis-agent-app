@@ -201,6 +201,19 @@ class GeminiLiveSession {
                          "duration_ms": {"type": "INTEGER", "description": "80-2000, default 350"},
                          "game": {"type": "BOOLEAN"}},
                          "required": ["x1", "y1", "x2", "y2"]}},
+                    {"name": "multi_tap_screen", "description": "Do-chaar jagah ek saath tap/hold (game: joystick+fire, do button). points JSON array string [{x,y,hold_ms}] coord 0-1000. Sensitive point par confirm pehle.",
+                     "parameters": {"type": "OBJECT", "properties": {
+                         "points": {"type": "STRING", "description": "JSON array string"},
+                         "game": {"type": "BOOLEAN"},
+                         "confirmed": {"type": "BOOLEAN"}},
+                         "required": ["points"]}},
+                    {"name": "joystick_screen", "description": "Scripted joystick: centre (cx,cy) se (dx,dy) disha me hold_ms tak drag, coord 0-1000.",
+                     "parameters": {"type": "OBJECT", "properties": {
+                         "cx": {"type": "INTEGER"}, "cy": {"type": "INTEGER"},
+                         "dx": {"type": "INTEGER"}, "dy": {"type": "INTEGER"},
+                         "hold_ms": {"type": "INTEGER"}, "game": {"type": "BOOLEAN"},
+                         "confirmed": {"type": "BOOLEAN"}},
+                         "required": ["cx", "cy", "dx", "dy"]}},
                     {"name": "screen_dekho", "description": "Phone screen par abhi kya hai — app naam + element unki 0-1000 jagah ke saath. Tap se pehle ye bulao.",
                      "parameters": {"type": "OBJECT", "properties": {}, "required": []}},
                     {"name": "press_back", "description": "Phone par back dabao.",
@@ -373,6 +386,23 @@ class GeminiLiveSession {
         val msg = JSONObject().apply {
             put("realtimeInput", JSONObject().apply {
                 put("audio", chunk)
+            })
+        }
+        return runCatching { ws.send(msg.toString()) }.getOrDefault(false)
+    }
+
+    /** 2.3.6 L2: realtimeInput.video JPEG frame (platform max
+     * 1fps; pump rate/consent/sensitive gate caller policy me).
+     * Model reject kare to caller pump band + sach line. */
+    fun sendVideoFrame(jpegBase64: String): Boolean {
+        if (closed.get() || !setupComplete || jpegBase64.isBlank()) return false
+        val ws = webSocket ?: return false
+        val msg = JSONObject().apply {
+            put("realtimeInput", JSONObject().apply {
+                put("video", JSONObject().apply {
+                    put("mimeType", "image/jpeg")
+                    put("data", jpegBase64)
+                })
             })
         }
         return runCatching { ws.send(msg.toString()) }.getOrDefault(false)

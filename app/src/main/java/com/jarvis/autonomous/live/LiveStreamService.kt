@@ -494,6 +494,10 @@ class LiveStreamService : Service() {
         // TTS voice -> stream audio (in-process PCM tap; the AEC
         // far-end tap is a separate slot and is untouched).
         SwaraTtsClient.setLiveStreamListener(ttsListener, this)
+        // 2.3.6 L1: Gemini Live awaaz bhi wahi resampler/mixer raste
+        LiveVoiceTap.set(LiveVoiceTap.Listener { pcm, rate, ch ->
+            ttsListener.onFarEndPcm(pcm, rate, ch)
+        }, this)
 
         // Mic: camera mode always (the user talks on camera);
         // screen mode only with the mic toggle. A mic that cannot
@@ -555,8 +559,14 @@ class LiveStreamService : Service() {
         // L2 chat: poll while live (needs a chat ID + the YouTube
         // API token; without them the coordinator reports
         // NOT_CONFIGURED honestly and nothing is polled).
-        if (currentChatId.isNotBlank()) {
-            LiveChatCoordinator.startPolling(currentChatId, currentAutoReply, this)
+        // 2.3.6: chatId khaali ho tab bhi auto-resolve chalega
+        // (manual diya ho to wahi jeet-ta hai); token na ho to
+        // NOT_CONFIGURED sach, network call nahi.
+        LiveChatCoordinator.startPollingAuto(currentChatId, currentAutoReply, this) { resolved ->
+            currentChatId = resolved
+            LiveStreamCoordinator.saveChatConfig(
+                this, resolved, currentAutoReply,
+                LiveStreamCoordinator.loadInstagramUrl(this))
         }
     }
 
@@ -654,6 +664,7 @@ class LiveStreamService : Service() {
         // restores the always-on loop if it was on before.
         releaseLiveMic()
         SwaraTtsClient.clearLiveStreamListener(this)
+        LiveVoiceTap.clear(this)
         for (ds in destStreams) {
             runCatching { ds.stream.stopStream() }
             runCatching { ds.stream.release() }

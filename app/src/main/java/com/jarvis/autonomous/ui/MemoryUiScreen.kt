@@ -26,6 +26,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jarvis.autonomous.data.MemoryIndex
+import com.jarvis.autonomous.data.MemoryMap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -196,6 +197,40 @@ fun MemoryUiScreen() {
         if (visible.size > 100) {
             Text("Pehli 100 yaadein dikh rahi hain — khoj se baaki dhundho.", fontSize = 12.sp)
         }
+
+        // F4: MemoryMap asal caller — yaad ka naksha screen par:
+        // kaunsi layer, malik kaun, kahan se dekho/hatao, personal
+        // allowed hai ya nahi, hub sync hota hai ya nahi.
+        Text("Yaad ka naksha", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+        Text(
+            "Jarvis ki yaad in jagahon me rehti hai — har jagah ka " +
+                "malik aur hatane ka rasta yahi hai. Trained pattern " +
+                "me personal baat kabhi nahi jaati.",
+            fontSize = 12.sp
+        )
+        for (entry in MemoryMap.REGISTRY) {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = JarvisTheme.Surface)
+            ) {
+                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        "${entry.layer.name} — ${entry.section}",
+                        fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Text("Malik: ${entry.malik}", fontSize = 12.sp)
+                    Text("Dekho/hatao: ${entry.viewDelete}", fontSize = 12.sp)
+                    Text(
+                        "Personal allowed: ${if (entry.personalAllowed) "haan" else "nahi"}; " +
+                            "hub sync: ${if (entry.hubSync) "haan" else "nahi"}",
+                        fontSize = 12.sp)
+                }
+            }
+        }
+        Text(
+            "Naksha kul ${MemoryMap.coveredSections().size} section " +
+                "dhakta hai (registry + wajah wale).",
+            fontSize = 12.sp
+        )
 
         Text("Sab bhool jao", fontWeight = FontWeight.Bold, fontSize = 13.sp)
         Text(

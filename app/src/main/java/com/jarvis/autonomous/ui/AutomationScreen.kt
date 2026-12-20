@@ -419,6 +419,12 @@ fun AutomationScreen(
                         },
                         fontSize = 12.sp
                     )
+                    // F4: run-history sach line (RUNNING/BLOCKED/
+                    // CANCELLED resume shabdon ke saath).
+                    Text(
+                        "History: ${AutomationStore.historyLine(automation)}",
+                        fontSize = 12.sp
+                    )
                     if (automation.lastError != null) {
                         Text("Aakhri dikkat: ${automation.lastError}", fontSize = 12.sp)
                     }

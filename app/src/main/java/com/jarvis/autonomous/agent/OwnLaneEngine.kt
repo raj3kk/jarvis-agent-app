@@ -329,7 +329,11 @@ object OwnLaneEngine {
                             showLane(laneKeyOf(parent))
                         }
                     }
-                    ensureContainer(activity).addView(child)
+                    // 2.3.6: popup parent ke maujooda parent me
+                    // (borrowed lane ho to strip body me dikhega)
+                    val hostParent = (parent.parent as? ViewGroup)
+                        ?: ensureContainer(activity)
+                    hostParent.addView(child)
                     child.bringToFront()
                     val transport = resultMsg?.obj as?
                         WebView.WebViewTransport ?: return false
@@ -392,6 +396,33 @@ object OwnLaneEngine {
             }
         }
     }
+
+    // 2.3.6 ek body-host: lane registry H1 me NAHI jayegi;
+    // sirf dikhne ki jagah ek. Destroy/evict/cap/history nahi.
+    @Volatile private var borrowedKey: String? = null
+
+    /** Lane WebView container se hata kar do (main thread). */
+    fun borrowLaneView(key: String): WebView? {
+        val wv = lanes[key] ?: return null
+        (wv.parent as? ViewGroup)?.removeView(wv)
+        wv.visibility = View.VISIBLE
+        borrowedKey = key
+        JarvisStateRepository.addDiagnostic(
+            "brain", "EK_STRIP_BORROW", "key=$key profile=${profileName(wv)}")
+        return wv
+    }
+
+    fun returnLaneView(wv: WebView) {
+        val key = laneKeyOf(wv)
+        (wv.parent as? ViewGroup)?.removeView(wv)
+        container?.addView(wv)
+        if (borrowedKey == key) borrowedKey = null
+        JarvisStateRepository.addDiagnostic(
+            "brain", "EK_STRIP_RETURN", "key=$key profile=${profileName(wv)}")
+        if (key.isNotBlank()) showLane(key)
+    }
+
+    fun borrowedLaneKey(): String? = borrowedKey
 
     fun showProviderLane(provider: String, mode: String = "login") =
         showLane(OwnBrainPolicy.laneKey(provider, mode))

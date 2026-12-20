@@ -790,6 +790,13 @@ class MainActivity : ComponentActivity() {
                             startServiceCompat(intent)
                         }
                     )
+                    // 2.3.6 F1: ApprovalCard asal host — paisa/
+                    // public card screen par, tap se hi haan.
+                    ApprovalCardHost236(
+                        onStopTask = {
+                            sendServiceAction(
+                                JarvisForegroundService.ACTION_STOP_TASK)
+                        })
                     } else {
                         Box(
                             modifier = Modifier.fillMaxSize(),

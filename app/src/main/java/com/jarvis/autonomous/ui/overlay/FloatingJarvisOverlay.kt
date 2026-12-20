@@ -1166,6 +1166,17 @@ class FloatingJarvisOverlay(
         val density = context.resources.displayMetrics.density
         return runCatching {
             WebView(context).apply {
+                // 2.3.6 HUD mini login profile KABHI nahi: guest
+                // profile; login page mini me login nahi dikhega
+                // bhai — Full screen dabao, asal lane khulega.
+                runCatching {
+                    if (androidx.webkit.WebViewFeature.isFeatureSupported(
+                            androidx.webkit.WebViewFeature.MULTI_PROFILE)) {
+                        androidx.webkit.ProfileStore.getInstance()
+                            .getOrCreateProfile("guest")
+                        androidx.webkit.WebViewCompat.setProfile(this, "guest")
+                    }
+                }
                 settings.javaScriptEnabled = true
                 webViewClient = WebViewClient()
                 setOnTouchListener { _, event ->

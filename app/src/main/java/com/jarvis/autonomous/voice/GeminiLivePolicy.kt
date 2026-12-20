@@ -71,7 +71,7 @@ object GeminiLivePolicy {
         "stop_current_task", "translate_mode",
         // 2.3.5 asal haath + audience
         "open_app", "tap_screen", "swipe_screen", "screen_dekho",
-        "press_back", "youtube_live"
+        "press_back", "youtube_live", "multi_tap_screen", "joystick_screen"
     )
 
     fun isCommandTool(name: String): Boolean = name in COMMAND_TOOLS
@@ -86,7 +86,8 @@ object GeminiLivePolicy {
             .containsMatchIn(a)
         return sensitive &&
             toolName in setOf("do_task", "browser_task",
-                "generate_media", "live_info", "tap_screen")
+                "generate_media", "live_info", "tap_screen",
+                "multi_tap_screen", "joystick_screen", "swipe_screen")
     }
 
     /** Error pehchan — key galat / project permission / quota alag sach. */
