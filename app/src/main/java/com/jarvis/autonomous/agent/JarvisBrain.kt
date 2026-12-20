@@ -36,7 +36,13 @@ object JarvisBrain : BrainTransport {
             OwnLaneEngine.init(context)
             // 2.3.0: GeminiBrainSDK guest text lane (bina login).
             GeminiGuestSdkLane.init(context)
-            if (activity != null) activityRef = WeakReference(activity)
+            // 2.3.5: Signin/Captcha host owner ko overwrite
+            // nahi karega (container orphan jad).
+            if (activity != null &&
+                activity.javaClass.simpleName !in
+                setOf("SigninActivity", "CaptchaLaneActivity")) {
+                activityRef = WeakReference(activity)
+            }
             lastInitError = null
         }.onFailure { e ->
             lastInitError = e.javaClass.simpleName + ": " + (e.message ?: "init fail")
@@ -50,7 +56,16 @@ object JarvisBrain : BrainTransport {
 
     fun version(): String = OwnBrainPolicy.VERSION
 
-    fun loggedIn(): Boolean = prefs()?.brainLoggedIn ?: false
+    /**
+     * 2.3.5: loggedIn = Gemini pakka (persisted per-provider
+     * state ya purana boolean). Teeno ka sach [verifiedProviders].
+     */
+    fun verifiedProviders(): Set<String> =
+        SigninVerifyPolicy.decodeState(prefs()?.brainTeenoVerifyRaw)
+
+    fun loggedIn(): Boolean =
+        (prefs()?.brainLoggedIn ?: false) ||
+            SigninVerifyPolicy.shouldMarkLoggedIn(verifiedProviders())
 
     fun markLoggedIn(value: Boolean) {
         prefs()?.brainLoggedIn = value
@@ -60,6 +75,7 @@ object JarvisBrain : BrainTransport {
 
     fun state(): Map<String, Any?> = mapOf(
         "logged_in" to loggedIn(),
+        "verified_providers" to verifiedProviders().joinToString(","),
         "lanes" to OwnLaneEngine.laneKeys().associateWith { true },
         "version" to version(),
         "system" to "jarvis-apna",

@@ -18,7 +18,9 @@ class SubagentRoleVirtual2040Test {
     private fun brief(role: SubagentSystem.Role, goal: String) =
         SubagentSystem.Brief(
             id = "b-${role.name}", parentGoal = goal, role = role,
-            goal = goal, doneBar = "saboot ke saath pura: $goal")
+            goal = goal, doneBar = "saboot ke saath pura: $goal",
+            sources = "test", kyaNahi = "paisa/otp nahi",
+            reportFormat = "status+saboot")
 
     private val evidenceExecutor = SubagentSystem.Executor { b, _, _, beat ->
         beat()

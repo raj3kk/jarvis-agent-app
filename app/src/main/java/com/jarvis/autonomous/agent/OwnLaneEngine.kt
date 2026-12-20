@@ -55,7 +55,25 @@ object OwnLaneEngine {
     private val laneLocks = ConcurrentHashMap<String, Mutex>()
     @Volatile private var container: FrameLayout? = null
     @Volatile private var appContext: Context? = null
-    @Volatile private var activityRef: java.lang.ref.WeakReference<Activity>? = null
+    // 2.3.5 (Audit A Jad 1): owner (MainActivity — container
+    // ka asal ghar) aur host (Signin/Captcha screen — sirf
+    // dikhane wala) ALAG. Purana ek activityRef Signin se
+    // overwrite hoke container orphan kar deta tha, phir nayi
+    // lane kabhi banti hi nahi thi.
+    @Volatile private var ownerRef: java.lang.ref.WeakReference<Activity>? = null
+    @Volatile private var hostRef: java.lang.ref.WeakReference<Activity>? = null
+
+    private fun isHostOnly(activity: Activity): Boolean {
+        val n = activity.javaClass.simpleName
+        return n == "SigninActivity" || n == "CaptchaLaneActivity"
+    }
+
+    private fun alive(ref: java.lang.ref.WeakReference<Activity>?): Activity? =
+        ref?.get()?.takeIf { !it.isFinishing && !it.isDestroyed }
+
+    /** Lane banane/dikhane ke liye zinda activity: host pehle. */
+    private fun anyActivity(): Activity? =
+        alive(hostRef) ?: alive(ownerRef)
     @Volatile var enabled: Boolean = true
         private set
 
@@ -67,8 +85,59 @@ object OwnLaneEngine {
         appContext = context.applicationContext
         val activity = context as? Activity ?: return
         if (activity.isFinishing || activity.isDestroyed) return
-        activityRef = java.lang.ref.WeakReference(activity)
+        if (isHostOnly(activity)) {
+            // Host owner ko kabhi overwrite nahi karega.
+            hostRef = java.lang.ref.WeakReference(activity)
+        } else {
+            ownerRef = java.lang.ref.WeakReference(activity)
+            hostRef = java.lang.ref.WeakReference(activity)
+        }
         scope.launch { ensureContainer(activity) }
+    }
+
+    /**
+     * MainActivity onResume: container orphan ho (parent null)
+     * to owner decor ke peeche wapas lagao. Signin host par
+     * container jaan-bujh kar wahan hai — use chhedo mat.
+     */
+    fun reattachIfOrphan(activity: Activity) {
+        if (isHostOnly(activity)) return
+        ownerRef = java.lang.ref.WeakReference(activity)
+        val c = container ?: return
+        if (c.parent == null && !activity.isFinishing &&
+            !activity.isDestroyed) {
+            ensureContainer(activity)
+            JarvisStateRepository.addDiagnostic(
+                "brain", "SIGNIN_CONTAINER_REATTACH",
+                "orphan container owner decor par wapas laga")
+        }
+    }
+
+    /** UA switch + profile cookie jar sahi (default jar nahi). */
+    private fun ensureUa(wv: WebView, url: String) {
+        JarvisBrowserSetup.ensureSignInMode(wv, url)
+        val cm = runCatching {
+            androidx.webkit.WebViewCompat.getProfile(wv).cookieManager
+        }.getOrNull() ?: CookieManager.getInstance()
+        cm.setAcceptCookie(true)
+        cm.setAcceptThirdPartyCookies(wv, true)
+    }
+
+    private fun uaModeOf(wv: WebView): String = when {
+        JarvisBrowserSetup.isWhopClipMode(wv) -> "signin"
+        JarvisBrowserSetup.isDesktopMode(wv) -> "desktop"
+        else -> "mobile"
+    }
+
+    /** Cookie flush profile jar par (session disk par pakka). */
+    fun flushCookies() {
+        for ((_, wv) in lanes) {
+            runCatching {
+                androidx.webkit.WebViewCompat.getProfile(wv)
+                    .cookieManager.flush()
+            }
+        }
+        runCatching { CookieManager.getInstance().flush() }
     }
 
     fun setEnabled(on: Boolean) {
@@ -116,30 +185,44 @@ object OwnLaneEngine {
         lanes[key]?.let { existing ->
             // 2.3.1: signin ke baad container detached na rahe —
             // existing lane par bhi decor ke peeche wapas lagao.
-            val act = activityRef?.get()
-            if (act != null && !act.isFinishing && !act.isDestroyed) {
+            val act = anyActivity()
+            if (act != null) {
                 withContext(Dispatchers.Main) { ensureContainer(act) }
             }
             return existing
         }
-        val activity = activityRef?.get() ?: return null
-        if (activity.isFinishing || activity.isDestroyed) return null
+        val activity = anyActivity() ?: run {
+            // Chup null band — wajah log me (Audit A Jad 1).
+            JarvisStateRepository.addDiagnostic(
+                "brain", "OWN_LANE_NULL",
+                "lane nahi bani provider=$provider mode=$mode " +
+                    "wajah=koi zinda activity nahi (owner/host dono band)")
+            return null
+        }
         return withContext(Dispatchers.Main) {
             lanes[key]?.let { return@withContext it }
             val wv = WebView(activity)
             wv.layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT)
-            // Profile: login ek, guest alag (session alag-bhram band).
-            runCatching {
+            // Profile: login ek, guest alag (ek shareer, session
+            // ek jagah). 2.3.5: set ke baad verify + diagnostic —
+            // silent-fail band (Audit A Jad 6).
+            val chahaProfile = if (mode == "login") "login" else "guest"
+            val profileOk = runCatching {
                 if (androidx.webkit.WebViewFeature.isFeatureSupported(
                         androidx.webkit.WebViewFeature.MULTI_PROFILE)) {
-                    val profileName = if (mode == "login") "login" else "guest"
                     val store = androidx.webkit.ProfileStore.getInstance()
-                    store.getOrCreateProfile(profileName)
-                    androidx.webkit.WebViewCompat.setProfile(wv, profileName)
-                }
-            }
+                    store.getOrCreateProfile(chahaProfile)
+                    androidx.webkit.WebViewCompat.setProfile(wv, chahaProfile)
+                    androidx.webkit.WebViewCompat.getProfile(wv).name ==
+                        chahaProfile
+                } else false
+            }.getOrDefault(false)
+            JarvisStateRepository.addDiagnostic(
+                "brain", "OWN_LANE_PROFILE",
+                "lane=$key chaha=$chahaProfile asal=${profileName(wv)} " +
+                    "ok=$profileOk")
             wv.settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true
@@ -199,25 +282,50 @@ object OwnLaneEngine {
                         javaScriptCanOpenWindowsAutomatically = true
                         setSupportMultipleWindows(true)
                     }
-                    JarvisBrowserSetup.applyDesktopMode(child)
+                    // 2.3.5 (Audit A Jad 2/4): popup child puri
+                    // setup — bante hi signin UA (desktop nahi,
+                    // OAuth popup Google kholta hai), profile
+                    // cookie jar par third-party cookies,
+                    // onPageStarted bhi. Purana child desktop
+                    // UA + default jar par tha.
+                    JarvisBrowserSetup.applyWhopClipMode(child)
+                    val childCm = runCatching {
+                        androidx.webkit.WebViewCompat.getProfile(child)
+                            .cookieManager
+                    }.getOrNull() ?: cm
+                    childCm.setAcceptCookie(true)
+                    childCm.setAcceptThirdPartyCookies(child, true)
+                    JarvisStateRepository.addDiagnostic(
+                        "brain", "SIGNIN_POPUP",
+                        "popup khula profile=${profileName(child)} " +
+                            "ua=${uaModeOf(child)}")
                     child.webViewClient = object : WebViewClient() {
                         override fun shouldOverrideUrlLoading(
                             v: WebView?,
                             request: android.webkit.WebResourceRequest?
                         ): Boolean {
                             val url = request?.url?.toString() ?: return false
-                            if (v != null) JarvisBrowserSetup
-                                .ensureSignInMode(v, url)
+                            if (v != null) ensureUa(v, url)
                             return false
                         }
+                        override fun onPageStarted(
+                            v: WebView?, url: String?,
+                            favicon: android.graphics.Bitmap?
+                        ) {
+                            if (v != null && url != null) ensureUa(v, url)
+                        }
                         override fun onPageFinished(v: WebView?, url: String?) {
-                            cm.flush()
+                            childCm.flush()
                         }
                     }
                     child.webChromeClient = object : WebChromeClient() {
                         override fun onCloseWindow(window: WebView?) {
                             (window?.parent as? ViewGroup)?.removeView(window)
                             runCatching { window?.destroy() }
+                            flushCookies()
+                            JarvisStateRepository.addDiagnostic(
+                                "brain", "SIGNIN_POPUP_BAND",
+                                "popup band, parent lane saamne")
                             showLane(laneKeyOf(parent))
                         }
                     }
@@ -239,7 +347,7 @@ object OwnLaneEngine {
                     // baaki par desktop — Browser tab wala hi niyam.
                     val url = request?.url?.toString() ?: return false
                     if (view != null && request.isForMainFrame) {
-                        JarvisBrowserSetup.ensureSignInMode(view, url)
+                        ensureUa(view, url)
                     }
                     return false
                 }
@@ -248,7 +356,7 @@ object OwnLaneEngine {
                     favicon: android.graphics.Bitmap?
                 ) {
                     if (view != null && url != null) {
-                        JarvisBrowserSetup.ensureSignInMode(view, url)
+                        ensureUa(view, url)
                     }
                 }
                 override fun onPageFinished(view: WebView?, url: String?) {
@@ -304,13 +412,24 @@ object OwnLaneEngine {
         val c = container ?: return
         (c.parent as? ViewGroup)?.removeView(c)
         for ((_, wv) in lanes) wv.visibility = View.VISIBLE
-        // 2.3.1: hata kar chhodna nahi — Main decor ke peeche
-        // asal wapas lagao (JS timer/media zinda rahe).
-        val main = activityRef?.get()
-        if (main != null && !main.isFinishing && !main.isDestroyed &&
-            main !== activity) {
+        flushCookies()
+        // 2.3.5: owner explicit (host kabhi owner nahi) —
+        // owner zinda ho to uske decor ke peeche wapas, warna
+        // orphan haalat log me sach (Main onResume reattach
+        // karega), chup nahi.
+        val main = alive(ownerRef)
+        if (main != null && main !== activity) {
             ensureContainer(main)
+            JarvisStateRepository.addDiagnostic(
+                "brain", "SIGNIN_CONTAINER_DETACH",
+                "container owner decor par wapas")
+        } else {
+            JarvisStateRepository.addDiagnostic(
+                "brain", "SIGNIN_CONTAINER_DETACH",
+                "owner zinda nahi — container intezaar me, " +
+                    "Main khulte hi reattach hoga")
         }
+        if (isHostOnly(activity)) hostRef = null
     }
 
     /** Profile sach — chup fallback band. */
@@ -319,35 +438,58 @@ object OwnLaneEngine {
                 androidx.webkit.WebViewFeature.isFeatureSupported(
                     androidx.webkit.WebViewFeature.MULTI_PROFILE)
             }.getOrDefault(false))
-            "Profile: login (kaam wala browser)"
+            "Ek hi browser, login session ek jagah (profile: login)"
         else
             "Is phone par alag profile nahi banta bhai — session ek hi rahega."
 
-    /** Sign-in button click (EN+Hindi, contains) — credential kabhi nahi. */
+    /**
+     * Sign-in button click — 2.3.5 kram pakka: Continue with
+     * Google > Sign/Log in with Google > akela Log in
+     * (SigninVerifyPolicy.clickPriority, JS me wahi kram).
+     * Sirf VISIBLE button; credential kabhi nahi — user
+     * password/OTP bhar raha ho ya captcha ho to click nahi.
+     */
     suspend fun clickSignIn(wv: WebView): Boolean {
         val raw = eval(wv, """
             (function(){
-              // 2.3.1: user password/OTP bhar raha ho ya captcha
-              // ho to Jarvis click karke page na ghumaye.
-              if(document.querySelector(
+              function visible(e){
+                if(!e) return false;
+                var r=e.getBoundingClientRect();
+                if(r.width<=0||r.height<=0) return false;
+                var st=getComputedStyle(e);
+                if(st.display==='none'||st.visibility==='hidden'||
+                   st.opacity==='0') return false;
+                return !!(e.offsetParent||st.position==='fixed'||
+                          st.position==='sticky');
+              }
+              var guard=[...document.querySelectorAll(
                 'input[type=password],input[type=email],' +
                 'iframe[src*=recaptcha],iframe[src*=hcaptcha],' +
-                'iframe[src*=turnstile],iframe[src*=cloudflare]'))
-                return 'guard';
-              var els=[...document.querySelectorAll('button,a,[role=button]')];
+                'iframe[src*=turnstile],iframe[src*=cloudflare]')]
+                .some(visible);
+              if(guard) return 'guard';
+              function prio(x){
+                if(x.indexOf('continue with google')>=0) return 0;
+                if(x.indexOf('sign in with google')>=0||
+                   x.indexOf('log in with google')>=0||
+                   x.indexOf('google se sign in')>=0||
+                   x.indexOf('google se login')>=0) return 1;
+                if(x==='sign in'||x==='log in'||x==='login'||
+                   x.indexOf('साइन इन')>=0||
+                   x.indexOf('लॉग इन')>=0) return 2;
+                return 99;
+              }
+              var els=[...document.querySelectorAll(
+                'button,a,[role=button]')].filter(visible);
+              var best=null, bestP=99;
               for(var e of els){
                 var x=((e.innerText||e.getAttribute('aria-label')||'')
                   .trim().toLowerCase());
                 if(x.length>60) continue;
-                if(x==='sign in'||x==='log in'||x==='login'||
-                   x.indexOf('continue with google')>=0||
-                   x.indexOf('sign in with google')>=0||
-                   x.indexOf('log in with google')>=0||
-                   x.indexOf('google se sign in')>=0||
-                   x.indexOf('साइन इन')>=0||x.indexOf('लॉग इन')>=0){
-                  e.click(); return 'ok';
-                }
+                var pr=prio(x);
+                if(pr<bestP){bestP=pr;best=e;}
               }
+              if(best&&bestP<99){best.click();return 'ok'+bestP;}
               return 'no';
             })()
         """.trimIndent())
@@ -359,7 +501,12 @@ object OwnLaneEngine {
         val raw = eval(wv, """
             (function(){
               var tiles=[...document.querySelectorAll(
-                '[data-identifier],li[data-authuser],div[data-identifier]')];
+                '[data-identifier],li[data-authuser],div[data-identifier]')]
+                .filter(function(e){
+                  var r=e.getBoundingClientRect();
+                  return r.width>0&&r.height>0&&
+                    getComputedStyle(e).display!=='none';
+                });
               if(tiles.length===1){tiles[0].click();return 'one';}
               return tiles.length>1?'many':'none';
             })()
@@ -371,6 +518,22 @@ object OwnLaneEngine {
         }
     }
 
+    // SIGNIN_PROBE sirf haalat badle tab (har second flood nahi).
+    private val lastProbeDiag = ConcurrentHashMap<String, String>()
+
+    private fun logProbeIfChanged(
+        provider: String, wv: WebView, host: String,
+        flags: Map<String, Boolean>
+    ) {
+        val line = SigninVerifyPolicy.probeDiagLine(
+            provider, host, flags, uaModeOf(wv), profileName(wv),
+            container?.parent != null)
+        if (lastProbeDiag.put(provider, line) != line) {
+            JarvisStateRepository.addDiagnostic(
+                "brain", "SIGNIN_PROBE", line)
+        }
+    }
+
     /** Provider pakka hai kya — sahi host + 2 sanket (SigninVerifyPolicy). */
     suspend fun probePakka(provider: String): Boolean {
         val wv = lane(provider, "login") ?: return false
@@ -379,9 +542,10 @@ object OwnLaneEngine {
         val flags = mutableMapOf<String, Boolean>()
         for (k in listOf("captcha", "secureBlock", "signInButton",
             "accountBtn", "signedIn", "signOut", "composer",
-            "email", "password")) {
+            "email", "password", "accountTiles")) {
             flags[k] = probe.optBoolean(k)
         }
+        logProbeIfChanged(provider, wv, host, flags)
         return SigninVerifyPolicy.pakka(provider, host, flags)
     }
 
@@ -396,7 +560,9 @@ object OwnLaneEngine {
             "email", "password", "accountTiles")) {
             flags[k] = probe.optBoolean(k)
         }
-        return probe.optString("host", "") to flags
+        val host = probe.optString("host", "")
+        logProbeIfChanged(provider, wv, host, flags)
+        return host to flags
     }
 
     // ---------- JS madad ----------
@@ -416,7 +582,13 @@ object OwnLaneEngine {
     }
 
     suspend fun loadAndWait(webView: WebView, url: String, waitMs: Long = 2600L) {
-        withContext(Dispatchers.Main) { webView.loadUrl(url) }
+        // 2.3.5 (Audit A Jad 2): load se PEHLE signin UA —
+        // purana switch request jaane ke baad hota tha, Google
+        // ko desktop UA wali pehli request milti thi.
+        withContext(Dispatchers.Main) {
+            ensureUa(webView, url)
+            webView.loadUrl(url)
+        }
         delay(waitMs)
     }
 
@@ -473,7 +645,7 @@ object OwnLaneEngine {
      * wahi lane container, captcha wait nahi, band user karega.
      */
     fun openLaneFullScreen(provider: String, mode: String = "login"): Boolean {
-        val ctx = activityRef?.get() ?: appContext ?: return false
+        val ctx = alive(ownerRef) ?: alive(hostRef) ?: appContext ?: return false
         return runCatching {
             val intent = android.content.Intent(
                 ctx,
@@ -498,7 +670,7 @@ object OwnLaneEngine {
     }
 
     private fun openCaptchaLane(provider: String, mode: String): Boolean {
-        val ctx = activityRef?.get() ?: appContext ?: return false
+        val ctx = alive(ownerRef) ?: alive(hostRef) ?: appContext ?: return false
         return runCatching {
             val intent = android.content.Intent(
                 ctx,
@@ -1074,10 +1246,26 @@ object OwnLaneEngine {
         }
     }
 
+    // 2.3.5 (Audit A Jad 3): har sanket sirf VISIBLE element
+    // se — SPA hidden sign-in button/email DOM me rakhte hain,
+    // purana probe unhe gin kar pakka veto kar deta tha.
     private const val PROBE_JS = """
     (function(){
+      function visible(e){
+        if(!e) return false;
+        var r=e.getBoundingClientRect();
+        if(r.width<=0||r.height<=0) return false;
+        var st=getComputedStyle(e);
+        if(st.display==='none'||st.visibility==='hidden'||
+           st.opacity==='0') return false;
+        return !!(e.offsetParent||st.position==='fixed'||
+                  st.position==='sticky');
+      }
+      function anyVisible(sel){
+        return [...document.querySelectorAll(sel)].some(visible);
+      }
       var t=(document.body?document.body.innerText:'').toLowerCase();
-      var captcha = !!document.querySelector(
+      var captcha = anyVisible(
         'iframe[src*="recaptcha"],iframe[src*="hcaptcha"],' +
         'iframe[src*="turnstile"],iframe[src*="challenges.cloudflare"]') ||
         t.indexOf('unusual traffic')>=0 ||
@@ -1089,7 +1277,8 @@ object OwnLaneEngine {
         return ((e.innerText||e.getAttribute('aria-label')||'')
           .trim().toLowerCase());
       }
-      var btns=[...document.querySelectorAll('button,a,[role=button]')];
+      var btns=[...document.querySelectorAll('button,a,[role=button]')]
+        .filter(visible);
       var signBtn=btns.some(function(e){
         var x=btnText(e);
         return x==='sign in'||x==='log in'||x==='login'||
@@ -1103,19 +1292,19 @@ object OwnLaneEngine {
                x.indexOf('google खाता')>=0||
                x.indexOf('account menu')>=0||
                x.indexOf('profile')>=0 && x.length<40;
-      }) || !!document.querySelector(
+      }) || anyVisible(
         'img[alt*="profile" i],button img[src*="googleusercontent"]');
-      var signedIn = !!document.querySelector(
+      var signedIn = anyVisible(
         '[data-identifier],img[src*="googleusercontent"]');
       var signOut = btns.some(function(e){
         var x=btnText(e);
         return x==='sign out'||x==='log out'||x.indexOf('साइन आउट')>=0;
       });
-      var composer=!!document.querySelector(
+      var composer=anyVisible(
         'div[contenteditable="true"],textarea,#prompt-textarea');
-      var email=!!document.querySelector('input[type="email"]');
-      var password=!!document.querySelector('input[type="password"]');
-      var accountTiles=!!document.querySelector(
+      var email=anyVisible('input[type="email"]');
+      var password=anyVisible('input[type="password"]');
+      var accountTiles=anyVisible(
         '[data-identifier],li[data-authuser]');
       return JSON.stringify({captcha:captcha, secureBlock:secureBlock,
         signInButton:signBtn, accountBtn:accountBtn, signedIn:signedIn,

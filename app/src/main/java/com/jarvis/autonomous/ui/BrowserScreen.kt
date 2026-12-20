@@ -1779,7 +1779,32 @@ object JarvisBackgroundBrowser {
      */
     @SuppressLint("SetJavaScriptEnabled")
     private fun createTabWebView(appContext: Context, tabId: String, isPopup: Boolean = false): DWebView {
-        val created = DWebView(appContext).apply {
+        val created = DWebView(appContext)
+        // 2.3.5 ek hi browser shareer: Browser tab ke sab tab
+        // wahi "login" profile par jo signin lane ka hai —
+        // login session ek hi jagah, Browser tab me login =
+        // Gemini/Flow/ChatGPT lane me wahi session. Load se
+        // pehle set, verify diagnostic me (silent-fail nahi).
+        val profileOk = runCatching {
+            if (androidx.webkit.WebViewFeature.isFeatureSupported(
+                    androidx.webkit.WebViewFeature.MULTI_PROFILE)) {
+                val store = androidx.webkit.ProfileStore.getInstance()
+                store.getOrCreateProfile(
+                    com.jarvis.autonomous.browser
+                        .EkBrowser235.LOGIN_PROFILE)
+                androidx.webkit.WebViewCompat.setProfile(
+                    created,
+                    com.jarvis.autonomous.browser
+                        .EkBrowser235.LOGIN_PROFILE)
+                androidx.webkit.WebViewCompat.getProfile(created)
+                    .name == com.jarvis.autonomous.browser
+                    .EkBrowser235.LOGIN_PROFILE
+            } else false
+        }.getOrDefault(false)
+        JarvisStateRepository.addDiagnostic(
+            "browser", "EK_BROWSER_TAB_PROFILE",
+            "tab=$tabId profile=login ok=$profileOk")
+        created.apply {
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT

@@ -42,7 +42,13 @@ class ActionExecutor(
      * confirmed send/tap could never run. Defaults to false
      * (unconfirmed) for tests and non-loop callers.
      */
-    private val isConfirmed: (AgentDecision) -> Boolean = { false }
+    private val isConfirmed: (AgentDecision) -> Boolean = { false },
+    /**
+     * 2.3.5 game mode: canvas screen (a11y element khaali) par
+     * tap/swipe chalega — bounds + sensitive gate kayam,
+     * normal mode me void-tap band purana wala hi.
+     */
+    private val gameMode: () -> Boolean = { false }
 ) {
 
     /** One outward action, as the StopSummary counts it. */
@@ -82,10 +88,24 @@ class ActionExecutor(
             return PreAct.Stop("hidden-display run without a displayId — refused, never defaulted to display 0")
         }
         // 2. Live re-check (§3.3) for the act kinds that touch the screen.
-        if (d.action in setOf("TAP_NODE", "TAP_XY", "TYPE_TEXT", "LONG_PRESS_XY")) {
-            if (d.action == "TAP_XY" || d.action == "LONG_PRESS_XY") {
+        if (d.action in setOf("TAP_NODE", "TAP_XY", "TYPE_TEXT", "LONG_PRESS_XY", "SWIPE")) {
+            if (d.action == "TAP_XY" || d.action == "LONG_PRESS_XY" ||
+                d.action == "SWIPE") {
                 val hit = LiveRecheck.pointInsideLiveElement(freshElements, d.x, d.y)
-                    ?: return PreAct.Stop("PointRisk: (${d.x},${d.y}) lands on no live element — no tap into the void")
+                if (hit == null) {
+                    // 2.3.5: game canvas par element nahi hota —
+                    // game mode me bounds-check hi shart hai
+                    // (dispatch bounds reject karega), sensitive
+                    // label wala gate neeche kayam hai.
+                    // Sirf game mode me void point chalega;
+                    // normal mode me element ke bahar tap band.
+                    val canvasOk = gameMode() && d.x >= 0 && d.y >= 0 &&
+                        !LiveHaathPolicy.sensitiveLabel(
+                            "${d.text} ${d.appName}")
+                    if (!canvasOk) {
+                        return PreAct.Stop("PointRisk: (${d.x},${d.y}) lands on no live element — no tap into the void")
+                    }
+                }
                 if (d.action == "TAP_NODE") {
                     // unreachable by construction (TAP_NODE has no x/y) — kept for symmetry.
                     @Suppress("UNUSED_VARIABLE")
@@ -113,7 +133,7 @@ class ActionExecutor(
         // send, by the prompt's own rule). A tap/type the combine
         // flags stops so the model re-plans — unless the user
         // already confirmed this exact step in the gate.
-        if (d.action in setOf("TAP_NODE", "TAP_XY", "TYPE_TEXT", "LONG_PRESS_XY") && !isConfirmed(d)) {
+        if (d.action in setOf("TAP_NODE", "TAP_XY", "TYPE_TEXT", "LONG_PRESS_XY", "SWIPE") && !isConfirmed(d)) {
             val keyword = RiskGuard.classify("${d.text} ${d.appName} ${d.contact}")
             val combined = RiskGuard.combine(keyword, d.risk, d.deleteScope)
             if (combined.needsConfirm) {
@@ -143,7 +163,7 @@ class ActionExecutor(
             "TAP_NODE", "TAP_XY", "LONG_PRESS_XY" -> PhonePacingPolicy.OutwardAction.TAP
             "TYPE_TEXT" -> PhonePacingPolicy.OutwardAction.TYPE
             "WHATSAPP_SEND", "REPLY_NOTIFICATION", "POST_SOCIAL", "CALL" -> PhonePacingPolicy.OutwardAction.SUBMIT
-            "SCROLL" -> PhonePacingPolicy.OutwardAction.SCROLL
+            "SCROLL", "SWIPE" -> PhonePacingPolicy.OutwardAction.SCROLL
             else -> null
         }
         if (outward != null) {
@@ -181,7 +201,7 @@ class ActionExecutor(
             "TAP_NODE", "TAP_XY", "LONG_PRESS_XY" -> PhonePacingPolicy.OutwardAction.TAP
             "TYPE_TEXT" -> PhonePacingPolicy.OutwardAction.TYPE
             "WHATSAPP_SEND", "REPLY_NOTIFICATION", "POST_SOCIAL", "CALL" -> PhonePacingPolicy.OutwardAction.SUBMIT
-            "SCROLL" -> PhonePacingPolicy.OutwardAction.SCROLL
+            "SCROLL", "SWIPE" -> PhonePacingPolicy.OutwardAction.SCROLL
             else -> null
         }
         if (outward != null) {

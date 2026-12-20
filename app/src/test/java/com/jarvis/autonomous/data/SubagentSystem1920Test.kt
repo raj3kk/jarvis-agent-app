@@ -20,7 +20,8 @@ class SubagentSystem1920Test {
     private fun brief(role: SubagentSystem.Role, goal: String = "kaam karo") =
         SubagentSystem.Brief(
             id = "t1", parentGoal = "parent kaam", role = role, goal = goal,
-            doneBar = "saboot ke saath ho"
+            doneBar = "saboot ke saath ho", sources = "test",
+            kyaNahi = "paisa/otp nahi", reportFormat = "status+saboot"
         )
 
     @Test

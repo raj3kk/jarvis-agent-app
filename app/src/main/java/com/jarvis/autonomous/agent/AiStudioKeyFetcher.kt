@@ -57,7 +57,10 @@ class AiStudioKeyFetcher(
         if (clickLabel != null) {
             OwnLaneEngine.eval(wv, """
                 (function(){var want=${org.json.JSONObject.quote(clickLabel.lowercase())};
-                var els=[...document.querySelectorAll('button,a,[role=button],[role=option],[role=menuitem]')];
+                var els=[...document.querySelectorAll('button,a,[role=button],[role=option],[role=menuitem]')]
+                  .filter(function(e){var r=e.getBoundingClientRect();
+                    return r.width>0&&r.height>0&&
+                      getComputedStyle(e).display!=='none';});
                 for(var e of els){var t=(e.innerText||'').trim().toLowerCase();
                   if(t===want || (want.length>=4 && t.indexOf(want)>=0 && t.length<80)){
                   e.click();return 'ok';}}return 'no';})()
@@ -171,9 +174,30 @@ class AiStudioKeyFetcher(
                     KeyDialog232.Step.SIGNIN ->
                         return Result.Failed(
                             AiStudioKeyPolicy.signInNeededLine())
-                    KeyDialog232.Step.HUMAN_TERMS ->
-                        return Result.Failed(AiStudioKeyPolicy.failLine(
-                            KeyDialog232.termsLine()))
+                    KeyDialog232.Step.HUMAN_TERMS -> {
+                        // 2.3.5 (Audit A Jad 8): terms lane SAAMNE
+                        // dikhao, user khud agree kare, watcher
+                        // aage badhe — chhupi lane par seedha fail
+                        // band. Khud agree kabhi nahi.
+                        OwnLaneEngine.showProviderLane("aistudio")
+                        JarvisStateRepository.addChatMessage(
+                            "Jarvis", KeyDialog232.termsLine())
+                        var waited = 0
+                        var badla = false
+                        while (waited < 60) {
+                            delay(2000); waited += 2
+                            val naya = probePage(null, reload = false)
+                            if (KeyDialog232.nextStep(naya) !=
+                                KeyDialog232.Step.HUMAN_TERMS) {
+                                state = naya; badla = true; break
+                            }
+                        }
+                        if (!badla) {
+                            return Result.Failed(
+                                AiStudioKeyPolicy.failLine(
+                                    KeyDialog232.termsLine()))
+                        }
+                    }
                     KeyDialog232.Step.CLICK_CREATE,
                     KeyDialog232.Step.CLICK_NEW_PROJECT,
                     KeyDialog232.Step.CLICK_PROJECT -> {

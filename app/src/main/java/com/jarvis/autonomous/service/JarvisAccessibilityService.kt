@@ -575,6 +575,31 @@ class JarvisAccessibilityService : AccessibilityService() {
         endY: Int,
         durationMs: Long = 350L,
         displayId: Int = Display.DEFAULT_DISPLAY
+    ): Boolean {
+        // 2.3.5 (Audit B §4.3): swipe me bhi bounds-reject +
+        // STOP check — tap wala hi niyam, khaali jagah band.
+        if (StopSignal.isStopped()) return false
+        val size = displaySize(displayId) ?: return false
+        fun inRange(x: Int, y: Int) =
+            x in 0..size.first && y in 0..size.second
+        if (!inRange(startX, startY) || !inRange(endX, endY)) {
+            JarvisStateRepository.addLog(
+                "Swipe rejected: ($startX,$startY)->($endX,$endY) " +
+                    "out of range for display $displayId")
+            return false
+        }
+        return swipeCoordinatesInRange(
+            startX, startY, endX, endY,
+            durationMs.coerceIn(80L, 2000L), displayId)
+    }
+
+    private suspend fun swipeCoordinatesInRange(
+        startX: Int,
+        startY: Int,
+        endX: Int,
+        endY: Int,
+        durationMs: Long,
+        displayId: Int
     ): Boolean = suspendCancellableCoroutine { cont ->
         val path = Path().apply {
             moveTo(startX.toFloat(), startY.toFloat())

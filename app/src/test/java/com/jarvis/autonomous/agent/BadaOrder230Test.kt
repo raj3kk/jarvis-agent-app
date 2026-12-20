@@ -42,10 +42,15 @@ class BadaOrder230Test {
     }
 
     @Test fun markSirfTeenoPar() {
-        assertFalse(SigninVerifyPolicy.shouldMarkLoggedIn(listOf("Gemini")))
-        assertFalse(SigninVerifyPolicy.shouldMarkLoggedIn(
-            listOf("Gemini", "Flow")))
+        // 2.3.5 policy badli (Audit A Jad 5): loggedIn =
+        // Gemini pakka; teeno ka sach teenoPakka alag. Purana
+        // 3/3 niyam asal session ko "login nahi" dikhata tha.
+        assertTrue(SigninVerifyPolicy.shouldMarkLoggedIn(listOf("Gemini")))
         assertTrue(SigninVerifyPolicy.shouldMarkLoggedIn(
+            listOf("Gemini", "Flow")))
+        assertFalse(SigninVerifyPolicy.shouldMarkLoggedIn(listOf("Flow")))
+        assertFalse(SigninVerifyPolicy.teenoPakka(listOf("Gemini", "Flow")))
+        assertTrue(SigninVerifyPolicy.teenoPakka(
             listOf("Gemini", "Flow", "ChatGPT")))
         assertTrue(SigninVerifyPolicy.isPartial(listOf("Gemini")))
         assertEquals("Flow", SigninVerifyPolicy.nextProvider(listOf("Gemini")))

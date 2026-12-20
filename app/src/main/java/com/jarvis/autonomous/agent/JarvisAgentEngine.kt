@@ -390,11 +390,15 @@ class JarvisAgentEngine(
             )
         }
         val preSnapshot = acc.captureScreenSnapshot()
-        if (preSnapshot.elements.isEmpty()) {
+        // 2.3.5 game canvas: element khaali ho par game mode ho
+        // to tap chalega (ek tap, verify-label par dobara tap
+        // nahi — game me double-tap galat hota hai).
+        val canvasGame = preSnapshot.elements.isEmpty() && gameMode235
+        if (preSnapshot.elements.isEmpty() && !canvasGame) {
             return ActionResult(
                 false,
                 "$label -> '${preSnapshot.packageName}' app apne nodes nahi dikhata — is screen par tap/type nahi kar sakta. " +
-                    "App ko khud operate karo ya dusra tareeka batao."
+                    "Game hai to bolo 'game khelo', phir canvas tap chalega."
             )
         }
         val watcher = liveWatcher()
@@ -449,6 +453,13 @@ class JarvisAgentEngine(
                     run(resolvedId)
                 }
             }.getOrDefault(false)
+            if (canvasGame) {
+                // Ek hi tap — label-verify par dobara kabhi nahi.
+                return ActionResult(
+                    ok,
+                    "$label -> canvas game tap success=$ok (ek tap, " +
+                        "frame verify partial — agla kadam screen dekh ke)")
+            }
             if (!ok && attempt == 1) {
                 return ActionResult(
                     false,
@@ -624,6 +635,210 @@ class JarvisAgentEngine(
                     }
                 }
             }
+            // 2.3.5 Live haath asal (Audit B Jad 1): open_app/
+            // tap/swipe/screen seedha phone par, browser-chat
+            // nahi. Coord 0-1000 normalized. Paisa/delete label
+            // par CONFIRM_NEEDED, bina haan tap kabhi nahi.
+            "open_app" -> {
+                val app = args.optString("app", "").trim()
+                val acc = JarvisAccessibilityService.instance
+                when {
+                    app.isBlank() ->
+                        "ERROR: open_app me app naam nahi diya gaya."
+                    acc == null ->
+                        "ERROR: Accessibility band hai bhai — " +
+                            "Settings me Jarvis Accessibility ON karo, " +
+                            "tabhi app khulega/tap lagega."
+                    else -> {
+                        if (LiveHaathPolicy.isGameGoal(app) ||
+                            args.optBoolean("game", false)) {
+                            gameMode235 = true
+                        }
+                        val launched = acc.launchApp(app)
+                        if (!launched) {
+                            "ERROR: '$app' app nahi khula bhai — " +
+                                "naam check karo ya app hai hi nahi."
+                        } else {
+                            delay(1200)
+                            val pkg = runCatching {
+                                acc.captureScreenSnapshot().packageName
+                            }.getOrDefault("?")
+                            "OK: $app khul gaya bhai (screen par " +
+                                "$pkg dikh raha hai)."
+                        }
+                    }
+                }
+            }
+            "tap_screen" -> {
+                val acc = JarvisAccessibilityService.instance
+                val nx = args.optInt("x", -1)
+                val ny = args.optInt("y", -1)
+                val label = args.optString("label", "")
+                val size = acc?.displaySize(
+                    android.view.Display.DEFAULT_DISPLAY)
+                when {
+                    acc == null ->
+                        "ERROR: Accessibility band hai bhai — tap nahi lagega."
+                    size == null ->
+                        "ERROR: screen size nahi mila bhai."
+                    else -> {
+                        val px = LiveHaathPolicy.toPx(nx, size.first)
+                        val py = LiveHaathPolicy.toPx(ny, size.second)
+                        // Point par asal element label sensitive?
+                        val snap = runCatching {
+                            acc.captureScreenSnapshot()
+                        }.getOrNull()
+                        val hitLabel = snap?.elements?.firstOrNull {
+                            px in it.bounds.left..it.bounds.right &&
+                                py in it.bounds.top..it.bounds.bottom
+                        }?.let { it.text.ifBlank { it.contentDesc } }
+                            .orEmpty()
+                        val sensitive = LiveHaathPolicy
+                            .sensitiveLabel("$label $hitLabel") ||
+                            (snap?.hasSensitivePaymentPrompt == true)
+                        when {
+                            px < 0 || py < 0 ->
+                                "ERROR: tap coord 0-1000 ke bahar hai bhai."
+                            sensitive &&
+                                !args.optBoolean("confirmed", false) ->
+                                "CONFIRM_NEEDED: ye paisa/delete jaisa " +
+                                    "button hai ('$hitLabel') — user se " +
+                                    "aloud confirm karo, haan kahe to " +
+                                    "tap_screen dobara confirmed=true se."
+                            else -> {
+                                if (args.optBoolean("game", false)) {
+                                    gameMode235 = true
+                                }
+                                val ok = acc.tapCoordinates(px, py)
+                                if (ok) "OK: tap lag gaya bhai ($nx,$ny)."
+                                else "ERROR: tap nahi laga bhai — " +
+                                    "screen dekh kar dobara bolo."
+                            }
+                        }
+                    }
+                }
+            }
+            "swipe_screen" -> {
+                val acc = JarvisAccessibilityService.instance
+                val size = acc?.displaySize(
+                    android.view.Display.DEFAULT_DISPLAY)
+                when {
+                    acc == null ->
+                        "ERROR: Accessibility band hai bhai — swipe nahi hoga."
+                    size == null -> "ERROR: screen size nahi mila bhai."
+                    else -> {
+                        val x1 = LiveHaathPolicy.toPx(
+                            args.optInt("x1", -1), size.first)
+                        val y1 = LiveHaathPolicy.toPx(
+                            args.optInt("y1", -1), size.second)
+                        val x2 = LiveHaathPolicy.toPx(
+                            args.optInt("x2", -1), size.first)
+                        val y2 = LiveHaathPolicy.toPx(
+                            args.optInt("y2", -1), size.second)
+                        if (listOf(x1, y1, x2, y2).any { it < 0 }) {
+                            "ERROR: swipe coord 0-1000 ke bahar hai bhai."
+                        } else {
+                            if (args.optBoolean("game", false)) {
+                                gameMode235 = true
+                            }
+                            val ok = acc.swipeCoordinates(
+                                x1, y1, x2, y2,
+                                LiveHaathPolicy.swipeDurationMs(
+                                    args.optInt("duration_ms", 350)))
+                            if (ok) "OK: swipe ho gaya bhai."
+                            else "ERROR: swipe nahi hua bhai."
+                        }
+                    }
+                }
+            }
+            "screen_dekho" -> {
+                val acc = JarvisAccessibilityService.instance
+                val size = acc?.displaySize(
+                    android.view.Display.DEFAULT_DISPLAY)
+                if (acc == null || size == null) {
+                    "ERROR: Accessibility band hai bhai — screen nahi dikh rahi."
+                } else {
+                    val snap = acc.captureScreenSnapshot()
+                    "OK: " + LiveHaathPolicy.screenSaar(
+                        snap.packageName,
+                        snap.elements.map {
+                            Triple(
+                                it.text.ifBlank { it.contentDesc },
+                                it.centerX, it.centerY)
+                        },
+                        size.first, size.second)
+                }
+            }
+            "press_back" -> {
+                val acc = JarvisAccessibilityService.instance
+                if (acc == null) {
+                    "ERROR: Accessibility band hai bhai."
+                } else if (acc.performSystemNavigation("BACK")) {
+                    "OK: back ho gaya bhai."
+                } else {
+                    "ERROR: back nahi hua bhai."
+                }
+            }
+            "youtube_live" -> {
+                // Audience wala kaam usi shareer se: shuru
+                // confirm DIALOG se (voice haan akela nahi),
+                // band bina confirm. Stream key kabhi yahan
+                // nahi aati/dikhti/log hoti.
+                val action = args.optString("action", "start")
+                when (com.jarvis.autonomous.live.LiveChatPolicy
+                    .liveTriggerDecision(
+                        action,
+                        args.optBoolean("confirmed", false))) {
+                    com.jarvis.autonomous.live.LiveChatPolicy
+                        .LiveTrigger.STOP_NOW -> {
+                        com.jarvis.autonomous.live
+                            .LiveStreamCoordinator.stopLive(context)
+                        "OK: YouTube live band kar diya bhai."
+                    }
+                    com.jarvis.autonomous.live.LiveChatPolicy
+                        .LiveTrigger.CONFIRM_DIALOG -> {
+                        val state = com.jarvis.autonomous.live
+                            .LiveStreamCoordinator.status.value.state
+                        when {
+                            state == com.jarvis.autonomous.live
+                                .LiveState.LIVE ->
+                                "OK: live pehle se chal raha hai bhai."
+                            !com.jarvis.autonomous.live
+                                .LiveStreamKeyStore.hasFor(
+                                    context,
+                                    com.jarvis.autonomous.live
+                                        .LiveDestination.YOUTUBE) ->
+                                "ERROR: YouTube stream key set nahi " +
+                                    "hai bhai — Live tab me key daal " +
+                                    "kar Save karo (key main kabhi " +
+                                    "nahi maangunga/dikhaunga)."
+                            else -> {
+                                com.jarvis.autonomous.live
+                                    .LiveStreamCoordinator
+                                    .requestConfirmFromAgent()
+                                JarvisStateRepository.requestOpenTab(14)
+                                runCatching {
+                                    val intent = android.content.Intent(
+                                        context,
+                                        com.jarvis.autonomous.ui
+                                            .MainActivity::class.java
+                                    ).addFlags(
+                                        android.content.Intent
+                                            .FLAG_ACTIVITY_NEW_TASK or
+                                            android.content.Intent
+                                                .FLAG_ACTIVITY_SINGLE_TOP)
+                                    context.startActivity(intent)
+                                }
+                                "CONFIRM_NEEDED: Live tab par confirm " +
+                                    "dialog khul gaya bhai — screen par " +
+                                    "'Haan, Go Live' dabao tabhi public " +
+                                    "live hoga. Voice haan se akela " +
+                                    "live nahi karunga."
+                            }
+                        }
+                    }
+                }
+            }
             // 2.3.0 Live command bridge: Live munh, Executor haath.
             // Kaam BrainAdapter se (fix routing: image Gemini,
             // video Flow, live AI Mode guest; text SDK guest pehle).
@@ -644,6 +859,37 @@ class JarvisAgentEngine(
                         "delete jaisa) — user se aloud confirm karo. " +
                         "User haan kahe to wahi tool dobara call karo " +
                         "confirmed=true ke saath, tab kaam pura hoga."
+                } else if (name == "do_task" &&
+                    LiveHaathPolicy.routeDoTask(goal) ==
+                    LiveHaathPolicy.Route.YOUTUBE_LIVE) {
+                    // Audience kaam confirm-dialog wale raste se.
+                    val band = listOf("band", "stop", "roko")
+                        .any { it in goal.lowercase() }
+                    executeLiveTool(
+                        "youtube_live",
+                        if (band) "{\"action\":\"stop\"}"
+                        else "{\"action\":\"start\"}")
+                } else if (name == "do_task" &&
+                    LiveHaathPolicy.routeDoTask(goal) ==
+                    LiveHaathPolicy.Route.PHONE) {
+                    // 2.3.5 jad fix: phone kaam asal phone loop
+                    // (tap/swipe/app) — browser-chat jhooth band.
+                    // Result loop khud bolega; yahan sirf sach
+                    // "shuru" hai, "kar diya" nahi.
+                    if (LiveHaathPolicy.isGameGoal(goal)) {
+                        gameMode235 = true
+                    }
+                    StopSignal.clear()
+                    val job = scope.launch {
+                        runAutonomousLoop(goal, "", isChatTurn = false)
+                    }
+                    setActiveTaskJob(job)
+                    JarvisStateRepository.addDiagnostic(
+                        "live", "LIVE_HAATH_PHONE",
+                        "do_task phone loop gaya game=$gameMode235")
+                    "OK: phone par kaam shuru kar diya bhai — " +
+                        "asal tap/app chalega, result hote hi " +
+                        "bolunga. Rukna ho to STOP bolo."
                 } else {
                     val work = when (name) {
                         "live_info" -> BrainWork.LIVE_INFO
@@ -770,6 +1016,7 @@ class JarvisAgentEngine(
             }
             "stop_current_task" -> {
                 StopSignal.requestStop()
+                gameMode235 = false
                 cancelActiveTask("Live STOP")
                 "OK: chalta kaam rok diya bhai."
             }
@@ -782,9 +1029,28 @@ class JarvisAgentEngine(
             else -> "ERROR: live mode me '$name' tool nahi hai."
         }
         JarvisStateRepository.addLog("Live tool: $name -> ${result.take(200)}")
+        // 2.3.5 StatusBus ek sach: Live/haath/audience sab
+        // yahi record likhe, haal badle tabhi naya.
+        MusePattern235.StatusBus.publish(
+            lane = "live-$name",
+            haal = result.take(120),
+            agliChaal = if (result.startsWith("CONFIRM_NEEDED"))
+                "user confirm ka intezaar" else "")
+        MusePattern235.StatusBus.current()?.let {
+            JarvisStateRepository.setHudSubagentLine(it.line().take(90))
+        }
         return result
     }
     private var activeTaskJob: Job? = null
+
+    /**
+     * 2.3.5 game mode: user "game khelo" bole to canvas tap
+     * khule (element khaali screen par bhi), safety gate kayam.
+     * STOP par band. Turn-based/slow game sach seema hai —
+     * reflex game cloud loop se nahi chalega, vaada nahi.
+     */
+    @Volatile var gameMode235: Boolean = false
+        private set
     // 2.0.6 Brain.command confirmation_chahiye ka pending command.
     @Volatile private var pendingBrainCommand: String? = null
 
@@ -2818,6 +3084,7 @@ class JarvisAgentEngine(
      */
     fun cancelActiveTask(reason: String = "Task stopped by user."): Boolean {
         stopRequested = true
+        gameMode235 = false
         // 2.1.3 G3: instant-stop signal — gesture/type ke beech
         // wala check bhi turant rukega; goal park takeover-resume ke liye.
         StopSignal.requestStop()
@@ -10523,7 +10790,8 @@ class JarvisAgentEngine(
             perform = { d, acc -> executeDecisionAction(d, acc) },
             origin = loopOrigin,
             taint = loopTaint,
-            isConfirmed = { d -> sensitiveKeyFor(d) in confirmedSensitiveKeys }
+            isConfirmed = { d -> sensitiveKeyFor(d) in confirmedSensitiveKeys },
+            gameMode = { gameMode235 }
         )
         // Screen history for the journal digests (§3.8) — one
         // (skeleton, labels) pair per sense round.
@@ -16067,6 +16335,25 @@ class JarvisAgentEngine(
                 }
             }
 
+            "SWIPE" -> {
+                // 2.3.5 directional swipe (game/menu) — asal
+                // gesture, bounds+STOP service me pakka.
+                if (acc == null) {
+                    ActionResult(false,
+                        "SWIPE -> Accessibility band hai bhai")
+                } else {
+                    tapActionWithVerify(acc,
+                        "SWIPE(${d.x},${d.y}->${d.endX},${d.endY})",
+                        null) {
+                        acc.swipeCoordinates(
+                            d.x, d.y, d.endX, d.endY,
+                            LiveHaathPolicy.swipeDurationMs(
+                                if (d.waitMs in 80..2000) d.waitMs
+                                else 350))
+                    }
+                }
+            }
+
             "NAVIGATE" -> {
                 val ok = acc?.performSystemNavigation(d.navTarget) ?: run {
                     // 1.41.0 (P0) — Shizuku hands fallback: BACK /
@@ -18151,7 +18438,10 @@ class JarvisAgentEngine(
                         ActionResult(
                             true,
                             "TAB_OPEN -> usi kaam wala tab reuse kiya " +
-                                "(${reusable.tabId}, purpose='$label', $loadNote)"
+                                "(${reusable.tabId}, window=" +
+                                MusePattern235.windowId(label) +
+                                ", purpose='$label', $loadNote) — " +
+                                "continue wahi window, restart nahi"
                         )
                     }
                     else -> {
@@ -18176,7 +18466,9 @@ class JarvisAgentEngine(
                             ActionResult(
                                 true,
                                 "TAB_OPEN -> naya tab khola (${created.id}, " +
-                                    "purpose='$label', $loadNote)"
+                                    "window=" +
+                                    MusePattern235.windowId(label) +
+                                    ", purpose='$label', $loadNote)"
                             )
                         }
                     }

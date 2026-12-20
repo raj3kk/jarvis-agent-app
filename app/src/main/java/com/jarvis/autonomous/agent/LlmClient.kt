@@ -42,6 +42,10 @@ data class AgentDecision(
     val nodeId: Int = -1,
     val x: Int = -1,
     val y: Int = -1,
+    // 2.3.5 SWIPE ka dusra kinara (asal pixel, TAP_XY wala hi
+    // space) + duration waitMs me. -1 = nahi diya, reject.
+    val endX: Int = -1,
+    val endY: Int = -1,
     val text: String = "",
     val pressEnter: Boolean = true,
     val direction: String = "DOWN",
@@ -355,6 +359,8 @@ internal fun parseStreamDecisionLenient(raw: String): AgentDecision? {
         nodeId = obj.optInt("nodeId", -1),
         x = obj.optInt("x", -1),
         y = obj.optInt("y", -1),
+        endX = obj.optInt("endX", -1),
+        endY = obj.optInt("endY", -1),
         text = obj.optString("text", ""),
         pressEnter = obj.optBoolean("pressEnter", true),
         direction = obj.optString("direction", "DOWN"),
@@ -1819,6 +1825,7 @@ class LlmClient(private val prefs: JarvisPreferences) {
             - "LONG_PRESS_XY": Long-press screen coordinates `(x, y)`. Fill `x` and `y`.
             - "TYPE_TEXT": Type text into an input box. Fill `nodeId` (or -1 for focused field), `text`, and `pressEnter` (true/false).
             - "SCROLL": Scroll the screen. Fill `direction` ("DOWN", "UP", "LEFT", "RIGHT").
+            - "SWIPE": Directional swipe (game/menu) from (x,y) to (endX,endY) asal screen pixel me. Fill `x`,`y`,`endX`,`endY`, `waitMs` = duration ms (80-2000, default 350). Canvas/game screen par bhi chalega jahan element nahi dikhte.
             - "NAVIGATE": System navigation. Fill `navTarget` ("BACK", "HOME", "RECENTS", "NOTIFICATIONS", "QUICK_SETTINGS", "SCREENSHOT"). HOME ONLY when the user explicitly asked to go home or the plan genuinely needs the launcher — NEVER as a generic first action before opening an app (use OPEN_APP directly to launch apps). A HOME press backgrounds Jarvis, so it must never appear in a plan unless the user asked for it.
             - "MEDIA_CONTROL": Control music/video playback in background. Fill `text`: "PLAY_PAUSE", "NEXT", "PREVIOUS", "PLAY", "PAUSE" for transport; "PLAY:<song or artist>" to play something by name (the phone's own music app opens the search — no account needed); "SPOTIFY:<song or artist>" to search in the Spotify app (only when it is installed — Spotify is NOT connected, so never claim it played through Spotify); "WHAT_IS_PLAYING" to ask what is playing now. Transport uses the phone's media session first (no Accessibility needed) and falls back to media keys.
             - "COPY_CLIPBOARD": Copy text to system clipboard. Fill `text`.
@@ -1881,6 +1888,8 @@ class LlmClient(private val prefs: JarvisPreferences) {
               "nodeId": -1,
               "x": -1,
               "y": -1,
+              "endX": -1,
+              "endY": -1,
               "text": "",
               "pressEnter": true,
               "direction": "DOWN",
@@ -3456,6 +3465,8 @@ class LlmClient(private val prefs: JarvisPreferences) {
         val appName = obj.optString("appName", "")
         val nodeId = obj.optInt("nodeId", -1)
         val x = obj.optInt("x", -1)
+        val endXv = obj.optInt("endX", -1)
+        val endYv = obj.optInt("endY", -1)
         val y = obj.optInt("y", -1)
         val text = obj.optString("text", "")
         val contact = obj.optString("contact", "")
@@ -3570,6 +3581,10 @@ class LlmClient(private val prefs: JarvisPreferences) {
             "SCROLL" -> need(
                 direction.uppercase() in setOf("DOWN", "UP", "LEFT", "RIGHT", "NEXT", "PREVIOUS"),
                 "SCROLL direction invalid"
+            )
+            "SWIPE" -> need(
+                x >= 0 && y >= 0 && endXv >= 0 && endYv >= 0,
+                "SWIPE coordinates negative — rejected, never coerced"
             )
             "NAVIGATE" -> need(
                 navTarget.uppercase() in setOf(
@@ -3790,6 +3805,8 @@ class LlmClient(private val prefs: JarvisPreferences) {
             nodeId = obj.optInt("nodeId", -1),
             x = obj.optInt("x", -1),
             y = obj.optInt("y", -1),
+            endX = obj.optInt("endX", -1),
+            endY = obj.optInt("endY", -1),
             text = obj.optString("text", ""),
             pressEnter = obj.optBoolean("pressEnter", true),
             direction = obj.optString("direction", "DOWN"),

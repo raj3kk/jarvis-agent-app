@@ -1141,6 +1141,10 @@ class JarvisForegroundService : Service() {
             // playing after the user hit stop.
             onStopTap = {
                 voiceManager.stopSpeaking("HUD stop")
+                // 2.3.5: HUD STOP Live ke chalte tool job bhi
+                // asal cancel kare (sirf task nahi).
+                liveToolJobs.values.forEach { it.cancel() }
+                liveToolJobs.clear()
                 // 1.36.12 (C1): a plain (non-Executor) task stops in
                 // silence — the user hears no confirmation. Capture
                 // hasWorkToStop BEFORE the cancel: when work was
@@ -2671,11 +2675,26 @@ class JarvisForegroundService : Service() {
                     return@launch
                 }
                 lastLiveActivityMs = System.currentTimeMillis()
+                if (name == "stop_current_task") {
+                    // STOP asal cancel: baki chalte Live tool
+                    // job turant rukein (khud wala nahi, warna
+                    // jawab hi nahi jayega).
+                    liveToolJobs.entries
+                        .filter { it.key != callId }
+                        .forEach { liveToolJobs.remove(it.key)
+                            ?.cancel() }
+                }
                 val result = runCatching {
                     agentEngine?.executeLiveTool(name, argsJson)
                 }.getOrNull() ?: "ERROR: engine available nahi hai."
                 liveToolJobs.remove(callId)
-                session.sendFunctionResponse(callId, name, result)
+                // 2.3.5: haath tool ka result turant bolo
+                // (INTERRUPT), lambe kaam WHEN_IDLE rahein.
+                session.sendFunctionResponse(
+                    callId, name, result,
+                    scheduling = if (com.jarvis.autonomous.agent
+                            .LiveHaathPolicy.interruptResult(name))
+                        "INTERRUPT" else "WHEN_IDLE")
             }
             liveToolJobs[callId] = job
         }
