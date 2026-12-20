@@ -146,14 +146,14 @@ fun GeminiKeyCard242(prefs: JarvisPreferences) {
                             return@Button
                         }
                         prefs.apiKey = likhi
-                        val action = GeminiBaat242
+                        val saveAction = GeminiBaat242
                             .saveKeBaadAction(
                                 fieldBlank = false,
                                 consentDiya = keyConsent,
                                 readbackOk = LiveKey232.saveOk(
                                     likhi, prefs.apiKey),
                             )
-                        if (action != GeminiBaat242.SaveAction
+                        if (saveAction != GeminiBaat242.SaveAction
                                 .LIVE_GREETING_START
                         ) {
                             status = LiveKey232.saveFailLine()
