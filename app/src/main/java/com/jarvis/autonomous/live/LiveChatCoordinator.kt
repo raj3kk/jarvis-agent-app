@@ -190,7 +190,8 @@ noTokenSachLine(app))
     private var consecutiveNetFailures: Int = 0
 
     /** Starts polling [chatId] while the stream is live.
-     *  [autoReply] is the Live tab toggle (default ON). No token
+     *  [autoReply] is the Live tab toggle (2.4.4 default
+     *  OFF, saved opt-in par hi ON). No token
      *  → NOT_CONFIGURED, no network call. */
     fun startPolling(chatId: String, autoReply: Boolean, context: Context) {
         stopPolling()

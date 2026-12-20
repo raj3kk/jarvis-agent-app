@@ -4003,6 +4003,38 @@ fun AiBrainSettingsScreen(
     // Captured at composition level for use inside onClick handlers
     // (CompositionLocals cannot be read inside a non-composable lambda).
     val aiBrainContext = LocalContext.current
+    // 2.4.4 P9: dusri screen (card/onboarding) se key/
+    // record badle to settings purani sach na dikhaye aur
+    // purani key Save par wapas na likhe. Field user ne
+    // chhua ho to uska likha kayam (fieldRefresh).
+    var savedKeySnapshot by remember {
+        mutableStateOf(prefs.apiKey)
+    }
+    val settingsLifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(settingsLifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val saved = prefs.apiKey
+                apiKey = KeyHaalatRefresh244.fieldRefresh(
+                    field = apiKey,
+                    snapshot = savedKeySnapshot,
+                    saved = saved)
+                savedKeySnapshot = saved
+                consentRecord = prefs.apiKeyConsent()
+                keyConsent = KeyHaalatRefresh244.tickRefresh(
+                    puranaTick = keyConsent,
+                    keyText = if (apiKey != saved) apiKey
+                        else "",
+                    record = consentRecord,
+                    keyLagi = saved.isNotBlank())
+            }
+        }
+        settingsLifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            settingsLifecycleOwner.lifecycle
+                .removeObserver(observer)
+        }
+    }
     // 2.1.2 D164 bade-akshar bujurg mode toggle turant laagu.
     var badeAksharOn by remember { mutableStateOf(prefs.badeAksharMode) }
 
@@ -4704,6 +4736,25 @@ fun AiBrainSettingsScreen(
                             Banner243.Haalat.SAFAL
                         PhoneTest242.signal(
                             aiBrainContext, "key_dala")
+                        } else if (keyBadli) {
+                            // 2.4.4 P6: nayi key save hui
+                            // par Live skip — wajah sach
+                            // line, banner SAFAL jhooth
+                            // nahi (PARTIAL + wajah).
+                            val skipLine = Banner243
+                                .liveSkipWajah(
+                                    providerNaam =
+                                        selectedProvider.name,
+                                    liveBandChuna =
+                                        liveTouched && !liveOn)
+                            if (skipLine != null) {
+                                liveLine243 = skipLine
+                                liveGateMessage = skipLine
+                                liveGateHaalat =
+                                    Banner243.Haalat.PARTIAL
+                                PhoneTest242.signal(
+                                    aiBrainContext, "key_dala")
+                            }
                         }
                     }
                 }
@@ -4807,6 +4858,7 @@ fun AiBrainSettingsScreen(
                 saveBanner = Banner243.settingsLine(
                     rokLine243, readbackLine243,
                     liveLine243, recordLine243)
+                savedKeySnapshot = prefs.apiKey
                 // Consent ek Save ke liye hai — har haal
                 // me Save ke baad tick reset.
                 keyConsent = false

@@ -119,8 +119,11 @@ class VoiceManager(
     }
 
     /**
-     * Speaks [text] with Swara primary + system-TTS fallback
-     * (1.4.12 hybrid). Returns true if the full text was spoken
+     * Speaks [text] with the fallback awaaz (Swara, phir
+     * system-TTS) — Gemini Live primary hai jab Live chale;
+     * ye rasta wajah ke saath fallback hai, chup kabhi
+     * nahi (P19 sach comment). Returns true if the full
+     * text was spoken
      * (by either voice), false if nothing (or only part) was
      * spoken — e.g. Swara unreachable, playback interrupted by
      * [stopSpeaking], or both voices failed. On false, the

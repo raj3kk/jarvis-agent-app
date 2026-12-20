@@ -46,7 +46,16 @@ class Cycle242P1Test {
     }
 
     @Test fun signalMappingAsalNaam() {
-        assertEquals(7, PhoneTest242.itemForSignal("login_teeno")?.number)
+        // 2.4.4: ghula login_teeno band — item7 sirf
+        // haath tick, asal login saboot 36-38 alag.
+        assertNull(PhoneTest242.itemForSignal("login_teeno"))
+        assertNull(PhoneTest242.items[6].signalId)
+        assertTrue(PhoneTest242.items[6].naam
+            .contains("ghula tick band"))
+        assertTrue(PhoneTest242.items[11].naam
+            .contains("Live awaaz aayi"))
+        assertFalse(PhoneTest242.items[11].naam
+            .contains("Achernar awaaz"))
         assertEquals(12, PhoneTest242.itemForSignal("live_awaaz")?.number)
         assertEquals(16, PhoneTest242.itemForSignal("stop_ruka")?.number)
         assertEquals(17, PhoneTest242.itemForSignal("video_bana")?.number)
@@ -78,9 +87,11 @@ class Cycle242P1Test {
             PhoneTest242.nishan(item7, PhoneTest242.TickState()))
         assertFalse(PhoneTest242.hua(item7, PhoneTest242.TickState()))
         // Store me haath ka likha ajnabi signal decode nahi hoga.
-        assertNull(PhoneTest242.decodeAuto("sab_pass|123"))
-        assertNull(PhoneTest242.decodeAuto(""))
-        assertNull(PhoneTest242.decodeAuto(null))
+        assertNull(PhoneTest242.decodeAuto("sab_pass|123", 7))
+        assertNull(PhoneTest242.decodeAuto("login_teeno|123", 7))
+        assertNull(PhoneTest242.decodeAuto("login_gemini|123", 7))
+        assertNull(PhoneTest242.decodeAuto("", 7))
+        assertNull(PhoneTest242.decodeAuto(null, 7))
         assertFalse(PhoneTest242.decodeHaath("0|123"))
         assertFalse(PhoneTest242.decodeHaath(null))
     }
@@ -105,14 +116,14 @@ class Cycle242P1Test {
     @Test fun storeEncodeDecodeRoundTrip() {
         assertEquals("sdk_jawab",
             PhoneTest242.decodeAuto(
-                PhoneTest242.encodeAuto("sdk_jawab", 12345L)))
+                PhoneTest242.encodeAuto("sdk_jawab", 12345L), 19))
         assertTrue(PhoneTest242.decodeHaath(
             PhoneTest242.encodeHaath(12345L)))
     }
 
     @Test fun copyTextHisaabSahi() {
         val states = mapOf(
-            7 to PhoneTest242.TickState(autoSignal = "login_teeno"),
+            7 to PhoneTest242.TickState(haath = true),
             16 to PhoneTest242.TickState(haath = true),
             20 to PhoneTest242.TickState(
                 autoSignal = "hud_draw", haath = true))
@@ -123,7 +134,9 @@ class Cycle242P1Test {
         assertTrue(text.contains("Hua: 9/89"))
         assertTrue(text.contains("Bacha: 80"))
         assertTrue(text.contains("[x]"))
-        assertTrue(text.contains("khud tick (login_teeno)"))
+        assertFalse(text.contains("login_teeno"))
+        assertTrue(text.lines().any {
+            it.startsWith("7. [x]") && it.contains("haath tick") })
         assertTrue(text.contains("haath tick"))
         assertTrue(text.contains("khud tick (hud_draw) + haath tick"))
         assertTrue(text.contains("pehle se hua"))

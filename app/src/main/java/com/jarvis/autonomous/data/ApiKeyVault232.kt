@@ -69,21 +69,30 @@ object ApiKeyConsentRecord243 {
     fun sourceSahi(source: String?): Boolean =
         source != null && source in SOURCES
 
-    /** Store ke kacche khano se record; galat/aadha = null
-     *  (bina saboot tick kabhi nahi). Pure. */
+    /**
+     * Store ke kacche khano se record; galat/aadha = null
+     * (bina saboot tick kabhi nahi). 2.4.4 P7: version
+     * asal VERSION se mel khaye tabhi — chetaavni shabd
+     * badle (VERSION bump) to purana record naye shabd ki
+     * haan nahi banega; aage ki tarikh (clock galat) bhi
+     * reject. Pure (nowMs test ke liye).
+     */
     fun validRecord(
         atMs: Long,
         source: String?,
-        version: Int
+        version: Int,
+        nowMs: Long = System.currentTimeMillis()
     ): Record? =
-        if (atMs > 0L && sourceSahi(source) && version > 0)
+        if (atMs in 1L..nowMs && sourceSahi(source) &&
+            version == VERSION)
             Record(atMs, source!!, version)
         else null
 
-    /** Checkbox default: record hai AUR key lagi hai tabhi
-     *  tick. Ek bhi na ho to tick nahi. Pure. */
+    /** Checkbox default: record (version mel samet) hai
+     *  AUR key lagi hai tabhi tick. Pure. */
     fun defaultTick(record: Record?, keyLagiHai: Boolean): Boolean =
-        record != null && keyLagiHai
+        record != null && record.version == VERSION &&
+            keyLagiHai
 
     /**
      * Key khane me nayi/badli key likhte hi tick reset —
@@ -128,6 +137,14 @@ object ApiKeyConsentRecord243 {
      */
     fun sachLine(record: Record?, keyLagiHai: Boolean): String =
         when {
+            // 2.4.4 P7: version mel nahi = purane shabd ki
+            // haan; naye shabd par nayi haan lagegi.
+            record != null && record.version != VERSION ->
+                "Consent record purane chetaavni version " +
+                    "${record.version} ka hai bhai, ab " +
+                    "version $VERSION hai — chetaavni padh " +
+                    "kar tick karke Save karo, nayi haan " +
+                    "lagegi."
             record != null && keyLagiHai -> {
                 val tarikh = java.text.SimpleDateFormat(
                     "yyyy-MM-dd", java.util.Locale.US)

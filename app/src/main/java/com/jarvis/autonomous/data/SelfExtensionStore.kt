@@ -387,7 +387,10 @@ class SelfExtensionStore(private val rootDir: File) {
                         ?.mapNotNull { SelfExtensionJson.asString(it) } ?: emptyList(),
                     stale = SelfExtensionJson.asBool(c["stale"]) ?: false,
                     suggestedSteps = steps,
-                    signalsComplete = SelfExtensionJson.asBool(c["signalsComplete"]) ?: true
+                    // 2.4.4 N1 fail-closed: field gayab/
+                    // kharab = signals pure NAHI (purana
+                    // ?:true approval kinara paar karta tha).
+                    signalsComplete = SelfExtensionJson.asBool(c["signalsComplete"]) ?: false
                 )
             )
         }

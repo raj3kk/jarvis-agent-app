@@ -291,18 +291,11 @@ class JarvisPreferences(context: Context) {
             .commit()
         if (!ok) return false
         val wapas = apiKeyConsent()
+        // 2.4.4 P7: readback version bhi mel khaye tabhi
+        // safal (validRecord version gate ke upar pakka).
         return wapas != null && wapas.atMs == atMs &&
-            wapas.source == source
-    }
-
-    /** Consent record saaf (key hatane par setter khud
-     *  karta hai; ye alag raasta bhi sach rakha hai). */
-    fun clearApiKeyConsent() {
-        keyVault()?.edit()
-            ?.remove(ApiKeyVault232.CONSENT_AT_MS)
-            ?.remove(ApiKeyVault232.CONSENT_SOURCE)
-            ?.remove(ApiKeyVault232.CONSENT_VERSION)
-            ?.commit()
+            wapas.source == source &&
+            wapas.version == ApiKeyConsentRecord243.VERSION
     }
 
     // 1.4.12: Swara cloud voice (user order 2026-11-04: Swara

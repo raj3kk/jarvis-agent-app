@@ -43,9 +43,11 @@ import android.content.Context
  * + 2.3.6 ke 37 (item 53-89; gin-ti vidhi
  * work/243/CHECKLIST_16_37_SOOCHI.md). Naye number
  * aakhir me hi — purane auto_N/haath_N store tick naye
- * item par jhooth nahi bante. Item 7 login_teeno purana
- * ghula tick kayam sirf purane saboot ke liye; screen ab
- * teeno alag signal bhejti hai, login_teeno nahi.
+ * item par jhooth nahi bante. 2.4.4: item 7 purana ghula
+ * login_teeno signal BAND (signalId null, sirf haath
+ * tick) — purana auto_7 store tick decode par reject
+ * hoga, ghula tick sach nahi bachega; login saboot
+ * 36-38 alag record tick hai (naam saboot jitna).
  */
 object PhoneTest242 {
 
@@ -84,24 +86,28 @@ object PhoneTest242 {
         Item(6, "Message aata hai awaaz nahi — fail sabit (20 Dec)",
             pehleHua = true),
         // 7-28: bacha (2026-12-20 list se, naam wahi).
-        Item(7, "Login teeno tick purana ghula (naye alag 36-38)",
-            signalId = "login_teeno"),
+        // 2.4.4: ghula login_teeno signal band — sirf
+        // haath tick, asal saboot 36-38 alag record tick.
+        Item(7, "Login teeno purana ghula tick band (asal alag 36-38)"),
         Item(8, "Signin band-dobara, lane zinda; restart session bacha"),
         Item(9, "Key sach line — key hai to Live bole"),
         Item(10, "Ek browser tab-switch, ek login sab tab me"),
         Item(11, "Captcha saamne aaye, solve par wahi kaam retry"),
-        Item(12, "Live default zinda, Achernar awaaz",
+        // 2.4.4 G2 naam=saboot mel: live_awaaz kisi bhi
+        // Live awaaz ka saboot hai, Achernar ka nahi —
+        // Achernar saboot item31 achernar_awaaz alag.
+        Item(12, "Live awaaz aayi (Achernar saboot item 31 alag)",
             signalId = "live_awaaz"),
         Item(13, "Message aaya awaaz aayi (shown = spoken)"),
         Item(14, "Bola to browser search nahi khula, jawab SDK se"),
         Item(15, "Bolte hue command — Live haath app khole, tap/swipe"),
         Item(16, "STOP turant ruke", signalId = "stop_ruka"),
-        Item(17, "Video sach line ya asal video bane",
+        Item(17, "Video asal file gallery me gayi (0-byte nahi)",
             signalId = "video_bana"),
         Item(18, "File asal jawab, page ka kachra nahi"),
         Item(19, "SDK asal test button jawab de",
             signalId = "sdk_jawab"),
-        Item(20, "HUD draw screen kisi app ke upar, haath-draw",
+        Item(20, "HUD draw canvas shape + container dikha (window phone par dekhna)",
             signalId = "hud_draw"),
         Item(21, "Game khele, dusre round park na ho"),
         Item(22, "YouTube live + audience chat (token setup ke baad)"),
@@ -124,11 +130,11 @@ object PhoneTest242 {
         // 35-52: 2.3.5 ke 16 numbered check alag item
         // (#2 login teen alag 36-38 — kul 18 tick-item).
         Item(35, "2.3.5#1 Login-1 Google page secure-block ya asal login, SIGNIN_PROBE log"),
-        Item(36, "2.3.5#2 Login Gemini tick",
+        Item(36, "2.3.5#2 Login Gemini verify record tick (session zinda saboot nahi)",
             signalId = "login_gemini"),
-        Item(37, "2.3.5#2 Login Flow tick",
+        Item(37, "2.3.5#2 Login Flow verify record tick (session zinda saboot nahi)",
             signalId = "login_flow"),
-        Item(38, "2.3.5#2 Login ChatGPT tick",
+        Item(38, "2.3.5#2 Login ChatGPT verify record tick (session zinda saboot nahi)",
             signalId = "login_chatgpt"),
         Item(39, "2.3.5#3 Login-5 band-dobara lane zinda"),
         Item(40, "2.3.5#4 Login-6 restart session bacha + Login-7 key sach line"),
@@ -221,12 +227,18 @@ object PhoneTest242 {
     fun encodeAuto(signalId: String, atMs: Long): String =
         "$signalId|$atMs"
 
-    /** Raw store value se signal naam; galat/ajnabi par null,
-     *  taaki purana ya haath ka likha jhootha tick na bane. */
-    fun decodeAuto(raw: String?): String? {
+    /**
+     * Raw store value se signal naam; galat/ajnabi par
+     * null. 2.4.4 P13: signal usi item ka hona chahiye
+     * — dusre item ka valid signal is khane me tick
+     * nahi banega (cross-item band). Bina-itemNumber
+     * wala purana roop integrator ne hata diya (saare
+     * caller/test itemNumber dete hain). Pure.
+     */
+    fun decodeAuto(raw: String?, itemNumber: Int): String? {
         val id = raw?.substringBefore("|")?.trim().orEmpty()
-        return if (id.isNotEmpty() && itemForSignal(id) != null) id
-        else null
+        val item = itemForSignal(id) ?: return null
+        return if (item.number == itemNumber) id else null
     }
 
     fun encodeHaath(atMs: Long): String = "1|$atMs"
@@ -250,7 +262,7 @@ object PhoneTest242 {
         if (item.pehleHua) return false
         val p = prefs(context)
         val key = "auto_${item.number}"
-        if (decodeAuto(p.getString(key, null)) == null) {
+        if (decodeAuto(p.getString(key, null), item.number) == null) {
             p.edit().putString(
                 key, encodeAuto(id, System.currentTimeMillis()))
                 .apply()
@@ -281,7 +293,8 @@ object PhoneTest242 {
         return items.associate { item ->
             item.number to TickState(
                 autoSignal = decodeAuto(
-                    p.getString("auto_${item.number}", null)),
+                    p.getString("auto_${item.number}", null),
+                    item.number),
                 haath = decodeHaath(
                     p.getString("haath_${item.number}", null)))
         }

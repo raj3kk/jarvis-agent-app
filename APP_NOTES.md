@@ -1,5 +1,109 @@
 # APP_NOTES — Jarvis
 
+## 2.4.4-PRO (vc194) — Confirm2 gate G1-G6 + kinare (2026-12-21)
+Delivered != phone-verified. Install OVER 2.4.3, kabhi
+uninstall nahi. Neeche sab code+pure-test saboot hai,
+phone proof aakhir me naam se baki — partial naam se,
+overclaim nahi.
+- G1 popup jar: popup parent tab ke profile me hi
+  khulta hai (guest popup guest jar, login/default
+  login jar, ajnabi/null profile par popup band sach
+  line ke saath); cap par chup band nahi sach line;
+  guest tab persist/recently-closed me nahi jata; tab
+  id takraav band. Partial naam se: nested popup
+  khulta nahi, band + sach line hai; lambe step ke
+  beech profile badle to agle kadam par pakda jayega,
+  step ke andar nahi.
+- G2 tick saboot: Achernar tick asal session awaaz par
+  (frame-samay pref par nahi); item12 naam saboot
+  jitna "Live awaaz aayi" (live_awaaz), Achernar
+  saboot item31 achernar_awaaz alag. G3 arbiter-fail
+  par record/track/snapshot/stale token poori safai,
+  purana snapshot dobara resume nahi. G4 captcha
+  marker ek hi jagah (turnstile/recaptcha/hcaptcha/
+  geetest/slider/text/unknown) — headless slider/
+  geetest "none" fail-open band; captcha visible,
+  khud solve kabhi nahi.
+- G5 skill gate fail-closed: ajnabi/khaali/garbage
+  gate = approval, explicit none/confirm/approval
+  waisa hi; catalog parse par bhi garbage approval
+  (normalizeGate), ajnabee isEnabled false, caller-dead
+  gateForSkill hata. G6 key khana Command par key-lagi
+  haal me bhi pura khana, wahi se badal jayegi;
+  consent tick+rok gate kayam.
+- P kinare band (scoped): session pehchan token
+  (purana onEnded/setupComplete naye session ko nahi
+  bandta/dobara nahi banata), pre-line overlap restart
+  par cut, STOP_TASK bol-roka asal fallback-speak
+  ginti par (stale playbackState andaza gaya),
+  STOP_LIVE tick settings-se-chale session par hi
+  andaza, cooldown asal 15s sach (60s jhooth gaya) +
+  fallback line chat+awaaz dono (shown=spoken kinara
+  is hisse me band), liveStartFail dedupe se nahi
+  rukta. Partial naam se: hadWork cancel-request
+  saboot hai band-hua verify nahi; key-card greeting
+  session settings-origin gina jata hai (alag pehchan
+  UI extra baki); bounce duplicate wahi line do baar
+  bol sakta hai (queue coalesce seemit); epoch-drain
+  par restart pal queued reply drop kinara.
+- Key/consent/checklist: settings nayi key par Live
+  skip wajah line (safalta jhooth nahi), consent
+  version+tarikh gate (purana version/aage tarikh
+  reject, nayi haan lagegi), record-fail retry bina
+  key dobara dale (tick bina nahi), onboarding key
+  par Live trigger, dusri screen se badla key/record
+  ON_RESUME refresh (key card/onboarding/settings/
+  BrainSettings; Brain status rang haalat se),
+  AiStudio purani-key verify consent se pehle nahi,
+  login item36-38 naam "verify record tick (session
+  zinda saboot nahi)", purana ghula login_teeno item7
+  band (sirf haath tick), video tick 0-byte par nahi,
+  HUD tick shape+container+attached teeno par (window
+  phone par dekhna haath ka), decodeAuto cross-item
+  signal reject (bina-itemNumber roop hata).
+- Browser/cookie/bahari-tab: OwnLane popup transport
+  jaanch child banne se pehle (leak band), cookie
+  naam segment-exact (xsid me sid nahi) + har profile
+  apni fail line (guest fail login safal nahi mitata),
+  bahari-tab har kadam se pehle profile dobara jaanch.
+  github_pat_ rok/card/log/diagnostic seema {10,} mel.
+- Audit N1/N2 band: signalsComplete field gayab =
+  false fail-closed; autoReply default OFF, load-fail
+  OFF, saved opt-in kayam. N3-N5 partial naam se:
+  canvasTapAllowed caller-dead (canvas gate daava
+  naam-matra kinara), boot receiver runBlocking
+  kinara, selling skill ginti 45/82 hub-mel jaanch
+  baki.
+- Bache partial naam se: R7 teen badi file Engine
+  19,262 / MainActivity 5,736 / BrowserScreen 5,256
+  line (audit tip naap 19,262/5,684/5,089 tha, lane
+  kaam se do file aur badi) kaatna baki, uske baad
+  AgentPlanExecutor 4,568 / LlmClient 4,269 /
+  ForegroundService 4,187; A3 token hub lane/Gemini
+  awaaz stream/GCP setup user ka; A4 canvas/blur
+  phone-check + N3; battery/heat idle phone naap,
+  Battery240 caller-dead; support backend jawab app
+  me nahi, rok regex-soochi seema; Swara simatna
+  partial — ginti 31 file/242 hit, -i 33/338
+  (.kt-only naap), asal fallback kayam, VoiceManager
+  comment ab fallback sach hai par selling line
+  "Awaaz Swara hai" purana sach naam se baki;
+  caller-dead token-ginti 275 (186 test-only, 89
+  bina-test; vidhi-seema ke saath, har naam alag grep
+  bina mara ghoshit nahi) — poori soochi bina band
+  daava nahi; download hosting user faisla baki,
+  bina haan public nahi, hub /download version ka
+  daava live-jaanch bina nahi.
+- Phone proof baki naam se: guest popup jar, captcha
+  slider visible, Command key-lagi khana + wahi se
+  badli, key dala Gemini boli, Achernar awaaz asal
+  suni, message=awaaz, STOP asal ruka tick, checklist
+  89 + item7 haath tick + 36-38 record tick, consent
+  tarikh/version line, record-fail retry, onboarding
+  boli, Live-skip wajah, live-fail awaaz, video/HUD
+  tick, battery/heat, canvas/blur, a11y kinara +
+  purani list — delivered != phone-verified.
+
 ## 2.4.3-PRO (vc193) — confirmation1 kami band + kinare (2026-12-20)
 Delivered != phone-verified. Install OVER 2.4.2, kabhi uninstall nahi.
 - Confirmation1 naam wale band (code+test, phone baki): pending

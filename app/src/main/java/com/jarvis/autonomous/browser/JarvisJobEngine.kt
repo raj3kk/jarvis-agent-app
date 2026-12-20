@@ -47,6 +47,54 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 /**
+ * 2.4.4 G4: captcha marker ek hi soochi — JobEngine aur
+ * BrowserScreen dono yahi JS chalate hain. Purani JobEngine
+ * soochi me slider/geetest nahi tha, headless job me slider
+ * captcha "none" ban ke kaam aage badh jata tha (fail-open).
+ * Captcha242 HITS se mel: turnstile/recaptcha/hcaptcha/
+ * geetest/slider/text/unknown. Detect hi, solve kabhi nahi.
+ */
+internal object JobCaptcha244 {
+    val JS = """
+        (function(){var d=document;function q(s){try{return !!d.querySelector(s)}catch(e){return false}}
+        if(q('iframe[src*="challenges.cloudflare.com"],[class*="cf-turnstile"]'))return 'turnstile';
+        if(q('iframe[src*="recaptcha"],.g-recaptcha'))return 'recaptcha';
+        if(q('iframe[src*="hcaptcha"],.h-captcha'))return 'hcaptcha';
+        if(q('iframe[src*="geetest"],[class*="geetest"]'))return 'geetest';
+        if(q('[class*="slider-captcha"],[class*="slide-verify"],[class*="captcha-slider"],[id*="slider-captcha"]'))return 'slider';
+        if(q('img[src*="captcha"],input[name*="captcha"],input[id*="captcha"]'))return 'text';
+        if(q('[data-sitekey]'))return 'unknown';return 'none';})()
+    """.trimIndent()
+
+    /** Marker soochi puri hai ya nahi (test/probe saboot). */
+    fun markersThik(js: String): Boolean =
+        listOf("'turnstile'", "'recaptcha'", "'hcaptcha'",
+            "'geetest'", "'slider'", "'text'", "'unknown'",
+            "'none'", "slider-captcha", "slide-verify",
+            "captcha-slider").all { js.contains(it) }
+}
+
+/**
+ * 2.4.4 P16 pure faisla: bahari tab profile job se mel.
+ * Jaanch-fail (null) / ajnabee job profile / guest job
+ * default-login jar par / login job guest jar par = band.
+ * Login job default jar (multi nahi, ek jar) chalega.
+ */
+internal object BahariTab244 {
+    fun chale(jobProfile: String, asalTabProfile: String?): Boolean {
+        if (!EkStrip236.validProfile(jobProfile)) return false
+        val asal = asalTabProfile ?: return false
+        return asal == jobProfile ||
+            (jobProfile == EkStrip236.LOGIN_PROFILE && asal == "default")
+    }
+
+    fun sachLine(jobProfile: String, asalTabProfile: String?): String =
+        "profile takraav: tab '${asalTabProfile ?: "jaanch-fail"}' " +
+            "profile par hai, job '$jobProfile' mang raha hai — " +
+            "guest/login ghulne nahi dunga bhai"
+}
+
+/**
  * 1.15.0-PRO (redesign R0) — WhopClip-style browser job engine on the
  * stock Android System WebView. Replicates WhopClip `JobEngine.kt`
  * (441 lines) + the AutoClip evolutions, adapted to Jarvis:
@@ -623,15 +671,10 @@ class JarvisJobEngine(private val ctx: Context) {
         dsBridgeInjected = true
     }
 
-    /** Captcha DOM markers (same markers as the Browser tab's check — D3: detect only, never solve). */
-    private val CAPTCHA_CHECK_JS = """
-        (function(){var d=document;function q(s){try{return !!d.querySelector(s)}catch(e){return false}}
-        if(q('iframe[src*="challenges.cloudflare.com"],[class*="cf-turnstile"]'))return 'turnstile';
-        if(q('iframe[src*="recaptcha"],.g-recaptcha'))return 'recaptcha';
-        if(q('iframe[src*="hcaptcha"],.h-captcha'))return 'hcaptcha';
-        if(q('img[src*="captcha"],input[name*="captcha"],input[id*="captcha"]'))return 'text';
-        if(q('[data-sitekey]'))return 'unknown';return 'none';})()
-    """.trimIndent()
+    /** Captcha DOM markers — 2.4.4 G4 ek hi soochi
+     * [JobCaptcha244] (BrowserScreen bhi wahi), slider/
+     * geetest samet. D3: detect only, never solve. */
+    private val CAPTCHA_CHECK_JS = JobCaptcha244.JS
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun makeWebView(
@@ -1323,15 +1366,12 @@ class JarvisJobEngine(private val ctx: Context) {
                 // ho to guest job kabhi nahi (default me login
                 // cookie ho sakti hai). Login job default par
                 // chal sakta hai (wahi purana login jar).
-                if ((jobProfile == EkStrip236.GUEST_PROFILE &&
-                        asalTabProfile != EkStrip236.GUEST_PROFILE) ||
-                    (asalTabProfile != "default" &&
-                        asalTabProfile != jobProfile)) {
+                // 2.4.4 P16: faisla BahariTab244, har kadam
+                // pehle dobara jaanch neeche step loop me.
+                if (!BahariTab244.chale(jobProfile, asalTabProfile)) {
                     setCurrentJob(null)
-                    throw JobFailed(
-                        "profile takraav: tab '$asalTabProfile' profile par hai, " +
-                            "job '$jobProfile' mang raha hai — " +
-                            "guest/login ghulne nahi dunga bhai")
+                    throw JobFailed(BahariTab244.sachLine(
+                        jobProfile, asalTabProfile))
                 }
                 jobProfileSach = EkStrip236.profileFailSachLine(
                     jobProfile, asalTabProfile, asalTabProfile != "default")
@@ -1443,6 +1483,32 @@ class JarvisJobEngine(private val ctx: Context) {
                     if (i in completed && !replaysOnResume(action)) {
                         onStep?.invoke(i, "$action:skipped")
                         continue
+                    }
+                    // 2.4.4 P16: bahari tab profile har chalte
+                    // kadam se pehle dobara jaanch — lambi job
+                    // me tab profile badle (crash-recovery/
+                    // dusra kaam) to purani ek-baar jaanch par
+                    // guest/login ghul sakta tha. Badla/
+                    // jaanch-fail = job band sach ke saath.
+                    if (externalWebView != null) {
+                        val asalAb = suspendCancellableCoroutine<String?> { cont ->
+                            mainHandler.post {
+                                cont.resume(runCatching {
+                                    if (androidx.webkit.WebViewFeature
+                                            .isFeatureSupported(
+                                                androidx.webkit.WebViewFeature
+                                                    .MULTI_PROFILE))
+                                        androidx.webkit.WebViewCompat
+                                            .getProfile(externalWebView).name
+                                    else "default"
+                                }.getOrNull())
+                            }
+                        }
+                        if (!BahariTab244.chale(jobProfile, asalAb)) {
+                            jobProfileSach = BahariTab244
+                                .sachLine(jobProfile, asalAb)
+                            throw JobFailed(jobProfileSach)
+                        }
                     }
                     // 1.44.0 (Browser agent P1 — captcha
                     // minimisation, SL-4 stands): human pacing

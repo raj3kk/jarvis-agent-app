@@ -456,7 +456,9 @@ object TrainedSach239 {
                 // token bhi share layak nahi; aam Hinglish
                 // is roop me aata nahi.
                 Regex("\\bgh[pousr]_[A-Za-z0-9]{10,}").containsMatchIn(text) ||
-                Regex("\\bgithub_pat_[A-Za-z0-9_]{20,}").containsMatchIn(text) ||
+                // 2.4.4 seema mel {10,}: rok = cardSaaf =
+                // LogBook = diagnostic, chaaro ek seema.
+                Regex("\\bgithub_pat_[A-Za-z0-9_]{10,}").containsMatchIn(text) ||
                 Regex("\\bAKIA[A-Z0-9]{16}\\b").containsMatchIn(text) ||
                 Regex("\\bxox[baprs]-[A-Za-z0-9-]{10,}").containsMatchIn(text) ||
                 Regex("\\bbearer\\s+[A-Za-z0-9._-]{16,}", RegexOption.IGNORE_CASE)

@@ -20,6 +20,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -28,6 +29,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -66,6 +70,24 @@ import kotlinx.coroutines.withContext
  * file/analyze/gadbadi/killAll) Jarvis ke andar se.
  * Risk/quota/Brain-only label imaandaar saaf.
  */
+/**
+ * 2.4.4 P9 BrainSettings refresh faisla (pure): dusri
+ * screen se consent record badla ho tabhi tick naya
+ * record par jaye; record wahi ho to user ka haath se
+ * hataya tick ON_RESUME par wapas nahi lagega.
+ */
+internal object BrainRefresh244 {
+    fun tickRefresh(
+        puranaRecord: ApiKeyConsentRecord243.Record?,
+        nayaRecord: ApiKeyConsentRecord243.Record?,
+        puranaTick: Boolean,
+        keyLagi: Boolean
+    ): Boolean =
+        if (nayaRecord == puranaRecord) puranaTick
+        else ApiKeyConsentRecord243.defaultTick(
+            nayaRecord, keyLagi)
+}
+
 @Composable
 fun BrainSettingsCard(prefs: JarvisPreferences) {
     val context = LocalContext.current
@@ -74,6 +96,11 @@ fun BrainSettingsCard(prefs: JarvisPreferences) {
     var laneProvider by remember { mutableStateOf(prefs.brainLaneProvider) }
     var brainMode by remember { mutableStateOf(prefs.brainMode) }
     var status by remember { mutableStateOf("") }
+    // 2.4.4 P9 rang: status rang haalat se (Banner243
+    // rangNaam asal caller), fail par hari safalta nahi.
+    var statusHaalat by remember {
+        mutableStateOf(Banner243.Haalat.PARTIAL)
+    }
     var busy by remember { mutableStateOf(false) }
     var commandText by remember { mutableStateOf("") }
     var pendingConfirm by remember { mutableStateOf<String?>(null) }
@@ -93,7 +120,40 @@ fun BrainSettingsCard(prefs: JarvisPreferences) {
     // 2.3.9 A6: gate record UI taza karne ka counter.
     var gateRefresh by remember { mutableStateOf(0) }
 
+    // 2.4.4 P9: dusri screen (key card/settings/
+    // onboarding) se key/record/brain haalat badli ho
+    // to wapas aane par taza sach — remember purana
+    // consent/brain haal na dikhaye. User ka hataya
+    // tick record na badle to kayam (BrainRefresh244).
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val nayaRecord = prefs.apiKeyConsent()
+                keyConsent = BrainRefresh244.tickRefresh(
+                    puranaRecord = consentRecord,
+                    nayaRecord = nayaRecord,
+                    puranaTick = keyConsent,
+                    keyLagi = prefs.apiKey.isNotBlank())
+                consentRecord = nayaRecord
+                brainOn = prefs.brainEnabled
+                laneProvider = prefs.brainLaneProvider
+                brainMode = prefs.brainMode
+                loggedIn = JarvisBrain.loggedIn()
+                gateRefresh++
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
     fun showOutcome(outcome: BrainOutcome) {
+        statusHaalat = when (outcome) {
+            is BrainOutcome.Success -> Banner243.Haalat.SAFAL
+            is BrainOutcome.Failure -> Banner243.Haalat.FAIL
+        }
         status = when (outcome) {
             is BrainOutcome.Success -> {
                 val filesLine = if (outcome.files.isNotEmpty()) {
@@ -119,6 +179,7 @@ fun BrainSettingsCard(prefs: JarvisPreferences) {
     fun runBrain(block: suspend () -> BrainOutcome) {
         if (busy) return
         busy = true
+        statusHaalat = Banner243.Haalat.PARTIAL
         status = "Brain kaam kar raha hai…"
         scope.launch(Dispatchers.IO) {
             val outcome = runCatching { block() }.getOrElse {
@@ -133,6 +194,7 @@ fun BrainSettingsCard(prefs: JarvisPreferences) {
     ) { uris ->
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
         busy = true
+        statusHaalat = Banner243.Haalat.PARTIAL
         status = "File Brain ko bheji ja rahi hai…"
         // Strict choice (G-9): LOGIN chuna to file login lane se hi,
         // bina bole guest upload kabhi nahi. Auto+login session ho to login.
@@ -151,18 +213,21 @@ fun BrainSettingsCard(prefs: JarvisPreferences) {
                 override fun onResult(result: Map<String, Any?>) {
                     val parsed = BrainRouting.parseResult(result)
                     scope.launch(Dispatchers.Main) {
+                        statusHaalat = Banner243.Haalat.PARTIAL
                         status = parsed.text.ifBlank { "File ka jawab khaali aaya bhai." }
                         busy = false
                     }
                 }
                 override fun onError(code: String, wajah: String) {
                     scope.launch(Dispatchers.Main) {
+                        statusHaalat = Banner243.Haalat.FAIL
                         status = BrainRouting.errorLine(code, wajah)
                         busy = false
                     }
                 }
                 override fun onHumanRequired(wajah: String) {
                     scope.launch(Dispatchers.Main) {
+                        statusHaalat = Banner243.Haalat.FAIL
                         status = BrainRouting.errorLine("human_required", wajah)
                         busy = false
                     }
@@ -221,6 +286,7 @@ fun BrainSettingsCard(prefs: JarvisPreferences) {
                         brainOn = it
                         prefs.brainEnabled = it
                         JarvisBrain.setEnabled(it)
+                        statusHaalat = Banner243.Haalat.PARTIAL
                         status = if (it) "Brain ON — chat/research/image/video Brain se chalega."
                         else "Brain OFF — sab kaam API key se chalega."
                     }
@@ -291,8 +357,10 @@ fun BrainSettingsCard(prefs: JarvisPreferences) {
             Button(
                 enabled = !busy,
                 onClick = {
+                    statusHaalat = Banner243.Haalat.PARTIAL
                     status = SigninVerifyPolicy.startLine()
                     if (!SigninCoordinator.start(context)) {
+                        statusHaalat = Banner243.Haalat.FAIL
                         status = "Signin screen nahi khuli bhai — " +
                             "Jarvis dobara khol kar try karo."
                     }
@@ -331,12 +399,19 @@ fun BrainSettingsCard(prefs: JarvisPreferences) {
                 enabled = !busy && ApiKeyConsent239.saveChale(keyConsent),
                 onClick = {
                     busy = true
+                    statusHaalat = Banner243.Haalat.PARTIAL
                     status = "AI Studio khul raha hai background me — signin hua hoga to " +
                         "key khud ban ke set ho jayegi…"
                     scope.launch(Dispatchers.IO) {
                         val result = AiStudioKeyFetcher(context, prefs)
                             .fetchAndSave("aistudio_brain")
                         withContext(Dispatchers.Main) {
+                            statusHaalat = when (result) {
+                                is AiStudioKeyFetcher.Result.Saved ->
+                                    Banner243.Haalat.SAFAL
+                                is AiStudioKeyFetcher.Result.Failed ->
+                                    Banner243.Haalat.FAIL
+                            }
                             status = when (result) {
                                 is AiStudioKeyFetcher.Result.Saved -> result.line
                                 is AiStudioKeyFetcher.Result.Failed -> result.line
@@ -355,6 +430,7 @@ fun BrainSettingsCard(prefs: JarvisPreferences) {
             OutlinedButton(
                 enabled = !busy,
                 onClick = {
+                    statusHaalat = Banner243.Haalat.FAIL
                     status = AiStudioKeyFetcher(context, prefs).guestKeyAttempt().let {
                         (it as AiStudioKeyFetcher.Result.Failed).line
                     }
@@ -366,10 +442,12 @@ fun BrainSettingsCard(prefs: JarvisPreferences) {
                 enabled = !busy,
                 onClick = {
                     busy = true
+                    statusHaalat = Banner243.Haalat.PARTIAL
                     status = "Apna system pura test chal raha hai — guest, auto, image, decide…"
                     scope.launch(Dispatchers.IO) {
                         val steps = JarvisBrainTestRunner.runBasic(prefs)
                         withContext(Dispatchers.Main) {
+                            statusHaalat = Banner243.Haalat.PARTIAL
                             status = JarvisBrainTestRunner.report(steps)
                             busy = false
                             loggedIn = JarvisBrain.loggedIn()
@@ -382,10 +460,12 @@ fun BrainSettingsCard(prefs: JarvisPreferences) {
                 enabled = !busy,
                 onClick = {
                     busy = true
+                    statusHaalat = Banner243.Haalat.PARTIAL
                     status = "Video test chal raha hai — Flow credit kharch hoga…"
                     scope.launch(Dispatchers.IO) {
                         val step = JarvisBrainTestRunner.runVideo(prefs)
                         withContext(Dispatchers.Main) {
+                            statusHaalat = Banner243.Haalat.PARTIAL
                             status = JarvisBrainTestRunner.report(listOf(step))
                             busy = false
                         }
@@ -469,6 +549,7 @@ fun BrainSettingsCard(prefs: JarvisPreferences) {
                     enabled = !busy,
                     onClick = {
                         val plan = JarvisBrain.commandPlan(commandText)
+                        statusHaalat = Banner243.Haalat.PARTIAL
                         status = "Plan: " + (plan["plan_text"]?.toString()
                             ?: plan.toString().take(300))
                     },
@@ -501,6 +582,7 @@ fun BrainSettingsCard(prefs: JarvisPreferences) {
                 OutlinedButton(
                     enabled = !busy,
                     onClick = {
+                        statusHaalat = Banner243.Haalat.PARTIAL
                         status = JarvisBrain.stateLine()
                         loggedIn = JarvisBrain.loggedIn()
                     },
@@ -515,6 +597,7 @@ fun BrainSettingsCard(prefs: JarvisPreferences) {
                             as android.content.ClipboardManager
                         clipboard.setPrimaryClip(
                             android.content.ClipData.newPlainText("gadbadi", report))
+                        statusHaalat = Banner243.Haalat.SAFAL
                         status = "Gadbadi report copy ho gayi bhai — jahan bhejna hai paste kar do.\n" +
                             report.take(600)
                     },
@@ -572,6 +655,7 @@ fun BrainSettingsCard(prefs: JarvisPreferences) {
                 enabled = !busy,
                 onClick = {
                     JarvisBrain.killAll()
+                    statusHaalat = Banner243.Haalat.PARTIAL
                     status = "Brain band kar diya — dobara chalane ke liye Brain test dabao."
                 },
                 modifier = Modifier.fillMaxWidth()
@@ -629,7 +713,16 @@ fun BrainSettingsCard(prefs: JarvisPreferences) {
             ) { Text("Gate faisle taza karo") }
 
             if (status.isNotBlank()) {
-                Text(status, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Text(
+                    status, fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    // 2.4.4 P9: rang haalat se, naam se rang.
+                    color = when (
+                        Banner243.rangNaam(statusHaalat)) {
+                        "Success" -> JarvisTheme.Success
+                        "Error" -> JarvisTheme.Error
+                        else -> JarvisTheme.Accent
+                    })
             }
         }
     }

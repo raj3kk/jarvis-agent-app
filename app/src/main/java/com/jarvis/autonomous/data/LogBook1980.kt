@@ -41,7 +41,8 @@ object LogBook1980 {
         Regex("""\bsk-[A-Za-z0-9_\-]{12,}\b""") to "[key-redacted]",
         // 2.4.3 L2 seema mel {10,} (rok/card se mel).
         Regex("""\bgh[pousr]_[A-Za-z0-9]{10,}\b""") to "[key-redacted]",
-        Regex("""\bgithub_pat_[A-Za-z0-9_]{12,}\b""") to "[key-redacted]",
+        // 2.4.4 seema mel {10,} (rok/card/diagnostic se mel).
+        Regex("""\bgithub_pat_[A-Za-z0-9_]{10,}\b""") to "[key-redacted]",
         Regex("""\bAIza[A-Za-z0-9_\-]{16,}\b""") to "[key-redacted]",
         Regex("""\b(?:\d[ -]?){13,19}\b""") to "[card-redacted]",
         Regex("""\b\d{4}\s?\d{4}\s?\d{4}\b""") to "[aadhaar-redacted]",

@@ -50,10 +50,11 @@ import java.util.Locale
  * BrainTestScreen pakka probe par likhte hain) padh ke —
  * 2.4.3 L3: har provider alag signal (login_gemini/
  * login_flow/login_chatgpt, item 36-38), jo pakka wahi
- * tick, baki bacha saaf dikhega. Purana ghula
- * login_teeno signal ab nahi bheja jata.
- * Seema sach: record purana ho sakta hai, session expire
- * hua ho to bhi record wahi rahega — line screen par hai.
+ * tick, baki bacha saaf dikhega. 2.4.4: purana ghula
+ * login_teeno signal band (item 7 sirf haath tick).
+ * Seema sach (P11): tick verify RECORD ka hai, session
+ * zinda ka saboot nahi — item naam aur screen line dono
+ * wahi bolte hain, record purana ho sakta hai.
  */
 @Composable
 fun PhoneTestScreen242() {
@@ -82,11 +83,12 @@ fun PhoneTestScreen242() {
                 }
             }
         }
-        loginLine = "Login verify record: " +
+        loginLine = "Login verify record tick (36-38): " +
             SigninVerifyPolicy.TEENO.joinToString(", ") { naam ->
                 "$naam " + if (naam in verified) "✓" else "✗"
-            } + " (record purana ho sakta hai bhai — session " +
-            "expire hua ho to signin dobara karke check karo)"
+            } + " — ye tick record ka hai bhai, session " +
+            "zinda saboot nahi; record purana ho sakta " +
+            "hai, expire lage to signin dobara check karo."
         refresh()
     }
 

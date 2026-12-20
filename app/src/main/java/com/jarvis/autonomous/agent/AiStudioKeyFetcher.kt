@@ -142,8 +142,7 @@ class AiStudioKeyFetcher(
         key: String,
         consentSource: String?
     ): Result {
-        if (!ApiKeyConsentRecord243.aiStudioSaveChale(
-                consentSource)) {
+        if (!AiStudioConsent243.saveChale(consentSource)) {
             return Result.Failed(AiStudioKeyPolicy.failLine(
                 AiStudioConsent243.rokLine()))
         }
@@ -182,6 +181,13 @@ class AiStudioKeyFetcher(
     suspend fun verifyExistingOrFetch(
         consentSource: String?
     ): Pair<Result, Boolean> {
+        // 2.4.4 P10: purani-key verify bhi consent gate
+        // ke BAAD — bina haan purani key network par
+        // verify bhi nahi hogi, Saved line bhi nahi.
+        if (!AiStudioConsent243.verifyChale(consentSource)) {
+            return Result.Failed(AiStudioKeyPolicy.failLine(
+                AiStudioConsent243.rokLine())) to false
+        }
         val existing = prefs.apiKey
         if (existing.isNotBlank() && verifyKey(existing)) {
             // Purani key sahi — nayi haan hui hi nahi,
@@ -196,8 +202,7 @@ class AiStudioKeyFetcher(
     suspend fun fetchAndSave(consentSource: String?): Result {
         // Consent bina key banane ka kaam bhi shuru nahi —
         // gate save se pehle, save par bhi (saveVerified).
-        if (!ApiKeyConsentRecord243.aiStudioSaveChale(
-                consentSource)) {
+        if (!AiStudioConsent243.saveChale(consentSource)) {
             return Result.Failed(AiStudioKeyPolicy.failLine(
                 AiStudioConsent243.rokLine()))
         }
@@ -301,6 +306,11 @@ object AiStudioConsent243 {
 
     fun saveChale(consentSource: String?): Boolean =
         ApiKeyConsentRecord243.aiStudioSaveChale(consentSource)
+
+    /** 2.4.4 P10: purani-key verify ka gate wahi consent
+     *  gate hai — verifyExistingOrFetch asal caller. Pure. */
+    fun verifyChale(consentSource: String?): Boolean =
+        saveChale(consentSource)
 
     fun rokLine(): String =
         "consent haan record nahi mili bhai — chetaavni " +

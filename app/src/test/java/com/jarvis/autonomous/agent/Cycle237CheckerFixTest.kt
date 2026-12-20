@@ -57,8 +57,14 @@ class Cycle237CheckerFixTest {
         val job = main("browser/JarvisJobEngine.kt")
         assertTrue(job.contains(
             "jobProfile == EkStrip236.GUEST_PROFILE &&"))
+        // 2.4.4 P16: takraav faisla BahariTab244 pure
+        // helper me — asal==job ya login/default hi chale,
+        // jaanch-fail null band, har kadam dobara jaanch.
         assertTrue(job.contains(
-            "asalTabProfile != EkStrip236.GUEST_PROFILE"))
+            "BahariTab244.chale(jobProfile, asalTabProfile)"))
+        assertTrue(job.contains("return asal == jobProfile ||"))
+        assertTrue(job.contains(
+            "val asal = asalTabProfile ?: return false"))
         assertTrue(job.contains("bahariTabChale(tabProfile)"))
         assertTrue(job.contains("jaanchFailSachLine"))
         assertTrue(job.contains("val asalTabProfile = tabProfile"))

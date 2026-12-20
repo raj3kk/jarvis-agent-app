@@ -30,6 +30,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -39,6 +40,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -51,7 +55,10 @@ import com.jarvis.autonomous.data.ApiKeyConsentRecord243
 import com.jarvis.autonomous.data.SellingPolicy2000
 import com.jarvis.autonomous.data.JarvisPreferences
 import com.jarvis.autonomous.data.MuseSurfaces
+import com.jarvis.autonomous.agent.GeminiBaat242
 import com.jarvis.autonomous.data.OnboardingPolicy
+import com.jarvis.autonomous.data.PhoneTest242
+import com.jarvis.autonomous.service.JarvisForegroundService
 import com.jarvis.autonomous.data.SemanticModelDownloader
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -248,6 +255,32 @@ private fun ByokStep(prefs: JarvisPreferences) {
             else ""
         )
     }
+    // 2.4.4 P8: record-fail retry raasta (key dobara
+    // nahi, tick + button).
+    var recordFailPending by remember {
+        mutableStateOf(false)
+    }
+    // 2.4.4 P9: dusri screen badlav ON_RESUME refresh.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                consentRecord = prefs.apiKeyConsent()
+                keyConsent = KeyHaalatRefresh244.tickRefresh(
+                    puranaTick = keyConsent,
+                    keyText = keyText,
+                    record = consentRecord,
+                    keyLagi = prefs.apiKey.isNotBlank())
+                if (consentRecord != null) {
+                    recordFailPending = false
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
     StepCard("Apni Gemini key lagao (muft hai) — ya Brain bina key") {
         Text(
             "Key na ho to bhi Jarvis chalega: Brain (bina key) guest mode me " +
@@ -341,17 +374,91 @@ private fun ByokStep(prefs: JarvisPreferences) {
                                 "onboarding")
                         consentRecord = prefs.apiKeyConsent()
                         keyText = ""
-                        message = "Key save ho gayi ✅ — ab " +
-                            "Jarvis baat kar sakta hai." +
-                            if (recordOk) ""
-                            else " Par consent record nahi " +
-                                "ban paya bhai — tick karke " +
-                                "dobara Save kar do."
+                        recordFailPending = !recordOk
+                        PhoneTest242.signal(context, "key_dala")
+                        // 2.4.4 P8: onboarding save par bhi
+                        // Live/greeting trigger (card jaisa)
+                        // — "baat kar sakta hai" boli ka
+                        // saboot nahi tha. Fail ho to sach
+                        // line + boli try (shown=spoken).
+                        prefs.liveModeEnabled = true
+                        val liveIntent = Intent(
+                            context,
+                            JarvisForegroundService::class.java
+                        ).apply {
+                            action = JarvisForegroundService
+                                .ACTION_START_LIVE
+                            putExtra("key_greeting", true)
+                        }
+                        val liveShuru = runCatching {
+                            if (Build.VERSION.SDK_INT >=
+                                Build.VERSION_CODES.O) {
+                                context.startForegroundService(
+                                    liveIntent)
+                            } else {
+                                context.startService(liveIntent)
+                            }
+                        }.isSuccess
+                        var liveLine = ""
+                        if (!liveShuru) {
+                            liveLine = GeminiBaat242
+                                .liveStartFailLine()
+                            if (!liveStartFailBolo243(
+                                    context, liveLine)) {
+                                liveLine = Banner243
+                                    .liveFailAwaazFailLine()
+                            }
+                            com.jarvis.autonomous.data
+                                .JarvisStateRepository
+                                .addChatMessage(
+                                    "Jarvis", liveLine)
+                        }
+                        message = "Key save ho gayi ✅ — " +
+                            if (liveShuru)
+                                "Gemini Live shuru ho raha " +
+                                    "hai, salaam bolegi."
+                            else liveLine
+                        if (!recordOk) {
+                            message += " Par consent record " +
+                                "nahi ban paya bhai — key " +
+                                "dobara dalna nahi hai, " +
+                                "tick karke neeche record " +
+                                "wala button dabao."
+                        }
                     }
                 }
             },
             colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
         ) { Text("Key save karo", color = JarvisTheme.OnDark) }
+        if (recordFailPending && keyText.isBlank()) {
+            Button(
+                enabled = Banner243.recordRetryChale(
+                    keyLagi = prefs.apiKey.isNotBlank(),
+                    consentDiya = keyConsent,
+                    recordHai = consentRecord != null),
+                onClick = {
+                    val ok = prefs.recordApiKeyConsent(
+                        "onboarding")
+                    consentRecord = prefs.apiKeyConsent()
+                    keyConsent = false
+                    if (ok) {
+                        recordFailPending = false
+                        message = "Consent record ban gaya bhai."
+                    } else {
+                        message = "Consent record ab bhi " +
+                            "nahi bana bhai — tick karke " +
+                            "phir ye button dabao, key " +
+                            "dobara dalna nahi hai."
+                    }
+                },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = JarvisTheme.Primary)
+            ) {
+                Text(
+                    "Tick karke consent record banao",
+                    color = JarvisTheme.OnDark)
+            }
+        }
         if (message.isNotBlank()) {
             Text(message, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
         }
