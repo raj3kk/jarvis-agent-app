@@ -54,6 +54,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -910,7 +911,11 @@ object JarvisBackgroundBrowser {
             evictTabToSaved(victim.id)
         }
         val id = "tab-hidden-backend"
-        val webView = createTabWebView(context.applicationContext, id)
+        // 2.3.6: hidden-backend AI Mode guest profile par
+        // (login pehchan chhupe kaam me nahi). Zinda purana tab
+        // restart tak purane profile par — partial naam se.
+        val webView = createTabWebView(context.applicationContext, id,
+            profile = com.jarvis.autonomous.browser.EkBrowser235.GUEST_PROFILE)
         val tab = BrowserTab(
             id = id,
             webView = webView,
@@ -1778,32 +1783,31 @@ object JarvisBackgroundBrowser {
      * call into the app on its own.
      */
     @SuppressLint("SetJavaScriptEnabled")
-    private fun createTabWebView(appContext: Context, tabId: String, isPopup: Boolean = false): DWebView {
+    private fun createTabWebView(
+        appContext: Context, tabId: String, isPopup: Boolean = false,
+        profile: String = com.jarvis.autonomous.browser.EkBrowser235.LOGIN_PROFILE,
+    ): DWebView {
         val created = DWebView(appContext)
-        // 2.3.5 ek hi browser shareer: Browser tab ke sab tab
-        // wahi "login" profile par jo signin lane ka hai —
-        // login session ek hi jagah, Browser tab me login =
-        // Gemini/Flow/ChatGPT lane me wahi session. Load se
+        // Ek hi browser shareer: aam tab "login" profile par
+        // (signin lane wahi session), hidden-backend AI Mode
+        // tab "guest" par (login pehchan chhupe kaam me nahi).
+        // Param asal lagta hai — pehle ignore hota tha, guest
+        // tab bhi login ban jata tha (2.3.6 CI fix). Load se
         // pehle set, verify diagnostic me (silent-fail nahi).
         val profileOk = runCatching {
             if (androidx.webkit.WebViewFeature.isFeatureSupported(
                     androidx.webkit.WebViewFeature.MULTI_PROFILE)) {
                 val store = androidx.webkit.ProfileStore.getInstance()
-                store.getOrCreateProfile(
-                    com.jarvis.autonomous.browser
-                        .EkBrowser235.LOGIN_PROFILE)
+                store.getOrCreateProfile(profile)
                 androidx.webkit.WebViewCompat.setProfile(
-                    created,
-                    com.jarvis.autonomous.browser
-                        .EkBrowser235.LOGIN_PROFILE)
+                    created, profile)
                 androidx.webkit.WebViewCompat.getProfile(created)
-                    .name == com.jarvis.autonomous.browser
-                    .EkBrowser235.LOGIN_PROFILE
+                    .name == profile
             } else false
         }.getOrDefault(false)
         JarvisStateRepository.addDiagnostic(
             "browser", "EK_BROWSER_TAB_PROFILE",
-            "tab=$tabId profile=login ok=$profileOk")
+            "tab=$tabId profile=$profile ok=$profileOk")
         created.apply {
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -3304,6 +3308,17 @@ private fun WebViewBrowserScreen(
         mutableStateOf(BrowserLane233.State())
     }
     var laneSach233 by remember { mutableStateOf("") }
+    // 2.3.6 ek body-host: borrowed lane WebView yahi screen me
+    var borrowedLaneWv by remember {
+        mutableStateOf<android.webkit.WebView?>(null) }
+    val borrowedLaneState236 = rememberUpdatedState(borrowedLaneWv)
+    DisposableEffect(Unit) {
+        onDispose {
+            // Screen chhodo to lane container me wapas — orphan nahi
+            borrowedLaneState236.value?.let {
+                OwnLaneEngine.returnLaneView(it) }
+        }
+    }
     // Tab strip overlay in fullscreen, behind the tabs button.
     var showTabStripOverlay by remember { mutableStateOf(false) }
     // 1.28.0 (step 1): while the first tab is being created the
@@ -3438,6 +3453,8 @@ private fun WebViewBrowserScreen(
         val provider = BrowserLane233.providerFor(to)
         val mode = BrowserLane233.modeFor(to)
         if (provider == null || mode == null) {
+            borrowedLaneWv?.let { OwnLaneEngine.returnLaneView(it) }
+            borrowedLaneWv = null
             laneSach233 = BrowserLane233.sachLabel(
                 to, prefs.brainLoggedIn, laneOpen = true,
                 currentUrl = currentUrl)
@@ -3466,10 +3483,25 @@ private fun WebViewBrowserScreen(
                 laneOpen = wv != null, currentUrl = shownUrl)
             JarvisStateRepository.setMiniScreenUrl(
                 BrowserLane233.miniScreenUrl(shownUrl))
-            if (!OwnLaneEngine.openLaneFullScreen(provider, mode)) {
-                statusMessage = "Lane full-screen nahi khuli bhai — " +
+            // 2.3.6 ek strip + ek body-host: lane wahi screen me
+            // borrowed; borrow fail to purana full-screen fallback
+            // + sach (khaali strip kabhi nahi). Lane destroy nahi.
+            val borrowed = if (wv != null) runCatching {
+                OwnLaneEngine.borrowLaneView(
+                    OwnBrainPolicy.laneKey(provider, mode))
+            }.getOrNull() else null
+            if (borrowed != null) {
+                val purana = borrowedLaneWv
+                borrowedLaneWv = borrowed
+                if (purana != null && purana !== borrowed) {
+                    OwnLaneEngine.returnLaneView(purana)
+                }
+            } else if (!OwnLaneEngine.openLaneFullScreen(provider, mode)) {
+                statusMessage = "Lane nahi khuli bhai — " +
                     "app khula rakho, phir tap karo. HUD mini-screen " +
                     "par page bhej diya hai."
+            } else {
+                statusMessage = "Lane alag full-screen khuli (borrow fail) — band karke wapas aao."
             }
         }
     }
@@ -4846,7 +4878,15 @@ private fun WebViewBrowserScreen(
             // target differs from webView.url — that equality check
             // is the no-reload mechanism for mode (b), for "Open in
             // Browser", and for tab returns.
-            JarvisWebView(
+            val laneWv = borrowedLaneWv
+            if (laneWv != null) {
+                key("lane-" + System.identityHashCode(laneWv)) {
+                    AndroidView(
+                        factory = { laneWv },
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                    )
+                }
+            } else JarvisWebView(
                 targetUrl = currentUrl,
                 tabKey = (activeTabId ?: "") + "#" + JarvisBackgroundBrowser.recoveryGeneration,
                 onTitle = { pageTitle = it },

@@ -1,5 +1,60 @@
 # APP_NOTES — Jarvis
 
+## 2.3.6-PRO (vc186) — Partial pura: YouTube token, multi-touch, ek strip (2026-12-20)
+Delivered != phone-verified. Install OVER 2.3.5, kabhi uninstall nahi.
+- CI fix (PR137 pehla CI fail, 6 compile error): BrowserScreen
+  profile param asal lagta hai (aam tab login, hidden-backend
+  guest — pehle param ignore hokar guest bhi login banta tha);
+  LiveScreen message declare YouTube connect se pehle.
+- L1 YouTube: Authorization API on-device token (secret hardcode nahi,
+  encrypted store, token/key log/show kabhi nahi), GCP setup card
+  Hinglish kadam + SHA-1 copy + test button, liveChatId auto
+  (active/upcoming, manual fallback), broadcast confirm-gate
+  (Unlisted default, autoStart band, AI disclosure), Gemini Live
+  awaaz PCM tap stream me. User kadam: GCP API enable + Android
+  OAuth client + test user (setup card me kadam). Phone-proof baki:
+  setup sach, connect, chatId auto, chat padha/likha, broadcast,
+  do gate, Gemini awaaz echo, STOP complete, token expire, disconnect.
+- L2 Game: multi-touch multi-stroke, scripted+reactive joystick
+  (continueStroke; reactive chain live+decision joystick ka asal
+  rasta, checker F3 fix), frame-diff verify (dobara tap nahi),
+  GameLoop policy/class alag budget/STOP, Live sendVideoFrame
+  (1fps policy, consent/sensitive gate), swipe sensitive chhed
+  band, reflex sach. Partial sach naam se: GameLoop caller nahi
+  hai — poora capture-decide-act loop kahin se nahi chalta, game
+  kaam aam autonomous loop se hota hai (decide route jod baki);
+  sendVideoFrame caller nahi hai — video pump consent UI/caller
+  baki; reflex/FPS design seema.
+- L3 Ek browser: EkStrip236 policy (lane close/evict/persist mana,
+  guest alag), borrow/return body-host wahi screen (fallback
+  full-screen sach), popup parent host, cookie login jar, hidden-
+  backend guest, JobEngine login profile, HUD mini guest+sach,
+  Terminal login profile NAHI (suraksha-faisla). Partial: HUD mini
+  asal bitmap, automation-user takraav pura niyam, Projects preview,
+  lane renderer-crash recovery, strip chip-row visual merge,
+  controls lane-route UI, profile-fail sach line UI. EkStrip policy
+  (rulesFor/navigateAllowed/controlAllowed) abhi test-only hai —
+  navigate/controls route wire partial, lane band na hona chip row
+  me close button na hone se hai. Broadcast taiyaar hota hai, LIVE
+  YouTube Studio se — transition caller partial, UI sach bolta hai.
+  MemoryMap FactRecord/citationLine + REFLEX_SACH caller partial,
+  strokesJson dead field (text hi asal hai).
+- L4 Muse: ApprovalGate consume-once + ApprovalCard asal host
+  MainActivity root me (checker F1 fix: pending ho ya na ho,
+  confirmed=true akela kabhi nahi — card banta hai, kaam rukta
+  hai, screen tap approve safal ho tabhi bandha kaam ek baar;
+  expired approval kabhi approve nahi, F5). Decision MULTI_TAP/
+  JOYSTICK/SWIPE hit-label+payment-prompt sensitive gate (F2,
+  paisa button confirm bina nahi). MemoryMap registry Memory
+  screen par naksha section me asal dikhta hai (F4), automation
+  run start RUNNING/finish terminal record asal wire + history
+  line Automation screen par. Tool argSpecs+deferred select,
+  upkeep din-ek-baar network nahi. Partial sach naam se: engine
+  kaatna (move-only surakshit nahi is cycle), upkeep runner
+  caller nahi, BLOCKED_USER_ACTION producer nahi (enum+resume
+  line ready; login-ruka BLOCKED_NO_SESSION se record hota hai),
+  ContextKeeper provenance likhna baki.
+
 ## 2.3.5-PRO (vc185) — Zinda saathi: Live bole, haath chalaye (2026-12-20)
 - Root fix (phone log 11:00/11:02/11:03): video gate Flow ka (Flow pakka to video chalega, Brain Test human par 1-minute jhooth band, sach line); file jawab page-chrome saaf + baseline purana jawab naya nahi (Skip to main content kachra band); shown=spoken — Live transcript bina audio aaye to wahi line Swara bole, sach line chat+awaaz dono, terminal speak ek dobara koshish; baat routing — baat/about/aaj-abhi browser search nahi, reply SDK guest lane, live research sirf asal taaza par AI Mode guest, browser sirf image/video/live/asal kaam.
 Intent: ek shareer — Live munh, tap haath, game/audience/

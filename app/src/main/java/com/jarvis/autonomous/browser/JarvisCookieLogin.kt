@@ -16,13 +16,31 @@ import android.webkit.CookieManager
  */
 object JarvisCookieLogin {
 
-    /** Persist the WebView cookie store to disk now (not on next flush). */
-    fun flush() {
-        runCatching { CookieManager.getInstance().flush() }
+    /** 2.3.6 profile-jar sach: tab "login" jar par hain, isliye
+     * default profile login hai. MULTI_PROFILE na ho to default
+     * jar + sach flag [profileJarSach]. Value kabhi bahar nahi. */
+    @Volatile var profileJarSach: String = ""
+        private set
+
+    fun cookieManagerFor(profile: String = EkStrip236.LOGIN_PROFILE): CookieManager =
+        runCatching {
+            if (androidx.webkit.WebViewFeature.isFeatureSupported(
+                    androidx.webkit.WebViewFeature.MULTI_PROFILE)) {
+                profileJarSach = "profile=$profile jar"
+                androidx.webkit.ProfileStore.getInstance()
+                    .getOrCreateProfile(profile).cookieManager
+            } else {
+                profileJarSach = "multi-profile nahi — default jar (guest alag nahi rahega)"
+                CookieManager.getInstance()
+            }
+        }.getOrDefault(CookieManager.getInstance())
+
+    fun flush(profile: String = EkStrip236.LOGIN_PROFILE) {
+        runCatching { cookieManagerFor(profile).flush() }
     }
 
-    private fun rawCookies(url: String): String =
-        runCatching { CookieManager.getInstance().getCookie(url) ?: "" }.getOrDefault("")
+    private fun rawCookies(url: String, profile: String = EkStrip236.LOGIN_PROFILE): String =
+        runCatching { cookieManagerFor(profile).getCookie(url) ?: "" }.getOrDefault("")
 
     /**
      * True when the URL has session cookies. With no [names], any
@@ -61,7 +79,7 @@ object JarvisCookieLogin {
     fun clearSiteCookies(url: String): Int {
         val names = BrowserSignInPolicy.cookieNames(rawCookies(url))
         if (names.isEmpty()) return 0
-        val cm = CookieManager.getInstance()
+        val cm = cookieManagerFor() // login jar — clear asal logout karega, confirm gate caller par
         for (name in names) {
             runCatching {
                 cm.setCookie(url, "$name=; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/")

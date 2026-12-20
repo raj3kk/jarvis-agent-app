@@ -2659,6 +2659,9 @@ class JarvisForegroundService : Service() {
         override fun onAudioFrame(pcm: ByteArray) {
             if (!liveActive) return
             liveAudioBytesTurn += pcm.size
+            // 2.3.6 L1: Gemini Live awaaz stream tap (listener ho
+            // tabhi; playback rasta bilkul nahi badla)
+            com.jarvis.autonomous.live.LiveVoiceTap.offer(pcm)
             livePlaybackQueue.offer(pcm)
             if (!liveModelSpeaking) {
                 liveModelSpeaking = true

@@ -63,6 +63,54 @@ object LiveChatCoordinator {
      *  header). The client calls it fresh on every request. */
     var tokenProvider: (() -> String?)? = null
 
+    /** 2.3.6 L1: asal wire — encrypted store se valid token.
+     * Ek hi jagah assignment; token kabhi log/show nahi. */
+    fun wireTokenProvider(context: Context) {
+        val app = context.applicationContext
+        tokenProvider = { YouTubeTokenStore.getValid(app) }
+    }
+
+    /** 2.3.6: chatId khaali ho to pehle auto-resolve
+     * (liveBroadcasts active/upcoming), phir poll. Manual chatId
+     * diya ho to wahi jeet-ta hai. Idle par fetch 0 — sirf
+     * live-start / setup-tap par chalta hai. */
+    fun startPollingAuto(
+        manualChatId: String, autoReply: Boolean, context: Context,
+        onResolved: (String) -> Unit = {},
+    ) {
+        wireTokenProvider(context)
+        if (manualChatId.isNotBlank() && LiveChatPolicy.isValidChatId(manualChatId)) {
+            startPolling(manualChatId, autoReply, context); return
+        }
+        if (tokenProvider?.invoke().isNullOrBlank()) {
+            _status.value = ChatStatus(
+                ChatState.NOT_CONFIGURED,
+                YouTubeOAuthPolicy.sachLine(YouTubeOAuthPolicy.SetupState.NOT_SETUP)
+            ); return
+        }
+        val app = context.applicationContext
+        scope.launch {
+            val client = YouTubeBroadcastClient(tokenProvider ?: { null })
+            when (val r = client.resolveLiveChatId()) {
+                is YouTubeBroadcastClient.Result.Ok -> {
+                    val id = r.value
+                    if (id.isNullOrBlank()) {
+                        _status.value = ChatStatus(ChatState.IDLE,
+                            "Active/upcoming broadcast nahi mila — chatId haath se daalo ya broadcast banao.")
+                    } else {
+                        onResolved(id)
+                        startPolling(id, autoReply, app)
+                    }
+                }
+                is YouTubeBroadcastClient.Result.HttpError ->
+                    _status.value = ChatStatus(ChatState.ERROR,
+                        YouTubeOAuthPolicy.errorSach(r.code, r.reason))
+                else -> _status.value = ChatStatus(ChatState.ERROR,
+                    "ChatId auto nahi mila — haath se daalo (manual fallback).")
+            }
+        }
+    }
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var pollJob: Job? = null
     private var replyJob: Job? = null
@@ -115,7 +163,9 @@ object LiveChatCoordinator {
                     is LiveChatClient.ListResult.HttpError -> {
                         _status.value = ChatStatus(
                             ChatState.ERROR,
-                            "YouTube Chat API error (${result.code}) — scope/key check karo."
+                            YouTubeOAuthPolicy.errorSach(
+                                result.code,
+                                YouTubeOAuthPolicy.parseReason(result.detail))
                         )
                         break
                     }

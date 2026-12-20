@@ -99,6 +99,14 @@ object LiveHaathPolicy {
         return gameMode
     }
 
+    /** Point ke neeche ke label me sabse chhota non-blank:
+     * parent container blank ho aur baccha "Pay" ho to wahi
+     * milega — firstOrNull parent-blank chhed band (checker).
+     * candidates = label to area. */
+    fun hitLabel236(candidates: List<Pair<String, Long>>): String =
+        candidates.filter { it.first.isNotBlank() }
+            .minByOrNull { it.second }?.first.orEmpty()
+
     /** Paisa/delete/send wala label — confirm bina tap kabhi nahi. */
     fun sensitiveLabel(label: String): Boolean {
         val t = label.lowercase()

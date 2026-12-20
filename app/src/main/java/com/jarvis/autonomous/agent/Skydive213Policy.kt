@@ -45,7 +45,7 @@ object Skydive213Policy {
     /** Outward = screen par asal badlaav wala step. */
     fun isOutwardAction(action: String): Boolean = action in setOf(
         "TAP_NODE", "TAP_XY", "LONG_PRESS_XY", "TYPE_TEXT", "SCROLL",
-        "SWIPE", "OPEN_APP", "BROWSER_CLICK", "PRESS_BACK", "PRESS_HOME"
+        "SWIPE", "MULTI_TAP", "JOYSTICK", "OPEN_APP", "BROWSER_CLICK", "PRESS_BACK", "PRESS_HOME"
     )
 
     fun pacingScale(mode: SpeedMode): Double = when (mode) {

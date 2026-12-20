@@ -24,12 +24,12 @@ object EkBrowser235 {
 
     /** Jo abhi bhi alag shareer hai — chhupana nahi. */
     const val PARTIAL =
-        "Partial sach: lane container aur Browser tab strip " +
-            "abhi alag host me hain (ek strip me merge agla " +
-            "cycle); JobEngine headless WebView, HUD mini-screen " +
-            "aur Terminal preview alag hain; guest lane alag " +
-            "profile par hai (login session se alag rakhna " +
-            "suraksha hai)."
+        "2.3.6: ek strip policy (EkStrip236) + borrow/return host, " +
+            "JobEngine login profile, hidden-backend guest, cookie " +
+            "login jar. Partial: HUD mini asal lane bitmap, lane " +
+            "automation-user takraav pura niyam, Projects preview " +
+            "dedicated tab. Terminal alag profile suraksha-faisla " +
+            "hai, partial nahi; guest alag profile suraksha hai."
 
     /** Provider lane = ek browser ka naam wala tab. */
     fun laneTabName(provider: String, mode: String): String {

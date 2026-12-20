@@ -1166,6 +1166,17 @@ class FloatingJarvisOverlay(
         val density = context.resources.displayMetrics.density
         return runCatching {
             WebView(context).apply {
+                // 2.3.6 HUD mini login profile KABHI nahi: guest
+                // profile; login page mini me login nahi dikhega
+                // bhai — Full screen dabao, asal lane khulega.
+                runCatching {
+                    if (androidx.webkit.WebViewFeature.isFeatureSupported(
+                            androidx.webkit.WebViewFeature.MULTI_PROFILE)) {
+                        androidx.webkit.ProfileStore.getInstance()
+                            .getOrCreateProfile("guest")
+                        androidx.webkit.WebViewCompat.setProfile(this, "guest")
+                    }
+                }
                 settings.javaScriptEnabled = true
                 webViewClient = WebViewClient()
                 setOnTouchListener { _, event ->
@@ -1593,6 +1604,14 @@ class FloatingJarvisOverlay(
             visibility = View.GONE
         }
         screenContainer.addView(screenError)
+        // 2.3.6 HUD mini guest sach — dikhne wali line, sirf comment nahi
+        val hudGuestSach = TextView(context).apply {
+            text = "Mini me login nahi dikhega bhai — guest hai, login ke liye Full screen dabao."
+            setTextColor(Color.parseColor("#ECD3B5"))
+            textSize = 11f
+            setPadding(0, 6, 0, 6)
+        }
+        screenContainer.addView(hudGuestSach)
         // 2.3.3 L1: image url par asal bitmap + Save + sach
         // result line (WebView se pehle, visibility se badle).
         val hudImage = ImageView(context).apply {

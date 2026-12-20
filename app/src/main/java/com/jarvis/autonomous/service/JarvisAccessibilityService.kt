@@ -28,6 +28,7 @@ import android.view.Display
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import com.jarvis.autonomous.agent.GesturePlanPolicy
 import com.jarvis.autonomous.agent.SessionModes213
 import com.jarvis.autonomous.agent.Skydive213Policy
 import com.jarvis.autonomous.agent.StopSignal
@@ -622,6 +623,138 @@ class JarvisAccessibilityService : AccessibilityService() {
             },
             null
         )
+        if (!dispatched && cont.isActive) cont.resume(false)
+    }
+
+    /** 2.3.6 L2 multi-touch: ek GestureDescription, kai stroke,
+     * ek dispatch. Bounds-reject har point, STOP pehle check.
+     * Dispatch ho gaya gesture beech me cancel API nahi — kul
+     * duration policy 5s cap rakhta hai, STOP agla rokega. */
+    suspend fun multiGesture(
+        strokesPx: List<Triple<List<Pair<Int, Int>>, Long, Long>>,
+        displayId: Int = Display.DEFAULT_DISPLAY,
+    ): Boolean {
+        if (StopSignal.isStopped() || strokesPx.isEmpty() || strokesPx.size > 4) return false
+        val size = displaySize(displayId) ?: return false
+        for ((points, _, _) in strokesPx) {
+            if (points.isEmpty()) return false
+            for ((x, y) in points) {
+                if (x !in 0..size.first || y !in 0..size.second) return false
+            }
+        }
+        return suspendCancellableCoroutine { cont ->
+            val builder = gestureBuilder(displayId)
+            for ((points, delayMs, durMs) in strokesPx) {
+                val path = Path().apply {
+                    moveTo(points.first().first.toFloat(), points.first().second.toFloat())
+                    for ((x, y) in points.drop(1)) lineTo(x.toFloat(), y.toFloat())
+                }
+                builder.addStroke(GestureDescription.StrokeDescription(
+                    path, delayMs.coerceAtLeast(0L), durMs.coerceIn(50L, 3000L)))
+            }
+            val dispatched = dispatchGesture(builder.build(),
+                object : GestureResultCallback() {
+                    override fun onCompleted(g: GestureDescription?) {
+                        if (cont.isActive) cont.resume(true)
+                    }
+                    override fun onCancelled(g: GestureDescription?) {
+                        if (cont.isActive) cont.resume(false)
+                    }
+                }, null)
+            if (!dispatched && cont.isActive) cont.resume(false)
+        }
+    }
+
+    /** 2.3.6 scripted joystick: centre->target hold drag. */
+    suspend fun joystickDrag(
+        cx: Int, cy: Int, ex: Int, ey: Int, holdMs: Long,
+        displayId: Int = Display.DEFAULT_DISPLAY,
+    ): Boolean = multiGesture(
+        listOf(Triple(listOf(cx to cy, ex to ey), 0L, holdMs.coerceIn(50L, 3000L))),
+        displayId)
+
+    // 2.3.6 reactive joystick: continueStroke chain, segment
+    // 80-120ms, ek samay ek in-flight, STOP = turant release.
+    private var joystickStroke: GestureDescription.StrokeDescription? = null
+    private var joystickLast: Pair<Int, Int>? = null
+
+    suspend fun joystickHoldStart(x: Int, y: Int): Boolean {
+        if (StopSignal.isStopped()) return false
+        val path = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
+        val stroke = GestureDescription.StrokeDescription(path, 0L, 100L, true)
+        joystickStroke = stroke; joystickLast = x to y
+        return dispatchStroke(stroke)
+    }
+
+    suspend fun joystickMoveTo(x: Int, y: Int): Boolean {
+        val prev = joystickStroke ?: return false
+        val last = joystickLast ?: return false
+        if (StopSignal.isStopped()) { joystickRelease(); return false }
+        val path = Path().apply {
+            moveTo(last.first.toFloat(), last.second.toFloat())
+            lineTo(x.toFloat(), y.toFloat())
+        }
+        // continueStroke: path start pichhle end se exact (platform shart)
+        val next = prev.continueStroke(path, 0L, 100L, true)
+        joystickStroke = next; joystickLast = x to y
+        return dispatchStroke(next)
+    }
+
+    suspend fun joystickRelease(): Boolean {
+        val prev = joystickStroke ?: return true
+        val last = joystickLast ?: return true
+        joystickStroke = null; joystickLast = null
+        val path = Path().apply { moveTo(last.first.toFloat(), last.second.toFloat()) }
+        val end = prev.continueStroke(path, 0L, 80L, false)
+        return dispatchStroke(end)
+    }
+
+    /** 2.3.6 F3: reactive joystick asal rasta — hold start,
+     * continueStroke segments (GesturePlanPolicy.reactiveSegments),
+     * release. STOP beech me = turant release. Start dispatch hi
+     * fail ho to scripted drag ek baar fallback (sach log ke saath);
+     * beech segment fail ho to dobara nahi (aadha drag ho chuka). */
+    suspend fun joystickReactive236(
+        cx: Int, cy: Int, ex: Int, ey: Int, holdMs: Long,
+    ): Boolean {
+        if (StopSignal.isStopped()) return false
+        val kadam = (holdMs / 100L).toInt().coerceIn(2, 12)
+        val points = (0..kadam).map { i ->
+            (cx + (ex - cx) * i / kadam) to (cy + (ey - cy) * i / kadam)
+        }
+        val segments = GesturePlanPolicy.reactiveSegments(points, 100L)
+        if (!joystickHoldStart(cx, cy)) {
+            JarvisStateRepository.addDiagnostic(
+                "game", "JOYSTICK_REACTIVE_START_FAIL",
+                "hold start fail — scripted drag fallback")
+            return joystickDrag(cx, cy, ex, ey, holdMs)
+        }
+        for (seg in segments) {
+            if (StopSignal.isStopped()) {
+                joystickRelease()
+                return false
+            }
+            if (!joystickMoveTo(seg.to.first, seg.to.second)) {
+                joystickRelease()
+                return false
+            }
+        }
+        return joystickRelease()
+    }
+
+    private suspend fun dispatchStroke(
+        stroke: GestureDescription.StrokeDescription,
+    ): Boolean = suspendCancellableCoroutine { cont ->
+        val gesture = gestureBuilder(Display.DEFAULT_DISPLAY).addStroke(stroke).build()
+        val dispatched = dispatchGesture(gesture,
+            object : GestureResultCallback() {
+                override fun onCompleted(g: GestureDescription?) {
+                    if (cont.isActive) cont.resume(true)
+                }
+                override fun onCancelled(g: GestureDescription?) {
+                    if (cont.isActive) cont.resume(false)
+                }
+            }, null)
         if (!dispatched && cont.isActive) cont.resume(false)
     }
 

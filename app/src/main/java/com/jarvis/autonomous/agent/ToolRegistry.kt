@@ -32,13 +32,38 @@ object ToolRegistry {
         SENSITIVE
     }
 
+    data class ArgSpec(
+        val name: String,
+        val type: String = "string",
+        val required: Boolean = true,
+        val formatHint: String = "",
+    )
+
     data class ToolEntry(
         val name: String,
         val description: String,
         /** Arg KEYS only (schema), never values. */
         val args: List<String>,
-        val gate: GateLevel
-    )
+        val gate: GateLevel,
+        // 2.3.6 additive schema (purane entry bina tode)
+        val category: String = "core",
+        val argSpecs: List<ArgSpec> = emptyList()
+    ) {
+        fun effectiveArgSpecs(): List<ArgSpec> =
+            if (argSpecs.isNotEmpty()) argSpecs
+            else args.map { ArgSpec(it) }
+    }
+
+    private fun categoryOf(name: String): String = when {
+        name.startsWith("GMAIL") || name.startsWith("MAIL") -> "mail"
+        name.startsWith("FILE") || name.contains("DOC") -> "file"
+        name.startsWith("SCHEDULE") || name.contains("REMIND") -> "schedule"
+        name.contains("BROWSER") || name.contains("HTTP") -> "browser"
+        name in setOf("BUILD", "GITHUB_PUSH", "SUPABASE_TABLES",
+            "VERCEL_DEPLOY") -> "build"
+        name.contains("SHELL") || name.contains("TERMINAL") -> "shell"
+        else -> "core"
+    }
 
     private val TOOLS = listOf(
         ToolEntry(
@@ -273,7 +298,10 @@ object ToolRegistry {
 
     fun resolve(kind: String): ToolEntry? = TOOLS.firstOrNull { it.name == kind }
 
-    fun all(): List<ToolEntry> = TOOLS
+    fun all(): List<ToolEntry> = TOOLS.map {
+        it.copy(category = categoryOf(it.name),
+            argSpecs = it.effectiveArgSpecs())
+    }
 
     /**
      * F1 (1.28.0, audit 2026-11-30): pure gate decision for plan
@@ -295,5 +323,18 @@ object ToolRegistry {
 
     /** One line per tool, for planner prompts (descriptions only). */
     fun describeForPlanner(): String =
-        TOOLS.joinToString("\n") { "- ${it.name}: ${it.description}" }
+        all().joinToString("\n") { ToolSelectPolicy.describeIndex(it) }
+
+    /** 2.3.6 deferred: index sab ka + detail chuni category ka. */
+    fun describeForPlanner(goal: String): String {
+        val tools = all()
+        val detail = ToolSelectPolicy.detailTools(goal, tools)
+        return buildString {
+            append(tools.joinToString("\n") {
+                ToolSelectPolicy.describeIndex(it) })
+            append("\nDetail (chune tool):\n")
+            append(detail.joinToString("\n") {
+                ToolSelectPolicy.describeDetail(it) })
+        }
+    }
 }

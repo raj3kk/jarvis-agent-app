@@ -184,6 +184,10 @@ object JarvisStore {
     // kaam store me zinda nahi rehta (resume loop jad).
     const val SEC_CONTEXT_KEEPER = "context_keeper_2040"
     const val SEC_PURGE_2040 = "purge_2040_done"
+    // 2.3.6 additive: provenance facts + upkeep samay (purani
+    // section chhue bina, install-OVER safe)
+    const val SEC_MEMORY_FACTS_V2 = "memory_facts_v2"
+    const val SEC_UPKEEP_236 = "upkeep_236"
 
     private val lock = Any()
     private var filesDir: File? = null

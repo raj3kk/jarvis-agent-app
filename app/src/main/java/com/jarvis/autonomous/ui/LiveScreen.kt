@@ -51,6 +51,13 @@ import com.jarvis.autonomous.live.LiveStreamCoordinator
 import com.jarvis.autonomous.live.LiveStreamKeyStore
 import com.jarvis.autonomous.live.LiveVideoSource
 import com.jarvis.autonomous.live.MultiStreamPolicy
+import com.jarvis.autonomous.live.YouTubeAuthSession
+import com.jarvis.autonomous.live.YouTubeBroadcastClient
+import com.jarvis.autonomous.live.YouTubeOAuthPolicy
+import com.jarvis.autonomous.live.YouTubeTokenStore
+import androidx.activity.result.IntentSenderRequest
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -107,10 +114,47 @@ fun LiveScreen() {
     var igKeySaved by remember { mutableStateOf(LiveStreamKeyStore.hasFor(context, LiveDestination.INSTAGRAM)) }
 
     var showConfirm by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf<String?>(null) }
+    // 2.3.6 L1 YouTube setup/broadcast state
+    var ytMeta by remember { mutableStateOf(YouTubeTokenStore.meta(context)) }
+    var ytBusy by remember { mutableStateOf(false) }
+    var broadcastTitle by remember { mutableStateOf("") }
+    var broadcastPrivacy by remember { mutableStateOf("unlisted") }
+    var showBroadcastConfirm by remember { mutableStateOf(false) }
+    val ytSession = remember { YouTubeAuthSession() }
+    val ytResolutionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { result -> ytSession.completeResolution(result) }
+    fun ytConnect(scopes: List<String>) {
+        val activity = context as? android.app.Activity
+        if (activity == null) { message = "Activity nahi mili — app dobara kholo."; return }
+        ytBusy = true
+        scope.launch {
+            when (val r = ytSession.authorize(activity, scopes) { sender ->
+                ytResolutionLauncher.launch(IntentSenderRequest.Builder(sender).build())
+            }) {
+                is YouTubeAuthSession.Result.Ok -> {
+                    ytMeta = YouTubeTokenStore.meta(context)
+                    message = "YouTube jud gaya bhai."
+                }
+                is YouTubeAuthSession.Result.Fail -> message = r.sach
+            }
+            ytBusy = false
+        }
+    }
+    fun sha1Fingerprint(): String = runCatching {
+        if (android.os.Build.VERSION.SDK_INT < 28) return@runCatching ""
+        val info = context.packageManager.getPackageInfo(
+            context.packageName,
+            android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES)
+        val cert = info.signingInfo?.apkContentsSigners?.firstOrNull()?.toByteArray()
+            ?: return@runCatching ""
+        java.security.MessageDigest.getInstance("SHA-1").digest(cert)
+            .joinToString(":") { "%02X".format(it) }
+    }.getOrDefault("")
     var showResumeConfirm by remember { mutableStateOf(false) }
     var replyTarget by remember { mutableStateOf<LiveChatMessage?>(null) }
     var replyText by remember { mutableStateOf("") }
-    var message by remember { mutableStateOf<String?>(null) }
 
     // Camera runtime permission (camera mode only).
     val cameraPermissionLauncher = rememberLauncherForActivityResult(
@@ -658,6 +702,107 @@ fun LiveScreen() {
             }
         }
 
+
+        // ---- 2.3.6 YouTube setup + broadcast ----
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = JarvisTheme.Surface)
+        ) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("YouTube setup", fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold, color = JarvisTheme.Ink)
+                val ytState = YouTubeOAuthPolicy.setupState(
+                    ytMeta.has, ytMeta.expiryMs, ytMeta.scopes,
+                    System.currentTimeMillis())
+                Text(YouTubeOAuthPolicy.sachLine(ytState, ytMeta.email),
+                    fontSize = 12.sp, color = JarvisTheme.Muted)
+                for (kadam in YouTubeOAuthPolicy.GCP_KADAM) {
+                    Text(kadam, fontSize = 12.sp, color = JarvisTheme.Muted)
+                }
+                Text("Package: com.jarvis.autonomous", fontSize = 12.sp,
+                    color = JarvisTheme.Ink)
+                val sha1 = remember { sha1Fingerprint() }
+                Text("SHA-1: ${sha1.ifBlank { "nahi mila" }}",
+                    fontSize = 11.sp, color = JarvisTheme.Ink)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = {
+                        val cm = context.getSystemService(
+                            android.content.Context.CLIPBOARD_SERVICE)
+                            as android.content.ClipboardManager
+                        cm.setPrimaryClip(android.content.ClipData.newPlainText(
+                            "jarvis-sha1", sha1))
+                        message = "SHA-1 copy ho gaya — GCP Android client me daalo."
+                    }) { Text("SHA-1 copy") }
+                    Button(onClick = { ytConnect(YouTubeOAuthPolicy.KADAM_A) },
+                        enabled = !ytBusy) { Text("YouTube connect karo") }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { ytConnect(YouTubeOAuthPolicy.KADAM_B) },
+                        enabled = !ytBusy) {
+                        Text("Kadam B: chat likhna + broadcast access do")
+                    }
+                    if (ytMeta.has) {
+                        OutlinedButton(onClick = {
+                            YouTubeTokenStore.clear(context)
+                            ytMeta = YouTubeTokenStore.meta(context)
+                            message = "YouTube disconnect ho gaya. Google account se revoke khud bhi kar sakte ho."
+                        }) { Text("Disconnect") }
+                    }
+                }
+                OutlinedButton(onClick = {
+                    // Test button: token hai to active broadcast/chatId jaanch
+                    scope.launch {
+                        val r = withContext(Dispatchers.IO) {
+                            LiveChatCoordinator.wireTokenProvider(context)
+                            YouTubeBroadcastClient {
+                                YouTubeTokenStore.getValid(context)
+                            }.resolveLiveChatId()
+                        }
+                        message = when (r) {
+                            is YouTubeBroadcastClient.Result.Ok ->
+                                if (r.value.isNullOrBlank())
+                                    "Test: YouTube juda hai, par active/upcoming broadcast nahi mila."
+                                else {
+                                    chatIdInput = r.value; chatId = r.value
+                                    "Test OK: chatId auto mil gaya (auto)."
+                                }
+                            is YouTubeBroadcastClient.Result.NoToken ->
+                                "Test: token nahi hai — pehle Connect karo (GCP setup)."
+                            is YouTubeBroadcastClient.Result.HttpError ->
+                                "Test fail: " + YouTubeOAuthPolicy.errorSach(r.code, r.reason)
+                            is YouTubeBroadcastClient.Result.NetworkError ->
+                                "Test fail: network — dobara koshish karo."
+                        }
+                    }
+                }) { Text("Setup test karo") }
+                Text("Broadcast banao (confirm ke baad hi; default Unlisted, " +
+                    "autoStart band — live Go Live dialog se hi hoga)",
+                    fontSize = 13.sp, fontWeight = FontWeight.Bold,
+                    color = JarvisTheme.Ink)
+                OutlinedTextField(
+                    value = broadcastTitle,
+                    onValueChange = { broadcastTitle = it },
+                    label = { Text("Broadcast title") },
+                    singleLine = true, modifier = Modifier.fillMaxWidth())
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = {
+                        broadcastPrivacy = when (broadcastPrivacy) {
+                            "unlisted" -> "private"
+                            "private" -> "public"
+                            else -> "unlisted"
+                        }
+                    }) { Text("Privacy: $broadcastPrivacy") }
+                    Button(onClick = { showBroadcastConfirm = true },
+                        enabled = !ytBusy && broadcastTitle.isNotBlank()) {
+                        Text("Broadcast banao")
+                    }
+                }
+            }
+        }
+
         // ---- Live Chat (L2) ----
         Card(
             modifier = Modifier.fillMaxWidth(),
@@ -770,12 +915,88 @@ fun LiveScreen() {
             text = "Kaise kaam karta hai:\n" +
                 "1. Go Live dabao → confirm karo → screen-capture ki permission do (screen mode) ya camera chalu hoga (camera mode).\n" +
                 "2. Screen mode me Browser tab (5) kholo — jo screen par dikhega wahi live jayega.\n" +
-                "3. Jarvis jo bolega, wahi awaaz stream me jayegi. Live-mode (Gemini Live) ki awaaz stream me nahi aati.\n" +
+                "3. Jarvis jo bolega, wahi awaaz stream me jayegi. Gemini Live ki awaaz bhi stream me jayegi (tap on ho tab; mic-duck kayam, echo phone-proof baki).\n" +
                 "4. Live Chat on ho to Jarvis sawaalon ka jawab stream me bolega.\n" +
                 "5. OTP / banking / password / health / private message dikhe to stream khud pause ho jayega — Resume se dobara live karo.\n" +
                 "6. Network tutne par har destination khud dobara judta hai (10 koshish tak).",
             fontSize = 12.sp,
             color = JarvisTheme.Muted
+        )
+    }
+
+
+    if (showBroadcastConfirm) {
+        AlertDialog(
+            onDismissRequest = { showBroadcastConfirm = false },
+            title = { Text("Broadcast banau?") },
+            text = { Text(
+                "Title: $broadcastTitle\nPrivacy: $broadcastPrivacy\n" +
+                YouTubeOAuthPolicy.AI_DISCLOSURE + "\n" +
+                "Ye sirf broadcast taiyaar karega — Go Live se ye broadcast LIVE nahi hoga; " +
+                "LIVE karna abhi YouTube Studio se hai (transition caller agla kadam). " +
+                "Go Live stream key se alag live bhejega. Preview nahi milega " +
+                "(monitor band hai), isiliye default Unlisted hai.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    showBroadcastConfirm = false
+                    ytBusy = true
+                    scope.launch {
+                        val plan = YouTubeOAuthPolicy.BroadcastPlan(
+                            broadcastTitle, "", broadcastPrivacy)
+                        val out = withContext(Dispatchers.IO) {
+                            val client = YouTubeBroadcastClient {
+                                YouTubeTokenStore.getValid(context) }
+                            when (val b = client.createBroadcast(plan)) {
+                                is YouTubeBroadcastClient.Result.Ok -> {
+                                    when (val s = client.createStream(broadcastTitle)) {
+                                        is YouTubeBroadcastClient.Result.Ok -> {
+                                            when (client.bind(b.value.broadcastId, s.value.streamId)) {
+                                                is YouTubeBroadcastClient.Result.Ok -> {
+                                                    // streamName SECRET: bind safal ke BAAD
+                                                    // hi key store (purani key pehle na ude)
+                                                    LiveStreamKeyStore.putFor(context,
+                                                        LiveDestination.YOUTUBE,
+                                                        s.value.key.revealForStore())
+                                                    if (b.value.liveChatId.isNotBlank()) {
+                                                        chatId = b.value.liveChatId
+                                                        chatIdInput = b.value.liveChatId
+                                                        LiveStreamCoordinator.saveChatConfig(
+                                                            context, b.value.liveChatId,
+                                                            autoReply, instagramUrl)
+                                                    }
+                                                    context.getSharedPreferences(
+                                                        "jarvis_live_broadcast",
+                                                        android.content.Context.MODE_PRIVATE)
+                                                        .edit()
+                                                        .putString("broadcast_id", b.value.broadcastId)
+                                                        .putString("rtmps", s.value.rtmpsAddress)
+                                                        .apply()
+                                                    "Broadcast taiyaar hai bhai — LIVE YouTube Studio se karna hai; Go Live se ye broadcast LIVE nahi hoga."
+                                                }
+                                                else -> "Broadcast bana par bind fail — YouTube Studio me jaakar check/hata sakte ho (id: ${b.value.broadcastId})."
+                                            }
+                                        }
+                                        is YouTubeBroadcastClient.Result.HttpError ->
+                                            YouTubeOAuthPolicy.errorSach(s.code, s.reason)
+                                        else -> "Stream nahi bana — Kadam B access + GCP setup check karo."
+                                    }
+                                }
+                                is YouTubeBroadcastClient.Result.NoToken ->
+                                    "Token nahi hai — pehle Kadam B connect karo."
+                                is YouTubeBroadcastClient.Result.HttpError ->
+                                    YouTubeOAuthPolicy.errorSach(b.code, b.reason)
+                                else -> "Broadcast nahi bana — network/setup check karo."
+                            }
+                        }
+                        message = out
+                        ytBusy = false
+                    }
+                }) { Text("Haan, banao") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBroadcastConfirm = false }) {
+                    Text("Cancel") }
+            }
         )
     }
 

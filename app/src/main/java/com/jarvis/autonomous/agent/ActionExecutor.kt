@@ -88,7 +88,7 @@ class ActionExecutor(
             return PreAct.Stop("hidden-display run without a displayId — refused, never defaulted to display 0")
         }
         // 2. Live re-check (§3.3) for the act kinds that touch the screen.
-        if (d.action in setOf("TAP_NODE", "TAP_XY", "TYPE_TEXT", "LONG_PRESS_XY", "SWIPE")) {
+        if (d.action in setOf("TAP_NODE", "TAP_XY", "TYPE_TEXT", "LONG_PRESS_XY", "SWIPE", "MULTI_TAP", "JOYSTICK")) {
             if (d.action == "TAP_XY" || d.action == "LONG_PRESS_XY" ||
                 d.action == "SWIPE") {
                 val hit = LiveRecheck.pointInsideLiveElement(freshElements, d.x, d.y)
@@ -133,8 +133,18 @@ class ActionExecutor(
         // send, by the prompt's own rule). A tap/type the combine
         // flags stops so the model re-plans — unless the user
         // already confirmed this exact step in the gate.
-        if (d.action in setOf("TAP_NODE", "TAP_XY", "TYPE_TEXT", "LONG_PRESS_XY", "SWIPE") && !isConfirmed(d)) {
-            val keyword = RiskGuard.classify("${d.text} ${d.appName} ${d.contact}")
+        if (d.action in setOf("TAP_NODE", "TAP_XY", "TYPE_TEXT", "LONG_PRESS_XY", "SWIPE", "MULTI_TAP", "JOYSTICK") && !isConfirmed(d)) {
+            // F2: screen par asal button label bhi — JOYSTICK/
+            // SWIPE start+end hit-label fresh tree se (MULTI_TAP
+            // points normalized hai, uska hit-label gate+dispatch
+            // me asal size ke saath padha jata hai).
+            val hitLabels = if (d.action in setOf("JOYSTICK", "SWIPE")) {
+                listOf(d.x to d.y, d.endX to d.endY).mapNotNull { (px, py) ->
+                    LiveRecheck.pointInsideLiveElement(freshElements, px, py)?.label
+                }.joinToString(" ")
+            } else ""
+            val keyword = RiskGuard.classify(
+                "${d.text} ${d.appName} ${d.contact} $hitLabels")
             val combined = RiskGuard.combine(keyword, d.risk, d.deleteScope)
             if (combined.needsConfirm) {
                 return PreAct.Stop("RiskGuard: ${combined.reason} — confirm card required first")
