@@ -1,5 +1,47 @@
 # APP_NOTES — Jarvis
 
+## 2.3.5-PRO (vc185) — Zinda saathi: Live bole, haath chalaye (2026-12-20)
+- Root fix (phone log 11:00/11:02/11:03): video gate Flow ka (Flow pakka to video chalega, Brain Test human par 1-minute jhooth band, sach line); file jawab page-chrome saaf + baseline purana jawab naya nahi (Skip to main content kachra band); shown=spoken — Live transcript bina audio aaye to wahi line Swara bole, sach line chat+awaaz dono, terminal speak ek dobara koshish; baat routing — baat/about/aaj-abhi browser search nahi, reply SDK guest lane, live research sirf asal taaza par AI Mode guest, browser sirf image/video/live/asal kaam.
+Intent: ek shareer — Live munh, tap haath, game/audience/
+login sab usi ek browser shareer se. Delivered != phone-
+verified. Install OVER 2.3.4, kabhi uninstall nahi.
+- LOGIN P0: SIGNIN_PROBE diagnostic (host+flags+UA+profile,
+  credential kabhi nahi); container owner/host alag (orphan
+  jad band, Main onResume reattach); load se pehle signin UA,
+  popup child puri setup (signin UA+profile cookies); probe
+  visible() filter, ChatGPT avatar+composer pakka, click
+  kram Continue-with-Google pehle; per-provider persisted
+  state, loggedIn=Gemini pakka, teeno sach alag; API key
+  Gemini pakka hote hi, terms lane saamne dikhe.
+- LIVE HAATH: open_app/tap_screen/swipe_screen/screen_dekho/
+  press_back asal phone action; do_task phone kaam asal
+  phone loop (browser-chat jhooth band), result turant
+  (INTERRUPT), STOP asal cancel (HUD+voice, Live job bhi).
+  Game-mode canvas tap khula (safety gate kayam: paisa/
+  delete confirm), SWIPE schema+prompt+dispatch, swipe
+  bounds+STOP. Sach seema: turn-based/slow game chalega,
+  reflex game cloud loop se nahi — vaada nahi.
+- YOUTUBE: chat endpoint liveChat/messages + maxResults
+  200 + pollingInterval + pageToken; jawab link/phone roko;
+  voice/agent live trigger confirm DIALOG se (voice haan
+  akela nahi), STOP voice bina confirm; stream key secret
+  kabhi log/show nahi. Chat token OAuth abhi bhi setup
+  baki (partial naam se) — chat padhna token ke baad.
+- EK BROWSER: Browser tab ke sab tab login profile par
+  (session ek jagah), provider lane usi shareer ke naam
+  wale tab, browser-test popup alag WebView nahi ek browser
+  ke tab me. Partial: lane container/Browser strip alag
+  host, JobEngine/mini/Terminal alag — merge agla cycle.
+- MUSE PATTERN (Audit D P1-P5): TaskWindow bandhan
+  (continue wahi window, hijack band), StatusBus ek sach,
+  Brief sources/kya-nahi/report-format lazmi + checker
+  typed saboot, DeliveryGate, raasta-badal table.
+  2.3.6 partial: MemoryMap, tool schema, ApprovalCard,
+  engine kaatna, run-history, upkeep halka.
+- Hard kayam: paise/delete confirm, password/OTP save
+  nahi, captcha visible, mic khud nahi, idle fetch 0,
+  live se pehle confirm dialog.
+
 ## 2.3.4-PRO (vc184) — CEO cycle partials (2026-12-20)
 Watchdog cycle: 2.3.3 ke partial naam se pure. Delivered !=
 phone-verified. Install OVER 2.3.3, kabhi uninstall nahi.

@@ -36,7 +36,13 @@ object JarvisBrain : BrainTransport {
             OwnLaneEngine.init(context)
             // 2.3.0: GeminiBrainSDK guest text lane (bina login).
             GeminiGuestSdkLane.init(context)
-            if (activity != null) activityRef = WeakReference(activity)
+            // 2.3.5: Signin/Captcha host owner ko overwrite
+            // nahi karega (container orphan jad).
+            if (activity != null &&
+                activity.javaClass.simpleName !in
+                setOf("SigninActivity", "CaptchaLaneActivity")) {
+                activityRef = WeakReference(activity)
+            }
             lastInitError = null
         }.onFailure { e ->
             lastInitError = e.javaClass.simpleName + ": " + (e.message ?: "init fail")
@@ -50,7 +56,16 @@ object JarvisBrain : BrainTransport {
 
     fun version(): String = OwnBrainPolicy.VERSION
 
-    fun loggedIn(): Boolean = prefs()?.brainLoggedIn ?: false
+    /**
+     * 2.3.5: loggedIn = Gemini pakka (persisted per-provider
+     * state ya purana boolean). Teeno ka sach [verifiedProviders].
+     */
+    fun verifiedProviders(): Set<String> =
+        SigninVerifyPolicy.decodeState(prefs()?.brainTeenoVerifyRaw)
+
+    fun loggedIn(): Boolean =
+        (prefs()?.brainLoggedIn ?: false) ||
+            SigninVerifyPolicy.shouldMarkLoggedIn(verifiedProviders())
 
     fun markLoggedIn(value: Boolean) {
         prefs()?.brainLoggedIn = value
@@ -60,6 +75,7 @@ object JarvisBrain : BrainTransport {
 
     fun state(): Map<String, Any?> = mapOf(
         "logged_in" to loggedIn(),
+        "verified_providers" to verifiedProviders().joinToString(","),
         "lanes" to OwnLaneEngine.laneKeys().associateWith { true },
         "version" to version(),
         "system" to "jarvis-apna",
@@ -195,9 +211,13 @@ object JarvisBrain : BrainTransport {
         prompt + MissFix231Policy.chatSettingsPromptSuffix(settings), cb)
 
     override fun video(prompt: String, cb: BrainCallback) {
-        if (!loggedIn()) {
-            cb.onHumanRequired("Video ke liye Flow login chahiye bhai — " +
-                "ek baar signin karo, teeno jud jayenge.")
+        // 2.3.5 root: gate Flow ka hai — Flow verified ho to
+        // baki adhoora hone par bhi video chalega; purana
+        // kul-login mark ho to lane probe sach batayega.
+        if (RootFix235.videoGate(
+                verifiedProviders(), prefs()?.brainLoggedIn ?: false
+            ) == RootFix235.VideoGate.LOGIN_CHAAHIYE) {
+            cb.onHumanRequired(RootFix235.videoLoginLine())
             return
         }
         OwnLaneEngine.run("flow", "login", prompt, "video", cb = cb)
@@ -268,10 +288,12 @@ object JarvisBrain : BrainTransport {
     override fun analyze(
         fileName: String, bytes: ByteArray, question: String, cb: BrainCallback
     ) {
-        if (!loggedIn()) {
+        if ("Gemini" !in verifiedProviders() &&
+            !(prefs()?.brainLoggedIn ?: false)) {
             cb.onHumanRequired(
-                "File dekhne ke liye login chahiye bhai — ek baar " +
-                    "signin karo, phir file khud dekh kar bataunga.")
+                "File dekhne ke liye Gemini login chahiye bhai — " +
+                    "ek baar signin karo, phir file khud dekh kar " +
+                    "bataunga.")
             return
         }
         chatWithFiles("gemini", "login", question,

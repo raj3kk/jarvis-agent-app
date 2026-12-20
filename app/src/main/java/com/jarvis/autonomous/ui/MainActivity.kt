@@ -831,6 +831,12 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         JarvisStateRepository.addDiagnostic("nav", "LIFE_RESUME", "MainActivity resumed.")
+        // 2.3.5: signin band ke baad orphan container owner
+        // decor par wapas (Audit A Jad 1) — lane/session zinda.
+        runCatching {
+            com.jarvis.autonomous.agent.OwnLaneEngine
+                .reattachIfOrphan(this)
+        }
         // WAVE-2 (§A): foreground ENTRY re-qualifies the FGS
         // type set — a service downgraded to specialUse-only
         // while backgrounded re-upgrades to microphone here

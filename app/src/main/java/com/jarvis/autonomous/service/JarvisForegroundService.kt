@@ -322,6 +322,8 @@ class JarvisForegroundService : Service() {
     private val liveToolJobs =
         java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.Job>()
     private val liveTranscriptBuf = mutableMapOf<Boolean, String>()
+    // 2.3.5 shown=spoken: is turn me Live audio aaya ya nahi.
+    @Volatile private var liveAudioBytesTurn: Long = 0L
 
     private fun isLiveActive(): Boolean = liveActive
 
@@ -757,6 +759,13 @@ class JarvisForegroundService : Service() {
      */
     private fun finishServiceInit() {
         try {
+        // 2.3.5 shown=spoken hook: signin sach line boli jaye.
+        com.jarvis.autonomous.agent.BrainSigninGate.onSpeakLine =
+            { line ->
+                serviceScope.launch {
+                    runCatching { speakWrapped(line, "signin-gate") }
+                }
+            }
         agentEngine = JarvisAgentEngine(
             context = this,
             prefs = prefs,
@@ -1141,6 +1150,10 @@ class JarvisForegroundService : Service() {
             // playing after the user hit stop.
             onStopTap = {
                 voiceManager.stopSpeaking("HUD stop")
+                // 2.3.5: HUD STOP Live ke chalte tool job bhi
+                // asal cancel kare (sirf task nahi).
+                liveToolJobs.values.forEach { it.cancel() }
+                liveToolJobs.clear()
                 // 1.36.12 (C1): a plain (non-Executor) task stops in
                 // silence — the user hears no confirmation. Capture
                 // hasWorkToStop BEFORE the cancel: when work was
@@ -1920,16 +1933,28 @@ class JarvisForegroundService : Service() {
                                 startLive()
                             } else if (prefs.liveModeEnabled &&
                                 prefs.apiKey.isBlank()) {
+                                // 2.3.5 shown=spoken: sach line
+                                // dikhe bhi, bole bhi.
+                                val line = com.jarvis.autonomous
+                                    .voice.GeminiLivePolicy.noKeyLine()
                                 JarvisStateRepository.addChatMessage(
-                                    "Jarvis",
-                                    com.jarvis.autonomous.voice
-                                        .GeminiLivePolicy.noKeyLine())
+                                    "Jarvis", line)
+                                serviceScope.launch {
+                                    runCatching {
+                                        speakWrapped(line, "live-no-key")
+                                    }
+                                }
                             } else if (prefs.liveModeEnabled &&
                                 !isNetworkAvailable()) {
+                                val line = com.jarvis.autonomous
+                                    .voice.GeminiLivePolicy.noNetLine()
                                 JarvisStateRepository.addChatMessage(
-                                    "Jarvis",
-                                    com.jarvis.autonomous.voice
-                                        .GeminiLivePolicy.noNetLine())
+                                    "Jarvis", line)
+                                serviceScope.launch {
+                                    runCatching {
+                                        speakWrapped(line, "live-no-net")
+                                    }
+                                }
                             }
                         } else {
                             micArbiter.abandon(MicOwner.LOOP)
@@ -2633,6 +2658,7 @@ class JarvisForegroundService : Service() {
 
         override fun onAudioFrame(pcm: ByteArray) {
             if (!liveActive) return
+            liveAudioBytesTurn += pcm.size
             livePlaybackQueue.offer(pcm)
             if (!liveModelSpeaking) {
                 liveModelSpeaking = true
@@ -2671,11 +2697,26 @@ class JarvisForegroundService : Service() {
                     return@launch
                 }
                 lastLiveActivityMs = System.currentTimeMillis()
+                if (name == "stop_current_task") {
+                    // STOP asal cancel: baki chalte Live tool
+                    // job turant rukein (khud wala nahi, warna
+                    // jawab hi nahi jayega).
+                    liveToolJobs.entries
+                        .filter { it.key != callId }
+                        .forEach { liveToolJobs.remove(it.key)
+                            ?.cancel() }
+                }
                 val result = runCatching {
                     agentEngine?.executeLiveTool(name, argsJson)
                 }.getOrNull() ?: "ERROR: engine available nahi hai."
                 liveToolJobs.remove(callId)
-                session.sendFunctionResponse(callId, name, result)
+                // 2.3.5: haath tool ka result turant bolo
+                // (INTERRUPT), lambe kaam WHEN_IDLE rahein.
+                session.sendFunctionResponse(
+                    callId, name, result,
+                    scheduling = if (com.jarvis.autonomous.agent
+                            .LiveHaathPolicy.interruptResult(name))
+                        "INTERRUPT" else "WHEN_IDLE")
             }
             liveToolJobs[callId] = job
         }
@@ -2730,9 +2771,27 @@ class JarvisForegroundService : Service() {
         snapshot[true]?.takeIf { it.isNotBlank() }?.let {
             JarvisStateRepository.addChatMessage("You", it)
         }
-        snapshot[false]?.takeIf { it.isNotBlank() }?.let {
-            JarvisStateRepository.addChatMessage("Jarvis", it)
+        snapshot[false]?.takeIf { it.isNotBlank() }?.let { line ->
+            JarvisStateRepository.addChatMessage("Jarvis", line)
+            // 2.3.5 root: message dikha par Live awaaz nahi
+            // aayi to wahi line Swara se bolo — chup kabhi nahi.
+            if (com.jarvis.autonomous.agent.RootFix235
+                    .liveTurnNeedsSwara(line, liveAudioBytesTurn)) {
+                JarvisStateRepository.addDiagnostic(
+                    "live", "LIVE_NO_AUDIO_SWARA",
+                    "Live transcript aaya, audio frame nahi — " +
+                        "Swara se wahi line boli gayi.")
+                serviceScope.launch {
+                    runCatching {
+                        speakWrapped(
+                            com.jarvis.autonomous.agent.RootFix235
+                                .liveNoAudioLine() + " " + line,
+                            "live-no-audio-swara")
+                    }
+                }
+            }
         }
+        liveAudioBytesTurn = 0L
     }
 
     /**
@@ -2793,9 +2852,12 @@ class JarvisForegroundService : Service() {
                 "live", "LIVE_REFUSED",
                 "Live refused: net nahi hai — Swara fallback pehle se."
             )
-            JarvisStateRepository.addChatMessage(
-                "Jarvis",
-                com.jarvis.autonomous.voice.GeminiLivePolicy.noNetLine())
+            val line = com.jarvis.autonomous.voice
+                .GeminiLivePolicy.noNetLine()
+            JarvisStateRepository.addChatMessage("Jarvis", line)
+            serviceScope.launch {
+                runCatching { speakWrapped(line, "live-no-net") }
+            }
             return
         }
         if (prefs.apiKey.isBlank()) {
@@ -2803,9 +2865,12 @@ class JarvisForegroundService : Service() {
                 "live", "LIVE_REFUSED",
                 "Live refused: apni Gemini key nahi hai — Swara fallback."
             )
-            JarvisStateRepository.addChatMessage(
-                "Jarvis",
-                com.jarvis.autonomous.voice.GeminiLivePolicy.noKeyLine())
+            val line = com.jarvis.autonomous.voice
+                .GeminiLivePolicy.noKeyLine()
+            JarvisStateRepository.addChatMessage("Jarvis", line)
+            serviceScope.launch {
+                runCatching { speakWrapped(line, "live-no-key") }
+            }
             return
         }
         if (!::micManager.isInitialized || !micManager.isEnabled()) {

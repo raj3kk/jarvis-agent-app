@@ -336,9 +336,11 @@ fun BrainTestScreen(prefs: JarvisPreferences) {
                             line = outcome.text.take(200)))
                     }
                     is BrainOutcome.Failure -> {
-                        result = "❌ FAILED — 1 minute tak try kiya, " +
-                            "phir bhi nahi hua bhai. Report me save " +
-                            "kar diya hai.\n" + outcome.line + skipLine
+                        result = com.jarvis.autonomous.agent
+                            .RootFix235.brainTestFailLine(
+                                outcome.code, outcome.line,
+                                elapsed / 1000, outcome.attempts
+                            ) + skipLine
                         statusLine = "❌ Failed ${elapsed / 1000}s me — " +
                             "${outcome.attempts} try, wajah upar result " +
                             "me aur report me save hai."
@@ -746,7 +748,6 @@ fun JarvisShowPopup233(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var saveLine by remember { mutableStateOf("") }
-    var popupLink by remember { mutableStateOf<String?>(null) }
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -838,29 +839,24 @@ fun JarvisShowPopup233(
                 }
                 links.take(6).forEach { link ->
                     OutlinedButton(onClick = {
-                        popupLink = link
-                        // 2.3.3: jo page popup me khula, wahi HUD
-                        // mini-screen par bhi — asal page, mock nahi.
+                        // 2.3.5 ek hi browser: test popup alag
+                        // WebView nahi — ek browser ke naye tab
+                        // me khule, login session wahi, switch
+                        // turant. HUD mini-screen par bhi wahi.
                         JarvisStateRepository.setMiniScreenUrl(
                             BrowserLane233.miniScreenUrl(link))
-                    }) { Text("Website popup me dekho: " +
+                        val tab = JarvisBackgroundBrowser.newTab(
+                            context, purpose = "test popup")
+                        if (tab != null) {
+                            tab.webView.loadUrl(link)
+                            JarvisStateRepository.requestOpenTab(5)
+                            onDismiss()
+                        } else {
+                            saveLine = "Browser ke 5 tab bhare hain " +
+                                "bhai — ek tab band karke dobara kholo."
+                        }
+                    }) { Text("Ek browser ke tab me dekho: " +
                         link.take(48)) }
-                }
-                popupLink?.let { link ->
-                    AndroidView(
-                        factory = { ctx ->
-                            android.webkit.WebView(ctx).apply {
-                                settings.javaScriptEnabled = true
-                                webViewClient =
-                                    android.webkit.WebViewClient()
-                                loadUrl(link)
-                            }
-                        },
-                        update = { wv ->
-                            if (wv.url != link) wv.loadUrl(link)
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                            .height(420.dp))
                 }
                 if (files.isEmpty() && links.isEmpty()) {
                     Text("Media file aaye to yahan download/" +

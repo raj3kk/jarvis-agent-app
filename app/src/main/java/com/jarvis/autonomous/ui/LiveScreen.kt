@@ -135,6 +135,16 @@ fun LiveScreen() {
         status.state == LiveState.PREPARING ||
         status.state == LiveState.RECONNECTING
     val isPaused = status.state == LiveState.PRIVACY_PAUSED
+    // 2.3.5: voice/agent "live jao" -> wahi confirm dialog
+    // khule, user tap kare tabhi live (voice haan akela nahi).
+    val agentConfirm by LiveStreamCoordinator.agentConfirmRequest
+        .collectAsState()
+    LaunchedEffect(agentConfirm) {
+        if (agentConfirm) {
+            LiveStreamCoordinator.consumeAgentConfirmRequest()
+            if (!isBusy && !isPaused) showConfirm = true
+        }
+    }
 
     // Upload estimate for the currently selected destinations.
     val allowedPreview = MultiStreamPolicy.allowedDestinations(

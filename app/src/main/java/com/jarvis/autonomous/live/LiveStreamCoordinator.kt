@@ -42,6 +42,25 @@ object LiveStreamCoordinator {
     private val _status = MutableStateFlow(LiveStatus.IDLE)
     val status: StateFlow<LiveStatus> = _status.asStateFlow()
 
+    /**
+     * 2.3.5 voice/agent live trigger: Jarvis taiyaari kare,
+     * confirm DIALOG user tap se de — voice "haan" akela
+     * kabhi live nahi karega (Audit C S1). Live tab ye
+     * request dekh kar wahi purana confirm dialog kholta hai.
+     * Stream key yahan kabhi nahi aati.
+     */
+    private val _agentConfirmRequest = MutableStateFlow(false)
+    val agentConfirmRequest: StateFlow<Boolean> =
+        _agentConfirmRequest.asStateFlow()
+
+    fun requestConfirmFromAgent() {
+        _agentConfirmRequest.value = true
+    }
+
+    fun consumeAgentConfirmRequest() {
+        _agentConfirmRequest.value = false
+    }
+
     /** Set by MainActivity in onCreate: launches the system
      *  screen-capture consent dialog (MediaProjectionManager
      *  .createScreenCaptureIntent). */

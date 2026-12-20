@@ -65,7 +65,9 @@ class DecisionSchemaTest {
             "risk", "effect", "deleteScope",
             "handReason", "delegateTask", "planText",
             // Cafe 1: CAFE op/person/service/args.
-            "cafeOp", "cafePerson", "cafeService", "cafeArgs"
+            "cafeOp", "cafePerson", "cafeService", "cafeArgs",
+            // 2.3.5: SWIPE dusra kinara.
+            "endX", "endY"
         )
         assertEquals(expected.size, props.length())
         for (field in expected) {
@@ -141,15 +143,16 @@ class DecisionSchemaTest {
     }
 
     @Test
-    fun actionEnumHasAll69ParserActions() {
-        assertEquals(69, DecisionSchema.ACTIONS.size)
-        assertEquals(69, DecisionSchema.ACTIONS.toSet().size) // no duplicates
+    fun actionEnumHasAll70ParserActions() {
+        assertEquals(70, DecisionSchema.ACTIONS.size)
+        assertEquals(70, DecisionSchema.ACTIONS.toSet().size) // no duplicates
         val expected = listOf(
             "NONE", "OPEN_APP", "YOUTUBE_SEARCH", "YOUTUBE_PLAY",
             "WHATSAPP_SEND", "OPEN_URL", "OPEN_BROWSER", "BROWSER_CLICK",
             "BROWSER_AGENT",
             "REPLY_NOTIFICATION", "TAP_NODE", "TAP_XY", "LONG_PRESS_XY",
-            "TYPE_TEXT", "SCROLL", "NAVIGATE", "MEDIA_CONTROL",
+            // 2.3.5: SWIPE (game directional swipe).
+            "TYPE_TEXT", "SCROLL", "SWIPE", "NAVIGATE", "MEDIA_CONTROL",
             "COPY_CLIPBOARD", "WAIT", "PASTE_CLIPBOARD", "FLASHLIGHT",
             "VOLUME", "CALL", "SET_ALARM", "SAVE_MEMORY",
             "CREATE_PROJECT", "WRITE_PROJECT_FILE", "RESUME_TASK",
@@ -189,7 +192,7 @@ class DecisionSchemaTest {
         assertEquals(expected, DecisionSchema.ACTIONS)
         val enumJson = schema().getJSONObject("properties")
             .getJSONObject("action").getJSONArray("enum")
-        assertEquals(69, enumJson.length())
+        assertEquals(70, enumJson.length())
         for (i in expected.indices) {
             assertEquals(expected[i], enumJson.getString(i))
         }

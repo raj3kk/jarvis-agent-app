@@ -94,8 +94,8 @@ class LiveChatPolicyTest {
     }
 
     @Test
-    fun `poll interval is 10 seconds and page size is 50`() {
+    fun `poll interval is 10 seconds and page size is 200 official range`() {
         assertEquals(10_000L, LiveChatPolicy.POLL_INTERVAL_MS)
-        assertEquals(50, LiveChatPolicy.PAGE_SIZE)
+        assertEquals(200, LiveChatPolicy.PAGE_SIZE) // 2.3.5 official 200-2000
     }
 }

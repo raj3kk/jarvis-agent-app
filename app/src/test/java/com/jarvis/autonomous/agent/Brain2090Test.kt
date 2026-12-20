@@ -50,8 +50,10 @@ class Brain2090Test {
     @Test fun teenoKramAurMarkLoggedIn() {
         assertEquals(listOf("Gemini", "Flow", "ChatGPT"),
             SigninVerifyPolicy.TEENO)
-        // 2.3.0: logged_in mark sirf 3/3 par, partial par nahi.
-        assertFalse(SigninVerifyPolicy.shouldMarkLoggedIn(listOf("Gemini")))
+        // 2.3.5: logged_in = Gemini pakka (Audit A Jad 5);
+        // teeno daava teenoPakka par hi.
+        assertTrue(SigninVerifyPolicy.shouldMarkLoggedIn(listOf("Gemini")))
+        assertFalse(SigninVerifyPolicy.teenoPakka(listOf("Gemini")))
         assertTrue(SigninVerifyPolicy.shouldMarkLoggedIn(
             listOf("Gemini", "Flow", "ChatGPT")))
         assertFalse(SigninVerifyPolicy.shouldMarkLoggedIn(emptyList()))

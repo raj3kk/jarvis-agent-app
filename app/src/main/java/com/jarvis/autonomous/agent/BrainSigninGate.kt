@@ -17,6 +17,11 @@ object BrainSigninGate {
     @Volatile private var activityRef: WeakReference<Activity>? = null
     @Volatile private var lastShownMs: Long = 0L
 
+    // 2.3.5 shown=spoken: sach line chat ke saath boli bhi
+    // jaye. FGS speakWrapped yahan bandhta hai; hook na ho to
+    // chat line hi sach hai (chup daava nahi).
+    @Volatile var onSpeakLine: ((String) -> Unit)? = null
+
     fun register(activity: Activity) {
         activityRef = WeakReference(activity)
     }
@@ -41,8 +46,9 @@ object BrainSigninGate {
             JarvisStateRepository.addDiagnostic(
                 "brain", "SIGNIN_GATE_NO_ACTIVITY",
                 "activity nahi mili — Settings signin button rasta hai")
-            JarvisStateRepository.addChatMessage(
-                "Jarvis", SigninVerifyPolicy.startLine())
+            val line = SigninVerifyPolicy.startLine()
+            JarvisStateRepository.addChatMessage("Jarvis", line)
+            runCatching { onSpeakLine?.invoke(line) }
             return
         }
         lastShownMs = now

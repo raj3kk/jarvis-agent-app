@@ -20,6 +20,8 @@ import com.jarvis.autonomous.data.JarvisStateRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -40,6 +42,42 @@ class SigninActivity : Activity() {
     private lateinit var stripView: TextView
     private val verified = linkedSetOf<String>()
     @Volatile private var finishedOk = false
+    // 2.3.5: key kadam Gemini pakka hote hi (3/3 ka intezaar
+    // nahi, Audit A Jad 8) — ek hi baar chalega.
+    private var keyJob: Deferred<Pair<AiStudioKeyFetcher.Result?, Boolean>>? = null
+    private var secureReloadDone = false
+
+    /** Per-provider haalat persist — screen band/process death
+     *  par bhi sach bache (sirf naam+samay). */
+    private fun persistVerified() {
+        JarvisPreferences(this).brainTeenoVerifyRaw =
+            SigninVerifyPolicy.encodeState(
+                verified, System.currentTimeMillis())
+        if (SigninVerifyPolicy.shouldMarkLoggedIn(verified)) {
+            JarvisBrain.markLoggedIn(true)
+        }
+    }
+
+    private fun markVerified(provider: String) {
+        if (verified.add(provider)) {
+            updateStrip()
+            persistVerified()
+            if (provider == "Gemini") startKeyKadam()
+        }
+    }
+
+    private fun startKeyKadam() {
+        if (keyJob != null) return
+        val prefs = JarvisPreferences(this)
+        keyJob = scope.async {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    AiStudioKeyFetcher(this@SigninActivity, prefs)
+                        .verifyExistingOrFetch()
+                }.getOrNull() ?: (null to true)
+            }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -78,6 +116,11 @@ class SigninActivity : Activity() {
         root.addView(bandButton)
         root.addView(browserHost)
         setContentView(root)
+        // Pichhli baar jo jud gaya tha wahi se shuru — shuru se
+        // verify ka jhooth nahi, watcher asal probe se pakka
+        // karega hi.
+        verified.addAll(SigninVerifyPolicy.decodeState(
+            JarvisPreferences(this).brainTeenoVerifyRaw))
         updateStrip()
 
         scope.launch {
@@ -115,11 +158,33 @@ class SigninActivity : Activity() {
         while (!isFinishing && !isDestroyed) {
             if (OwnLaneEngine.probePakka("Gemini")) break
             // 2.3.1 captcha/block/password haalat dikhe, chup nahi.
-            val (_, flags) = OwnLaneEngine.probeFlags("Gemini")
+            val (host1, flags) = OwnLaneEngine.probeFlags("Gemini")
             when {
-                flags["captcha"] == true || flags["secureBlock"] == true ->
-                    setStatus("Captcha/block page par hai bhai — " +
+                flags["secureBlock"] == true && !secureReloadDone -> {
+                    // Ek baar sahi-UA reload, phir sach seema —
+                    // infinite loop band (Audit A Jad 2).
+                    secureReloadDone = true
+                    setStatus("Google block page aaya bhai — sahi " +
+                        "tareeke se ek baar dobara khol raha hun…")
+                    OwnLaneEngine.loadAndWait(gemini,
+                        "https://accounts.google.com/ServiceLogin" +
+                            "?continue=https://gemini.google.com/app", 1800)
+                }
+                flags["secureBlock"] == true ->
+                    setStatus("Google is browser ko rok raha hai bhai — " +
+                        "ye WebView ki seema ho sakti hai. Page saamne " +
+                        "hai, khud try karo; na ho to Band karke batao, " +
+                        "dusra rasta (Custom Tab) tumhare faisle se aayega.")
+                flags["captcha"] == true ->
+                    setStatus("Captcha page par hai bhai — " +
                         "khud pura karo, main dekh raha hun.")
+                flags["accountTiles"] == true &&
+                    host1 == "accounts.google.com" -> {
+                    // Phase-1 me bhi single-tile click (Jad 4).
+                    if (OwnLaneEngine.clickSingleAccountTile(gemini) == "many") {
+                        setStatus("Apna account khud chuno bhai — main dekh raha hun.")
+                    }
+                }
                 flags["password"] == true || flags["email"] == true ->
                     setStatus("Google page par khud login karo bhai — " +
                         "password/OTP main padhta/save karta hi nahi.")
@@ -127,23 +192,24 @@ class SigninActivity : Activity() {
             delay(1000)
         }
         if (isFinishing || isDestroyed) return
-        verified.add("Gemini"); updateStrip()
-        setStatus("Gemini jud gaya bhai — ab Flow khud jud raha hai…")
+        markVerified("Gemini")
+        setStatus("Gemini jud gaya bhai — login pakka, API key " +
+            "check ho rahi hai, ab Flow khud jud raha hai…")
 
         // Phase 2+3: Flow, phir ChatGPT — lane dikhti hui, auto click.
         for (provider in listOf("Flow", "ChatGPT")) {
             val ok = autoJoin(provider)
             if (ok) {
-                verified.add(provider); updateStrip()
+                markVerified(provider)
             } else if (isFinishing || isDestroyed) {
                 return
             }
         }
         // Gemini dobara verify.
-        if (OwnLaneEngine.probePakka("Gemini")) verified.add("Gemini")
+        if (OwnLaneEngine.probePakka("Gemini")) markVerified("Gemini")
         updateStrip()
 
-        if (!SigninVerifyPolicy.shouldMarkLoggedIn(verified)) {
+        if (!SigninVerifyPolicy.teenoPakka(verified)) {
             // Partial: success ka jhooth nahi, lane dikhti rahe.
             val line = SigninVerifyPolicy.partialLine(verified)
             setStatus(line + "\n" + SigninVerifyPolicy.atkaLine(
@@ -174,13 +240,13 @@ class SigninActivity : Activity() {
                 }
                 for (p in SigninVerifyPolicy.TEENO) {
                     if (p !in verified && OwnLaneEngine.probePakka(p)) {
-                        verified.add(p); updateStrip()
+                        markVerified(p)
                     }
                 }
-                if (SigninVerifyPolicy.shouldMarkLoggedIn(verified)) break
+                if (SigninVerifyPolicy.teenoPakka(verified)) break
                 delay(3000)
             }
-            if (!SigninVerifyPolicy.shouldMarkLoggedIn(verified)) return
+            if (!SigninVerifyPolicy.teenoPakka(verified)) return
         }
         completeSignin()
     }
@@ -227,15 +293,15 @@ class SigninActivity : Activity() {
     private suspend fun completeSignin() {
         finishedOk = true
         JarvisBrain.markLoggedIn(true)
+        persistVerified()
+        OwnLaneEngine.flushCookies()
         setStatus("Teeno jud gaya bhai — API key check/ban rahi hai…")
         val prefs = JarvisPreferences(this)
-        // 2.3.1: purani key par "ban gayi" jhooth band — verify
-        // hamesha, line sach (nayi bani / purani verify / fail).
-        val (result, nayiKoshish) = withContext(Dispatchers.IO) {
-            runCatching { AiStudioKeyFetcher(this@SigninActivity, prefs)
-                .verifyExistingOrFetch() }.getOrNull()
-                ?: (null to true)
-        }
+        // 2.3.5: key kadam Gemini pakka par shuru ho chuka tha;
+        // yahan usi ka result lo (dobara fetch nahi). 2.3.1 sach
+        // line kayam: nayi bani / purani verify / fail.
+        startKeyKadam()
+        val (result, nayiKoshish) = keyJob?.await() ?: (null to true)
         val keyState = when {
             result is AiStudioKeyFetcher.Result.Saved && nayiKoshish ->
                 com.jarvis.autonomous.agent.MissFix231Policy
@@ -286,6 +352,8 @@ class SigninActivity : Activity() {
 
     override fun onDestroy() {
         SigninCoordinator.markOpen(false)
+        persistVerified()
+        OwnLaneEngine.flushCookies()
         // Container wapas UI ke peeche — lane/session zinda rahe.
         runCatching { OwnLaneEngine.detachContainerToDecor(this) }
         scope.cancel()

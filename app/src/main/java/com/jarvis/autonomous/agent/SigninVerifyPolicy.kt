@@ -42,19 +42,97 @@ object SigninVerifyPolicy {
         if (probe["signedIn"] == true) sanket++
         if (probe["signOut"] == true) sanket++
         if (probe["composer"] == true) sanket++
-        // Account button sabse pakka sanket hai — wo ho to 1 aur
-        // sanket ke saath pakka; bina uske 2 sanket chahiye aur
+        // 2.3.5: flags ab sirf VISIBLE element se aate hain
+        // (PROBE_JS visible() filter) — hidden sign-in button/
+        // email DOM me pada ho to veto nahi lagega (Audit A
+        // Jad 3). Account button sabse pakka sanket hai — wo
+        // ho to 1 aur sanket ke saath pakka (ChatGPT avatar+
+        // composer yahi hai); bina uske 2 sanket chahiye aur
         // composer unme akela aadhar nahi banega (guest trap).
-        return if (probe["accountBtn"] == true) sanket >= 2
-        else sanket >= 2 && probe["composer"] != true || sanket >= 3
+        // Parentheses saaf — purana `a && b || c` padhne me
+        // galti khata tha.
+        return if (probe["accountBtn"] == true) {
+            sanket >= 2
+        } else {
+            (sanket >= 2 && probe["composer"] != true) ||
+                sanket >= 3
+        }
     }
 
-    /** loggedIn sirf 3/3 par — partial par jhootha mark kabhi nahi. */
+    /**
+     * 2.3.5 (Audit A Jad 5): loggedIn = Gemini pakka — kaam
+     * ka asal aadhar wahi hai. Purana 3/3 wala niyam ChatGPT
+     * atke to asal Gemini+Flow session ko bhi "login nahi"
+     * dikhata tha. Teeno ka sach strip + [teenoPakka] alag
+     * batata hai, jhootha teeno-daava kabhi nahi.
+     */
     fun shouldMarkLoggedIn(verified: Collection<String>): Boolean =
+        "Gemini" in verified
+
+    /** Teeno pakka — success line sirf is par. */
+    fun teenoPakka(verified: Collection<String>): Boolean =
         TEENO.all { it in verified }
 
     fun isPartial(verified: Collection<String>): Boolean =
-        verified.isNotEmpty() && !shouldMarkLoggedIn(verified)
+        verified.isNotEmpty() && !teenoPakka(verified)
+
+    /** Per-provider persisted state: "Gemini,ChatGPT|12345".
+     *  Sirf naam+samay — credential kabhi nahi. */
+    fun encodeState(verified: Collection<String>, atMs: Long): String =
+        TEENO.filter { it in verified }.joinToString(",") + "|" + atMs
+
+    fun decodeState(raw: String?): Set<String> {
+        val naam = raw?.substringBefore("|")?.split(",")
+            ?.map { it.trim() }?.filter { it in TEENO }
+            ?: return emptySet()
+        return naam.toSet()
+    }
+
+    /**
+     * 2.3.5 click kram (Audit A Jad 4): Continue with Google
+     * sabse pehle, phir Sign/Log in with Google, phir akela
+     * Log in/Sign in. DOM order par bharosa band — ChatGPT
+     * par header "Log in" pehle milta tha, modal wala Google
+     * button baad me. Chhota number = pehle click.
+     */
+    fun clickPriority(text: String): Int {
+        val t = text.trim().lowercase()
+        return when {
+            t.contains("continue with google") ||
+                t.contains("google के साथ जारी") -> 0
+            t.contains("sign in with google") ||
+                t.contains("log in with google") ||
+                t.contains("google se sign in") ||
+                t.contains("google se login") -> 1
+            t == "sign in" || t == "log in" || t == "login" ||
+                t.contains("साइन इन") || t.contains("लॉग इन") -> 2
+            else -> 99
+        }
+    }
+
+    /**
+     * 2.3.5 SIGNIN_PROBE diagnostic (Audit A Jad 7): host +
+     * flags + UA mode + profile + container parent. Credential/
+     * cookie value kabhi nahi — password/email flag bhi nahi
+     * likhte (sirf haalat ke sanket). Signed log export me ye
+     * dikhe to phone report se hi jad padhi jayegi.
+     */
+    fun probeDiagLine(
+        provider: String,
+        host: String,
+        flags: Map<String, Boolean>,
+        uaMode: String,
+        profile: String,
+        containerAttached: Boolean
+    ): String {
+        val sanket = listOf(
+            "captcha", "secureBlock", "signInButton", "accountBtn",
+            "signedIn", "signOut", "composer", "accountTiles"
+        ).joinToString(" ") { k -> "$k=${if (flags[k] == true) 1 else 0}" }
+        return "SIGNIN_PROBE provider=$provider host=$host " +
+            "$sanket ua=$uaMode profile=$profile " +
+            "container=${if (containerAttached) 1 else 0}"
+    }
 
     /** Agla phase — jo bacha hai wahi, kram Gemini/Flow/ChatGPT. */
     fun nextProvider(verified: Collection<String>): String? =
@@ -77,7 +155,8 @@ object SigninVerifyPolicy {
     }
 
     fun startLine(): String =
-        "Pura browser khul raha hai bhai — yehi kaam wala browser hai. " +
+        "Pura browser khul raha hai bhai — yehi ek hi browser hai, " +
+            "Browser tab ke tab bhi isi ke hain, login session ek hi jagah. " +
             "Google page par khud login karo (password/OTP/captcha tum khud, " +
             "main padhta/save karta hi nahi). Ek login se Gemini, Flow aur " +
             "ChatGPT teeno khud jud jayenge, phir API key khud ban ke set hogi."

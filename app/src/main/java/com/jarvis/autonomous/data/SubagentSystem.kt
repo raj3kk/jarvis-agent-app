@@ -135,7 +135,12 @@ object SubagentSystem {
         val constraints: String = "",
         val callBudget: Int = role.maxCalls,
         val depth: Int = 1,
-        val sectionId: String = "default"
+        val sectionId: String = "default",
+        // 2.3.5 Brief typed (Audit D P3): sources + kya-nahi +
+        // report-format lazmi, depth 1 bandha.
+        val sources: String = "",
+        val kyaNahi: String = "",
+        val reportFormat: String = ""
     )
 
     data class RawResult(
@@ -189,6 +194,9 @@ object SubagentSystem {
         b.depth > 1 -> "nesting band hai — subagent subagent nahi banayega (depth=${b.depth})"
         b.callBudget < 0 -> "call budget negative hai"
         b.callBudget > b.role.maxCalls -> "call budget role cap se zyada hai (${b.callBudget}>${b.role.maxCalls})"
+        b.sources.isBlank() -> "brief sources khaali hai — subagent andhere me khojega"
+        b.kyaNahi.isBlank() -> "brief kya-nahi khaali hai — seema bandhi nahi hai"
+        b.reportFormat.isBlank() -> "brief report-format khaali hai — report hi deliverable hai"
         else -> safetyBlock(b.goal)
     }
 
@@ -240,7 +248,10 @@ object SubagentSystem {
                 id = "sa-$nowMs-${i + 1}", parentGoal = goal, role = role,
                 goal = g, doneBar = doneBarFor(role, g),
                 inputs = "Parent goal: $goal",
-                constraints = "Safety line: paisa/PIN/OTP/captcha/send/post auto nahi. Saboot bina done nahi."
+                constraints = "Safety line: paisa/PIN/OTP/captcha/send/post auto nahi. Saboot bina done nahi.",
+                sources = "Parent goal + section context",
+                kyaNahi = "Paisa/OTP/captcha/send/delete khud nahi; subagent team nahi banayega",
+                reportFormat = "Status + saboot (typed) + bacha kaam naam se"
             )
         }
         if (briefs.size >= 2) {
@@ -248,7 +259,10 @@ object SubagentSystem {
                 id = "sa-$nowMs-check", parentGoal = goal, role = Role.CHECKER,
                 goal = "Sab worker result jaancho: $goal",
                 doneBar = doneBarFor(Role.CHECKER, goal),
-                inputs = "Worker goals: " + workerGoals.joinToString(" | ")
+                inputs = "Worker goals: " + workerGoals.joinToString(" | "),
+                sources = "Worker result + typed saboot",
+                kyaNahi = "Khaali saboot par pass nahi; khud kaam dobara nahi",
+                reportFormat = "Checker verdict pass/fail + wajah"
             )
         }
         val total = briefs.sumOf { it.callBudget }.coerceAtMost(TOTAL_BUDGET)
@@ -367,6 +381,19 @@ object SubagentSystem {
                 weak.joinToString(", ") +
                 " — saboot/status pura nahi, done nahi mana."
         }
+    }
+
+    /**
+     * 2.3.5 checker typed saboot: string line ki jagah typed
+     * (test/file/status/screen) — khaali par pass kabhi nahi.
+     */
+    fun checkerVerdictTyped(
+        saboot: List<com.jarvis.autonomous.agent
+            .MusePattern235.TypedSaboot>
+    ): Pair<Boolean, String> {
+        val v = com.jarvis.autonomous.agent.MusePattern235
+            .checkerTyped(saboot)
+        return v.pass to v.wajah
     }
 
     // ---------- Context/Memory Keeper (blackboard, deterministic) ----------

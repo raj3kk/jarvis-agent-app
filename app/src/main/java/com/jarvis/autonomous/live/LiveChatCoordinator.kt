@@ -21,14 +21,14 @@ import com.jarvis.autonomous.voice.SwaraTtsClient
  * hub. The Live tab collects [messages]; [LiveStreamService]
  * starts/stops the poller with the stream.
  *
- * Flow: poll `liveChatMessages.list` every 10 s while LIVE →
+ * Flow: poll `liveChat/messages.list` server pollingInterval se while LIVE →
  * dedupe by id → show in the Live tab → worth-answering messages
  * (a question, or addressed to Jarvis) get a VOICE reply spoken
  * into the stream (LLM short answer → Swara TTS → the v1 tap).
  * A TEXT reply to the chat is never automatic: the Live tab's
  * "Chat me jawab do" button + confirm dialog is the SL-13
  * per-message approval, and only then does [postChatReply] call
- * `liveChatMessages.insert`.
+ * `liveChat/messages.insert`.
  *
  * Token (deferred, honest): [tokenProvider] is null today — the
  * hub has no YouTube OAuth scope and the GCP project has no
@@ -92,10 +92,17 @@ object LiveChatCoordinator {
         val appContext = context.applicationContext
         pollJob = scope.launch {
             val client = LiveChatClient(tokenProvider ?: { null })
+            var pageToken: String? = null
+            var nextDelayMs = LiveChatPolicy.POLL_INTERVAL_MS
             while (isActive) {
-                when (val result = client.listMessages(chatId)) {
+                when (val result = client.listMessages(chatId, pageToken)) {
                     is LiveChatClient.ListResult.Success -> {
                         consecutiveNetFailures = 0
+                        // 2.3.5: nextPageToken aage, server
+                        // pollingInterval maano (quota sach).
+                        pageToken = result.nextPageToken
+                        nextDelayMs = LiveChatPolicy
+                            .pollDelayMs(result.pollingIntervalMs)
                         onNewMessages(result.messages, autoReply, appContext)
                     }
                     is LiveChatClient.ListResult.NoToken -> {
@@ -123,7 +130,7 @@ object LiveChatCoordinator {
                         }
                     }
                 }
-                delay(LiveChatPolicy.POLL_INTERVAL_MS)
+                delay(nextDelayMs)
             }
         }
     }

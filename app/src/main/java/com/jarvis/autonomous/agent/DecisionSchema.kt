@@ -41,13 +41,13 @@ import org.json.JSONObject
  */
 object DecisionSchema {
 
-    /** The 65 actions parseDecisionJson accepts (exact strings). */
+    /** The 70 actions parseDecisionJson accepts (exact strings). */
     val ACTIONS: List<String> = listOf(
         "NONE", "OPEN_APP", "YOUTUBE_SEARCH", "YOUTUBE_PLAY",
         "WHATSAPP_SEND", "OPEN_URL", "OPEN_BROWSER", "BROWSER_CLICK",
         "BROWSER_AGENT",
         "REPLY_NOTIFICATION", "TAP_NODE", "TAP_XY", "LONG_PRESS_XY",
-        "TYPE_TEXT", "SCROLL", "NAVIGATE", "MEDIA_CONTROL",
+        "TYPE_TEXT", "SCROLL", "SWIPE", "NAVIGATE", "MEDIA_CONTROL",
         "COPY_CLIPBOARD", "WAIT", "PASTE_CLIPBOARD", "FLASHLIGHT",
         "VOLUME", "CALL", "SET_ALARM", "SAVE_MEMORY",
         "CREATE_PROJECT", "WRITE_PROJECT_FILE", "RESUME_TASK",
@@ -202,6 +202,8 @@ object DecisionSchema {
             put("nodeId", intProp())
             put("x", intProp())
             put("y", intProp())
+            put("endX", intProp())
+            put("endY", intProp())
             put("text", stringProp())
             put("pressEnter", boolProp())
             put("direction", stringProp())

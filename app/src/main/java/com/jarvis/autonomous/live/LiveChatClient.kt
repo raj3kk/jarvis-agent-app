@@ -14,10 +14,10 @@ import java.time.Instant
  * (CI + phone checks); the harness tests [parseListResponse] and
  * the request shapes.
  *
- * Endpoints (research §4, L2):
- * - list: GET liveChatMessages?liveChatId&part=snippet,authorDetails
- *   — 5 quota units per page.
- * - insert: POST liveChatMessages?part=snippet with
+ * Endpoints (2.3.5 Audit C G2 fix — official path):
+ * - list: GET liveChat/messages?liveChatId&part=snippet,authorDetails
+ *   — 5 quota units per page, maxResults 200 (range 200-2000).
+ * - insert: POST liveChat/messages?part=snippet with
  *   snippet{liveChatId, type:textMessageEvent,
  *   textMessageDetails{messageText}} — 20 units.
  *
@@ -34,6 +34,8 @@ class LiveChatClient(private val tokenProvider: () -> String?) {
         data class Success(
             val messages: List<LiveChatMessage>,
             val nextPageToken: String?,
+            /** Server ka pollingIntervalMillis (0 = nahi aaya). */
+            val pollingIntervalMs: Long = 0L,
         ) : ListResult()
         /** No OAuth token (YouTube scope not granted yet). */
         object NoToken : ListResult()
@@ -60,7 +62,7 @@ class LiveChatClient(private val tokenProvider: () -> String?) {
             query.append("&pageToken=").append(enc(pageToken))
         }
         return runCatching {
-            val conn = URL("$BASE_URL/liveChatMessages?$query").openConnection()
+            val conn = URL("$BASE_URL/${LiveChatPolicy.LIST_PATH}?$query").openConnection()
                 as HttpURLConnection
             conn.requestMethod = "GET"
             conn.setRequestProperty("Authorization", "Bearer $token")
@@ -73,7 +75,7 @@ class LiveChatClient(private val tokenProvider: () -> String?) {
                 return ListResult.HttpError(code, body.take(200))
             }
             val (messages, next) = parseListResponse(body)
-            ListResult.Success(messages, next)
+            ListResult.Success(messages, next, parsePollingIntervalMs(body))
         }.getOrElse { e ->
             ListResult.NetworkError(e.javaClass.simpleName)
         }
@@ -96,7 +98,7 @@ class LiveChatClient(private val tokenProvider: () -> String?) {
                     })
                 })
             }.toString()
-            val conn = URL("$BASE_URL/liveChatMessages?part=snippet").openConnection()
+            val conn = URL("$BASE_URL/${LiveChatPolicy.INSERT_PATH}?part=snippet").openConnection()
                 as HttpURLConnection
             conn.requestMethod = "POST"
             conn.doOutput = true
@@ -131,7 +133,13 @@ class LiveChatClient(private val tokenProvider: () -> String?) {
         const val CONNECT_TIMEOUT_MS = 10_000
         const val READ_TIMEOUT_MS = 15_000
 
-        /** Parses a liveChatMessages.list response into messages +
+        /** Server pollingIntervalMillis — galat/absent par 0. */
+        fun parsePollingIntervalMs(json: String): Long =
+            runCatching {
+                JSONObject(json).optLong("pollingIntervalMillis", 0L)
+            }.getOrDefault(0L)
+
+        /** Parses a liveChat/messages.list response into messages +
          *  nextPageToken. Never throws on a malformed body — a bad
          *  page yields an empty list (the poller retries next
          *  round). Message text is viewer content: never logged

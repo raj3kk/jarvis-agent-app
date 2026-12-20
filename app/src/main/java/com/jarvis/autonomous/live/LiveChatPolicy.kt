@@ -59,8 +59,55 @@ object LiveChatPolicy {
     /** A spoken reply is short — the stream is not a chat room. */
     const val MAX_REPLY_CHARS = 200
 
-    /** Max results per list page (API max is 200; 50 is enough). */
-    const val PAGE_SIZE = 50
+    /**
+     * 2.3.5 (Audit C G2): official maxResults range 200-2000
+     * hai — purana 50 bhejne par 400 aata. 200 sabse chhota
+     * sahi maan, dedupe pehle se hai.
+     */
+    const val PAGE_SIZE = 200
+
+    /** 2.3.5: official endpoint path (purana liveChatMessages
+     *  galat tha — token milte hi 404 phat-ta). */
+    const val LIST_PATH = "liveChat/messages"
+    const val INSERT_PATH = "liveChat/messages"
+
+    /**
+     * Server ka pollingIntervalMillis maano (quota+latency):
+     * floor 5s, cap 30s, absent/galat par purana 10s.
+     */
+    fun pollDelayMs(serverIntervalMs: Long): Long = when {
+        serverIntervalMs <= 0L -> POLL_INTERVAL_MS
+        else -> serverIntervalMs.coerceIn(5_000L, 30_000L)
+    }
+
+    /**
+     * 2.3.5 jawab safety parat (Audit C S2): viewer ke sawaal
+     * se LLM jawab me link/phone/personal detail aaye to rok
+     * do — stream me kabhi na bole, chat me kabhi na likhe.
+     */
+    fun replySafe(text: String): Boolean {
+        val t = text.lowercase()
+        if ("http://" in t || "https://" in t || "www." in t) return false
+        if (Regex("""\b\d[\d\s-]{8,}\d\b""").containsMatchIn(t)) return false
+        if (Regex("""[\w.]+@[\w.]+\.[a-z]{2,}""").containsMatchIn(t)) return false
+        return true
+    }
+
+    enum class LiveTrigger { CONFIRM_DIALOG, STOP_NOW }
+
+    /**
+     * Voice/agent se live: shuru hamesha confirm DIALOG se —
+     * voice "haan" akela kabhi kaafi nahi (galti se suna
+     * "live jao" public ho jayega). STOP bina confirm —
+     * rokna hamesha safe hai.
+     */
+    fun liveTriggerDecision(
+        action: String,
+        voiceConfirmed: Boolean
+    ): LiveTrigger =
+        if (action.trim().lowercase() in setOf("stop", "band", "roko"))
+            LiveTrigger.STOP_NOW
+        else LiveTrigger.CONFIRM_DIALOG
 
     private val QUESTION_WORDS = listOf(
         "kya", "kaise", "kab", "kahan", "kyun", "kaun", "kitna",
@@ -109,6 +156,9 @@ object LiveChatPolicy {
     fun sanitizeReply(text: String): String {
         val clean = text.trim().replace(Regex("\\s+"), " ")
         if (clean.isEmpty()) return ""
+        // 2.3.5: link/phone/email wala jawab stream/chat me
+        // kabhi nahi — khaali matlab caller chup rahe.
+        if (!replySafe(clean)) return ""
         return if (clean.length <= MAX_REPLY_CHARS) clean
         else clean.take(MAX_REPLY_CHARS - 1).trimEnd() + "…"
     }

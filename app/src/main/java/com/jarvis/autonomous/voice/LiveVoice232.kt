@@ -79,7 +79,23 @@ object LiveVoice232 {
             "canvas par asal drawing banao (commands JSON array, " +
             "coords 0-1000). Alag browser " +
             "full-screen dikhana ho to open_browser_fullscreen " +
-            "tool bulao — wahi kaam wala browser saamne khulega."
+            "tool bulao — wahi ek browser saamne khulega. " +
+            "Phone haath asal hai: app/game kholna ho to " +
+            "open_app, screen dekhna ho to screen_dekho, tap " +
+            "tap_screen (0-1000 coord), swipe swipe_screen, " +
+            "back press_back. Game khelo to pehle open_app " +
+            "game=true, phir screen_dekho, phir tap/swipe ek-ek " +
+            "kadam — turn-based game chalega, tez reflex game " +
+            "ka jhootha vaada mat karo. Paisa/delete button par " +
+            "pehle confirm. YouTube live audience ke liye " +
+            "youtube_live start — confirm dialog user screen " +
+            "par dabayega, voice haan se akela live kabhi nahi; " +
+            "live band youtube_live stop turant. Stream key " +
+            "kabhi mat maango. Jo bolo wahi chat me dikhega " +
+            "(shown=spoken) — isliye har jawab awaaz me pura " +
+            "bolo, aadha likh ke chup mat raho; samajh na aaye " +
+            "to sach bolo aur ek sawaal poochho, khamoshi " +
+            "kabhi nahi."
 
     /**
      * CEO 07:57: full-screen browser ke liye provider naam
