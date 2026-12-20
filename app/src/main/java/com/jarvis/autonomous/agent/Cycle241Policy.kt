@@ -168,5 +168,7 @@ object Support241 {
  * (MainActivity onResume/onPause). Ticker ka
  * userDekhRaha hardcode false tha; ab asal haalat. */
 object AppDekh241 {
-    @Volatile var screenParHai: Boolean = false
+    // Process shuru par activity saamne hoti hai;
+    // onPause band karta hai, onResume chalu.
+    @Volatile var screenParHai: Boolean = true
 }

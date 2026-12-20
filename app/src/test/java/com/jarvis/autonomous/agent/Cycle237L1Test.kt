@@ -155,6 +155,6 @@ class Cycle237L1Test {
         }.readText()
         assertFalse(coord.contains("LiveChatGeminiBridge"))
         assertFalse(coord.contains("sendText("))
-        assertTrue(coord.contains("SwaraTtsClient.speak"))
+        assertTrue(coord.contains("boloFallback"))
     }
 }
