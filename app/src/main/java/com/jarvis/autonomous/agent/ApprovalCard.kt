@@ -4,6 +4,7 @@ import java.security.MessageDigest
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.CompletableDeferred
 
 /** 2.3.6 L4: ek ApprovalCard — consume-once token, actionHash
  * bandha, expiry, STOP cancel, queue. Model ka confirmed=true
@@ -56,6 +57,11 @@ object ApprovalGate {
     private var counter = 0L
     // Approve hone par ek baar chalne wala bandha kaam (id -> kaam).
     private val work = mutableMapOf<String, suspend () -> String>()
+    // 2.3.9 checker B2/M1: plan handler (DELEGATE/HIDDEN risky)
+    // screen-tap ka intezaar karta hai — approve par bandha kaam
+    // waiter ko true karta hai; reject/expire/STOP par yahan se
+    // false. Voice haan waiter ko kabhi nahi kholta.
+    private val waiters = mutableMapOf<String, CompletableDeferred<Boolean>>()
 
     private val _pendingFlow = MutableStateFlow<Request?>(null)
     /** UI host isi ko dekhta hai — card screen par asal dikhe. */
@@ -97,6 +103,17 @@ object ApprovalGate {
         work[id] = kaam
     }
 
+    /** Handler ke liye intezaar bandho: approve+bandha kaam
+     * chale tabhi true (kaam khud waiter pura kare), reject/
+     * expire/STOP par false. Ek card ek waiter. */
+    @Synchronized
+    fun waiter(id: String): CompletableDeferred<Boolean> =
+        waiters.getOrPut(id) { CompletableDeferred() }
+
+    private fun waiterNa(id: String) {
+        waiters.remove(id)?.complete(false)
+    }
+
     /** Bandha kaam ek baar uthao (consume) — dobara null. */
     @Synchronized
     fun takeWork(id: String): (suspend () -> String)? = work.remove(id)
@@ -113,12 +130,13 @@ object ApprovalGate {
     private fun expire(nowMs: Long) {
         while (pending != null && pending!!.expiresAtMs < nowMs) {
             work.remove(pending!!.id)
+            waiterNa(pending!!.id)
             pending = queue.removeFirstOrNull()
         }
         // Queue ke andar ke expired bhi saaf (beech wale bhi).
         val mare = queue.filter { it.expiresAtMs < nowMs }
         if (mare.isNotEmpty()) {
-            mare.forEach { work.remove(it.id) }
+            mare.forEach { work.remove(it.id); waiterNa(it.id) }
             queue.removeAll(mare.toSet())
         }
     }
@@ -151,6 +169,7 @@ object ApprovalGate {
     @Synchronized fun reject(id: String): Boolean {
         if (pending?.id != id) return false
         work.remove(id)
+        waiterNa(id)
         pending = queue.removeFirstOrNull()
         expire(System.currentTimeMillis())
         publish()
@@ -162,6 +181,8 @@ object ApprovalGate {
         pending = null
         queue.clear()
         work.clear()
+        waiters.values.forEach { it.complete(false) }
+        waiters.clear()
         publish()
     }
 

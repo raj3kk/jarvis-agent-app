@@ -28,11 +28,14 @@ class AuditFix2100Test {
         assertTrue(28 in grouped)
     }
 
-    @Test fun uiContracts0Se30() {
-        assertEquals((0..30).toList(), UiContracts.tabIds())
+    @Test fun uiContracts0Se29() {
+        // 2.3.9: tab 30 Brain Test gaya, AI Brain (2) me mila.
+        assertEquals((0..29).toList(), UiContracts.tabIds())
         assertTrue(UiContracts.validate().isEmpty())
         assertEquals("Subagent Team", UiContracts.contractFor(28)?.tabName)
-        assertEquals("Brain Test", UiContracts.contractFor(30)?.tabName)
+        assertEquals(null, UiContracts.contractFor(30))
+        assertTrue(UiContracts.agentActions(2)
+            .any { it.name == "brainTestSend" })
     }
 
     @Test fun queueNestedDeadlockNahi() = runBlocking {

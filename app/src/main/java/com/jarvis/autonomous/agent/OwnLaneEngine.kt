@@ -12,6 +12,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import androidx.core.content.FileProvider
+import com.jarvis.autonomous.browser.EkHost239
 import com.jarvis.autonomous.browser.EkStrip236
 import com.jarvis.autonomous.browser.JarvisBrowserSetup
 import com.jarvis.autonomous.browser.JarvisCookieLogin
@@ -229,7 +230,7 @@ object OwnLaneEngine {
         }
         return withContext(Dispatchers.Main) {
             lanes[key]?.let { return@withContext it }
-            val wv = WebView(activity)
+            val wv = EkHost239.create(activity)
             wv.layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT)
@@ -315,16 +316,48 @@ object OwnLaneEngine {
                     resultMsg: android.os.Message?
                 ): Boolean {
                     val parent = view ?: return false
-                    val child = WebView(parent.context)
+                    val child = EkHost239.create(parent.context)
                     child.layoutParams = FrameLayout.LayoutParams(
                         FrameLayout.LayoutParams.MATCH_PARENT,
                         FrameLayout.LayoutParams.MATCH_PARENT)
-                    runCatching {
-                        if (androidx.webkit.WebViewFeature.isFeatureSupported(
-                                androidx.webkit.WebViewFeature.MULTI_PROFILE)) {
-                            val name = androidx.webkit.WebViewCompat
+                    // 2.3.9 checker minor (B1 wala hi leak,
+                    // chhota rasta): popup child ka profile
+                    // parent jaisa pakka na ho to child destroy
+                    // + popup mana — guest parent ka child
+                    // default/login jar par kabhi nahi. Multi-
+                    // profile hi na ho to parent bhi default
+                    // jar par hai (guest lane pehle hi rukti
+                    // hai), tab child wahi jar = sahi.
+                    val popupMulti = runCatching {
+                        androidx.webkit.WebViewFeature
+                            .isFeatureSupported(
+                                androidx.webkit.WebViewFeature
+                                    .MULTI_PROFILE)
+                    }.getOrDefault(false)
+                    if (popupMulti) {
+                        var popupSetOk = false
+                        var popupAsal: String? = null
+                        val parentNaam = runCatching {
+                            androidx.webkit.WebViewCompat
                                 .getProfile(parent).name
-                            androidx.webkit.WebViewCompat.setProfile(child, name)
+                        }.getOrNull()
+                        if (parentNaam != null) {
+                            popupSetOk = runCatching {
+                                androidx.webkit.WebViewCompat
+                                    .setProfile(child, parentNaam)
+                                popupAsal = androidx.webkit
+                                    .WebViewCompat
+                                    .getProfile(child).name
+                                true
+                            }.getOrDefault(false)
+                        }
+                        if (!PlanHandler239.popupChale(
+                                popupSetOk, parentNaam, popupAsal)) {
+                            runCatching { child.destroy() }
+                            JarvisStateRepository.addDiagnostic(
+                                "brain", "OWN_LANE_POPUP_PROFILE_FAIL",
+                                "popup child profile fail, popup roka")
+                            return false
                         }
                     }
                     child.settings.apply {

@@ -26,6 +26,10 @@ class GameLoop(
         var kadam = 0
         val history = mutableListOf<Pair<String, FrameDiffPolicy.Verdict>>()
         var stuckChaalDi = false
+        // 2.3.9 A4 canvas aankh: pichla model-ko-bheja frame
+        // + lagatar wahi-frame ginati (gate ka hisaab).
+        var lastModelGray: IntArray? = null
+        var wahiLagatar = 0
         while (true) {
             GameLoopPolicy.budgetKhatm(kadam, nowMs() - start, budget)?.let {
                 return Result(kadam, it)
@@ -39,6 +43,22 @@ class GameLoop(
             if (!GameLoopPolicy.mayProceed(GameLoopPolicy.Phase.DECIDE, isStopped())) {
                 return Result(kadam, "STOP — game ruk gaya bhai ($kadam kadam).")
             }
+            // 2.3.9 A4: canvas aankh gate — frame lagatar wahi
+            // ho to model ko dobara nahi bhejte, sach rukte hain.
+            val aankh = CanvasAankh239.faisla(lastModelGray, pre2, wahiLagatar)
+            if (aankh == CanvasAankh239.Faisla.ROKO_FRAME_WAHI) {
+                return Result(kadam, CanvasAankh239.sachLine(aankh) +
+                    " ($kadam kadam).")
+            }
+            if (aankh == CanvasAankh239.Faisla.FRAME_NAHI_MILA) {
+                // 2.3.9 checker M2 FAIL-CLOSED: frame nahi
+                // mila to decide/act band — andha tap kabhi
+                // nahi, sach rukna hi hai.
+                return Result(kadam, CanvasAankh239.sachLine(aankh) +
+                    " Bina dekhe tap nahi karunga bhai, ruk gaya" +
+                    " ($kadam kadam).")
+            }
+            lastModelGray = pre2
             // 2.3.7: decide deadline asal — atka decide loop ko
             // hamesha ke liye nahi rokega; timeout = stuck sach.
             val action = withTimeoutOrNull(
@@ -63,6 +83,8 @@ class GameLoop(
             delay(300)
             val post = captureGray()
             val verdict = FrameDiffPolicy.verdict(pre1, pre2, post)
+            wahiLagatar = if (verdict == FrameDiffPolicy.Verdict.WAHI)
+                wahiLagatar + 1 else 0
             history.add(action to verdict)
             onKadam("Kadam $kadam: $action ${if (ok) "laga" else "fail"} — ${FrameDiffPolicy.sachLine(verdict)}")
             if (GameLoopPolicy.isStuck(history)) {

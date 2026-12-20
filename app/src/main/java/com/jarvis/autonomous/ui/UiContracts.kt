@@ -71,7 +71,10 @@ data class UiContract(
 object UiContracts {
 
     /** Tabs 0..17 live in this tree (15 Automation, 16 Phone Control — 1.65.0; 17 Jarvis Home — 1.68.0 amendment). */
-    val EXPECTED_TAB_IDS: List<Int> = (0..30).toList()
+    // 2.3.9 checker minor: tab 30 (Brain Test alag section)
+    // gaya — BrainTest AI Brain (tab 2) ke andar mila hai,
+    // isliye expected 0..29 aur purana contract saaf.
+    val EXPECTED_TAB_IDS: List<Int> = (0..29).toList()
 
     val ALL: List<UiContract> = listOf(
         UiContract(
@@ -151,7 +154,8 @@ object UiContracts {
                 UiAction("toggleSafeMode", "Turn Safe Mode (payment & delete guard) on or off.", "JarvisPreferences"),
                 UiAction("toggleSpeakEveryUpdate", "Speak every update (slower) or only final results (fast).", "JarvisPreferences"),
                 UiAction("toggleLiveMode", "Turn Gemini Live real-time conversation on or off.", "JarvisPreferences"),
-                UiAction("toggleWakeWord", "Turn the 'Hey Jarvis' wake word on or off.", "JarvisPreferences")
+                UiAction("toggleWakeWord", "Turn the 'Hey Jarvis' wake word on or off.", "JarvisPreferences"),
+                UiAction("brainTestSend", "Brain chat/image/file test, teeno signin status, live asal browser preview (2.3.9: AI Brain ke andar mila, alag tab 30 gaya).", "BrainAdapter")
             ),
             stateSources = listOf("JarvisPreferences"),
             notes = "Settings are the user's preferences — the agent reads them, and changes only what the user asked for."
@@ -493,16 +497,6 @@ object UiContracts {
             stateSources = listOf("LogBook1980"),
             notes = "2.1.0 contract; asal screen ui/LogsScreen.kt hai."
         ),
-        // 2.1.0 F-02: contract 19-30 (gate 0-18 par atka tha).
-        UiContract(
-            tabId = 30, tabName = "Brain Test", screenFile = "ui/BrainTestScreen.kt",
-            actions = listOf(
-                UiAction("brainTestSend", "Brain chat/image/file test, teeno signin status, live asal browser preview.", "BrainAdapter"),
-                UiAction("openTab30", "Drawer se ye section kholo.", "MainActivity selectedTab")
-            ),
-            stateSources = listOf("BrainAdapter"),
-            notes = "2.1.0 contract; asal screen ui/BrainTestScreen.kt hai."
-        )
     )
 
     /** The contract for a tab, or null when the tab has none (a gate failure). */

@@ -472,6 +472,23 @@ class JarvisJobEngine(private val ctx: Context) {
         /** Clamp one `wait` step's ms into [0, MAX_WAIT_MS_PER_STEP]. Pure — covered by unit tests. */
         fun capWaitMs(requestedMs: Long): Long = requestedMs.coerceIn(0L, MAX_WAIT_MS_PER_STEP)
 
+        /** 2.3.9 checker RE-GATE-3 B2-bacha2: JS single-quote
+         * string ke andar jaane wala text escape — backslash
+         * PEHLE, phir quote/newline/CR/U+2028/U+2029. Sirf
+         * `'` escape karne se text `x\');EVIL();//` string
+         * tod kar manchaaha code chala deta tha (wait_text/
+         * assert_text padhna maane jate hain, isliye ye
+         * injection hidden paisa-act ban sakta tha). Pure —
+         * unit test hai. Har jagah jahan step text/selector
+         * JS string me jata hai yahi lagta hai. */
+        fun jsStringEscape(text: String): String = text
+            .replace("\\", "\\\\")
+            .replace("'", "\\'")
+            .replace("\n", "\\n")
+            .replace("\r", "\\r")
+            .replace("\u2028", "\\u2028")
+            .replace("\u2029", "\\u2029")
+
         /** True when an extract decoded value carries no data: blank,
          *  JS `undefined`, or a JS error object. Pure — covered by
          *  unit tests. */
@@ -1523,7 +1540,7 @@ class JarvisJobEngine(private val ctx: Context) {
                         }
                         "wait" -> delay(capWaitMs(s.optLong("ms", 2000)))
                         "wait_text" -> {
-                            val t = s.getString("text").replace("'", "\\'")
+                            val t = jsStringEscape(s.getString("text"))
                             waitFor(
                                 wv,
                                 "document.body && document.body.innerText.includes('$t')",
@@ -1531,7 +1548,7 @@ class JarvisJobEngine(private val ctx: Context) {
                             )
                         }
                         "assert_text" -> {
-                            val t = s.getString("text").replace("'", "\\'")
+                            val t = jsStringEscape(s.getString("text"))
                             val r = evalJs(
                                 wv,
                                 "!!(document.body && document.body.innerText.includes('$t'))"
@@ -1539,7 +1556,7 @@ class JarvisJobEngine(private val ctx: Context) {
                             if (r != "true") throw JobFailed("assert_text missing: $t")
                         }
                         "click_text" -> {
-                            val t = s.getString("text").replace("'", "\\'")
+                            val t = jsStringEscape(s.getString("text"))
                             val timeout = s.optLong("timeout_ms", 15000)
                             // 1.43.0 (F-7): baseline for the post-click change probe.
                             val beforeClick = pageFingerprint(wv)
@@ -1565,9 +1582,8 @@ class JarvisJobEngine(private val ctx: Context) {
                             waitForPageChange(wv, beforeClick)
                         }
                         "type" -> {
-                            val sel = s.getString("selector").replace("'", "\\'")
-                            val text = s.getString("text")
-                                .replace("\\", "\\\\").replace("'", "\\'").replace("\n", "\\n")
+                            val sel = jsStringEscape(s.getString("selector"))
+                            val text = jsStringEscape(s.getString("text"))
                             // 1.28.5 (E1): the eval result used to be
                             // discarded — a missing field returned
                             // 'no-el' and the step was still marked
@@ -1658,7 +1674,7 @@ class JarvisJobEngine(private val ctx: Context) {
                             // onShowFileChooser signals the latch that
                             // awaitFile() is waiting on.
                             JarvisUploadBridge.arm()
-                            val sel = s.optString("selector", "input[type=file]").replace("'", "\\'")
+                            val sel = jsStringEscape(s.optString("selector", "input[type=file]"))
                             val r = evalJs(
                                 wv,
                                 "(function(){var el=document.querySelector('$sel');if(!el)return 'no-el';el.click();return 'clicked';})()"
@@ -1704,7 +1720,7 @@ class JarvisJobEngine(private val ctx: Context) {
                                 Intent.FLAG_GRANT_READ_URI_PERMISSION
                             )
                             JarvisUploadBridge.armWithUri(uri)
-                            val sel = s.optString("selector", "input[type=file]").replace("'", "\\'")
+                            val sel = jsStringEscape(s.optString("selector", "input[type=file]"))
                             val r = decodeJsResult(
                                 evalJs(
                                     wv,
@@ -1806,7 +1822,7 @@ class JarvisJobEngine(private val ctx: Context) {
                                 // DownloadListener (set in
                                 // makeWebView). The latch is armed
                                 // fresh per step, BEFORE the click.
-                                val sel = s.getString("selector").replace("'", "\\'")
+                                val sel = jsStringEscape(s.getString("selector"))
                                 val clickJs = "(function(){var el=document.querySelector('$sel');if(!el)return 'no-el';el.click();return 'clicked';})()"
                                 if (!ownsWebView) {
                                     // External tab: the tab's own
@@ -1857,7 +1873,7 @@ class JarvisJobEngine(private val ctx: Context) {
                                     else -> throw JobFailed("scroll failed: to must be top/bottom, got '${s.optString("to")}'")
                                 }
                                 else -> {
-                                    val sel = s.getString("selector").replace("'", "\\'")
+                                    val sel = jsStringEscape(s.getString("selector"))
                                     "(function(){var el=document.querySelector('$sel');if(!el)return 'no-el';el.scrollIntoView();return 'scrolled';})()"
                                 }
                             }
@@ -1874,9 +1890,8 @@ class JarvisJobEngine(private val ctx: Context) {
                             // <select> with no such option silently
                             // keeps its old value), then fire input +
                             // change so frameworks notice.
-                            val sel = s.getString("selector").replace("'", "\\'")
-                            val value = s.optString("value")
-                                .replace("\\", "\\\\").replace("'", "\\'")
+                            val sel = jsStringEscape(s.getString("selector"))
+                            val value = jsStringEscape(s.optString("value"))
                             val r = decodeJsResult(
                                 evalJs(
                                     wv, """
@@ -1903,7 +1918,7 @@ class JarvisJobEngine(private val ctx: Context) {
                             // buttons, div-clickables, any element a
                             // text match never finds. Polls like
                             // click_text (the element may render late).
-                            val sel = s.getString("selector").replace("'", "\\'")
+                            val sel = jsStringEscape(s.getString("selector"))
                             val timeout = s.optLong("timeout_ms", 15000)
                             // 1.43.0 (F-7): baseline for the post-click change probe.
                             val beforeClick = pageFingerprint(wv)
@@ -1930,7 +1945,7 @@ class JarvisJobEngine(private val ctx: Context) {
                             // page's handlers; setting .checked
                             // directly would not. Already-correct
                             // state is a no-op, never a second click.
-                            val sel = s.getString("selector").replace("'", "\\'")
+                            val sel = jsStringEscape(s.getString("selector"))
                             val want = s.optBoolean("checked", true)
                             val r = decodeJsResult(
                                 evalJs(
@@ -1984,7 +1999,7 @@ class JarvisJobEngine(private val ctx: Context) {
                             // by exact visible text. Polls like
                             // click_text (the link may render late).
                             val index = s.optInt("index", -1)
-                            val text = s.optString("text", "").replace("'", "\\'")
+                            val text = jsStringEscape(s.optString("text", ""))
                             val timeout = s.optLong("timeout_ms", 15000)
                             // 1.43.0 (F-7): baseline for the post-click change probe.
                             val beforeClick = pageFingerprint(wv)
@@ -2353,7 +2368,7 @@ class JarvisJobEngine(private val ctx: Context) {
                             val text = if (s.has("text")) {
                                 s.optString("text", "")
                             } else {
-                                val sel = s.getString("selector").replace("'", "\\'")
+                                val sel = jsStringEscape(s.getString("selector"))
                                 decodeJsResult(
                                     evalJs(
                                         wv,
@@ -2388,10 +2403,10 @@ class JarvisJobEngine(private val ctx: Context) {
                                     "paste failed: clipboard khaali hai ya background me read nahi ho raha"
                                 )
                             }
-                            val t = text.replace("\\", "\\\\").replace("'", "\\'").replace("\n", "\\n")
+                            val t = jsStringEscape(text)
                             val selector = s.optString("selector", "")
                             val r = if (selector.isNotBlank()) {
-                                val sel = selector.replace("'", "\\'")
+                                val sel = jsStringEscape(selector)
                                 decodeJsResult(
                                     evalJs(
                                         wv, """

@@ -5,6 +5,7 @@ import android.graphics.Color
 import android.os.Bundle
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -45,6 +46,11 @@ class SigninActivity : Activity() {
     // 2.3.5: key kadam Gemini pakka hote hi (3/3 ka intezaar
     // nahi, Audit A Jad 8) — ek hi baar chalega.
     private var keyJob: Deferred<Pair<AiStudioKeyFetcher.Result?, Boolean>>? = null
+    // 2.3.9 checker M3: auto key fetch+save par consent gate —
+    // checkbox haan bina key kadam nahi chalega (signin khud
+    // nahi rukta, sirf key wala hissa rukta hai, sach line ke
+    // saath). Consent baad me do to key kadam tab chalega.
+    @Volatile private var keyConsentDiya = false
     private var secureReloadDone = false
 
     /** Per-provider haalat persist — screen band/process death
@@ -68,6 +74,14 @@ class SigninActivity : Activity() {
 
     private fun startKeyKadam() {
         if (keyJob != null) return
+        if (!com.jarvis.autonomous.agent.ApiKeyConsent239
+                .saveChale(keyConsentDiya)) {
+            setStatus("Gemini jud gaya bhai — API key ke liye " +
+                "upar consent checkbox par haan karo, tabhi key " +
+                "khud ban ke set hogi. Bina haan key save nahi " +
+                "karunga; signin aage badhta rahega.")
+            return
+        }
         val prefs = JarvisPreferences(this)
         keyJob = scope.async {
             withContext(Dispatchers.IO) {
@@ -107,12 +121,43 @@ class SigninActivity : Activity() {
             text = "Band karo"
             setOnClickListener { bandKaro() }
         }
+        // Checker M3 consent checkbox (ApiKeyConsent239 wahi
+        // chetaavni jo Onboarding/Brain settings/MainActivity
+        // settings par hai — signin rasta bhi ab usi gate se).
+        val consentBox = CheckBox(this).apply {
+            text = com.jarvis.autonomous.agent.ApiKeyConsent239
+                .consentLabel() + " (login ke baad API key khud " +
+                "ban ke set hogi)"
+            setTextColor(Color.rgb(200, 210, 225))
+            setPadding(24, 8, 24, 8)
+            setOnCheckedChangeListener { _, checked ->
+                keyConsentDiya = checked
+                if (checked && "Gemini" in verified) {
+                    startKeyKadam()
+                    keyJob?.let { job ->
+                        scope.launch {
+                            val (result, _) = job.await()
+                            val line = when (result) {
+                                is AiStudioKeyFetcher.Result.Saved ->
+                                    result.line
+                                is AiStudioKeyFetcher.Result.Failed ->
+                                    result.line
+                                null -> "API key kadam nahi chala bhai."
+                            }
+                            JarvisStateRepository
+                                .addChatMessage("Jarvis", line)
+                        }
+                    }
+                }
+            }
+        }
         val browserHost = FrameLayout(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
         }
         root.addView(stripView)
         root.addView(statusView)
+        root.addView(consentBox)
         root.addView(bandButton)
         root.addView(browserHost)
         setContentView(root)

@@ -25,6 +25,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.jarvis.autonomous.agent.Battery239
+import com.jarvis.autonomous.data.AgentRunState
 import com.jarvis.autonomous.data.CallPower
 import com.jarvis.autonomous.data.JarvisPreferences
 import com.jarvis.autonomous.data.JarvisStateRepository
@@ -51,6 +53,7 @@ fun PhoneHealthCard(prefs: JarvisPreferences) {
     val scope = rememberCoroutineScope()
     val results by JarvisStateRepository.probeResults.collectAsState()
     val shizukuState by ShizukuManager.state.collectAsState()
+    val agentState by JarvisStateRepository.agentState.collectAsState()
     var running by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
 
@@ -75,6 +78,21 @@ fun PhoneHealthCard(prefs: JarvisPreferences) {
                 text = "Ye probe batata hai ki is phone par call-audio tap possible hai ya nahi. " +
                     "P2 + P3 dono PASS hon to 1.64.0 ka audio engine khulta hai. " +
                     "Probe chalane ke liye Shizuku server chahiye (Permissions tab).",
+                fontSize = 12.sp,
+                color = JarvisTheme.Muted
+            )
+            // 2.3.9: battery/idle sach — kaam chal raha hai ya
+            // idle, poll/fetch ki haalat ek sach line me.
+            // Checker minor partial sach: pollChale ka asal
+            // poll-gate caller nahi hai, sirf ye sach line hai;
+            // userDekhRaha=true isliye kyunki card screen par
+            // dikh raha hai tabhi ye line padhi jati hai —
+            // idle wali line yahan kabhi nahi dikhegi, ye
+            // "idle fetch zero" ka naya saboot nahi hai.
+            Text(
+                text = Battery239.sachStatus(
+                    kaamChalRaha = agentState != AgentRunState.IDLE,
+                    userDekhRaha = true),
                 fontSize = 12.sp,
                 color = JarvisTheme.Muted
             )

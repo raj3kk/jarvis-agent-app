@@ -2,6 +2,7 @@ package com.jarvis.autonomous.agent
 
 import com.jarvis.autonomous.browser.JarvisJobEngine
 import com.jarvis.autonomous.ui.JarvisBackgroundBrowser
+import com.jarvis.autonomous.ui.JarvisBrowserHost
 import com.jarvis.autonomous.data.AgentPlan
 import com.jarvis.autonomous.data.AgentPlanStore
 import com.jarvis.autonomous.data.BackstopResumeMarkers
@@ -22,6 +23,7 @@ import com.jarvis.autonomous.data.LocalScheduler
 import com.jarvis.autonomous.data.MemoryMap
 import com.jarvis.autonomous.data.PlanRecall
 import com.jarvis.autonomous.data.PlanState
+import com.jarvis.autonomous.data.PhoneControlStore
 import com.jarvis.autonomous.data.PlanStep
 import com.jarvis.autonomous.data.PlanTrajectoryEntry
 import com.jarvis.autonomous.data.ProjectPreviewServer
@@ -32,6 +34,7 @@ import com.jarvis.autonomous.service.ChainFailureSurfacer
 import com.jarvis.autonomous.shizuku.ShizukuManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -792,6 +795,8 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
         // from an earlier run (e.g. a step whose outcome led straight
         // to finishPlan without an updateStep) never leak into this plan.
         runTrajectory.clear()
+        // 2.3.9 A6: purana UPDATE_PLAN rewrite naye run me kabhi nahi.
+        pendingPlanRewrite239 = null
         // R1 (N3): budget for this run — restored on resume, fresh
         // on a new plan. The loop runs until DONE (verified) or
         // budget exhausted or watchdog — never after N steps.
@@ -1010,6 +1015,17 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
                         if (step.kind == "BUILD") budget.noteFileWritten()
                         current = updateStep(current, step.id) {
                             it.copy(state = PlanState.DONE, evidence = outcome.evidence)
+                        }
+                        // 2.3.9 A6 UPDATE_PLAN asal splice: bache
+                        // PENDING step naye checklist se badlo;
+                        // ho chuke/atke step kabhi nahi udte.
+                        if (step.kind == "UPDATE_PLAN") pendingPlanRewrite239?.let { naye ->
+                            pendingPlanRewrite239 = null
+                            val rakhe = current.steps.drop(idx + 1)
+                                .filter { it.state != PlanState.PENDING }
+                            current = current.copy(
+                                steps = current.steps.take(idx + 1) + rakhe + naye
+                            )
                         }
                         saveAndPublish(current)
                         JarvisStateRepository.addChatMessage(
@@ -1937,6 +1953,14 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
                     step.kind, step.title + "|" + step.detail),
                 via = "PLAN_ASK",
                 approved = result == GateResult.Allow)
+            // 2.3.9 A6: wahi record BrainSettingsCard gate UI
+            // me dikhta hai — diagnostic me user-line ka roop
+            // (hash/text kabhi nahi).
+            EngineUpkeep237.gateRecords().lastOrNull()?.let { rec ->
+                JarvisStateRepository.addDiagnostic(
+                    "plan", "GATE_RECORD",
+                    GateRecordUi239.line(rec, "abhi").take(200))
+            }
         }
         return result
     }
@@ -1949,6 +1973,13 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
     // leak across plans. Tool name + outcome + verdict only — no
     // args, no content (mini-swe shape).
     private val runTrajectory = ArrayList<PlanTrajectoryEntry>()
+
+    // 2.3.9 A6: UPDATE_PLAN ke naye step — handler yahan rakhta
+    // hai, runPlan ka Done branch bache PENDING step in se
+    // badal kar save karta hai (handler ke paas loop ka
+    // `current` nahi hai; sirf store likhna loop overwrite kar
+    // deta, isliye ye ek-haath wala rasta hai). Ek baar kharch.
+    private var pendingPlanRewrite239: List<PlanStep>? = null
 
     /**
      * W3 (1.30.0): one step never runs past the remaining watchdog
@@ -2056,12 +2087,378 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
                     ?: step.detail.ifBlank {
                         "Ye kaam aapko khud karna hai bhai."
                     })
+            // 2.3.9 A6: teen bache handler asal kaam ke saath
+            // (PlanHandler239 logic; paisa/send/delete par
+            // confirm gate, sach status — caller-dead nahi).
+            "DELEGATE" -> executeDelegate239(step)
+            "UPDATE_PLAN" -> executeUpdatePlan239(step, plan)
+            "HIDDEN_DISPLAY_RUN" -> executeHiddenDisplay239(step)
             // Unreachable after the registry resolve above (kept as a
             // safety net — see the T-NO-HANDLER comment there).
             else -> StepOutcome.Failed("Unknown kaam kind: ${step.kind} (T-NO-HANDLER)")
         }
         recordStepOutcome(step, outcome)
         return outcome
+    }
+
+    // ---- 2.3.9 A6: DELEGATE / UPDATE_PLAN / HIDDEN_DISPLAY_RUN ----
+
+    /**
+     * 2.3.9 checker B2/M1: risky plan kaam (paisa/send/delete/
+     * public/live) ka confirm SCREEN-TAP ApprovalCard se hi —
+     * voice haan akela kabhi nahi (purana askUserOnce voice-ask
+     * in do handler se hata). Card par kaam ka sach summary;
+     * bandha kaam sirf waiter kholta hai, asal kaam handler
+     * haan ke baad khud chalata hai. Reject/expire/STOP = false
+     * (ApprovalGate waiter). Gate record host likhta hai
+     * (ApprovalCardHost236, SCREEN_TAP) — yahan nakal nahi.
+     */
+    private suspend fun screenTapConfirm239(
+        risky: String, title: String, kisko: String,
+        kyaHoga: String, tool: String, canonical: String,
+    ): Boolean {
+        val kind = ApprovalGate.Kind.valueOf(
+            PlanHandler239.cardKindNaam(risky))
+        val req = ApprovalGate.request(
+            kind = kind, title = title,
+            // Checker minor: goal me password/URL-token ho to
+            // card par nahi — cardSaaf query/token/mask karta hai.
+            kisko = PlanHandler239.cardSaaf(kisko).take(900),
+            kyaHoga = kyaHoga, tool = tool, canonicalArgs = canonical)
+        val waiter = ApprovalGate.waiter(req.id)
+        ApprovalGate.registerWork(req.id) {
+            waiter.complete(true)
+            "Haan mil gayi bhai — bandha kaam aage badha raha hun."
+        }
+        runCatching {
+            val ctx = engine.planContext()
+            val intent = android.content.Intent(
+                ctx, com.jarvis.autonomous.ui.MainActivity::class.java
+            ).addFlags(
+                android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
+                    android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            ctx.startActivity(intent)
+        }
+        JarvisStateRepository.addChatMessage(
+            "Jarvis",
+            "$risky wala kaam hai bhai — screen par ApprovalCard " +
+                "me 'Haan, karo' tap karo, tabhi chalega. " +
+                "Voice haan akela nahi chalega.")
+        engine.planPersistChat()
+        val haan = withTimeoutOrNull(5 * 60_000L + 5_000L) {
+            waiter.await()
+        } ?: false
+        if (!haan) runCatching { ApprovalGate.reject(req.id) }
+        return haan
+    }
+
+    /**
+     * DELEGATE plan handler: bounded sub-task engine ke asal
+     * sub-loop ko (planExecuteDecision — wahi gate/RiskGuard
+     * har sub-act par). Paisa/send/delete/public sub-task par
+     * pehle screen-tap ApprovalCard confirm (checker M1) —
+     * voice haan akela kabhi nahi. Shabd-soochi choot jaye to
+     * bhi sub-loop ke asal act par ApprovalCard bachav hai
+     * (JarvisAgentEngine) — ye partial sach naam se hai.
+     * Nateeja sach: REPORTED hi Done, budget/disabled/fail
+     * Failed naam se (PlanHandler239).
+     */
+    private suspend fun executeDelegate239(step: PlanStep): StepOutcome {
+        val task = PlanHandler239.delegateTask(step.detail, step.title)
+        if (task.isBlank()) {
+            return StepOutcome.Failed("DELEGATE me sub-task hi nahi diya gaya bhai.")
+        }
+        val risky = PlanHandler239.riskyWajah(task)
+        if (risky != null) {
+            val approved = screenTapConfirm239(
+                risky = risky,
+                title = "Sub-task confirm karo bhai",
+                kisko = task.take(300),
+                kyaHoga = "Ye $risky wala sub-task screen tap ki " +
+                    "haan ke baad ek hi baar chalega; voice/model " +
+                    "haan akela kaafi nahi.",
+                tool = "DELEGATE", canonical = task)
+            if (!approved) {
+                return StepOutcome.Blocked(
+                    "Screen-tap haan nahi mili bhai (mana/expire/STOP) — " +
+                        "$risky wala sub-task nahi chalaya."
+                )
+            }
+        }
+        val decision = AgentDecision(
+            reply = "", thought = "plan delegate",
+            action = "DELEGATE", delegateTask = task.take(500)
+        )
+        val (gateOutcome, gateReason) = engine.planCheckGate(decision)
+        if (gateOutcome != JarvisAgentEngine.GateOutcome.ALLOW) {
+            return StepOutcome.Blocked(
+                "Gate ne sub-task roka bhai: $gateReason — bina gate paar kiye nahi chalaya."
+            )
+        }
+        val summary = engine.planExecuteDecision(decision)
+        val (ok, line) = PlanHandler239.delegateSach(summary)
+        return if (ok) StepOutcome.Done(line) else StepOutcome.Failed(line)
+    }
+
+    /**
+     * UPDATE_PLAN plan handler: nayi checklist asal step bane
+     * (KIND: prefix registry kind, saadi line bounded DELEGATE;
+     * risky line needsGate). Splice runPlan Done branch karta
+     * hai (pendingPlanRewrite239) — ho chuke step kabhi nahi
+     * udte, bache PENDING hi badalte hain. Registry gate
+     * CONFIRM hai, gateStep pehle poochh chuka hota hai.
+     */
+    private fun executeUpdatePlan239(step: PlanStep, plan: AgentPlan): StepOutcome {
+        val planText = PlanHandler239.detailRest(step.detail, "planText")
+            ?: step.detail
+        val items = PlanHandler239.planItems(planText)
+        if (items.isEmpty()) {
+            return StepOutcome.Failed("UPDATE_PLAN me nayi checklist hi nahi di gayi bhai — plan waisa hi rakha.")
+        }
+        val now = System.currentTimeMillis()
+        val naye = PlanHandler239.nayeSteps(
+            items,
+            ToolRegistry.all().map { it.name }.toSet(),
+            "upd-${plan.planId.take(8)}-$now",
+            now
+        )
+        pendingPlanRewrite239 = naye
+        return StepOutcome.Done(
+            "Plan badal diya bhai — bacha kaam ab ${naye.size} hisse me hai: " +
+                naye.joinToString("; ") { it.title.take(60) }.take(300)
+        )
+    }
+
+    /**
+     * HIDDEN_DISPLAY_RUN plan handler: confirm gate registry
+     * CONFIRM (gateStep poochh chuka; gate gayab ho to
+     * fail-closed park). Helper/display sach jaanch
+     * (PlanHandler239.hiddenFaisla) — band ho to park, main
+     * screen par chupke kabhi nahi. Browser steps hon to asal
+     * run virtual-display wale background tab par (tab ka
+     * displayId + host dono verify; headless fallback ko
+     * hidden kabhi nahi kahenge). Sirf goal/app ho to partial
+     * sach park. 2.3.9 checker B2 + RE-GATE B2-bacha: steps
+     * me koi bhi ACT step (click/tap/type/js/fill/upload/
+     * ajnabi — PlanHandler239.hiddenActHai) ho to shabd mile
+     * ya na mile pehle screen-tap ApprovalCard HAMESHA (steps
+     * ka sach summary card par, type/fill value kabhi nahi)
+     * — voice haan akela kabhi nahi; downstream bachav
+     * hidden ke liye hai hi nahi (JarvisJobEngine me
+     * ApprovalCard nahi), isliye card yahi lagta hai. Sirf
+     * padhna/goto steps hon (aur risky shabd bhi na ho) to
+     * card nahi, par sach line chat me jaati hai.
+     * Captcha/login par tab saamne (foreground Browser) la
+     * kar Blocked — user visible solve kare, auto-solve
+     * kabhi nahi; saamne na la paye to partial sach park,
+     * tab rakha rehta hai. Kaam khatm/fail par hidden tab
+     * band (leak nahi). STOP: executeStepTimed watchdog +
+     * maujooda STOP rasta job ko cancel karta hai.
+     */
+    private suspend fun executeHiddenDisplay239(step: PlanStep): StepOutcome {
+        val gate = ToolRegistry.resolve("HIDDEN_DISPLAY_RUN")?.gate
+        if (gate == null || gate == ToolRegistry.GateLevel.SAFE) {
+            return StepOutcome.Blocked(
+                "Hidden display ka confirm gate nahi mila bhai — bina confirm nahi chalaya."
+            )
+        }
+        val goal = PlanHandler239.detailRest(step.detail, "goal")
+            ?: step.title
+        val app = parseDetailValue(step.detail, "app").orEmpty()
+        val stepsJson = PlanHandler239.detailRest(step.detail, "steps")
+        val ctx = engine.planContext()
+        val phone = PhoneControlStore.load(ctx)
+        val faisla = PlanHandler239.hiddenFaisla(
+            helperAlive = phone.helperAlive,
+            helperDisplayId = phone.helperDisplayId,
+            paused = phone.paused,
+            helperTrusted = phone.helperTrusted,
+            hasBrowserSteps = !stepsJson.isNullOrBlank(),
+            goal = goal, app = app
+        )
+        val displayId = when (faisla) {
+            is PlanHandler239.HiddenFaisla.Park ->
+                return StepOutcome.Blocked(faisla.wajah)
+            is PlanHandler239.HiddenFaisla.Chalao -> faisla.displayId
+        }
+        val steps = runCatching { JSONArray(stepsJson) }.getOrNull()
+            ?: return StepOutcome.Failed("HIDDEN_DISPLAY_RUN steps JSON parse nahi hua bhai.")
+        // Checker RE-GATE-3 minor: khaali steps [] par tab khol
+        // kar 0-step Done jhoothi safalta thi — sach Failed.
+        if (steps.length() == 0) {
+            return StepOutcome.Failed(
+                "Hidden display steps khaali hain bhai — koi step " +
+                    "diya hi nahi, kaam hua nahi kahunga.")
+        }
+        // Checker B2 + RE-GATE B2-bacha: act step ho to
+        // screen-tap card HAMESHA — risky shabd mile ya na
+        // mile ("Confirm" click + OTP type jaisa kaam shabd-
+        // soochi se choot sakta hai, card nahi chootega).
+        // Scan goal+steps par (value sirf scan me, card par
+        // kabhi nahi — summary me action/nishana hi).
+        // RE-GATE-3 B2-bacha2: goto URL ke tukde me logout/
+        // confirm/pay/delete jaisa shabd ho to bhi card —
+        // goto ka GET server-haal badal sakta hai.
+        val risky = PlanHandler239.riskyWajah(
+            goal + " " + stepsJson.orEmpty())
+            ?: PlanHandler239.riskyUrlWajah(stepsJson.orEmpty())
+        val actions = (0 until steps.length()).map { i ->
+            steps.optJSONObject(i)?.optString("action").orEmpty()
+        }
+        val actHai = PlanHandler239.hiddenActHai(actions)
+        if (actHai || risky != null) {
+            val wajah = risky ?: "hidden act step"
+            val jode = (0 until steps.length()).map { i ->
+                val s = steps.optJSONObject(i)
+                val action = s?.optString("action").orEmpty()
+                    .ifBlank { "step" }
+                val nishana = when (action) {
+                    "goto" -> s?.optString("url").orEmpty()
+                    // Asal click action naam; text = button ka
+                    // label hi (type ka text value hota hai,
+                    // wo kabhi nahi — neeche else selector hi).
+                    "click_text", "click_link", "click_selector",
+                    "tap_element" -> s?.optString("text").orEmpty()
+                        .ifBlank { s?.optString("selector").orEmpty() }
+                    // type/fill_form/js/paste: value/code card
+                    // par kabhi nahi, sirf selector.
+                    else -> s?.optString("selector").orEmpty()
+                }
+                action to nishana
+            }
+            val approved = screenTapConfirm239(
+                risky = wajah,
+                title = "Hidden display kaam confirm karo bhai",
+                kisko = goal.take(200),
+                kyaHoga = "Peeche (hidden display) ye steps " +
+                    "chalenge:\n" +
+                    PlanHandler239.stepsSummary(jode) +
+                    "\nScreen tap ki haan ke baad ek hi baar; " +
+                    "voice haan akela nahi.",
+                tool = "HIDDEN_DISPLAY_RUN",
+                canonical = goal + "|" + stepsJson.orEmpty())
+            if (!approved) {
+                return StepOutcome.Blocked(
+                    "Screen-tap haan nahi mili bhai (mana/expire/STOP) — " +
+                        "hidden display par $wajah wala kaam nahi chalaya.")
+            }
+        } else {
+            // Sirf padhna/goto: card nahi chalega, par sach
+            // line jaayegi — chupke bina bataye nahi.
+            JarvisStateRepository.addChatMessage(
+                "Jarvis",
+                "Hidden display par sirf padhna/goto steps " +
+                    "hain bhai (koi click/type/js/extract act " +
+                    "step nahi, aur goto URL me logout/confirm/" +
+                    "pay/delete jaisa shabd bhi nahi), isliye " +
+                    "screen-tap card nahi lagaya — page khulega " +
+                    "aur padha jayega, koi act step nahi chalega.")
+            engine.planPersistChat()
+        }
+        val tab = JarvisBackgroundBrowser.acquireBackgroundTab(
+            ctx, "hidden-" + step.id, displayId = displayId, goal = goal
+        ) ?: return StepOutcome.Blocked(
+            "Hidden display par jagah nahi mili bhai (tab seema) — main screen par nahi chalaya."
+        )
+        if (tab.displayId != displayId || tab.virtualDisplayHost == null) {
+            runCatching {
+                withContext(Dispatchers.Main) {
+                    JarvisBackgroundBrowser.closeTab(tab.id)
+                }
+            }
+            return StepOutcome.Blocked(
+                "Hidden display wala tab asal me peeche nahi laga bhai " +
+                    "(display ${tab.displayId}) — headless ko hidden kah kar kaam nahi chalaya."
+            )
+        }
+        val job = JSONObject().apply {
+            put("id", step.id)
+            put("steps", steps)
+            put("user_turn", engine.currentUserTurnText())
+        }
+        var tabRakhna = false
+        return try {
+            val result = JarvisJobEngine(ctx).run(job, externalWebView = tab.webView)
+            val finalUrl = result.optString("finalUrl", "")
+            StepOutcome.Done(
+                "Hidden display (display $displayId) par kaam ho gaya bhai — " +
+                    "${result.optInt("steps", steps.length())} steps" +
+                    if (finalUrl.isNotBlank()) "; final URL: $finalUrl" else ""
+            )
+        } catch (e: JarvisJobEngine.JobFailed) {
+            val msg = e.message ?: "hidden display job fail hua"
+            val lower = msg.lowercase()
+            if (lower.contains("session_expired") || lower.contains("captcha") ||
+                lower.contains("needs_foreground") || lower.contains("login")
+            ) {
+                // Checker B2: captcha/login VISIBLE — tab
+                // saamne lao taaki user khud solve kare.
+                // Auto-solve kabhi nahi. Saamne na la paye to
+                // partial sach park, tab rakha (band nahi).
+                tabRakhna = true
+                val saamne = runCatching {
+                    withContext(Dispatchers.Main) {
+                        val url = tab.webView.url.orEmpty()
+                        val host = JarvisBrowserHost.current
+                        if (host == null || url.isBlank()) {
+                            false
+                        } else {
+                            runCatching {
+                                tab.virtualDisplayHost?.release()
+                            }
+                            JarvisBackgroundBrowser.switchTab(tab.id)
+                            host.showLoadedPage(url)
+                            val intent = android.content.Intent(
+                                ctx,
+                                com.jarvis.autonomous.ui
+                                    .MainActivity::class.java
+                            ).addFlags(
+                                android.content.Intent
+                                    .FLAG_ACTIVITY_NEW_TASK or
+                                    android.content.Intent
+                                    .FLAG_ACTIVITY_SINGLE_TOP)
+                            ctx.startActivity(intent)
+                            true
+                        }
+                    }
+                }.getOrDefault(false)
+                runCatching {
+                    JarvisBackgroundBrowser
+                        .releaseTaskBinding("hidden-" + step.id)
+                }
+                if (saamne) {
+                    StepOutcome.Blocked(
+                        "$msg — captcha/login wala tab saamne " +
+                            "khol diya hai bhai, Browser me khud " +
+                            "solve karo (auto-solve kabhi nahi " +
+                            "karunga), phir dobara bolo.")
+                } else {
+                    StepOutcome.Blocked(
+                        "$msg — partial sach bhai: captcha/login " +
+                            "wala tab saamne nahi la paya (app UI " +
+                            "band ya page URL nahi mila), tab " +
+                            "peeche rakha hai — Jarvis khol kar " +
+                            "Browser tab me khud solve karo, " +
+                            "auto-solve kabhi nahi hoga.")
+                }
+            } else {
+                StepOutcome.Failed(msg.take(300))
+            }
+        } catch (e: Exception) {
+            StepOutcome.Failed(
+                "Hidden display kaam fail: ${(e.message ?: e.javaClass.simpleName).take(200)}"
+            )
+        } finally {
+            // Checker minor: hidden tab leak band — captcha/
+            // login par rakha tab chhod kar har haal me band.
+            if (!tabRakhna) {
+                runCatching {
+                    withContext(NonCancellable + Dispatchers.Main) {
+                        JarvisBackgroundBrowser.closeTab(tab.id)
+                    }
+                }
+            }
+        }
     }
 
     /**
@@ -2098,6 +2495,12 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
             "SHELL_TAP" -> executeShellTap(step)
             "SHELL_TYPE" -> executeShellType(step)
             "SHELL_SCREENSHOT" -> executeShellScreenshot(step)
+            // 2.3.9 A6: DELEGATE handler hai, par live se nahi —
+            // risky sub-task ka confirm voice-ask live me nahi
+            // ghusega; normal command/plan se chalega (sach).
+            "DELEGATE" -> StepOutcome.Failed(
+                "DELEGATE live mode se nahi chal sakta bhai — normal command do, plan se sub-task chalega."
+            )
             else -> StepOutcome.Failed("Unknown kaam kind: $kind (T-NO-HANDLER)")
         }) {
             is StepOutcome.Done -> outcome.evidence

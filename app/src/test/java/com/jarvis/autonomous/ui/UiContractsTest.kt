@@ -8,15 +8,15 @@ import org.junit.Test
 
 class UiContractsTest {
 
-    /** The release gate: every tab 0..30 has a well-formed contract. */
+    /** The release gate: every tab 0..29 has a well-formed contract (tab 30 BrainTest 2.3.9 me AI Brain me mila). */
     @Test fun `validate passes — no contract, no merge`() {
         val violations = UiContracts.validate()
         assertTrue("UI contract violations: $violations", violations.isEmpty())
     }
 
-    @Test fun `every tab 0 to 30 has a contract`() {
-        assertEquals((0..30).toList(), UiContracts.tabIds())
-        for (tabId in 0..30) {
+    @Test fun `every tab 0 to 29 has a contract`() {
+        assertEquals((0..29).toList(), UiContracts.tabIds())
+        for (tabId in 0..29) {
             assertNotNull("tab $tabId has no contract", UiContracts.contractFor(tabId))
         }
     }

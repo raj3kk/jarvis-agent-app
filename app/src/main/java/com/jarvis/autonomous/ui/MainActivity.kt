@@ -1472,8 +1472,6 @@ fun JarvisMainApp(
                 // details, kab-se-kab-tak range, PDF export/share.
                 29 -> LogsScreen()
 
-                // 2.0.8-PRO (vc173): Brain Test section 30.
-                30 -> BrainTestScreen(prefs = prefs)
             }
         }
         }
@@ -3543,115 +3541,8 @@ fun PlanCard(plan: PlanView) {
     }
 }
 
-/**
- * 1.68.0 — shared persona visuals: the 2D avatar and the 3D
- * character use the SAME ring colour, pulse and label, so a state
- * never looks different between the LIVE 3D view and its 2D
- * fallback. Ring colours by state (playback wins for speaking):
- * SPEAKING blue, PREPARING grey-blue, IDLE pink, LISTENING green,
- * THINKING purple, EXECUTING amber. State colours are the §2.6
- * named exception — they encode live machine state, not decoration.
- */
-fun personaRingColor(
-    state: AgentRunState,
-    playbackState: com.jarvis.autonomous.data.PlaybackState
-): Color = when (playbackState) {
-    com.jarvis.autonomous.data.PlaybackState.SPEAKING -> JarvisTheme.Speaking
-    com.jarvis.autonomous.data.PlaybackState.PREPARING -> JarvisTheme.Muted
-    com.jarvis.autonomous.data.PlaybackState.IDLE -> when (state) {
-        AgentRunState.IDLE -> JarvisTheme.PersonaPink
-        AgentRunState.LISTENING -> JarvisTheme.Success
-        AgentRunState.THINKING -> JarvisTheme.Thinking
-        AgentRunState.EXECUTING_STEP -> JarvisTheme.Executing
-        AgentRunState.WAITING_USER_REPLY -> JarvisTheme.Success
-        AgentRunState.SPEAKING -> JarvisTheme.Speaking
-    }
-}
+// 2.3.9 R7: persona visuals -> Persona239.kt (JarvisPersonaAvatar wahi caller).
 
-fun personaLabelText(
-    state: AgentRunState,
-    playbackState: com.jarvis.autonomous.data.PlaybackState
-): String = when (playbackState) {
-    com.jarvis.autonomous.data.PlaybackState.PREPARING -> "BOLNE KI TAYYARI…"
-    com.jarvis.autonomous.data.PlaybackState.SPEAKING -> "TAP TO STOP"
-    com.jarvis.autonomous.data.PlaybackState.IDLE ->
-        if (state == AgentRunState.IDLE) "TAP TO SPEAK" else "TAP TO STOP"
-}
-
-@Composable
-fun rememberPersonaPulseScale(
-    state: AgentRunState,
-    playbackState: com.jarvis.autonomous.data.PlaybackState
-): Float {
-    val infiniteTransition = rememberInfiniteTransition(label = "persona_pulse")
-    // WAVE-2 (§D-8): a greeting speak runs with agentState
-    // IDLE, so activity follows playback too, not state alone.
-    val isActive = state != AgentRunState.IDLE ||
-        playbackState != com.jarvis.autonomous.data.PlaybackState.IDLE
-    val scale by infiniteTransition.animateFloat(
-        initialValue = 0.97f,
-        targetValue = if (isActive) 1.09f else 1.03f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(
-                durationMillis = if (isActive) 650 else 1800,
-                easing = FastOutSlowInEasing
-            ),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "persona_scale"
-    )
-    return scale
-}
-
-@Composable
-fun JarvisPersonaAvatar(
-    state: AgentRunState,
-    onClick: () -> Unit,
-    // WAVE-2 (§D-8): true playback state (default IDLE keeps
-    // any other caller compiling). Playback wins over
-    // agentState for the speaking ring: SPEAKING (blue) only
-    // while audio really plays; PREPARING gets its own
-    // distinct grey-blue ring and is never shown as speaking.
-    playbackState: com.jarvis.autonomous.data.PlaybackState =
-        com.jarvis.autonomous.data.PlaybackState.IDLE
-) {
-    val scale = rememberPersonaPulseScale(state, playbackState)
-    val ringColor by animateColorAsState(
-        targetValue = personaRingColor(state, playbackState),
-        label = "persona_ring"
-    )
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier
-                .size(width = 150.dp, height = 175.dp)
-                .scale(scale)
-                .shadow(28.dp, RoundedCornerShape(28.dp))
-                .clip(RoundedCornerShape(28.dp))
-                .background(JarvisTheme.Surface)
-                .border(3.dp, ringColor, RoundedCornerShape(28.dp))
-                .clickable { onClick() }
-        ) {
-            Image(
-                painter = painterResource(id = R.drawable.jarvis_persona),
-                contentDescription = "Jarvis",
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
-        }
-        Spacer(modifier = Modifier.height(8.dp))
-        Text(
-            // WAVE-2 (§D-8): PREPARING is a distinct visible
-            // label, not hidden and not "speaking"; it still
-            // taps to stop (a speak is in flight).
-            text = personaLabelText(state, playbackState),
-            fontSize = 10.sp,
-            fontWeight = FontWeight.Bold,
-            fontFamily = JarvisTheme.DisplayFont,
-            color = JarvisTheme.Ink
-        )
-    }
-}
 
 @Composable
 fun PermissionsChecklistScreen() {
@@ -4179,7 +4070,10 @@ fun AiBrainSettingsScreen(
 ) {
     var selectedProvider by remember { mutableStateOf(prefs.provider) }
     var apiKey by remember { mutableStateOf(prefs.apiKey) }
-    var showApiKey by remember { mutableStateOf(false) }
+    // 2.3.9 checker M3: yahan bhi ApiKeyConsent239 gate —
+    // nayi/badli key consent bina save nahi. SHOW toggle
+    // hata diya: saved key screen par kabhi nahi dikhegi.
+    var keyConsent by remember { mutableStateOf(false) }
     var modelName by remember { mutableStateOf(prefs.modelName) }
     var languageMode by remember { mutableStateOf(prefs.languageMode) }
     var personaPrompt by remember { mutableStateOf(prefs.personaPrompt) }
@@ -4221,6 +4115,14 @@ fun AiBrainSettingsScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         SectionTitle("AI Brain, Voice & Safety Config")
+
+        // 2.3.9 BrainTest merge: alag section 30 gaya, Brain
+        // Test AI Brain ke andar hi. Uska root fillMaxSize +
+        // apna scroll hai, isliye unchai bandh kar rakhi —
+        // bina bandhe nested-scroll crash hota.
+        Box(modifier = Modifier.fillMaxWidth().height(720.dp)) {
+            BrainTestScreen(prefs = prefs)
+        }
 
         // 2.0.5 Brain hybrid card — provider/mode choice, login,
         // AI Studio key, SDK ke saare kaam.
@@ -4532,23 +4434,43 @@ fun AiBrainSettingsScreen(
             }
         }
 
-        // API Key Input
+        // API Key Input — 2.3.9 checker M3 consent gate:
+        // chetaavni + checkbox yahan bhi (pehle sirf
+        // Onboarding/BrainSettingsCard par tha, yahan se
+        // bina consent save ho jata tha). Key SHOW toggle
+        // nahi — saved key kabhi screen par nahi dikhegi.
+        Text("API key — pehle samajh lo bhai:", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        com.jarvis.autonomous.agent.ApiKeyConsent239
+            .chetaavniLines().forEach { line ->
+                Text("• $line", fontSize = 12.sp)
+            }
+        Text(
+            com.jarvis.autonomous.agent.ApiKeyConsent239
+                .sachLine(prefs.apiKey.isNotBlank()),
+            fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            androidx.compose.material3.Checkbox(
+                checked = keyConsent,
+                onCheckedChange = { keyConsent = it })
+            Text(
+                com.jarvis.autonomous.agent.ApiKeyConsent239
+                    .consentLabel(),
+                fontSize = 12.sp)
+        }
+        if (apiKey.isNotBlank() && apiKey != prefs.apiKey &&
+            !com.jarvis.autonomous.agent.ApiKeyConsent239
+                .saveChale(keyConsent)) {
+            Text(
+                com.jarvis.autonomous.agent.ApiKeyConsent239
+                    .rokLine(),
+                fontSize = 12.sp)
+        }
         OutlinedTextField(
             value = apiKey,
             onValueChange = { apiKey = it },
             label = { Text("${selectedProvider.name} API Key") },
             placeholder = { Text("Paste your API key here...") },
-            visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
-            trailingIcon = {
-                Text(
-                    text = if (showApiKey) "HIDE" else "SHOW",
-                    fontSize = 11.sp,
-                    color = JarvisTheme.Primary,
-                    modifier = Modifier
-                        .padding(end = 10.dp)
-                        .clickable { showApiKey = !showApiKey }
-                )
-            },
+            visualTransformation = PasswordVisualTransformation(),
             modifier = Modifier.fillMaxWidth(),
             singleLine = true
         )
@@ -4746,7 +4668,19 @@ fun AiBrainSettingsScreen(
                 prefs.provider = selectedProvider
                 // 2.0.5: Brain chune par khaali key field purani
                 // BYOK key ko mitaye nahi (executor usi se chalta hai).
-                if (selectedProvider != AiProvider.BRAIN || apiKey.isNotBlank()) {
+                // 2.3.9 checker M3: nayi/badli key consent
+                // bina save nahi (baki settings save honge,
+                // sach message dikhega). Wahi purani key ya
+                // khaali (key hatana) consent nahi maangta.
+                val keyBadli = apiKey.isNotBlank() &&
+                    apiKey != prefs.apiKey
+                if (keyBadli && !com.jarvis.autonomous.agent
+                        .ApiKeyConsent239.saveChale(keyConsent)) {
+                    liveGateMessage = com.jarvis.autonomous.agent
+                        .ApiKeyConsent239.rokLine() +
+                        " Key save nahi hui bhai, baki settings " +
+                        "save ho gaye."
+                } else if (selectedProvider != AiProvider.BRAIN || apiKey.isNotBlank()) {
                     prefs.apiKey = apiKey
                     // 2.3.2 bug 08:22: save sach verify —
                     // readback wahi key na ho to chup nahi.

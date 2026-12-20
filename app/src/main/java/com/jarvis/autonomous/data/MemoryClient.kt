@@ -299,6 +299,11 @@ class MemoryClient(private val context: Context) {
             if (title in existingTitles) continue
             val body = mem.content.substringAfter("\n").trim()
             if (body.isBlank()) continue
+            // 2.3.9 checker RE-GATE-3 M4-bacha2: hub-pull par
+            // bhi personal-detail rok — purana/dusri jagah ka
+            // doc bina jaanch is phone par save nahi hoga.
+            if (com.jarvis.autonomous.agent.TrainedSach239
+                    .personalDetailWajah("$title\n$body") != null) continue
             val saved = runCatching { documentMemory.saveDocument(title, body, "hub") }.getOrNull()
             if (saved?.ok == true) docsCached++
         }
@@ -308,6 +313,8 @@ class MemoryClient(private val context: Context) {
         for (pattern in result.patterns) {
             val text = pattern.template.trim()
             if (text.isEmpty() || text in existingInstructions) continue
+            if (com.jarvis.autonomous.agent.TrainedSach239
+                    .personalDetailWajah(text) != null) continue
             val saved = runCatching {
                 patternStore.saveInstruction(
                     text,

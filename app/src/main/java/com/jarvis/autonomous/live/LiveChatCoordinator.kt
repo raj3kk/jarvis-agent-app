@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import com.jarvis.autonomous.agent.EkFallback238
 import com.jarvis.autonomous.agent.LlmClient
 import com.jarvis.autonomous.data.JarvisPreferences
 import com.jarvis.autonomous.voice.SwaraTtsClient
@@ -250,7 +251,21 @@ object LiveChatCoordinator {
                     if (spokenChars >= LiveChatPolicy.MAX_REPLY_CHARS) return@streamChatReply
                     val clean = LiveChatPolicy.sanitizeReply(sentence)
                     if (clean.isEmpty()) return@streamChatReply
-                    val ok = SwaraTtsClient.speak(context, clean)
+                    // 2.3.9 Swara ek rasta: LiveChat seedha
+                    // Swara nahi — EkFallback238 kram se hi
+                    // (Live Achernar yahan nahi, PCM tap par
+                    // Swara; system awaaz PCM tap me ja nahi
+                    // sakti, isliye Swara OFF par stream me
+                    // jawab nahi bolega — message Live tab me
+                    // dikhta rahega, chuppi ka jhooth nahi).
+                    val rasta = EkFallback238.rasta(
+                        liveOk = false,
+                        swaraOk = JarvisPreferences(context)
+                            .swaraEnabled,
+                        systemOk = false)
+                    val ok = if (rasta == EkFallback238.Rasta.SWARA) {
+                        SwaraTtsClient.speak(context, clean)
+                    } else false
                     if (ok) {
                         spokenAny = true
                         spokenChars += clean.length

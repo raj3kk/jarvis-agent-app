@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.jarvis.autonomous.agent.TerminalSession
+import com.jarvis.autonomous.browser.EkHost239
 import org.json.JSONObject
 
 /**
@@ -94,7 +95,7 @@ fun TerminalScreen() {
         AndroidView(
             modifier = Modifier.fillMaxSize(),
             factory = { ctx ->
-                WebView(ctx).apply {
+                EkHost239.create(ctx).apply {
                     @SuppressLint("SetJavaScriptEnabled")
                     fun setup() {
                         settings.javaScriptEnabled = true

@@ -1,5 +1,80 @@
 # APP_NOTES — Jarvis
 
+## 2.3.9-PRO (vc189) — Ek host, kaatna, sach status (2026-12-20)
+Delivered != phone-verified. Install OVER 2.3.8, kabhi uninstall nahi.
+- R1 ek browser host PARTIAL naam se: lane/terminal/HUD mini
+  EkHost239 factory se, guest mini fail-closed (profile na lage
+  to mini khulega hi nahi, login jar par kabhi nahi). Partial:
+  DWebView seedha ab bhi BrowserScreen aur JarvisJobEngine par
+  banta hai — "sirf factory" pura sach nahi, R1 partial hai.
+- R7 kaatna PARTIAL naam se: BrowserScreen/MainActivity line
+  ghati, host-state/persona alag file — behaviour test nahi,
+  sirf file idhar-udhar hai.
+- BrainTest alag section gaya, AI Brain ke andar mila (tab 30
+  contract bhi saaf). Swara duplicate simatna PARTIAL naam se:
+  sirf LiveChat ek fallback kram se gaya; Swara ab bhi 35 file /
+  279 hit hai, simta nahi hai — jhooth tick nahi. Swara band ho
+  to stream me awaaz nahi (system awaaz PCM tap me ja nahi sakti).
+- A3 YouTube sach status Live screen par (token/lifecycle haal,
+  token kabhi dikhaya nahi). Partial naam se: token hub lane
+  nahi hai (phone encrypted store), Gemini awaaz seedha stream
+  me nahi jati (Swara TTS bolta hai).
+- A4 game canvas aankh frame-diff gate GameLoop me, frame na
+  mile to act band (andha tap kabhi nahi); Live video privacy
+  blur toggle (dhundla frame hi jayega, sensitive screen par
+  frame pura roko, fail-closed). STOP par video consent wapas,
+  capture band.
+- A6 DELEGATE/UPDATE_PLAN/HIDDEN_DISPLAY_RUN handler asal caller
+  ke saath, gate record AI Brain me dikhta hai. Risky
+  (paisa/send/delete/public/live) DELEGATE par screen-tap
+  ApprovalCard confirm; hidden steps me koi bhi act step
+  (click/tap/type/js/extract/fill/upload/ajnabi — extract
+  bhi act hai, engine uska code page par chalata hai) ho to
+  shabd mile ya na mile screen-tap card HAMESHA, steps ka
+  sach summary card par (js/extract par "page par code
+  chalega" line, code khud kabhi nahi; type/fill value, URL
+  token/userinfo kabhi nahi) — voice haan akela kabhi nahi.
+  Goto URL me logout/confirm/pay/delete jaisa shabd ho to
+  padhna-only par bhi card (goto GET kinara). Sirf
+  padhna/goto (risky URL bina) hidden steps par card nahi,
+  par sach line chat me jaati hai. wait_text/assert_text
+  text JS-escape pakka (backslash+quote), injection band.
+  Khaali steps [] sach Failed, 0-step Done nahi. Partial
+  naam se: risky-URL shabd-soochi akeli pura bachav nahi,
+  naya URL roop choot sakta hai; cardSaaf token-pattern
+  soochi bhi partial naam se — naya token roop choot
+  sakta hai (sk-/ghp_/Bearer/JWT/AIza mask hai). Hidden captcha/login
+  par tab saamne khulta hai, user khud solve kare (auto-solve
+  kabhi nahi); saamne na la paye to partial sach park. Partial
+  naam se: DELEGATE budget loop-run se, hidden app-runner plan
+  se juda nahi (browser steps wala rasta asal hai), risky
+  shabd-soochi akeli suraksha nahi — downstream ApprovalCard
+  bachav sirf DELEGATE ke liye sach hai, HIDDEN ke liye nahi
+  (JarvisJobEngine me ApprovalCard nahi, isliye hidden act
+  card pehle hi lagta hai).
+- A7 API-key consent chetaavni + gate: onboarding, Brain
+  settings, MainActivity settings (nayi/badli key consent bina
+  save nahi, SHOW toggle hata — saved key kabhi nahi dikhti)
+  aur SigninActivity (consent checkbox bina auto key fetch+save
+  nahi, signin khud nahi rukta). Trained memory sach card +
+  Dekho view + personal-detail HARD rok: password/OTP/PIN/
+  key (AIza + sk- roop)/Aadhaar jaisa doc paste/file/link/
+  PDF/image save/hub nahi, dobara dabane par bhi nahi —
+  Home paste, doc-confirm fields, funnel title+text,
+  hub-pull aur archive re-push par bhi wahi rok save/push
+  se pehle (checker RE-GATE-3 M4-bacha2). Partial naam se:
+  regex soochi akeli pura bachav nahi — naya likhne ka roop
+  choot sakta hai; rok se pehle ke purane save doc is jaanch
+  se dobara nahi guzarte.
+- Battery/support sach line PARTIAL naam se: battery pollChale
+  ka asal poll-gate caller nahi, sirf sach line hai — "idle
+  fetch zero" is cycle ka naya saboot nahi, asal naap phone
+  proof baki. Support backend jawab abhi nahi (48 ghante ka
+  vaada nahi), backend baki naam se.
+- Phone proof baki naam se: 2.3.5 ke 16 + 2.3.6 ke 37 + 2.3.7
+  + 2.3.8 + 2.3.9 naye (ek host, BrainTest embed, blur toggle,
+  canvas aankh, gate UI, consent, screen-tap card, captcha
+  saamne) — delivered != phone-verified.
 ## 2.3.8-PRO (vc188) — Remove sach + fasna fix (2026-12-20)
 Delivered != phone-verified. Install OVER 2.3.7, kabhi uninstall nahi.
 - L1 R5: purana popup caller/comment grep 0; login gate naya
