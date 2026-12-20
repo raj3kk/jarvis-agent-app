@@ -160,6 +160,15 @@ object GeminiGuestSdkLane {
         }
         val gen = generation.get()
         val done = AtomicBoolean(false)
+        // 2.3.2 B3: parallel chat purane callback ko chup
+        // overwrite nahi karega — purane ko sach band milega.
+        val puranaDone = activeDone; val puranaCb = activeCb
+        if (puranaDone != null && puranaCb != null &&
+            puranaDone.compareAndSet(false, true)) {
+            runCatching {
+                puranaCb.onError("cancelled", SdkLane232.supersedeLine())
+            }
+        }
         activeDone = done; activeCb = cb
         val model = GeminiSdkPolicy.modelFor(work, deep)
         cb.onProgress("Model: " +
@@ -191,6 +200,9 @@ object GeminiGuestSdkLane {
                     if (!done.compareAndSet(false, true)) return
                     if (generation.get() != gen) return
                     val wajah = (message ?: "guest lane fail").take(200)
+                    runCatching {
+                        cb.onProgress(GeminiSdkPolicy.sachLine())
+                    }
                     when (GeminiSdkPolicy.classifyError(wajah)) {
                         GeminiSdkPolicy.FailKind.CAPTCHA -> {
                             captchaNeeded = true
@@ -230,6 +242,40 @@ object GeminiGuestSdkLane {
                     e.message ?: "guest lane ruk gayi")
             }
         }
+    }
+
+    /**
+     * 2.3.2 SDK asal test: guest lane se asal sawal bhej ke
+     * jawab naapo (bina login/key). Result line sach — pass
+     * tabhi jab asal jawab aaya.
+     */
+    fun asalTest(onLine: (String) -> Unit) {
+        val shuru = System.currentTimeMillis()
+        if (!isReady()) {
+            onLine(SdkLane232.testResultLine(false, 0) +
+                " Lane taiyaar nahi hai.")
+            return
+        }
+        chat(SdkLane232.testPrompt(), BrainWork.CHAT,
+            object : BrainCallback {
+                override fun onResult(result: Map<String, Any?>) {
+                    val reply = (result["reply"] as? String) ?: ""
+                    onLine(SdkLane232.testResultLine(
+                        SdkLane232.testPass(reply),
+                        System.currentTimeMillis() - shuru) +
+                        " Jawab: " + reply.take(120))
+                }
+                override fun onError(code: String, wajah: String) {
+                    onLine(SdkLane232.testResultLine(false,
+                        System.currentTimeMillis() - shuru) +
+                        " Wajah: " + wajah.take(120))
+                }
+                override fun onHumanRequired(wajah: String) {
+                    onLine(SdkLane232.testResultLine(false,
+                        System.currentTimeMillis() - shuru) +
+                        " Captcha saamne hai, solve karke phir test karo.")
+                }
+            })
     }
 
     /** Captcha solve ke baad browser chhupao. */

@@ -41,7 +41,13 @@ phone-verified. Install OVER 2.3.1, kabhi uninstall nahi.
   khamoshi par atka attempt cancel, agla rasta; HUD panel
   scroll + drag bounds; idle 700ms poll band (StateFlow).
   Baki Phase 1-5 pura 2.4.0 (CEO_PLAN_2026-12-20).
-- Tests: PuraAudit232Test 18 (local probe 18/18).
+- SDK (user order 08:00): Brain Test me asal test button
+  (guest lane asal jawab+samay), parallel chat purana sach
+  band (overwrite band), sachLine wire, AAR version note
+  app/libs/GEMINIBRAINSDK_NOTE.md. Jo SDK nahi kar sakta
+  (image/video/live/file/signin) sach partial — browser
+  lane se hota hai. Guest cookie phone-proof baki.
+- Tests: PuraAudit232Test 19 (local probe 19/19).
 - Phone-only: captcha saamne solve+retry, key vault
   migration, Live awaaz asal badle, net-band Swara line,
   AI Mode search jawab, key dialog kadam, section purani

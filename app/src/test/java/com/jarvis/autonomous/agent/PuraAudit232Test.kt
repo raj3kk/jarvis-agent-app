@@ -254,4 +254,22 @@ class PuraAudit232Test {
         assertEquals(0, TaskCheckpoint232.clampHud(
             x = 100, screen = 300, view = 500))
     }
+
+    // ---- SDK asal test/upgrade (user order 08:00) ----
+    @Test fun sdkLaneSachAurSeema() {
+        // Jo SDK nahi kar sakta, sach naam se.
+        assertTrue(SdkLane232.seemaLine().contains("image"))
+        assertTrue(SdkLane232.seemaLine().contains("browser lane"))
+        // Parallel chat: purana chup overwrite nahi, sach band.
+        assertTrue(SdkLane232.supersedeLine().contains("naya sawal"))
+        // Asal test ka sawal + pass pehchan.
+        assertTrue(SdkLane232.testPrompt().isNotBlank())
+        assertTrue(SdkLane232.testPass("Namaste bhai, main taiyaar hun"))
+        assertFalse(SdkLane232.testPass(""))
+        assertFalse(SdkLane232.testPass("error"))
+        assertTrue(SdkLane232.testResultLine(true, 4200)
+            .contains("pass"))
+        assertTrue(SdkLane232.testResultLine(false, 0)
+            .contains("fail"))
+    }
 }
