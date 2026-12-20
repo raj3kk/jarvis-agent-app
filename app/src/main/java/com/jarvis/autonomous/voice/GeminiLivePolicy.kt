@@ -33,16 +33,12 @@ object GeminiLivePolicy {
             if (w.isBlank()) "" else " Wajah: $w"
     }
 
-    fun noKeyLine(): String =
-        "Live ke liye tumhari apni Gemini key chahiye bhai — ek baar signin " +
-            "kar do, key khud ban ke set ho jayegi. Tab tak Swara se baat " +
-            "kar raha hun, chup nahi rahunga."
+    // 2.4.3 L1: noKeyLine hata di — wajah line ka ek sach
+    // GeminiBaat242.fallbackWajahLine(NO_KEY) hai (key-khana
+    // rasta, purana signin-se-key vaada gaya). Main caller
+    // pehle service ke do refusal the, dono wahi gaye.
 
-    /** 2.3.2 B14: net na ho to Live koshish hi nahi — pehle se Swara. */
-    fun noNetLine(): String =
-        "Abhi net nahi hai bhai, isliye Live nahi chalega — " +
-            "purane tareeke (Swara) se baat kar raha hun, chup " +
-            "nahi rahunga. Net aate hi agla mic tap Live le jayega."
+    // 2.4.3: noNetLine hata di — ek sach GeminiBaat242 NO_NET.
 
     fun freeTierLine(): String =
         "Ek sach baat bhai — free tier ki baat-cheet Google product " +
@@ -109,22 +105,11 @@ object GeminiLivePolicy {
         }
     }
 
-    fun errorLine(kind: ErrorKind): String = when (kind) {
-        ErrorKind.KEY_GALAT ->
-            "API key galat lagti hai bhai — nayi key banao ya signin se " +
-                "khud banwa lo. Tab tak Swara se baat kar raha hun."
-        ErrorKind.PROJECT_PERMISSION ->
-            "Key sahi hai par project ko Gemini API ki permission nahi hai " +
-                "bhai — AI Studio me naya project/key banao. Model ki galti " +
-                "nahi hai ye. Tab tak Swara se baat kar raha hun."
-        ErrorKind.QUOTA ->
-            "Muft seema (quota) khatm ho gayi bhai — kuch der baad Live " +
-                "phir chalega. Tab tak Swara se baat kar raha hun."
-        ErrorKind.NETWORK ->
-            "Net atka hai bhai — Live jud nahi paya. Swara se baat kar raha hun."
-        ErrorKind.OTHER ->
-            "Live jud nahi paya bhai — Swara se baat kar raha hun, chup nahi."
-    }
+    // 2.4.3 L1: errorLine hata di — KEY_GALAT/QUOTA/
+    // PROJECT_PERMISSION ki wajah line ab ek hi sach hai:
+    // GeminiBaat242.fallbackWajahLine, caller
+    // stopLiveInternal ke wahi teen branch. classifyError
+    // kayam hai (GeminiLiveSession asal caller).
 
     /** Lambi khamoshi par session band — chup-chaap stream kabhi nahi. */
     const val SILENCE_CLOSE_MS = 120_000L

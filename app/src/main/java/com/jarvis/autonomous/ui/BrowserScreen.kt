@@ -283,11 +283,14 @@ private suspend fun createTabOffMainThread(
     create: () -> JarvisBackgroundBrowser.BrowserTab?
 ): TabCreateResult {
     try {
-        val created = withTimeoutOrNull(WEBVIEW_CREATE_TIMEOUT_MS) {
-            withContext(Dispatchers.Default) { create() }
-        }
-        if (created != null) return TabCreateResult(created, false, null)
-        return TabCreateResult(null, true, null)
+        // 2.4.3 L2: list me lapeto — create() ka null
+        // (profile fail) timeout nahi hai; bina lapete
+        // dono null = profile fail par "15 second atka"
+        // jhoothi wajah banti thi.
+        val wrapped = withTimeoutOrNull(WEBVIEW_CREATE_TIMEOUT_MS) {
+            withContext(Dispatchers.Default) { listOf(create()) }
+        } ?: return TabCreateResult(null, true, null)
+        return TabCreateResult(wrapped.firstOrNull(), false, null)
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
@@ -1360,12 +1363,14 @@ object JarvisBackgroundBrowser {
 
     private suspend fun checkCaptcha(webView: WebView, url: String): String {
         // 2.4.2 P2-2: eval fail/null/khaali = jaanch-fail,
-        // "none" nahi (jhootha solved band). 'text' set me
-        // nahi — bina marker wala text captcha pakda nahi
-        // jata (purana gap, partial naam se).
+        // "none" nahi (jhootha solved band), captcha daava
+        // bhi nahi — caller Captcha243.faisla alag branch.
+        // 2.4.3 L2: 'text' HITS set me HAI (purana comment
+        // stale tha) aur 'unknown' bhi — dono jagah
+        // (yahan + JobEngine) ek faisla CAPTCHA, yahan
+        // text ko "none" karna band.
         val raw = runCatching { evaluateJs(webView, CAPTCHA_CHECK_JS, url) }.getOrNull()
-        val hit = com.jarvis.autonomous.agent.Captcha242.hitSach(raw)
-        return if (hit == "text") "none" else hit
+        return com.jarvis.autonomous.agent.Captcha242.hitSach(raw)
     }
 
     /** WebView -> Base64 PNG, <=200KB (downscale until it fits, then
@@ -1469,22 +1474,51 @@ object JarvisBackgroundBrowser {
     }
 
     private suspend fun recheckCaptchaInner(context: Context, taskId: String): Boolean {
-        val webView = obtainWebView(context)
+        // 2.4.3 L2: state/task jaanch PEHLE, phir maujood
+        // tab hi — obtainWebView naya khaali tab bana deta
+        // tha (galat page par jaanch ka bhram). Tab hi na
+        // raha ho to sach line + false, naya tab kabhi nahi.
         val state = JarvisStateRepository.captchaAssist.value
-        if (state == null || state.taskId != taskId) return false
+        if (!com.jarvis.autonomous.agent.Recheck243.recheckChale(
+                tabHai = tabs.isNotEmpty(),
+                stateHai = state != null,
+                taskMel = state?.taskId == taskId)) {
+            if (state != null && state.taskId == taskId) {
+                JarvisStateRepository.addChatMessage(
+                    "Jarvis",
+                    com.jarvis.autonomous.agent.Recheck243
+                        .tabNahiLine())
+            }
+            return false
+        }
+        val webView = activeTabDWebView(context) ?: run {
+            JarvisStateRepository.addChatMessage(
+                "Jarvis",
+                com.jarvis.autonomous.agent.Recheck243.tabNahiLine())
+            return false
+        }
+        if (state == null) return false
         val shown = webView.url ?: return false
         val url = if (state.url.isNotBlank()) state.url else shown
         if (state.url.isNotBlank() && !urlsEqualIgnoringPreviewNonce(shown, url)) return false
         if (state.url.isBlank() && hostOfUrl(url) != state.site) return false
         val hit = checkCaptcha(webView, url)
-        if (hit == "jaanch-fail") {
-            JarvisStateRepository.addChatMessage(
-                "Jarvis",
-                com.jarvis.autonomous.agent.Captcha242
-                    .recheckFailLine("jaanch eval fail"))
-            return false
+        when (com.jarvis.autonomous.agent.Captcha243.faisla(hit)) {
+            com.jarvis.autonomous.agent.Captcha243.Faisla
+                .JAANCH_FAIL -> {
+                JarvisStateRepository.addChatMessage(
+                    "Jarvis",
+                    com.jarvis.autonomous.agent.Captcha242
+                        .recheckFailLine("jaanch eval fail"))
+                return false
+            }
+            // Asal captcha (text/unknown samet) abhi hai —
+            // card kayam, solved daava nahi.
+            com.jarvis.autonomous.agent.Captcha243.Faisla
+                .CAPTCHA -> return false
+            com.jarvis.autonomous.agent.Captcha243.Faisla
+                .NONE -> Unit
         }
-        if (hit != "none") return false
         val durationS = ((System.currentTimeMillis() - state.receivedAtMs) / 1000L).coerceAtLeast(0L)
         captchaWaiting.remove(url)
         JarvisStateRepository.setCaptchaAssist(state.copy(status = CaptchaStatus.SOLVED))
@@ -1561,6 +1595,12 @@ object JarvisBackgroundBrowser {
      * (R3.4: was the single shared WebView; now the active tab of
      * the registry — same contract, same callers.)
      */
+    /** Throw kar sakta hai: tab na bane (profile fail) to
+     * activeTab IllegalStateException deta hai, sach
+     * profileSach237 me. Caller runCatching/state-pehle
+     * rakhe (factory + browse + recheck waisa hi karte
+     * hain); naya tab chahiye hi na ho to
+     * activeTabDWebView use karo (null, throw nahi). */
     fun obtainWebView(context: Context): WebView {
         return activeTab(context).webView
     }
@@ -1892,12 +1932,18 @@ object JarvisBackgroundBrowser {
         // parallel (the old global browseMutex is gone).
         tabId: String? = null
     ): BrowserPageResult {
-        val tab = if (tabId != null) tabById(tabId) else activeTab(context)
+        // 2.4.3 L2: activeTab throw (tabs khaali + profile
+        // fail) FAILED vaada todta tha — getOrNull, null
+        // par FAILED + profile sach line, crash nahi.
+        val tab = if (tabId != null) tabById(tabId)
+            else runCatching { activeTab(context) }.getOrNull()
         if (tab == null) {
             return BrowserPageResult(
                 url = rawUrl,
                 status = BrowserBrowseStatus.FAILED,
-                errorMessage = "Browser tab band ho gaya — dobara bolo to phir se kholunga."
+                errorMessage = profileSach237.ifBlank {
+                    "Browser tab band ho gaya — dobara bolo to phir se kholunga."
+                }
             )
         }
         return tabMutex(tab.id).withLock {
@@ -2084,10 +2130,35 @@ object JarvisBackgroundBrowser {
             // (1.36.2 F7: the effective URL — the page actually
             // showing after an accepted login redirect.)
             val challenge = checkCaptcha(webView, pending.effectiveUrl)
-            if (challenge != "none") {
-                if (!handleCaptchaFound(webView, pending, challenge)) {
+            when (com.jarvis.autonomous.agent.Captcha243
+                .faisla(challenge)) {
+                // 2.4.3 L2: jaanch fail = FAILED + partial
+                // sach, captcha card/daava nahi (purana
+                // handleCaptchaFound "Captcha aaya hai"
+                // bina saboot bolta tha).
+                com.jarvis.autonomous.agent.Captcha243.Faisla
+                    .JAANCH_FAIL -> {
+                    pending.deferred.complete(
+                        BrowserPageResult(
+                            url = pending.effectiveUrl,
+                            status = BrowserBrowseStatus.FAILED,
+                            errorMessage = com.jarvis.autonomous
+                                .agent.Captcha243.jaanchFailLine()
+                        )
+                    )
                     return@launch
                 }
+                // Asal captcha: visible card rasta kayam,
+                // silent auto-solve kabhi nahi.
+                com.jarvis.autonomous.agent.Captcha243.Faisla
+                    .CAPTCHA -> {
+                    if (!handleCaptchaFound(
+                            webView, pending, challenge)) {
+                        return@launch
+                    }
+                }
+                com.jarvis.autonomous.agent.Captcha243.Faisla
+                    .NONE -> Unit
             }
             try {
                 val title = evaluateJs(webView, "document.title", pending.effectiveUrl)
@@ -2961,9 +3032,11 @@ fun JarvisWebView(
                 // host a plain View and report the failure, so the
                 // tab shows an error text instead of blank. The
                 // next tab switch retries the real WebView.
+                var factoryError: Throwable? = null
                 val shared = runCatching {
                     JarvisBackgroundBrowser.obtainWebView(ctx)
                 }.onFailure { e ->
+                    factoryError = e
                     // 1.27.0 (B5): the fallback used to swallow
                     // the cause — log it, so a dead WebView
                     // provider is diagnosable instead of a bare
@@ -2976,7 +3049,14 @@ fun JarvisWebView(
                 if (shared == null) {
                     val fallback = View(ctx)
                     fallback.post {
-                        onError("Browser nahi khul paya — WebView load nahi hua. Dobara try karo.")
+                        // 2.4.3 L2: asal wajah line (profile/
+                    // generic), generic ek shabd nahi.
+                    onError(com.jarvis.autonomous.agent
+                        .BrowserError243.browserErrorLine(
+                            timedOut = false,
+                            profileSach = JarvisBackgroundBrowser
+                                .profileSach237,
+                            error = factoryError))
                     }
                     holder[0] = null
                     fallback
@@ -4312,7 +4392,12 @@ private fun WebViewBrowserScreen(
         if (created == null) {
             browserCreateFailed = true
             browserPreparing = false
-            errorMessage = "Browser nahi khul paya — WebView load nahi hua. Dobara try karo."
+            // 2.4.3 L2: timeout/profile/generic asal wajah.
+            errorMessage = com.jarvis.autonomous.agent
+                .BrowserError243.browserErrorLine(
+                    result.timedOut,
+                    JarvisBackgroundBrowser.profileSach237,
+                    result.error)
         } else {
             browserCreateFailed = false
             // 1.28.1 (F3): the watchdog clock restarts when the tab
@@ -4848,7 +4933,17 @@ private fun WebViewBrowserScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    text = "Browser nahi khul paya — WebView load nahi hua. Dobara try karo.",
+                    // 2.4.3 L2: body errorMessage se hi ek
+                    // shabd (alag hardcoded generic band).
+                    text = errorMessage.ifBlank {
+                        com.jarvis.autonomous.agent
+                            .BrowserError243.browserErrorLine(
+                                timedOut = false,
+                                profileSach =
+                                    JarvisBackgroundBrowser
+                                        .profileSach237,
+                                error = null)
+                    },
                     fontSize = 13.sp,
                     color = JarvisTheme.Error
                 )

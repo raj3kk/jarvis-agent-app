@@ -39,7 +39,8 @@ object LogBook1980 {
         Regex("""(?i)\b(password|passwd|pwd|pin|cvv|secret|token|api[_-]?key|access[_-]?token|private[_-]?key|auth)\b\s*[:=]\s*\S+""") to "$1=[redacted]",
         Regex("""(?i)\bBearer\s+[A-Za-z0-9._\-]+""") to "Bearer [redacted]",
         Regex("""\bsk-[A-Za-z0-9_\-]{12,}\b""") to "[key-redacted]",
-        Regex("""\bgh[pousr]_[A-Za-z0-9]{12,}\b""") to "[key-redacted]",
+        // 2.4.3 L2 seema mel {10,} (rok/card se mel).
+        Regex("""\bgh[pousr]_[A-Za-z0-9]{10,}\b""") to "[key-redacted]",
         Regex("""\bgithub_pat_[A-Za-z0-9_]{12,}\b""") to "[key-redacted]",
         Regex("""\bAIza[A-Za-z0-9_\-]{16,}\b""") to "[key-redacted]",
         Regex("""\b(?:\d[ -]?){13,19}\b""") to "[card-redacted]",

@@ -31,7 +31,10 @@ object YouTube239 {
         broadcastState: String,
     ): Haal = when {
         !tokenHai -> Haal.TOKEN_NAHI
-        tokenExpiryMs in 1..nowMs -> Haal.TOKEN_EXPIRE
+        // 2.4.3 L2 seema mel: Token241/isValid wali
+        // now+30s seema hi (aakhri 30s READY+LIVE virodh
+        // band); expiry=0 bhi EXPIRE (setupState mel).
+        tokenExpiryMs <= nowMs + 30_000L -> Haal.TOKEN_EXPIRE
         broadcastState == "live" -> Haal.BROADCAST_LIVE
         broadcastState == "prepared" -> Haal.BROADCAST_TAIYAAR
         broadcastState == "completed" -> Haal.BROADCAST_BAND
@@ -56,7 +59,7 @@ object YouTube239 {
                 "YouTube token nahi hai bhai — pehle GCP setup karke Connect karo; " +
                     "token hub par nahi, sirf is phone ke encrypted store me rehta hai."
             Haal.TOKEN_EXPIRE ->
-                "YouTube token expire ho gaya bhai — Connect dobara dabao " +
+                "YouTube token expire ho gaya/hone wala hai bhai — Connect dobara dabao " +
                     "(silent refresh na mile to haath se login tum khud karoge)."
             Haal.CHAT_ID_NAHI ->
                 "YouTube juda hai, par liveChatId abhi nahi mila bhai — " +

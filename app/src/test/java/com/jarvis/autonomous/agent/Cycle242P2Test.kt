@@ -101,11 +101,11 @@ class Cycle242P2Test {
         assertFalse(PlanHandler239.cardSaaf(
             "x " + "gho_" + "A".repeat(6) + " y").contains("gho_"))
         // Partial kinara naam se: 5 akshar card par nahi
-        // katta, 19 akshar par rok nahi (asal token 36+;
-        // cardSaaf 6+ mask se dikhne wala leak band hai).
+        // katta. 2.4.3 L2 seema mel {10,}: 19 akshar par
+        // ab rok HAI (purana partial palta).
         assertTrue(PlanHandler239.cardSaaf(
             "x " + "gho_" + "A".repeat(5) + " y").contains("gho_"))
-        assertNull(TrainedSach239.personalDetailWajah(
-            "mera " + "ghu_" + "A".repeat(19) + " hai"))
+        assertTrue(TrainedSach239.personalDetailWajah(
+            "mera " + "ghu_" + "A".repeat(19) + " hai") != null)
     }
 }

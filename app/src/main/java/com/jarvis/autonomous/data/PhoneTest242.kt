@@ -36,6 +36,16 @@ import android.content.Context
  * - Item 29 (key khana dikha) sirf haath-tick: khana
  *   dikhna phone-test pass ka saboot nahi, signal nahi.
  * - "stop_ruka": STOP par kaam asal ruka (item 16).
+ *
+ * 2.4.3 L3: purane check alag item bane — 2.3.5 ke 16
+ * numbered check (item 35-52; #2 login teen alag tick
+ * 36-38, signal login_gemini/login_flow/login_chatgpt)
+ * + 2.3.6 ke 37 (item 53-89; gin-ti vidhi
+ * work/243/CHECKLIST_16_37_SOOCHI.md). Naye number
+ * aakhir me hi — purane auto_N/haath_N store tick naye
+ * item par jhooth nahi bante. Item 7 login_teeno purana
+ * ghula tick kayam sirf purane saboot ke liye; screen ab
+ * teeno alag signal bhejti hai, login_teeno nahi.
  */
 object PhoneTest242 {
 
@@ -74,7 +84,7 @@ object PhoneTest242 {
         Item(6, "Message aata hai awaaz nahi — fail sabit (20 Dec)",
             pehleHua = true),
         // 7-28: bacha (2026-12-20 list se, naam wahi).
-        Item(7, "Login teeno tick — Gemini/Flow/ChatGPT ek-ek",
+        Item(7, "Login teeno tick purana ghula (naye alag 36-38)",
             signalId = "login_teeno"),
         Item(8, "Signin band-dobara, lane zinda; restart session bacha"),
         Item(9, "Key sach line — key hai to Live bole"),
@@ -110,8 +120,84 @@ object PhoneTest242 {
         Item(33, "Haath tick hua", signalId = "haath_tick"),
         // 34 ka saboot app khud nahi jaan sakta (hisaab Muse
         // tak sahi pahuncha ya nahi) — sirf haath-tick, sach.
-        Item(34, "Copy hisaab sahi (Muse ko bheja)")
+        Item(34, "Copy hisaab sahi (Muse ko bheja)"),
+        // 35-52: 2.3.5 ke 16 numbered check alag item
+        // (#2 login teen alag 36-38 — kul 18 tick-item).
+        Item(35, "2.3.5#1 Login-1 Google page secure-block ya asal login, SIGNIN_PROBE log"),
+        Item(36, "2.3.5#2 Login Gemini tick",
+            signalId = "login_gemini"),
+        Item(37, "2.3.5#2 Login Flow tick",
+            signalId = "login_flow"),
+        Item(38, "2.3.5#2 Login ChatGPT tick",
+            signalId = "login_chatgpt"),
+        Item(39, "2.3.5#3 Login-5 band-dobara lane zinda"),
+        Item(40, "2.3.5#4 Login-6 restart session bacha + Login-7 key sach line"),
+        Item(41, "2.3.5#5 Live haath sach — Live me app kholo asal khule"),
+        Item(42, "2.3.5#6 Turant tap — button dabao tap lage, samay naapo"),
+        Item(43, "2.3.5#7 Canvas tap + swipe game screen par"),
+        Item(44, "2.3.5#8 Game loop turn-based 10 kadam, STOP beech me turant"),
+        Item(45, "2.3.5#9 Paisa gate game kharid button par confirm"),
+        Item(46, "2.3.5#10 YouTube confirm gate Cancel=kuch nahi, Haan+consent=live, voice STOP band"),
+        Item(47, "2.3.5#11 Ek browser login session lane me wahi, test popup tab me"),
+        Item(48, "2.3.5#12 Achernar awaaz sach (2.3.5)"),
+        Item(49, "2.3.5#13 Video sach line Flow login bina, Flow tick baad asal video"),
+        Item(50, "2.3.5#14 File asal jawab, Skip to main content kachra nahi"),
+        Item(51, "2.3.5#15 Message aaya awaaz aayi shown=spoken (2.3.5)"),
+        Item(52, "2.3.5#16 Bola search nahi khula SDK jawab, aaj ki khabar par live research"),
+        // 53-89: 2.3.6 ke 37 (L1 53-63, L2 64-71,
+        // L3 72-82, L4 83-89) — sirf haath-tick, app
+        // khud saboot nahi jaan sakta, khud-tick jhooth
+        // nahi banega.
+        Item(53, "2.3.6 L1 setup sach"),
+        Item(54, "2.3.6 L1 GCP connect token na dikhe"),
+        Item(55, "2.3.6 L1 chatId auto"),
+        Item(56, "2.3.6 L1 chat padha"),
+        Item(57, "2.3.6 L1 chat likha"),
+        Item(58, "2.3.6 L1 broadcast Cancel=kuch nahi"),
+        Item(59, "2.3.6 L1 broadcast do gate"),
+        Item(60, "2.3.6 L1 Gemini awaaz echo"),
+        Item(61, "2.3.6 L1 token expire"),
+        Item(62, "2.3.6 L1 disconnect"),
+        Item(63, "2.3.6 L1 privacy pause"),
+        Item(64, "2.3.6 L2 do ungli multi-touch"),
+        Item(65, "2.3.6 L2 joystick reactive atke nahi"),
+        Item(66, "2.3.6 L2 frame verify"),
+        Item(67, "2.3.6 L2 STOP turant (2.3.6)"),
+        Item(68, "2.3.6 L2 paisa gate tap"),
+        Item(69, "2.3.6 L2 paisa gate swipe"),
+        Item(70, "2.3.6 L2 paisa gate multi"),
+        Item(71, "2.3.6 L2 reflex sach seema"),
+        Item(72, "2.3.6 L3 ek strip"),
+        Item(73, "2.3.6 L3 login ek jagah"),
+        Item(74, "2.3.6 L3 guest alag"),
+        Item(75, "2.3.6 L3 lane band nahi marti"),
+        Item(76, "2.3.6 L3 controls sahi tab"),
+        Item(77, "2.3.6 L3 signin zinda"),
+        Item(78, "2.3.6 L3 captcha zinda visible khud solve"),
+        Item(79, "2.3.6 L3 cookie sach"),
+        Item(80, "2.3.6 L3 JobEngine fallback"),
+        Item(81, "2.3.6 L3 HUD mini sach"),
+        Item(82, "2.3.6 L3 restart session (2.3.6)"),
+        Item(83, "2.3.6 L4 yaad naksha MemoryMap"),
+        Item(84, "2.3.6 L4 ApprovalCard paisa"),
+        Item(85, "2.3.6 L4 ApprovalCard send"),
+        Item(86, "2.3.6 L4 ApprovalCard expire"),
+        Item(87, "2.3.6 L4 YouTube card"),
+        Item(88, "2.3.6 L4 run-history RUNNING dikhe"),
+        Item(89, "2.3.6 L4 run-history history dikhe"),
     )
+
+    /**
+     * 2.4.3 L3: login provider naam se alag signal —
+     * Gemini/Flow/ChatGPT ek-ek tick, ek ghula tick nahi.
+     * Ajnabi naam par null (tick nahi). Pure.
+     */
+    fun loginSignal(provider: String): String? = when (provider) {
+        "Gemini" -> "login_gemini"
+        "Flow" -> "login_flow"
+        "ChatGPT" -> "login_chatgpt"
+        else -> null
+    }
 
     /** Signal id se item; ajnabi id par null (tick nahi). Pure. */
     fun itemForSignal(id: String): Item? =

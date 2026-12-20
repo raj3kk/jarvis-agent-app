@@ -5,7 +5,6 @@ import android.content.Context
 import android.net.Uri
 import android.view.View
 import android.view.ViewGroup
-import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebView
@@ -123,12 +122,15 @@ object OwnLaneEngine {
         }
     }
 
-    /** UA switch + profile cookie jar sahi (default jar nahi). */
+    /** UA switch + profile cookie jar sahi (default jar nahi).
+     * 2.4.3 L2: getProfile fail = accept-setting skip,
+     * default jar chhuo mat (guest lane par login jar
+     * setting leak kinara band). */
     private fun ensureUa(wv: WebView, url: String) {
         JarvisBrowserSetup.ensureSignInMode(wv, url)
         val cm = runCatching {
             androidx.webkit.WebViewCompat.getProfile(wv).cookieManager
-        }.getOrNull() ?: CookieManager.getInstance()
+        }.getOrNull() ?: return
         cm.setAcceptCookie(true)
         cm.setAcceptThirdPartyCookies(wv, true)
     }
@@ -147,7 +149,8 @@ object OwnLaneEngine {
                     .cookieManager.flush()
             }
         }
-        runCatching { CookieManager.getInstance().flush() }
+        // 2.4.3 L2: default jar seedha flush nahi — jar
+        // faisla JarvisCookieLogin fail-closed se hi.
         // 2.3.7 L3: dono profile jar (login+guest) flush —
         // default jar akela guest session disk par nahi le jata.
         runCatching { JarvisCookieLogin.flushAll() }
@@ -296,11 +299,13 @@ object OwnLaneEngine {
                 setSupportMultipleWindows(true)
             }
             JarvisBrowserSetup.applyDesktopMode(wv)
+            // 2.4.3 L2: getProfile fail = accept-setting
+            // skip, default jar chhuo mat.
             val cm = runCatching {
                 androidx.webkit.WebViewCompat.getProfile(wv).cookieManager
-            }.getOrNull() ?: CookieManager.getInstance()
-            cm.setAcceptCookie(true)
-            cm.setAcceptThirdPartyCookies(wv, true)
+            }.getOrNull()
+            cm?.setAcceptCookie(true)
+            cm?.setAcceptThirdPartyCookies(wv, true)
             wv.webChromeClient = object : WebChromeClient() {
                 override fun onShowFileChooser(
                     view: WebView?, callback: android.webkit.ValueCallback<Array<Uri>>?,
@@ -335,13 +340,25 @@ object OwnLaneEngine {
                     // profile hi na ho to parent bhi default
                     // jar par hai (guest lane pehle hi rukti
                     // hai), tab child wahi jar = sahi.
+                    // 2.4.3 L2: jaanch throw = null = child
+                    // destroy + false + sach (purana false
+                    // profile-check skip kar deta tha).
                     val popupMulti = runCatching {
                         androidx.webkit.WebViewFeature
                             .isFeatureSupported(
                                 androidx.webkit.WebViewFeature
                                     .MULTI_PROFILE)
-                    }.getOrDefault(false)
-                    if (popupMulti) {
+                    }.getOrNull()
+                    if (!Profile243.popupJaanchChale(popupMulti)) {
+                        runCatching { child.destroy() }
+                        lastLaneSach237 = Profile241
+                            .jaanchFailSachLine("popup")
+                        JarvisStateRepository.addDiagnostic(
+                            "brain", "OWN_LANE_POPUP_JAANCH_FAIL",
+                            "popup multi jaanch fail, popup roka")
+                        return false
+                    }
+                    if (popupMulti == true) {
                         var popupSetOk = false
                         var popupAsal: String? = null
                         val parentNaam = runCatching {
@@ -380,12 +397,15 @@ object OwnLaneEngine {
                     // onPageStarted bhi. Purana child desktop
                     // UA + default jar par tha.
                     JarvisBrowserSetup.applyWhopClipMode(child)
+                    // 2.4.3 L2: child jar pakka na mile to
+                    // accept-setting skip — parent/default
+                    // jar par child ki setting nahi.
                     val childCm = runCatching {
                         androidx.webkit.WebViewCompat.getProfile(child)
                             .cookieManager
-                    }.getOrNull() ?: cm
-                    childCm.setAcceptCookie(true)
-                    childCm.setAcceptThirdPartyCookies(child, true)
+                    }.getOrNull()
+                    childCm?.setAcceptCookie(true)
+                    childCm?.setAcceptThirdPartyCookies(child, true)
                     JarvisStateRepository.addDiagnostic(
                         "brain", "SIGNIN_POPUP",
                         "popup khula profile=${profileName(child)} " +
@@ -435,7 +455,7 @@ object OwnLaneEngine {
                             if (v != null && url != null) ensureUa(v, url)
                         }
                         override fun onPageFinished(v: WebView?, url: String?) {
-                            childCm.flush()
+                            childCm?.flush()
                         }
                     }
                     child.webChromeClient = object : WebChromeClient() {
@@ -568,7 +588,7 @@ object OwnLaneEngine {
                     }
                 }
                 override fun onPageFinished(view: WebView?, url: String?) {
-                    cm.flush()
+                    cm?.flush()
                 }
             }
             ensureContainer(activity).addView(wv)
@@ -1479,12 +1499,21 @@ object OwnLaneEngine {
                 val b64 = effective.substringAfter("base64,", "")
                 f.writeBytes(android.util.Base64.decode(b64, 0))
             } else {
-                // 2.3.1 login-profile cookie (default jar nahi).
-                val cookie = runCatching {
+                // 2.3.1 profile cookie (default jar nahi).
+                // 2.4.3 L2: getProfile fail = cookie header
+                // bina bhejo (partial sach diagnostic me) —
+                // guest lane par login cookie leak band.
+                val cookieResult = runCatching {
                     androidx.webkit.WebViewCompat.getProfile(wv)
                         .cookieManager.getCookie(effective)
-                }.getOrNull() ?: CookieManager.getInstance()
-                    .getCookie(effective)
+                }
+                if (cookieResult.isFailure) {
+                    JarvisStateRepository.addDiagnostic(
+                        "brain", "OWN_MEDIA_COOKIE_JAANCH_FAIL",
+                        "media download cookie jaanch fail — " +
+                            "cookie header bina bheja (partial sach)")
+                }
+                val cookie = cookieResult.getOrNull()
                 val req = Request.Builder().url(effective)
                     .header("User-Agent", "Mozilla/5.0")
                     .apply { if (!cookie.isNullOrBlank()) header("Cookie", cookie) }

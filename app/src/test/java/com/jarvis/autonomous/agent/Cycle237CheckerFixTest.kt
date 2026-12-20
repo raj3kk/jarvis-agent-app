@@ -49,11 +49,19 @@ class Cycle237CheckerFixTest {
         assertTrue(browser.split("?: return null").size >= 4)
         assertTrue(browser.contains("?: return false"))
         // JobEngine external default jar par guest job fail.
+        // 2.4.3 L2 fail-closed aur sakht: jaanch throw =
+        // null par bahariTabChale false -> JobFailed
+        // jaanchFailSachLine; asalTabProfile null par bhi
+        // throw, phir hi guest takraav shart. Purana
+        // tabProfile seedha guest se nahi takrata.
         val job = main("browser/JarvisJobEngine.kt")
         assertTrue(job.contains(
             "jobProfile == EkStrip236.GUEST_PROFILE &&"))
         assertTrue(job.contains(
-            "tabProfile != EkStrip236.GUEST_PROFILE"))
+            "asalTabProfile != EkStrip236.GUEST_PROFILE"))
+        assertTrue(job.contains("bahariTabChale(tabProfile)"))
+        assertTrue(job.contains("jaanchFailSachLine"))
+        assertTrue(job.contains("val asalTabProfile = tabProfile"))
         // OwnLane wala kayam.
         val own = main("agent/OwnLaneEngine.kt")
         assertTrue(own.contains("OWN_LANE_PROFILE_FAIL"))

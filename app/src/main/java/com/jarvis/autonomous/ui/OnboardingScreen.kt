@@ -44,8 +44,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.jarvis.autonomous.agent.ApiKeyConsent239
+import com.jarvis.autonomous.agent.LiveKey232
 import com.jarvis.autonomous.agent.TrainedSach239
 import com.jarvis.autonomous.data.AiProvider
+import com.jarvis.autonomous.data.ApiKeyConsentRecord243
 import com.jarvis.autonomous.data.SellingPolicy2000
 import com.jarvis.autonomous.data.JarvisPreferences
 import com.jarvis.autonomous.data.MuseSurfaces
@@ -228,8 +230,18 @@ private fun LicencePairingStep(prefs: JarvisPreferences, onOpenLicence: () -> Un
 private fun ByokStep(prefs: JarvisPreferences) {
     val context = LocalContext.current
     var keyText by remember { mutableStateOf("") }
-    // 2.3.9 A7: consent bina key save nahi.
-    var keyConsent by remember { mutableStateOf(false) }
+    // 2.3.9 A7: consent bina key save nahi. 2.4.3 L3:
+    // default tick asal record+key par hi, nayi key text
+    // par reset, save ke baad har haal reset.
+    var consentRecord by remember {
+        mutableStateOf(prefs.apiKeyConsent())
+    }
+    var keyConsent by remember {
+        mutableStateOf(
+            ApiKeyConsentRecord243.defaultTick(
+                prefs.apiKeyConsent(),
+                prefs.apiKey.isNotBlank()))
+    }
     var message by remember {
         mutableStateOf(
             if (prefs.apiKey.isNotBlank()) "Key pehle se lagi hai ✅ — badalna ho to nayi paste karo."
@@ -270,6 +282,11 @@ private fun ByokStep(prefs: JarvisPreferences) {
             ApiKeyConsent239.sachLine(prefs.apiKey.isNotBlank()),
             fontSize = 12.sp, fontWeight = FontWeight.SemiBold
         )
+        Text(
+            ApiKeyConsentRecord243.sachLine(
+                consentRecord, prefs.apiKey.isNotBlank()),
+            fontSize = 12.sp
+        )
         Row {
             Checkbox(
                 checked = keyConsent,
@@ -282,7 +299,12 @@ private fun ByokStep(prefs: JarvisPreferences) {
         }
         OutlinedTextField(
             value = keyText,
-            onValueChange = { keyText = it },
+            onValueChange = {
+                keyText = it
+                keyConsent = ApiKeyConsentRecord243
+                    .tickAfterKeyEdit(
+                        keyConsent, it, prefs.apiKey)
+            },
             label = { Text("Gemini key yahan paste karo") },
             modifier = Modifier.fillMaxWidth(),
             singleLine = true
@@ -291,15 +313,41 @@ private fun ByokStep(prefs: JarvisPreferences) {
             enabled = keyText.isNotBlank() &&
                 ApiKeyConsent239.saveChale(keyConsent),
             onClick = {
-                if (!ApiKeyConsent239.saveChale(keyConsent)) {
+                // Consent ek Save ke liye hai — har haal
+                // me Save ke baad tick reset.
+                val consentDiya = keyConsent
+                keyConsent = false
+                if (!ApiKeyConsent239.saveChale(consentDiya)) {
                     message = ApiKeyConsent239.rokLine()
                 } else if (!OnboardingPolicy.looksLikeApiKey(keyText)) {
                     message = "Ye key poori nahi lag rahi — AI Studio se poori key copy karke paste karo."
                 } else {
-                    prefs.provider = AiProvider.GEMINI
-                    prefs.apiKey = keyText.trim()
-                    keyText = ""
-                    message = "Key save ho gayi ✅ — ab Jarvis baat kar sakta hai."
+                    val likhi = keyText.trim()
+                    prefs.apiKey = likhi
+                    // 2.4.3 L3 readback jaanch: vault me
+                    // wahi key na mile to jhoothi safalta
+                    // nahi, fail sach (card/settings jaisa).
+                    if (!LiveKey232.saveOk(likhi, prefs.apiKey)) {
+                        message = LiveKey232.saveFailLine()
+                    } else {
+                        prefs.provider = AiProvider.GEMINI
+                        val recordOk = ApiKeyConsentRecord243
+                            .recordBanega(
+                                consentDiya = consentDiya,
+                                saveSafal = true,
+                                readbackOk = true,
+                                source = "onboarding") &&
+                            prefs.recordApiKeyConsent(
+                                "onboarding")
+                        consentRecord = prefs.apiKeyConsent()
+                        keyText = ""
+                        message = "Key save ho gayi ✅ — ab " +
+                            "Jarvis baat kar sakta hai." +
+                            if (recordOk) ""
+                            else " Par consent record nahi " +
+                                "ban paya bhai — tick karke " +
+                                "dobara Save kar do."
+                    }
                 }
             },
             colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)

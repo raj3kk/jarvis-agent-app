@@ -13,14 +13,17 @@ class Cycle239Test {
             YouTube239.haal(false, 0, 100, false, ""))
         assertEquals(YouTube239.Haal.TOKEN_EXPIRE,
             YouTube239.haal(true, 50, 100, true, "live"))
-        assertEquals(YouTube239.Haal.BROADCAST_LIVE,
+        // 2.4.3 L2 seema mel: expiry=0/now+30s andar =
+        // TOKEN_EXPIRE (setupState/Token241 mel, purana
+        // LIVE/CHAT_ID virodh palta).
+        assertEquals(YouTube239.Haal.TOKEN_EXPIRE,
             YouTube239.haal(true, 0, 100, true, "live"))
-        assertEquals(YouTube239.Haal.CHAT_ID_NAHI,
+        assertEquals(YouTube239.Haal.TOKEN_EXPIRE,
             YouTube239.haal(true, 0, 100, false, ""))
         assertTrue(YouTube239.sachStatus(false, 0, 100, false, "")
             .contains("token kabhi dikhaya nahi"))
         assertTrue(YouTube239.sachStatus(true, 0, 100, true, "live")
-            .contains("partial"))
+            .contains("expire ho gaya/hone wala"))
     }
 
     @Test fun privacyBlurFailClosed() {

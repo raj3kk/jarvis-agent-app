@@ -2,6 +2,7 @@ package com.jarvis.autonomous.agent
 
 import android.content.Context
 import com.jarvis.autonomous.data.AiProvider
+import com.jarvis.autonomous.data.ApiKeyConsentRecord243
 import com.jarvis.autonomous.data.JarvisPreferences
 import com.jarvis.autonomous.data.JarvisStateRepository
 import kotlinx.coroutines.CancellationException
@@ -131,33 +132,75 @@ class AiStudioKeyFetcher(
         }.getOrDefault(false)
     }
 
-    private suspend fun saveVerified(key: String): Result {
+    /**
+     * 2.4.3 L3: gate save ki jagah par — consentSource
+     * sahi aistudio wala na ho to save REFUSE, caller ki
+     * marzi par nahi. Save+readback safal ke baad hi
+     * consent record banta hai.
+     */
+    private suspend fun saveVerified(
+        key: String,
+        consentSource: String?
+    ): Result {
+        if (!ApiKeyConsentRecord243.aiStudioSaveChale(
+                consentSource)) {
+            return Result.Failed(AiStudioKeyPolicy.failLine(
+                AiStudioConsent243.rokLine()))
+        }
         if (!verifyKey(key)) {
             return Result.Failed(AiStudioKeyPolicy.failLine(
                 "key mili par Google ne use kabul nahi kiya (verify fail), isliye save nahi ki."
             ))
         }
-        prefs.byokProvider = AiProvider.GEMINI
         prefs.apiKey = key
+        // Readback jaanch: vault me wahi key na mile to
+        // safalta daava jhooth hoga — fail sach.
+        if (prefs.apiKey != key) {
+            return Result.Failed(AiStudioKeyPolicy.failLine(
+                "key vault me save nahi ho payi (readback " +
+                    "mila nahi), isliye set nahi ki."))
+        }
+        prefs.byokProvider = AiProvider.GEMINI
         if (prefs.provider != AiProvider.BRAIN) prefs.provider = AiProvider.GEMINI
+        val recordOk = ApiKeyConsentRecord243.recordBanega(
+            consentDiya = true, saveSafal = true,
+            readbackOk = true, source = consentSource) &&
+            prefs.recordApiKeyConsent(consentSource!!)
         JarvisStateRepository.addDiagnostic(
             "brain", "AISTUDIO_KEY_SET", "AI Studio key set ho gayi (value log me nahi)"
         )
-        return Result.Saved(AiStudioKeyPolicy.successLine())
+        return Result.Saved(
+            AiStudioKeyPolicy.successLine() +
+                if (recordOk) ""
+                else " Par consent record nahi ban paya " +
+                    "bhai — AI Brain settings me tick karke " +
+                    "Save kar do, tab record banega.")
     }
 
     /** 2.3.1: purani key pehle verify — sahi ho to wahi rakho
      *  (line sach: purani verify), galat ho to nayi banao. */
-    suspend fun verifyExistingOrFetch(): Pair<Result, Boolean> {
+    suspend fun verifyExistingOrFetch(
+        consentSource: String?
+    ): Pair<Result, Boolean> {
         val existing = prefs.apiKey
         if (existing.isNotBlank() && verifyKey(existing)) {
+            // Purani key sahi — nayi haan hui hi nahi,
+            // naya consent record NAHI banta (backfill
+            // jhooth kabhi nahi).
             return Result.Saved(
                 "Pehle wali API key check karke sahi mili bhai.") to false
         }
-        return fetchAndSave() to true
+        return fetchAndSave(consentSource) to true
     }
 
-    suspend fun fetchAndSave(): Result {
+    suspend fun fetchAndSave(consentSource: String?): Result {
+        // Consent bina key banane ka kaam bhi shuru nahi —
+        // gate save se pehle, save par bhi (saveVerified).
+        if (!ApiKeyConsentRecord243.aiStudioSaveChale(
+                consentSource)) {
+            return Result.Failed(AiStudioKeyPolicy.failLine(
+                AiStudioConsent243.rokLine()))
+        }
         return try {
             var state = probePage(null, reload = true)
             var kadam = 0
@@ -169,7 +212,7 @@ class AiStudioKeyFetcher(
                             state.removePrefix("KEY:"))
                             ?: return Result.Failed(
                                 AiStudioKeyPolicy.failLine("key aadhi mili."))
-                        return saveVerified(key)
+                        return saveVerified(key, consentSource)
                     }
                     KeyDialog232.Step.SIGNIN ->
                         return Result.Failed(
@@ -222,7 +265,7 @@ class AiStudioKeyFetcher(
                     if (state.startsWith("KEY:")) {
                         val key = AiStudioKeyPolicy.extractKey(
                             state.removePrefix("KEY:"))
-                        if (key != null) return saveVerified(key)
+                        if (key != null) return saveVerified(key, consentSource)
                     }
                 }
             }
@@ -247,4 +290,20 @@ class AiStudioKeyFetcher(
 
     /** Guest helper key: sach saaf — guest se key banti hi nahi. */
     fun guestKeyAttempt(): Result = Result.Failed(AiStudioKeyPolicy.guestKeySachLine())
+}
+
+/**
+ * 2.4.3 L3 — AiStudio consent gate ka pure sach.
+ * consentSource bina/ajnabi ho to save refuse; wajah
+ * line yahi, caller aur save dono yahi bolte hain.
+ */
+object AiStudioConsent243 {
+
+    fun saveChale(consentSource: String?): Boolean =
+        ApiKeyConsentRecord243.aiStudioSaveChale(consentSource)
+
+    fun rokLine(): String =
+        "consent haan record nahi mili bhai — chetaavni " +
+            "padh kar tick karo, bina haan key khud ban " +
+            "ke set nahi karunga."
 }

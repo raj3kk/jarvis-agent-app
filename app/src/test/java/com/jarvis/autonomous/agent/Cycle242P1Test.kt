@@ -16,9 +16,11 @@ import org.junit.Test
  */
 class Cycle242P1Test {
 
-    @Test fun items34NumberKramSahi() {
-        assertEquals(34, PhoneTest242.items.size)
-        assertEquals((1..34).toList(),
+    @Test fun items89NumberKramSahi() {
+        // 2.4.3 iraada: 1-34 purane + 35-52 (2.3.5 ke
+        // 16 check = 18 tick-item) + 53-89 (2.3.6 ke 37).
+        assertEquals(89, PhoneTest242.items.size)
+        assertEquals((1..89).toList(),
             PhoneTest242.items.map { it.number })
         // 1-6 pehle se hua, baaki nahi.
         assertTrue(PhoneTest242.items.take(6).all { it.pehleHua })
@@ -26,6 +28,21 @@ class Cycle242P1Test {
         // Signal id dohra nahi — ek signal, ek item.
         val ids = PhoneTest242.items.mapNotNull { it.signalId }
         assertEquals(ids.size, ids.toSet().size)
+        // Login teen alag tick, alag signal, kram pakka.
+        assertEquals(36,
+            PhoneTest242.itemForSignal("login_gemini")?.number)
+        assertEquals(37,
+            PhoneTest242.itemForSignal("login_flow")?.number)
+        assertEquals(38,
+            PhoneTest242.itemForSignal("login_chatgpt")?.number)
+        // 35 = 2.3.5#1, sirf haath tick, signal nahi.
+        assertEquals(35, PhoneTest242.items[34].number)
+        assertNull(PhoneTest242.items[34].signalId)
+        // Hisse ki ginti number range se naapi gayi.
+        assertEquals(18, PhoneTest242.items.count {
+            it.number in 35..52 })
+        assertEquals(37, PhoneTest242.items.count {
+            it.number in 53..89 })
     }
 
     @Test fun signalMappingAsalNaam() {
@@ -102,9 +119,9 @@ class Cycle242P1Test {
         val text = PhoneTest242.copyText("2.4.2", "2026-12-20", states)
         assertTrue(text.contains("Version: 2.4.2"))
         assertTrue(text.contains("Tareekh: 2026-12-20"))
-        // Hua: 1-6 pehle + 7,16,20 = 9/34, bacha 25.
-        assertTrue(text.contains("Hua: 9/34"))
-        assertTrue(text.contains("Bacha: 25"))
+        // Hua: 1-6 pehle + 7,16,20 = 9/89, bacha 80.
+        assertTrue(text.contains("Hua: 9/89"))
+        assertTrue(text.contains("Bacha: 80"))
         assertTrue(text.contains("[x]"))
         assertTrue(text.contains("khud tick (login_teeno)"))
         assertTrue(text.contains("haath tick"))
@@ -114,6 +131,10 @@ class Cycle242P1Test {
         assertTrue(text.lines().any { it.startsWith("8. [ ]") })
         assertFalse(text.lines().any { it.startsWith("7. [ ]") })
         assertTrue(text.lines().any { it.startsWith("7. [x]") })
+        // Naye hisse bacha me naam se: 36 login Gemini
+        // aur aakhri 89 dono [ ] — copy se gayab nahi.
+        assertTrue(text.lines().any { it.startsWith("36. [ ]") })
+        assertTrue(text.lines().any { it.startsWith("89. [ ]") })
         // Personal/key value copy me aa hi nahi sakti.
         assertFalse(text.contains("@"))
         assertFalse(text.contains("OTP"))
@@ -122,8 +143,8 @@ class Cycle242P1Test {
     @Test fun copyTextKhaaliStates() {
         val text = PhoneTest242.copyText("2.4.2", "2026-12-20",
             emptyMap())
-        // Sirf 1-6 pehle se hua.
-        assertTrue(text.contains("Hua: 6/34"))
-        assertTrue(text.contains("Bacha: 28"))
+        // Sirf 1-6 pehle se hua, baaki 83 bacha.
+        assertTrue(text.contains("Hua: 6/89"))
+        assertTrue(text.contains("Bacha: 83"))
     }
 }

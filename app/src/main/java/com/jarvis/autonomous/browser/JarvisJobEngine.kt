@@ -805,9 +805,11 @@ class JarvisJobEngine(private val ctx: Context) {
     }
 
     private suspend fun checkCaptcha(wv: WebView): String {
-        // 2.4.2 P2-2: eval fail = jaanch-fail, "none"
-        // nahi — caller captcha wala rasta lega, page par
+        // 2.4.2 P2-2 + 2.4.3 L2: eval fail = jaanch-fail,
+        // "none" nahi aur captcha daava bhi nahi — caller
+        // Captcha243.faisla se alag branch lega, page par
         // chupke aage nahi badhega (fail-closed).
+        // 'text'/'unknown' dono jagah CAPTCHA faisla hai.
         val raw = runCatching { evalJs(wv, CAPTCHA_CHECK_JS, 8000) }.getOrNull()
         return com.jarvis.autonomous.agent.Captcha242
             .hitSach(raw?.let { decodeJsResult(it) })
@@ -1291,7 +1293,11 @@ class JarvisJobEngine(private val ctx: Context) {
                 // 2.3.7: bahari tab ka asal profile padho —
                 // guest tab par login job (ya ulta) chupke
                 // nahi chalega, sach ke saath roko.
-                val tabProfile = suspendCancellableCoroutine<String> { cont ->
+                // 2.4.3 L2: jaanch throw = null = job band
+                // (purana "default" login job ko guest jar
+                // me ghusa sakta tha + "ek hi jar" jhooth).
+                // Multi sach me na ho tabhi "default" kayam.
+                val tabProfile = suspendCancellableCoroutine<String?> { cont ->
                     mainHandler.post {
                         cont.resume(runCatching {
                             if (androidx.webkit.WebViewFeature
@@ -1301,25 +1307,34 @@ class JarvisJobEngine(private val ctx: Context) {
                                 androidx.webkit.WebViewCompat
                                     .getProfile(externalWebView).name
                             else "default"
-                        }.getOrDefault("default"))
+                        }.getOrNull())
                     }
                 }
+                if (!com.jarvis.autonomous.agent.Profile243
+                        .bahariTabChale(tabProfile)) {
+                    jobProfileSach = com.jarvis.autonomous.agent
+                        .Profile241.jaanchFailSachLine(jobProfile)
+                    setCurrentJob(null)
+                    throw JobFailed(jobProfileSach)
+                }
+                val asalTabProfile = tabProfile
+                    ?: throw JobFailed(jobProfileSach)
                 // B2 fail-closed: bahari tab "default" jar par
                 // ho to guest job kabhi nahi (default me login
                 // cookie ho sakti hai). Login job default par
                 // chal sakta hai (wahi purana login jar).
                 if ((jobProfile == EkStrip236.GUEST_PROFILE &&
-                        tabProfile != EkStrip236.GUEST_PROFILE) ||
-                    (tabProfile != "default" &&
-                        tabProfile != jobProfile)) {
+                        asalTabProfile != EkStrip236.GUEST_PROFILE) ||
+                    (asalTabProfile != "default" &&
+                        asalTabProfile != jobProfile)) {
                     setCurrentJob(null)
                     throw JobFailed(
-                        "profile takraav: tab '$tabProfile' profile par hai, " +
+                        "profile takraav: tab '$asalTabProfile' profile par hai, " +
                             "job '$jobProfile' mang raha hai — " +
                             "guest/login ghulne nahi dunga bhai")
                 }
                 jobProfileSach = EkStrip236.profileFailSachLine(
-                    jobProfile, tabProfile, tabProfile != "default")
+                    jobProfile, asalTabProfile, asalTabProfile != "default")
                 suspendCancellableCoroutine { cont ->
                     mainHandler.post {
                         externalWebView.addJavascriptObject(JsApi(), "JarvisBridge")
@@ -1555,12 +1570,26 @@ class JarvisJobEngine(private val ctx: Context) {
                             // 1.43.0 (F-7): fixed 1500 ms -> readiness probe, 300 ms ceiling.
                             waitForSettled(wv)
                             // Captcha is a first-class failure (D3: never auto-solve).
+                            // 2.4.3 L2: jaanch-fail alag branch —
+                            // captcha hai daava bina saboot nahi;
+                            // asal captcha par wahi purani rok.
                             val captcha = checkCaptcha(wv)
-                            if (captcha != "none") {
-                                throw JobFailed(
-                                    "captcha:$captcha — page par captcha hai; " +
-                                        "user ko khud solve karna hoga (auto-solve nahi hota)."
-                                )
+                            when (com.jarvis.autonomous.agent
+                                .Captcha243.faisla(captcha)) {
+                                com.jarvis.autonomous.agent.Captcha243
+                                    .Faisla.JAANCH_FAIL ->
+                                    throw JobFailed(
+                                        com.jarvis.autonomous.agent
+                                            .Captcha243
+                                            .jaanchFailJobLine())
+                                com.jarvis.autonomous.agent.Captcha243
+                                    .Faisla.CAPTCHA ->
+                                    throw JobFailed(
+                                        "captcha:$captcha — page par captcha hai; " +
+                                            "user ko khud solve karna hoga (auto-solve nahi hota)."
+                                    )
+                                com.jarvis.autonomous.agent.Captcha243
+                                    .Faisla.NONE -> Unit
                             }
                             if (JarvisBrowserSetup.consumeRenderGone())
                                 throw JobFailed("renderer_gone: browser renderer crash ho gaya ($url)")

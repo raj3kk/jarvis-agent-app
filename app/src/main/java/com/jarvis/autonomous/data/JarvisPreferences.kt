@@ -221,19 +221,89 @@ class JarvisPreferences(context: Context) {
             val v = value.trim()
             val vault = keyVault()
             if (v.isEmpty()) {
-                vault?.edit()?.remove(ApiKeyVault232.VAULT_KEY_NAME)
+                // 2.4.3 L3: key hati to consent record bhi
+                // saaf — key nahi to consent ka matlab nahi.
+                vault?.edit()
+                    ?.remove(ApiKeyVault232.VAULT_KEY_NAME)
+                    ?.remove(ApiKeyVault232.CONSENT_AT_MS)
+                    ?.remove(ApiKeyVault232.CONSENT_SOURCE)
+                    ?.remove(ApiKeyVault232.CONSENT_VERSION)
                     ?.commit()
                 prefs.edit().remove("api_key").apply()
                 return
             }
-            val ok = vault?.edit()
+            // 2.4.3 L3: nayi/badli key par purana consent
+            // record usi pal saaf — purani haan nayi key ki
+            // haan nahi hai. Caller save+readback safal ke
+            // baad recordApiKeyConsent se naya record
+            // banayega; wahi key dobara save ho to record
+            // kayam (settings ka aam Save).
+            val puraniKey = vault?.getString(
+                ApiKeyVault232.VAULT_KEY_NAME, "") ?: ""
+            val editor = vault?.edit()
                 ?.putString(ApiKeyVault232.VAULT_KEY_NAME, v)
-                ?.commit() == true
+            if (puraniKey != v) {
+                editor
+                    ?.remove(ApiKeyVault232.CONSENT_AT_MS)
+                    ?.remove(ApiKeyVault232.CONSENT_SOURCE)
+                    ?.remove(ApiKeyVault232.CONSENT_VERSION)
+            }
+            val ok = editor?.commit() == true
             // Vault me gayi to plaintext kabhi nahi bachegi.
             // Vault fail ho to bhi plaintext me NAHI likhenge —
             // key save nahi hui, caller verify par pakdega.
             if (ok) prefs.edit().remove("api_key").apply()
         }
+
+    /**
+     * 2.4.3 L3 — consent asal record vault se. Record na
+     * ho/aadha ho to null (tick bina saboot kabhi nahi).
+     * Purani key par backfill kabhi nahi banta yahan.
+     */
+    fun apiKeyConsent(): ApiKeyConsentRecord243.Record? {
+        val vault = keyVault() ?: return null
+        return ApiKeyConsentRecord243.validRecord(
+            atMs = vault.getLong(ApiKeyVault232.CONSENT_AT_MS, 0L),
+            source = vault.getString(
+                ApiKeyVault232.CONSENT_SOURCE, null),
+            version = vault.getInt(
+                ApiKeyVault232.CONSENT_VERSION, 0))
+    }
+
+    /**
+     * Consent record likho — sirf save safal + readback
+     * sach ke BAAD caller bulaye (faisla
+     * ApiKeyConsentRecord243.recordBanega). Yahan bhi
+     * guard: source sahi + key asal lagi ho tabhi; likh
+     * kar readback milaye bina safal daava nahi.
+     */
+    fun recordApiKeyConsent(source: String): Boolean {
+        if (!ApiKeyConsentRecord243.sourceSahi(source)) return false
+        if (apiKey.isBlank()) return false
+        val vault = keyVault() ?: return false
+        val atMs = System.currentTimeMillis()
+        val ok = vault.edit()
+            .putLong(ApiKeyVault232.CONSENT_AT_MS, atMs)
+            .putString(ApiKeyVault232.CONSENT_SOURCE, source)
+            .putInt(
+                ApiKeyVault232.CONSENT_VERSION,
+                ApiKeyConsentRecord243.VERSION)
+            .commit()
+        if (!ok) return false
+        val wapas = apiKeyConsent()
+        return wapas != null && wapas.atMs == atMs &&
+            wapas.source == source
+    }
+
+    /** Consent record saaf (key hatane par setter khud
+     *  karta hai; ye alag raasta bhi sach rakha hai). */
+    fun clearApiKeyConsent() {
+        keyVault()?.edit()
+            ?.remove(ApiKeyVault232.CONSENT_AT_MS)
+            ?.remove(ApiKeyVault232.CONSENT_SOURCE)
+            ?.remove(ApiKeyVault232.CONSENT_VERSION)
+            ?.commit()
+    }
 
     // 1.4.12: Swara cloud voice (user order 2026-11-04: Swara
     // primary, bundled voice fully removed). The old cloud-voice
