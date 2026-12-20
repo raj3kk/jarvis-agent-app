@@ -1,5 +1,43 @@
 # APP_NOTES — Jarvis
 
+## 2.4.2-PRO (vc192) — Gemini bole + phone-test checklist (2026-12-20)
+Delivered != phone-verified. Install OVER 2.4.1, kabhi uninstall nahi.
+- 21:25 Gemini bolna jad fix: key save par Live start trigger
+  hi nahi tha, chat bolna Swara primary tha, key khana settings
+  me chhupa tha, mic-off par chup refusal tha. Ab: "Gemini API
+  key yahan dalo" khana Jarvis Home (pehli screen) + AI Brain
+  dono jagah, dikhao/chhupao, sach line key hai/nahi (value
+  kabhi show/log nahi), key dalte hi Live khud shuru + Achernar
+  trained Hinglish pehli awaaz, shown=spoken. Live chale to
+  jawab Gemini bole, Swara sirf fallback wajah ke saath
+  (Swara ginti 32 file/265 hit -> 31/249). Mic-off/net/key
+  fail par sach line + fallback awaaz, chup kabhi nahi.
+  Partial naam se: asal awaaz phone par hi sabit hogi.
+- 21:13 phone-test checklist app ke andar: section 31 Phone
+  Test, number+naam+tick (1-6 hua, 7-34 bacha), asal signal
+  par khud tick (key dala, Live awaaz, STOP, SDK jawab, HUD
+  draw, video, login state), haath tick alag nishan, copy +
+  share ek tap hisaab (key/OTP/personal kabhi nahi), tick
+  restart/install OVER par bache. Jhootha tick kabhi nahi —
+  signal bina tick nahi. Partial naam se: jo signal hook
+  asal caller se na juda ho wo haath tick hi rahega.
+- 2.4.1 checker kinare band: multi-jaanch throw par login
+  fail-closed (popup/cookie guest bhi), recheckCaptcha/
+  browse null-crash band sach line ke saath, LiveScreen token
+  ek sach line, browser error asal wajah bole, screen-band
+  stuck shabd sach, gho_/ghu_ sab prefix rok + test.
+- Bache partial naam se: R7 badi file aur kaatna, A3 token
+  hub lane/Gemini awaaz stream/GCP setup, A4 canvas/blur
+  phone-check, 14:04 battery garam/idle phone naap, 14:06
+  support backend jawab app me, download hosting faisla user
+  pending (public bina haan nahi).
+- Phone proof baki naam se: key khana dikha, key dala Gemini
+  boli, Achernar awaaz, message=awaaz, bola search nahi,
+  bolte hue command, STOP ruka, checklist screen khuli, khud
+  tick hua, haath tick, copy hisaab sahi + purani list
+  (2.3.5 16 + 2.3.6 37 + baad ke naye) — delivered !=
+  phone-verified.
+
 ## 2.4.1-PRO (vc191) — Bache kinare band, partial naam se (2026-12-20)
 Delivered != phone-verified. Install OVER 2.4.0, kabhi uninstall nahi.
 - Park supervisor shabd sach: park/stop par "kadam chal raha"

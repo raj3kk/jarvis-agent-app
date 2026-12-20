@@ -22,64 +22,31 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
 
 /**
- * VoiceManager — Swara PRIMARY + system-TTS fallback (1.4.12).
+ * VoiceManager — fallback awaaz, primary nahi (2.4.2 P0).
  *
- * SPEECH (output) is Swara (Microsoft Edge Read-Aloud voice
- * hi-IN-SwaraNeural, cloud, free, no key) first, via
- * SwaraTtsClient in the MAIN process (streaming MP3 decode to
- * AudioTrack, first-audio-ASAP). The 1.3.0 chain is gone,
- * deliberately:
- *  - Deepgram TTS (cloud, user key) — REMOVED.
- *  - Gemini TTS Sulafat (cloud, user key, tiny free quota) — REMOVED.
- *  - Android system TextToSpeech as a PRIMARY voice — REMOVED.
- *  - The 1.4.11 bundled on-device voice — REMOVED in 1.4.12
- *    (user order 2026-11-04: Swara primary, bundled voice fully
- *    removed, replies fast via streaming).
- * 1.4.12 hybrid: system TextToSpeech returns as a fallback when
- * Swara is latched (3 consecutive failed speaks), when the
- * failing speak trips the latch, OR when the Swara toggle is
- * OFF — toggle-OFF no longer refuses (the 1.4.11 OFF-refusal is
- * gone: OFF means "system voice speaks", never silence).
- * Never for a first/second failure, never silently
- * (TTS_FALLBACK_USED + latch card name the voice that spoke).
- * 1.4.23-PRO MIC POLICY (Item 1 staged; SUPERSEDES the 1.4.5
- * Deepgram-only policy): listening is the system SpeechRecognizer
- * ONLY — loop, one-shot, wake-word, everywhere — via the
- * AlwaysOnMicManager session lambdas wired by the service
- * ([startWakeSession]/[stopWakeSession]/[listenOnceSession]/
- * [cancelListenOnceSession]). No API key, no websocket, no
- * per-minute cost.
+ * Bolne ka kram sach: Gemini Live (Achernar) primary hai
+ * jab Live session chale — service ka speakWrapped chat
+ * ki baat bhi Live ko bhejta hai (GeminiBaat242). Ye
+ * class sirf fallback hai: Live band/fail ho to yahan ki
+ * cloud awaaz (hi-IN neural, bina key/quota, streaming
+ * MP3) pehle, phir system TextToSpeech jab cloud latched
+ * ho (3 lagatar fail), latch trip ho, ya toggle OFF ho.
+ * OFF ka matlab chup kabhi nahi — system awaaz bolegi.
+ * Fallback hamesha wajah ke saath dikhta hai
+ * (TTS_FALLBACK_USED + latch card), chup kabhi nahi.
  *
- * If Swara is unavailable, [speakAndWait] returns false and logs a
- * clear message — UNLESS the Swara latch is active (or this
- * speak trips it) or the toggle is OFF, in which case the
- * system-TTS fallback speaks instead (1.4.12 hybrid, see above)
- * and true means "spoken by the fallback". It never leaves the
- * caller guessing: false means "nothing was spoken". Callers
- * that only need fire-and-forget speech can ignore the return
- * value — the service lambda
- * `onSpeakAndAwait = { text, origin -> speakWrapped(text, origin) }`
- * still compiles unchanged, because a Boolean result is coerced to
- * Unit for a `suspend (String, String) -> Unit` function type.
+ * Purane raste band hain: Deepgram TTS, Gemini TTS,
+ * system-TTS primary, bundled on-device voice — sab
+ * hataye gaye (1.4.12, user order 2026-11-04). Sunna
+ * system SpeechRecognizer se hai (1.4.23-PRO), service
+ * ke AlwaysOnMicManager lambdas se.
  *
- * Signature change (documented, see INTEGRATION_NOTES_Swara.md):
- *  - 1.3.0: `suspend fun speakAndWait(text: String)` (Unit)
- *  - 1.4.0: `suspend fun speakAndWait(text: String): Boolean`
- * [stopSpeaking] is unchanged in signature.
- *
- * First-run behaviour (1.4.12): there is NO bundled-voice copy
- * any more — Swara needs no local model. The first 1.4.12 run
- * deletes the legacy bundled-voice model dir in the background
- * (see SwaraTtsClient.cleanupLegacyModelDir, called from
- * MainActivity launch) to free ~190 MB; a rollback to 1.4.11
- * would re-copy from that APK's bundled assets.
- *
- * prefs.voiceSpeed / prefs.voicePitch are no longer applied here:
- * they only ever tuned system TTS. Swara speaks at Edge prosody
- * defaults (rate +22%, pitch +0%, volume +0%). The prefs fields
- * themselves live in JarvisPreferences (outside this worker's
- * ownership) and are listed as dead in the integration notes
- * until the coordinator removes or rewires the slider.
+ * [speakAndWait] false = kuch bola hi nahi (wajah log
+ * me); fallback bole to true. Signature: 1.3.0 Unit ->
+ * 1.4.0 Boolean; [stopSpeaking] waisa hi hai. Pehle run
+ * par purana bundled-voice model dir saaf hota hai
+ * (~190 MB). prefs.voiceSpeed/voicePitch yahan laagu
+ * nahi — cloud awaaz apne prosody default par bolti hai.
  */
 class VoiceManager(
     private val context: Context,
@@ -302,9 +269,10 @@ class VoiceManager(
     }
 
 
-    /** 2.3.8 R2: ek hi fallback kram (Live Achernar primary
-     * LiveScreen me, yahan Swara -> system). Sab fail ho to
-     * chup kabhi nahi — wajah wali line chat me. */
+    /** 2.3.8 R2 + 2.4.2 P0: ek hi kram — Gemini Live
+     * Achernar primary, yahan sirf fallback (cloud ->
+     * system). Sab fail ho to chup kabhi nahi — wajah
+     * wali line chat me. */
     private fun chupWajah238() {
         val rasta = EkFallback238.rasta(
             liveOk = false, swaraOk = false, systemOk = false)
@@ -319,9 +287,10 @@ class VoiceManager(
         }
     }
 
-    /** The slot holder's speak: Swara primary, system-TTS
-     * fallback when latched or toggled OFF (1.4.12). Runs with
-     * the queue slot held — never call directly without a slot. */
+    /** Slot holder ka speak — ye fallback rasta hai
+     * (Live primary service me hai): cloud awaaz pehle,
+     * latched/OFF par system-TTS (1.4.12). Queue slot
+     * held rehta hai — bina slot seedha kabhi mat bulao. */
     private suspend fun speakLocked(text: String): Boolean {
         stopListeningInternal()
 

@@ -254,15 +254,19 @@ object OwnLaneEngine {
                 "lane=$key chaha=$chahaProfile asal=${profileName(wv)} " +
                     "ok=$profileOk")
             if (!profileOk) {
+                // 2.4.2 P2-1: jaanch throw = multi null =
+                // fail-closed (purana false login fail-open).
                 val multi = runCatching {
                     androidx.webkit.WebViewFeature
                         .isFeatureSupported(
                             androidx.webkit.WebViewFeature
                                 .MULTI_PROFILE)
-                }.getOrDefault(false)
-                lastLaneSach237 = EkStrip236.profileFailSachLine(
+                }.getOrNull()
+                lastLaneSach237 = if (multi == null)
+                    Profile241.jaanchFailSachLine(chahaProfile)
+                else EkStrip236.profileFailSachLine(
                     chahaProfile, profileName(wv), multi)
-                if (!Profile241.chale(
+                if (!Profile241.chaleJaanch(
                         multi, chahaProfile, profileName(wv))) {
                     // 2.4.1 R1 fail-closed dono taraf: guest
                     // ya login, asal profile chaha na ho to
@@ -664,15 +668,21 @@ object OwnLaneEngine {
     }
 
     /** Profile sach — chup fallback band. */
-    fun profileSachLine(): String =
-        if (lastLaneSach237.isNotBlank()) lastLaneSach237
-        else if (runCatching {
-                androidx.webkit.WebViewFeature.isFeatureSupported(
-                    androidx.webkit.WebViewFeature.MULTI_PROFILE)
-            }.getOrDefault(false))
-            "Ek hi browser, login session ek jagah (profile: login)"
-        else
-            "Is phone par alag profile nahi banta bhai — session ek hi rahega."
+    fun profileSachLine(): String {
+        if (lastLaneSach237.isNotBlank()) return lastLaneSach237
+        // 2.4.2 P2-1/4: jaanch throw par "alag profile
+        // nahi banta" jhooth ho sakta tha — jaanch-fail
+        // sach alag naam se.
+        val multi = runCatching {
+            androidx.webkit.WebViewFeature.isFeatureSupported(
+                androidx.webkit.WebViewFeature.MULTI_PROFILE)
+        }.getOrNull()
+        return when (multi) {
+            null -> Profile241.jaanchFailSachLine("login")
+            true -> "Ek hi browser, login session ek jagah (profile: login)"
+            false -> "Is phone par alag profile nahi banta bhai — session ek hi rahega."
+        }
+    }
 
     /**
      * Sign-in button click — 2.3.5 kram pakka: Continue with
@@ -929,8 +939,14 @@ object OwnLaneEngine {
         captchaRetried: Boolean = false
     ) {
         val wv = lane(provider, mode) ?: run {
+            // 2.4.2 P2-4: generic "screen khuli nahi"
+            // band — asal wajah (profile jaanch/lane sach)
+            // naam se, warna partial naam se.
+            val wajah = lastLaneSach237.takeIf { it.isNotBlank() }
+                ?: "lane nahi bani, wajah pakdi nahi gayi " +
+                    "(partial sach) — app khol kar dobara bolo"
             cb.onError("provider_unavailable",
-                "Jarvis screen khuli nahi hai — app khol kar dobara bolo")
+                "$provider lane nahi khuli bhai — $wajah")
             return
         }
         cb.onProgress("${provider} lane khul rahi hai…")

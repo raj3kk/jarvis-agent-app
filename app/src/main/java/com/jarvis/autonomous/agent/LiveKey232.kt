@@ -28,9 +28,12 @@ object LiveKey232 {
         Gate.OK -> ""
         Gate.NO_MIC -> "Pehle mic on karo, phir Live on karo"
         Gate.NO_KEY ->
-            "Live ke liye Gemini key chahiye bhai — AI Brain " +
-                "me key likh ke Save karo, wahi ek key Live " +
-                "bolegi."
+            // 2.4.2 P0: key khana ab pehli screen par hai
+            // (AI Brain me bhi) — jagah sach bolo.
+            "Live ke liye Gemini key chahiye bhai — pehli " +
+                "screen ke 'Gemini API key yahan dalo' khane " +
+                "me key dal ke Save karo, dalte hi wahi ek " +
+                "key Live bolegi."
     }
 
     /** Save ke baad readback wahi key ho tabhi save sach. */
@@ -40,5 +43,5 @@ object LiveKey232 {
     fun saveFailLine(): String =
         "Key save nahi ho payi bhai — surakshit vault me " +
             "likhna fail hua. Dobara Save dabao; bina save " +
-            "Gemini Live nahi bolegi, Swara bolegi."
+            "Gemini Live nahi bolegi, fallback awaaz bolegi."
 }

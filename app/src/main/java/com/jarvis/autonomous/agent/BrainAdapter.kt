@@ -161,10 +161,27 @@ class BrainAdapter(
                     val watchdog = kotlinx.coroutines.CoroutineScope(
                         kotlinx.coroutines.Dispatchers.Default).launch {
                         var binaSignalStatusBheja = false
+                        var screenBandLineBheji = false
                         while (!done.get()) {
                             delay(watchdogTickMs)
                             if (done.get()) break
                             val khamoshi = nowMs() - lastSignalMs.get()
+                            // 2.4.2 P2-5: 5s khamoshi par ek
+                            // partial sach line (screen band
+                            // ho to lane ruk sakti hai) —
+                            // 10s bina-signal/20s cancel se
+                            // pehle. Media par nahi, signal
+                            // ginna nahi, seema wahi.
+                            if (stuckLimitOverrideMs == null &&
+                                ScreenBand242.shouldLine(
+                                    work in setOf(BrainWork.IMAGE,
+                                        BrainWork.VIDEO,
+                                        BrainWork.FILE),
+                                    khamoshi, screenBandLineBheji)) {
+                                screenBandLineBheji = true
+                                runCatching { onProgress?.invoke(
+                                    ScreenBand242.line(khamoshi)) }
+                            }
                             // 2.3.4 L3: pehla signal 10s tak na
                             // aaye to sach status (signal ginna
                             // nahi — cancel seema wahi rahegi).

@@ -870,22 +870,32 @@ fun LiveScreen() {
                 Text(
                     if (ytMeta.metaPadhFail)
                         LiveChatCoordinator
-                            .noTokenSachLine(context)
+                            .noTokenSachLine(context) +
+                            com.jarvis.autonomous.agent
+                                .LiveMeta242.metaFailPartialNaam()
                     else YouTubeOAuthPolicy.sachLine(
                         ytState, ytMeta.email),
                     fontSize = 12.sp, color = JarvisTheme.Muted)
                 // 2.3.9 A3: YouTube sach-status ek line me —
                 // token hai/nahi, liveChatId, broadcast haal.
                 // Token ki value yahan aati hi nahi.
-                Text(
+                // 2.4.2 P2-3: meta-fail par ye dusri line
+                // "token nahi hai" bolkar upar wali sach
+                // line se takrati thi — meta-fail = ek hi
+                // sach line, dusri band.
+                com.jarvis.autonomous.agent.LiveMeta242.dusriLine(
+                    ytMeta.metaPadhFail,
                     YouTube239.sachStatus(
                         tokenHai = ytMeta.has,
                         tokenExpiryMs = ytMeta.expiryMs,
                         nowMs = System.currentTimeMillis(),
                         liveChatIdHai = chatId.isNotBlank() ||
                             !prepared?.chatId.isNullOrBlank(),
-                        broadcastState = prepared?.state ?: ""),
-                    fontSize = 12.sp, color = JarvisTheme.Ink)
+                        broadcastState = prepared?.state ?: "")
+                )?.let { dusri ->
+                    Text(dusri, fontSize = 12.sp,
+                        color = JarvisTheme.Ink)
+                }
                 Text(com.jarvis.autonomous.agent.Token241
                         .partialSachLine(),
                     fontSize = 12.sp, color = JarvisTheme.Muted)

@@ -97,6 +97,22 @@ object Profile241 {
             !multiHai -> true
             else -> asal == chaha
         }
+
+    /** 2.4.2 P2-1: multi-jaanch khud throw kare to
+     * multi=null — purana getOrDefault(false) login ko
+     * fail-open kar deta tha (asal multi ho sakta hai,
+     * default jar par chupke chal jata). Jaanch fail =
+     * dono taraf band, sach line ke saath. */
+    fun chaleJaanch(
+        multiHai: Boolean?, chaha: String, asal: String,
+    ): Boolean = multiHai != null && chale(multiHai, chaha, asal)
+
+    fun jaanchFailSachLine(chaha: String): String =
+        "Profile jaanch hi fail ho gayi bhai (multi-profile " +
+            "hai ya nahi, pakka nahi) — isliye '$chaha' kaam " +
+            "roka gaya, galat jar par chupke nahi chalega. " +
+            "App dobara kholo; phir bhi aaye to ye phone/" +
+            "WebView ki seema hai (partial sach)."
 }
 
 /** A4 roko-line wajah pal ke sach se: consent beech me
@@ -171,4 +187,91 @@ object AppDekh241 {
     // Process shuru par activity saamne hoti hai;
     // onPause band karta hai, onResume chalu.
     @Volatile var screenParHai: Boolean = true
+}
+
+/** 2.4.2 P2-2: captcha jaanch eval fail/null/khaali par
+ * purana rasta "none" deta tha = jhootha solved, kaam
+ * captcha wale page par aage badh jata. Ab sirf saaf
+ * "none" hi none hai; baaki jaanch-fail (fail-closed,
+ * partial naam se — captcha hai ye daava bhi nahi). */
+object Captcha242 {
+    private val HITS = setOf(
+        "turnstile", "recaptcha", "hcaptcha", "slider",
+        "geetest", "unknown", "text")
+
+    fun hitSach(raw: String?): String {
+        val hit = raw?.trim()?.lowercase().orEmpty()
+        return when {
+            hit in HITS -> hit
+            hit == "none" -> "none"
+            else -> "jaanch-fail"
+        }
+    }
+
+    fun recheckFailLine(wajahShabd: String): String =
+        "Captcha dobara check pura nahi ho paya bhai " +
+            "($wajahShabd) — solve hua ya nahi, pakka nahi " +
+            "keh sakta (partial sach). Page wahi rakho, " +
+            "'Dobara check karo' phir dabao."
+
+    fun browseKhaaliLine(): String =
+        "Page dobara padhne ka jawab khaali aaya bhai — " +
+            "wajah pakdi nahi gayi (partial sach). Dobara " +
+            "bolo to phir se padhunga."
+}
+
+/** 2.4.2 P2-3: LiveScreen meta-fail par do virodhi line
+ * thi — upar "setup tha ya nahi pakka nahi", neeche
+ * sachStatus "token nahi hai". Meta fail = dusri line
+ * hi nahi (ek sach line); broadcast/chat haal us pal
+ * pakka nahi, partial naam se pehli line me. */
+object LiveMeta242 {
+    fun dusriLine(
+        metaPadhFail: Boolean, sachStatusLine: String,
+    ): String? = if (metaPadhFail) null else sachStatusLine
+
+    fun metaFailPartialNaam(): String =
+        " Broadcast/chat ka haal bhi is pal pakka nahi " +
+            "(partial) — store padhne par hi pakka hoga."
+}
+
+/** 2.4.2 P2-4: generic "Unknown error" band — asal
+ * exception class + wajah shabd. Message cardSaaf se
+ * guzarta hai taaki token/OTP wajah me leak na ho;
+ * message hi na ho to class hi sach hai, wajah
+ * partial naam se. */
+object Generic242 {
+    fun wajahLine(kadam: String, e: Throwable?): String {
+        if (e == null) return "$kadam fail bhai — wajah " +
+            "pakdi nahi gayi (partial sach)."
+        val cls = e.javaClass.simpleName.ifBlank { "Exception" }
+        val msg = e.message?.trim().orEmpty()
+        return if (msg.isBlank())
+            "$kadam fail bhai — wajah: $cls (message nahi " +
+                "mila, partial sach)."
+        else "$kadam fail bhai — wajah: $cls: " +
+            PlanHandler239.cardSaaf(msg).take(160)
+    }
+}
+
+/** 2.4.2 P2-5: screen-band/khamoshi 5s par ek partial
+ * sach line (10s bina-signal line + 20s cancel se
+ * pehle). Media par nahi — generation khamoshi aam
+ * hai, wahan ye line jhooth hogi. Ek baar per attempt;
+ * signal ginna nahi, cancel seema wahi. */
+object ScreenBand242 {
+    const val LINE_MS = 5_000L
+
+    fun shouldLine(
+        mediaHai: Boolean, khamoshiMs: Long,
+        alreadySent: Boolean,
+    ): Boolean = !mediaHai && !alreadySent &&
+        khamoshiMs >= LINE_MS
+
+    fun line(khamoshiMs: Long): String =
+        "${khamoshiMs / 1000} second se koi signal nahi " +
+            "aaya bhai — screen band ho to lane ruk sakti " +
+            "hai (partial sach, pakka atka nahi keh sakta); " +
+            "20 second tak na aaya to supervisor rok kar " +
+            "dusre raaste se chalega."
 }

@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.view.ViewGroup
 import com.jarvis.autonomous.data.JarvisStateRepository
+import com.jarvis.autonomous.data.PhoneTest242
 import com.raj.geminibrain.GeminiBrain
 import java.lang.ref.WeakReference
 import java.util.concurrent.atomic.AtomicBoolean
@@ -260,6 +261,13 @@ object GeminiGuestSdkLane {
             object : BrainCallback {
                 override fun onResult(result: Map<String, Any?>) {
                     val reply = (result["reply"] as? String) ?: ""
+                    // 2.4.2 P1: SDK asal test jawab pass ho tabhi
+                    // phone-test item 19 khud-tick (asal caller).
+                    if (SdkLane232.testPass(reply)) {
+                        activityRef?.get()?.applicationContext?.let {
+                            PhoneTest242.signal(it, "sdk_jawab")
+                        }
+                    }
                     onLine(SdkLane232.testResultLine(
                         SdkLane232.testPass(reply),
                         System.currentTimeMillis() - shuru) +

@@ -128,8 +128,11 @@ fun JarvisHomeScreen(
             .verticalScroll(rememberScrollState())
             .padding(16.dp)
     ) {
-        // vc142: adhoora setup resume + manual update check.
         val homePrefs = remember { JarvisPreferences(context) }
+        // 2.4.2 P0: Gemini key khana sabse upar — key
+        // dalte hi Gemini Live bolegi (GeminiKeyCard242).
+        GeminiKeyCard242(homePrefs)
+        // vc142: adhoora setup resume + manual update check.
         if (homePrefs.onboardingState == "skipped" ||
             homePrefs.onboardingState == "in_progress"
         ) {

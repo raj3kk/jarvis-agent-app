@@ -1359,13 +1359,13 @@ object JarvisBackgroundBrowser {
     """.trimIndent()
 
     private suspend fun checkCaptcha(webView: WebView, url: String): String {
-        val raw = runCatching { evaluateJs(webView, CAPTCHA_CHECK_JS, url) }.getOrDefault("")
-        val hit = raw.trim().lowercase()
-        // R3.7: slider + geetest are detected (human-assist only,
-        // D3 lock — never auto-solved). 'text' is NOT in the set:
-        // a text captcha with no "captcha" marker is not detected
-        // (pre-existing gap, out of R3 scope).
-        return if (hit in setOf("turnstile", "recaptcha", "hcaptcha", "slider", "geetest", "unknown")) hit else "none"
+        // 2.4.2 P2-2: eval fail/null/khaali = jaanch-fail,
+        // "none" nahi (jhootha solved band). 'text' set me
+        // nahi — bina marker wala text captcha pakda nahi
+        // jata (purana gap, partial naam se).
+        val raw = runCatching { evaluateJs(webView, CAPTCHA_CHECK_JS, url) }.getOrNull()
+        val hit = com.jarvis.autonomous.agent.Captcha242.hitSach(raw)
+        return if (hit == "text") "none" else hit
     }
 
     /** WebView -> Base64 PNG, <=200KB (downscale until it fits, then
@@ -1450,6 +1450,25 @@ object JarvisBackgroundBrowser {
      * — a different page can never "prove" the captcha is gone.
      */
     suspend fun recheckCaptcha(context: Context, taskId: String): Boolean {
+        // 2.4.2 P2-2: obtain/browse throw par SOLVED mark
+        // ke baad khamoshi/crash band — partial sach line
+        // chat me, false wapas. Cancellation upar jayega.
+        return try {
+            recheckCaptchaInner(context, taskId)
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            JarvisStateRepository.addChatMessage(
+                "Jarvis",
+                com.jarvis.autonomous.agent.Captcha242
+                    .recheckFailLine(
+                        com.jarvis.autonomous.agent.Generic242
+                            .wajahLine("Captcha recheck", e)))
+            false
+        }
+    }
+
+    private suspend fun recheckCaptchaInner(context: Context, taskId: String): Boolean {
         val webView = obtainWebView(context)
         val state = JarvisStateRepository.captchaAssist.value
         if (state == null || state.taskId != taskId) return false
@@ -1458,6 +1477,13 @@ object JarvisBackgroundBrowser {
         if (state.url.isNotBlank() && !urlsEqualIgnoringPreviewNonce(shown, url)) return false
         if (state.url.isBlank() && hostOfUrl(url) != state.site) return false
         val hit = checkCaptcha(webView, url)
+        if (hit == "jaanch-fail") {
+            JarvisStateRepository.addChatMessage(
+                "Jarvis",
+                com.jarvis.autonomous.agent.Captcha242
+                    .recheckFailLine("jaanch eval fail"))
+            return false
+        }
         if (hit != "none") return false
         val durationS = ((System.currentTimeMillis() - state.receivedAtMs) / 1000L).coerceAtLeast(0L)
         captchaWaiting.remove(url)
@@ -1474,9 +1500,14 @@ object JarvisBackgroundBrowser {
                 listOf(result.title, result.mainText).filter { it.isNotBlank() }.joinToString("\n")
             )
         } else {
+            // 2.4.2 P2-2: browse jawab khaali/errorMessage
+            // blank = partial sach line, khaali fail nahi.
             JarvisStateRepository.addChatMessage(
                 "Jarvis",
-                "Page dobara padhne me fail: ${result.errorMessage}"
+                if (result.errorMessage.isBlank())
+                    com.jarvis.autonomous.agent.Captcha242
+                        .browseKhaaliLine()
+                else "Page dobara padhne me fail: ${result.errorMessage}"
             )
         }
         return true
@@ -1577,14 +1608,19 @@ object JarvisBackgroundBrowser {
         // 2.3.7 L3 hook7: fail par sach line UI ke liye state
         // me (jhootha "ek jagah" daava kabhi nahi).
         if (!profileOk) {
+            // 2.4.2 P2-1: jaanch throw = multi null =
+            // fail-closed (purana false login fail-open tha).
             val multi = runCatching {
                 androidx.webkit.WebViewFeature.isFeatureSupported(
                     androidx.webkit.WebViewFeature.MULTI_PROFILE)
-            }.getOrDefault(false)
+            }.getOrNull()
             val asal = runCatching {
                 androidx.webkit.WebViewCompat.getProfile(created).name
             }.getOrDefault("default")
-            profileSach237 = EkStrip236.profileFailSachLine(
+            profileSach237 = if (multi == null)
+                com.jarvis.autonomous.agent.Profile241
+                    .jaanchFailSachLine(profile)
+            else EkStrip236.profileFailSachLine(
                 profile, asal, multi)
             // 2.4.1 R1 fail-closed dono taraf: multi ho aur
             // asal profile chaha na ho to login tab bhi
@@ -1592,7 +1628,7 @@ object JarvisBackgroundBrowser {
             // nahi banega, sach line profileSach237 me.
             // Multi hi na ho to ek jar = ek-login pakka.
             if (!com.jarvis.autonomous.agent.Profile241
-                    .chale(multi, profile, asal)) {
+                    .chaleJaanch(multi, profile, asal)) {
                 runCatching { created.destroy() }
                 return null
             }
@@ -1946,10 +1982,12 @@ object JarvisBackgroundBrowser {
                 errorMessage = "Browse job beech me ruk gaya."
             )
         } catch (e: Exception) {
+            // 2.4.2 P2-4: "Unknown error" band — class+wajah.
             BrowserPageResult(
                 url = url,
                 status = BrowserBrowseStatus.FAILED,
-                errorMessage = e.message ?: "Unknown error"
+                errorMessage = com.jarvis.autonomous.agent
+                    .Generic242.wajahLine("Browse", e)
             )
         }
         clearPendingIfMine(context, url)
@@ -2126,7 +2164,9 @@ object JarvisBackgroundBrowser {
                     BrowserPageResult(
                         url = pending.effectiveUrl,
                         status = BrowserBrowseStatus.FAILED,
-                        errorMessage = e.message ?: "Extraction fail ho gaya."
+                        // 2.4.2 P2-4: generic band, class+wajah.
+                        errorMessage = com.jarvis.autonomous.agent
+                            .Generic242.wajahLine("Extraction", e)
                     )
                 )
             }
