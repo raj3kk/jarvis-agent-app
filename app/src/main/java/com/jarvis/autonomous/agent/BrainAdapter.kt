@@ -112,7 +112,10 @@ class BrainAdapter(
     private val sleeper: suspend (Long) -> Unit = { delay(it) },
     // 2.0.8 Brain Test: chosen provider/mode har attempt par live
     // dikhe (jod 06:48). Aam chat me null — switching chhupi rehti hai.
-    private val onAttempt: ((BrainAttempt) -> Unit)? = null
+    private val onAttempt: ((BrainAttempt) -> Unit)? = null,
+    // 2.3.2 CEO Phase 1 chhota: har attempt par checkpoint,
+    // safalta par null (saaf). Store wiring JarvisBrain me.
+    private val onCheckpoint: ((TaskCheckpoint232.Checkpoint?) -> Unit)? = null
 ) {
     private suspend fun awaitOutcome(
         work: BrainWork,
@@ -128,11 +131,37 @@ class BrainAdapter(
         // dikha ho aur final callback timeout/error/khaali aaye
         // to wahi catch hoga, gira nahi diya jayega.
         val lastPartial = java.util.concurrent.atomic.AtomicReference("")
+        // 2.3.2 supervisor attempt-cancel: signal (partial/
+        // progress) ki ghadi; 60s khamoshi = atka attempt
+        // cancel, autoLoop agla rasta chalaye. Chhote attempt
+        // (<=60s) par watchdog nahi.
+        val lastSignalMs = java.util.concurrent.atomic.AtomicLong(nowMs())
         val outcome = withTimeoutOrNull(timeout) {
             suspendCancellableCoroutine<BrainOutcome> { cont ->
                 val done = AtomicBoolean(false)
                 fun finish(o: BrainOutcome) {
                     if (done.compareAndSet(false, true) && cont.isActive) cont.resume(o)
+                }
+                if (timeout > 60_000L) {
+                    val watchdog = kotlinx.coroutines.CoroutineScope(
+                        kotlinx.coroutines.Dispatchers.Default).launch {
+                        while (!done.get()) {
+                            delay(5_000L)
+                            if (done.get()) break
+                            val khamoshi = nowMs() - lastSignalMs.get()
+                            if (TaskCheckpoint232.shouldCancelAttempt(
+                                    stuckEpisodes = 1,
+                                    stuckForMs = khamoshi)) {
+                                finish(BrainOutcome.Failure(
+                                    "stuck_cancelled",
+                                    "Ye rasta atka tha bhai, supervisor " +
+                                        "ne rok kar dusra rasta liya.",
+                                    wajah = "60s khamoshi"))
+                                break
+                            }
+                        }
+                    }
+                    cont.invokeOnCancellation { watchdog.cancel() }
                 }
                 val cb = object : BrainCallback {
                     override fun onResult(result: Map<String, Any?>) {
@@ -188,10 +217,12 @@ class BrainAdapter(
                         }
                     }
                     override fun onPartial(text: String) {
+                        lastSignalMs.set(nowMs())
                         if (text.isNotBlank()) lastPartial.set(text)
                         runCatching { onPartial?.invoke(text) }
                     }
                     override fun onProgress(haalat: String) {
+                        lastSignalMs.set(nowMs())
                         runCatching { onProgress?.invoke(haalat) }
                     }
                     override fun onError(code: String, wajah: String) {
@@ -299,12 +330,20 @@ class BrainAdapter(
             tried++
             previous = attempt
             runCatching { onAttempt?.invoke(attempt) }
+            runCatching {
+                onCheckpoint?.invoke(TaskCheckpoint232.Checkpoint(
+                    work = work.name, goal = goal,
+                    attempt = tried,
+                    lastOutcome = lastFailure?.code ?: "chal raha hai",
+                    atMs = nowMs()))
+            }
             val outcome = awaitOutcome(
                 work, attempt.provider, attempt.mode, onPartial, timeout, onProgress
             ) { cb -> startFor(attempt, cb) }
             when (outcome) {
                 is BrainOutcome.Success -> {
                     if (outcome.text.isNotBlank() || outcome.files.isNotEmpty()) {
+                        runCatching { onCheckpoint?.invoke(null) }
                         health.record(attempt, null, nowMs())
                         runCatching { onHealthChanged(health) }
                         return outcome.copy(attempts = tried)

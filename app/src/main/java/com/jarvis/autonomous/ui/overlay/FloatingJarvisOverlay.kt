@@ -300,7 +300,18 @@ class FloatingJarvisOverlay(
         panel.visibility = View.VISIBLE
 
         square.addView(pill)
-        square.addView(panel)
+        // 2.3.2 A P1-5: panel scroll ho — chhoti screen/
+        // landscape/keyboard par neeche ke control (transparency,
+        // collapse, hide) pahunche hi nahi, ye band. Scroll
+        // host screen ke 70% se bada nahi.
+        val panelScroll = android.widget.ScrollView(context).apply {
+            val maxH = (context.resources.displayMetrics
+                .heightPixels * 0.7).toInt()
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, maxH)
+            addView(panel)
+        }
+        square.addView(panelScroll)
 
         // 2.1.3 G3: circle ke neeche STOP pill — kaam chale to
         // hamesha dikhe, square khole bina ek tap me roke.
@@ -739,8 +750,19 @@ class FloatingJarvisOverlay(
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    params.x = initialX + (event.rawX - initialTouchX).toInt()
-                    params.y = initialY + (event.rawY - initialTouchY).toInt()
+                    // 2.3.2 A P1-5: drag bounds — HUD screen se
+                    // bahar ghaseet ke khoye nahi.
+                    val metrics = context.resources.displayMetrics
+                    params.x = com.jarvis.autonomous.agent
+                        .TaskCheckpoint232.clampHud(
+                            initialX + (event.rawX - initialTouchX).toInt(),
+                            metrics.widthPixels,
+                            root.width.coerceAtLeast(1))
+                    params.y = com.jarvis.autonomous.agent
+                        .TaskCheckpoint232.clampHud(
+                            initialY + (event.rawY - initialTouchY).toInt(),
+                            metrics.heightPixels,
+                            root.height.coerceAtLeast(1))
                     runCatching { windowManager.updateViewLayout(root, params) }
                     true
                 }

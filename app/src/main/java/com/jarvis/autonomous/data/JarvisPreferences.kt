@@ -75,6 +75,7 @@ data class VoiceRoutine(
 )
 
 class JarvisPreferences(context: Context) {
+    private val appContext: Context = context.applicationContext
     private val prefs: SharedPreferences =
         context.getSharedPreferences("jarvis_agent_prefs", Context.MODE_PRIVATE)
 
@@ -171,9 +172,68 @@ class JarvisPreferences(context: Context) {
     // Old installs keep a stale "hf_token" value in prefs; nothing
     // reads it any more (harmless, never migrated).
 
+    // 2.3.2 B11: API key plaintext prefs me NAHI — encrypted
+    // vault (EncryptedSharedPreferences, CredentialVault wala
+    // pattern). Purani plaintext key ek baar migrate hoke
+    // plaintext se saaf ho jati hai (ApiKeyVault232.plan).
+    // Vault na khule to key save NAHI hogi plaintext me —
+    // getter purani plaintext sirf migration ke liye padhta hai.
+    private fun keyVault(): SharedPreferences? = runCatching {
+        val masterKey = androidx.security.crypto.MasterKey
+            .Builder(appContext)
+            .setKeyScheme(
+                androidx.security.crypto.MasterKey.KeyScheme.AES256_GCM)
+            .build()
+        androidx.security.crypto.EncryptedSharedPreferences.create(
+            appContext,
+            ApiKeyVault232.VAULT_FILE,
+            masterKey,
+            androidx.security.crypto.EncryptedSharedPreferences
+                .PrefKeyEncryptionScheme.AES256_SIV,
+            androidx.security.crypto.EncryptedSharedPreferences
+                .PrefValueEncryptionScheme.AES256_GCM
+        )
+    }.getOrNull()
+
     var apiKey: String
-        get() = prefs.getString("api_key", "") ?: ""
-        set(value) = prefs.edit().putString("api_key", value.trim()).apply()
+        get() {
+            val plain = prefs.getString("api_key", "") ?: ""
+            val vault = keyVault()
+            val vaultKey = vault?.getString(
+                ApiKeyVault232.VAULT_KEY_NAME, "") ?: ""
+            return when (ApiKeyVault232.plan(plain, vaultKey)) {
+                ApiKeyVault232.Plan.USE_VAULT -> vaultKey
+                ApiKeyVault232.Plan.USE_VAULT_CLEAR_PLAIN -> {
+                    prefs.edit().remove("api_key").apply()
+                    vaultKey
+                }
+                ApiKeyVault232.Plan.MIGRATE_PLAIN -> {
+                    val ok = vault?.edit()
+                        ?.putString(ApiKeyVault232.VAULT_KEY_NAME, plain)
+                        ?.commit() == true
+                    if (ok) prefs.edit().remove("api_key").apply()
+                    plain
+                }
+                ApiKeyVault232.Plan.NONE -> ""
+            }
+        }
+        set(value) {
+            val v = value.trim()
+            val vault = keyVault()
+            if (v.isEmpty()) {
+                vault?.edit()?.remove(ApiKeyVault232.VAULT_KEY_NAME)
+                    ?.commit()
+                prefs.edit().remove("api_key").apply()
+                return
+            }
+            val ok = vault?.edit()
+                ?.putString(ApiKeyVault232.VAULT_KEY_NAME, v)
+                ?.commit() == true
+            // Vault me gayi to plaintext kabhi nahi bachegi.
+            // Vault fail ho to bhi plaintext me NAHI likhenge —
+            // key save nahi hui, caller verify par pakdega.
+            if (ok) prefs.edit().remove("api_key").apply()
+        }
 
     // 1.4.12: Swara cloud voice (user order 2026-11-04: Swara
     // primary, bundled voice fully removed). The old cloud-voice
@@ -209,6 +269,16 @@ class JarvisPreferences(context: Context) {
     var liveModeEnabled: Boolean
         get() = prefs.getBoolean("live_mode_enabled", true) // 2.3.0 Live DEFAULT
         set(value) = prefs.edit().putBoolean("live_mode_enabled", value).apply()
+
+    // 2.3.2 user jod 07:37: Live awaaz chunav (30 awaaz,
+    // LiveVoice232). Galat naam default Achernar par girta hai (user faisla 07:45).
+    var liveVoiceName: String
+        get() = com.jarvis.autonomous.voice.LiveVoice232.validate(
+            prefs.getString("live_voice_name", ""))
+        set(value) = prefs.edit().putString(
+            "live_voice_name",
+            com.jarvis.autonomous.voice.LiveVoice232.validate(value)
+        ).apply()
 
     // 2.1.2: captcha auto-solve rasta PURA hata diya gaya
     // (opt-in bhi nahi) — captcha visible HUD/card me user
@@ -946,7 +1016,10 @@ class JarvisPreferences(context: Context) {
 
     fun saveChatHistory(entries: List<ChatEntry>) {
         val arr = JSONArray()
-        entries.takeLast(80).forEach { e ->
+        // 2.3.2 A-P0-5: disk par bhi per-section cap — global
+        // takeLast(80) restart par purane section kha jata tha.
+        ChatHistoryCap232.trim(entries) { it.sectionId }.first
+            .forEach { e ->
             arr.put(JSONObject().apply {
                 put("sender", e.sender)
                 put("message", e.message)

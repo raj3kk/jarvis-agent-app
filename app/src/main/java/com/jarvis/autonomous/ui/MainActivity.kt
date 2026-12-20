@@ -973,11 +973,31 @@ fun JarvisMainApp(
             )
         )
     }
-    // 1.80.0: website build verified -> Projects tab (preview auto-opens there).
+    // 2.3.2 idle poll band: pending preview StateFlow se,
+    // 700ms loop nahi (idle fetch 0).
+    val pendingPreview by com.jarvis.autonomous.data.ProjectStore
+        .pendingPreviewFlow.collectAsState()
+    LaunchedEffect(pendingPreview) {
+        if (pendingPreview != null) selectedTab = 4
+    }
+    // 2.3.2 CEO Phase 1: adhura kaam restart card — checkpoint
+    // taaza ho to chat me ek line (bolna nahi, silent start),
+    // phir checkpoint saaf taaki dobara na aaye.
     LaunchedEffect(Unit) {
-        while (true) {
-            if (com.jarvis.autonomous.data.ProjectStore.pendingPreviewProject != null) selectedTab = 4
-            kotlinx.coroutines.delay(700)
+        val cp = com.jarvis.autonomous.agent.JarvisBrain
+            .loadCheckpoint()
+        if (cp != null &&
+            com.jarvis.autonomous.agent.TaskCheckpoint232.fresh(
+                cp, System.currentTimeMillis())) {
+            com.jarvis.autonomous.data.JarvisStateRepository
+                .addChatMessage(
+                    "Jarvis",
+                    com.jarvis.autonomous.agent.TaskCheckpoint232
+                        .restartCardLine(cp))
+        }
+        if (cp != null) {
+            com.jarvis.autonomous.agent.JarvisBrain
+                .saveCheckpoint(null)
         }
     }
 
@@ -4586,6 +4606,34 @@ fun AiBrainSettingsScreen(
                 if (liveGateMessage.isNotBlank()) {
                     Text(liveGateMessage, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 }
+                // 2.3.2 user jod 07:37: Live awaaz chunav — 30
+                // awaaz, pasandeeda aage. Chunav turant save,
+                // agla Live session isi awaaz me bolega.
+                var liveVoice by remember {
+                    mutableStateOf(prefs.liveVoiceName)
+                }
+                Text(
+                    "Live awaaz: $liveVoice (30 awaaz, tap karke badlo)",
+                    fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                com.jarvis.autonomous.voice.LiveVoice232.VOICES
+                    .chunked(4).forEach { rowVoices ->
+                        Row(horizontalArrangement =
+                            Arrangement.spacedBy(6.dp)) {
+                            rowVoices.forEach { v ->
+                                OutlinedButton(onClick = {
+                                    liveVoice = v
+                                    prefs.liveVoiceName = v
+                                    liveGateMessage =
+                                        "Awaaz $v set ho gayi bhai — " +
+                                        "agla Live isi me bolega."
+                                }) {
+                                    Text(
+                                        if (v == liveVoice) "✓ $v" else v,
+                                        fontSize = 11.sp)
+                                }
+                            }
+                        }
+                    }
                 SettingToggleRow(
                     title = "Speak Every Update (slower)",
                     subtitle = "OFF = fast: only final answers & questions are spoken, updates show in chat",

@@ -20,6 +20,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import android.content.Intent
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.LaunchedEffect
 import androidx.core.content.FileProvider
 import androidx.compose.runtime.getValue
@@ -412,15 +414,15 @@ fun ProjectsScreen(browserHost: BrowserHostState? = null) {
 
     // 1.80.0: build verified -> preview opens by itself (user ko
     // Projects tab dhundna nahi padta). Polled signal from engine.
-    LaunchedEffect(Unit) {
-        while (true) {
-            val pending = ProjectStore.pendingPreviewProject
-            if (pending != null) {
-                ProjectStore.consumePendingPreview()
-                refresh()
-                startPreview(pending)
-            }
-            kotlinx.coroutines.delay(700)
+    // 2.3.2 idle poll band: StateFlow collect, loop nahi.
+    val pendingPreview by ProjectStore.pendingPreviewFlow
+        .collectAsState()
+    LaunchedEffect(pendingPreview) {
+        val pending = pendingPreview
+        if (pending != null) {
+            ProjectStore.consumePendingPreview()
+            refresh()
+            startPreview(pending)
         }
     }
 

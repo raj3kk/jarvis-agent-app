@@ -370,9 +370,16 @@ object VoiceResearch {
 
     const val DEFAULT_LINK_DAYS = 7
     const val MAX_LINK_DAYS = 30
+    // 2.3.2 A-P0-4: ye khulne wala link NAHI hai — sirf phone
+    // par rakha access-code (token hash) hai. Hosting ka faisla
+    // user pending hai, public kuch nahi; token ko link bolna
+    // jhooth tha. Asal share ke liye file khud bhejo.
     const val LINK_WARNING =
-        "Jiske paas link hoga wo file dekh sakega. Link sirf bharose wale ko bhejo; " +
-            "kaam ho jaye to revoke kar do."
+        "Sach baat: ye khulne wala link nahi hai bhai — sirf is " +
+            "phone par rakha access-code hai, kisi ko bhejne se " +
+            "file nahi khulegi. File bhejni ho to file khud share " +
+            "karo. Code 7 din me khud band ho jata hai, pehle bhi " +
+            "band kar sakte ho."
 
     data class FileLink(
         val id: String,

@@ -49,8 +49,8 @@ android {
         applicationId = "com.jarvis.autonomous"
         minSdk = 26
         targetSdk = 34
-        versionCode = 181
-        versionName = "2.3.1-PRO"
+        versionCode = 182
+        versionName = "2.3.2-PRO"
 
         // 2.0.3: AppAuth hataya — redirect scheme placeholder bhi gaya.
 
@@ -103,12 +103,18 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            // Production key if keystore.properties was supplied, else debug
-            // key so the APK is directly installable (labelled as such by CI).
+            // 2.3.2 D-12: signing fallback BAND — keystore na
+            // mile to release debug key se chup-chaap sign nahi
+            // hoga, build fail-loud hoga. Local dev ke liye
+            // jaan-boojh kar -Pjarvis.debugSign=true dena padega
+            // (CI kabhi nahi deta).
             signingConfig = if (hasReleaseKeystore) {
                 signingConfigs.getByName("release")
             } else {
-                signingConfigs.getByName("debug")
+                // Keystore nahi: signingConfig khaali chhodo,
+                // neeche taskGraph gate release build ko
+                // fail-loud karega (unit test nahi marega).
+                null
             }
         }
         debug {
@@ -478,4 +484,30 @@ dependencies {
     // shadows the stub on the unit-test classpath; production code
     // still uses the device's org.json — nothing ships differently.
     testImplementation("org.json:json:20240303")
+}
+
+
+// 2.3.2 D-12: release APK bina production keystore ke bane
+// hi nahi — debug-sign fallback band. Local dev jaan-boojh
+// kar -Pjarvis.debugSign=true de to debug key lagegi (CI
+// kabhi nahi deta). Unit test/debug build isse nahi rukte.
+gradle.taskGraph.whenReady {
+    val releaseKaam = allTasks.any {
+        it.name.contains("Release") &&
+            (it.name.startsWith("assemble") ||
+                it.name.startsWith("package") ||
+                it.name.startsWith("bundle"))
+    }
+    if (releaseKaam && !hasReleaseKeystore &&
+        project.findProperty("jarvis.debugSign") != "true") {
+        throw GradleException(
+            "Release signing keystore nahi mila — debug " +
+            "fallback band hai (2.3.2 D-12). " +
+            "keystore.properties do, ya local dev ke liye " +
+            "-Pjarvis.debugSign=true lagao.")
+    }
+    if (releaseKaam && !hasReleaseKeystore) {
+        android.buildTypes.getByName("release").signingConfig =
+            android.signingConfigs.getByName("debug")
+    }
 }

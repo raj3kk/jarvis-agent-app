@@ -19,6 +19,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -71,11 +72,23 @@ fun CreatorMcpScreen(onSendTextCommand: (String) -> Unit) {
     var server by remember { mutableStateOf<CreatorMcp.McpLocalServer?>(null) }
     var briefLines by remember { mutableStateOf("") }
     var briefScript by remember { mutableStateOf("") }
-    var mini by remember {
-        mutableStateOf(
-            CreatorMcp.MiniViewState(CreatorMcp.Owner.JARVIS, true, "Jarvis kaam kar raha hai")
-        )
-    }
+    // 2.3.2 A-P0-2: mini-view asal haalat dikhaye — repository
+    // ke live flow se, label-only nakli "kaam kar raha hai" nahi.
+    val agentState by com.jarvis.autonomous.data.JarvisStateRepository
+        .agentState.collectAsState()
+    val currentGoal by com.jarvis.autonomous.data.JarvisStateRepository
+        .currentGoal.collectAsState()
+    val stepInfo by com.jarvis.autonomous.data.JarvisStateRepository
+        .currentStepInfo.collectAsState()
+    val kaamChalRaha = agentState !=
+        com.jarvis.autonomous.data.AgentRunState.IDLE
+    val mini = CreatorMcp.MiniViewState(
+        owner = CreatorMcp.Owner.JARVIS,
+        live = kaamChalRaha,
+        label = if (kaamChalRaha) {
+            currentGoal.ifBlank { stepInfo }.take(90)
+        } else "Koi kaam nahi chal raha"
+    )
     var timeline by remember { mutableStateOf<List<CreatorMcp.TimelineEvent>>(emptyList()) }
     // 2.0.3: caption asal video par attach (SAF picker, koi
     // storage permission nahi).
@@ -185,14 +198,24 @@ fun CreatorMcpScreen(onSendTextCommand: (String) -> Unit) {
                         onLongClick = {
                             when (CreatorMcp.longPressAction(mini)) {
                                 CreatorMcp.LongPressAction.TAKEOVER -> {
-                                    mini = mini.copy(
-                                        owner = CreatorMcp.Owner.USER,
-                                        label = "Tumne takeover kiya"
-                                    )
-                                    status = "Takeover ho gaya — ab tum chala rahe ho."
-                                    noteTimeline("User ne takeover kiya")
+                                    // Asal takeover: chalta kaam
+                                    // service ko STOP bhej kar roko.
+                                    runCatching {
+                                        val stopIntent = Intent(
+                                            context,
+                                            com.jarvis.autonomous.service
+                                                .JarvisForegroundService::class.java
+                                        ).apply {
+                                            action = com.jarvis.autonomous
+                                                .service.JarvisForegroundService
+                                                .ACTION_STOP_TASK
+                                        }
+                                        context.startService(stopIntent)
+                                    }
+                                    status = "Takeover — chalta kaam rok diya, ab tum chala rahe ho."
+                                    noteTimeline("User ne takeover kiya (asal STOP)")
                                 }
-                                else -> status = "Ye tumhara hi kaam hai, roka nahi jayega."
+                                else -> status = "Koi kaam nahi chal raha, rokne ko kuch nahi."
                             }
                         }
                     )
@@ -213,15 +236,36 @@ fun CreatorMcpScreen(onSendTextCommand: (String) -> Unit) {
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = {
-                    mini = CreatorMcp.MiniViewState(
-                        CreatorMcp.Owner.JARVIS, true, "Jarvis kaam kar raha hai"
-                    )
-                    noteTimeline("Jarvis ne kaam shuru kiya")
+                    // Asal chalaye: topic wala kaam engine ko jaye.
+                    if (topic.isBlank()) {
+                        status = "Pehle neeche video ka topic likho, phir Jarvis chalaye dabao."
+                    } else {
+                        onSendTextCommand(
+                            "Creator video ka kaam karo: topic '$topic' — " +
+                                "script, caption aur upload ki taiyaari karo, " +
+                                "upload se pehle mujhse poochho.")
+                        status = "Kaam Jarvis ko bhej diya — haalat upar asal dikhegi."
+                        noteTimeline("Jarvis ko creator kaam diya")
+                    }
                 }) { Text("Jarvis chalaye") }
                 OutlinedButton(onClick = {
-                    mini = mini.copy(live = false, label = "Kaam ruka")
-                    status = "Kaam rok diya."
-                    noteTimeline("Kaam roka gaya")
+                    if (!kaamChalRaha) {
+                        status = "Koi kaam nahi chal raha — rokne ko kuch nahi."
+                    } else {
+                        runCatching {
+                            val stopIntent = Intent(
+                                context,
+                                com.jarvis.autonomous.service
+                                    .JarvisForegroundService::class.java
+                            ).apply {
+                                action = com.jarvis.autonomous.service
+                                    .JarvisForegroundService.ACTION_STOP_TASK
+                            }
+                            context.startService(stopIntent)
+                        }
+                        status = "STOP bhej diya — kaam rukega, haalat upar badlegi."
+                        noteTimeline("Kaam roka gaya (asal STOP)")
+                    }
                 }) { Text("Stop") }
             }
             if (timeline.isNotEmpty()) {

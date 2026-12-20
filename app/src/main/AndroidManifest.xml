@@ -218,6 +218,15 @@
             android:launchMode="singleTop"
             android:windowSoftInputMode="adjustResize" />
 
+        <!-- 2.3.2 B20: own-lane captcha full-screen saamne,
+             user khud solve kare, solve par wahi kaam dobara.
+             Koi nayi permission nahi. -->
+        <activity
+            android:name=".ui.CaptchaLaneActivity"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:windowSoftInputMode="adjustResize" />
+
         <!-- Autonomous Accessibility Service (Tap, Scroll, Type, Read Screen, Navigate) -->
         <service
             android:name=".service.JarvisAccessibilityService"

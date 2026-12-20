@@ -38,6 +38,12 @@ object GeminiLivePolicy {
             "kar do, key khud ban ke set ho jayegi. Tab tak Swara se baat " +
             "kar raha hun, chup nahi rahunga."
 
+    /** 2.3.2 B14: net na ho to Live koshish hi nahi — pehle se Swara. */
+    fun noNetLine(): String =
+        "Abhi net nahi hai bhai, isliye Live nahi chalega — " +
+            "purane tareeke (Swara) se baat kar raha hun, chup " +
+            "nahi rahunga. Net aate hi agla mic tap Live le jayega."
+
     fun freeTierLine(): String =
         "Ek sach baat bhai — free tier ki baat-cheet Google product " +
             "sudharne me use karta hai. Key sirf is phone par rahegi."
