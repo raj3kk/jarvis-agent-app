@@ -33,12 +33,14 @@ class CaptchaLaneActivity : Activity() {
     private lateinit var statusView: TextView
     private var provider: String = "gemini"
     private var mode: String = "login"
+    private var showOnly: Boolean = false
     @Volatile private var solved = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         provider = intent.getStringExtra(EXTRA_PROVIDER) ?: "gemini"
         mode = intent.getStringExtra(EXTRA_MODE) ?: "login"
+        showOnly = intent.getBooleanExtra(EXTRA_SHOW_ONLY, false)
         JarvisBrain.init(this)
 
         val root = LinearLayout(this).apply {
@@ -49,10 +51,15 @@ class CaptchaLaneActivity : Activity() {
             textSize = 14f
             setTextColor(Color.WHITE)
             setPadding(24, 20, 24, 12)
-            text = CaptchaLane232.sachLine(provider)
+            text = if (showOnly) {
+                "Ye raha alag browser full-screen bhai — " +
+                    "kaam wala page saamne hai. Band karne par " +
+                    "Jarvis wapas peeche chala jayega."
+            } else CaptchaLane232.sachLine(provider)
         }
         val bandButton = Button(this).apply {
-            text = "Band karo (kaam ruk jayega)"
+            text = if (showOnly) "Band karo"
+                else "Band karo (kaam ruk jayega)"
             setOnClickListener { bandKaro() }
         }
         val browserHost = FrameLayout(this).apply {
@@ -69,7 +76,7 @@ class CaptchaLaneActivity : Activity() {
             OwnLaneEngine.attachContainerTo(browserHost)
             OwnLaneEngine.showProviderLane(provider, mode)
             var clearProbes = 0
-            while (!isFinishing && !isDestroyed) {
+            while (!showOnly && !isFinishing && !isDestroyed) {
                 val (_, flags) = OwnLaneEngine.probeFlags(provider, mode)
                 val captchaHai = flags["captcha"] == true ||
                     flags["secureBlock"] == true
@@ -84,7 +91,7 @@ class CaptchaLaneActivity : Activity() {
                 }
                 delay(1000)
             }
-            if (!isFinishing && !isDestroyed) {
+            if (!showOnly && !isFinishing && !isDestroyed) {
                 OwnLaneEngine.detachContainerToDecor(this@CaptchaLaneActivity)
                 if (solved) OwnLaneEngine.retryAfterCaptcha()
                 else OwnLaneEngine.cancelCaptchaRetry()
@@ -95,7 +102,7 @@ class CaptchaLaneActivity : Activity() {
 
     private fun bandKaro() {
         OwnLaneEngine.detachContainerToDecor(this)
-        if (!solved) OwnLaneEngine.cancelCaptchaRetry()
+        if (!showOnly && !solved) OwnLaneEngine.cancelCaptchaRetry()
         finish()
     }
 
@@ -107,5 +114,6 @@ class CaptchaLaneActivity : Activity() {
     companion object {
         const val EXTRA_PROVIDER = "captcha_provider"
         const val EXTRA_MODE = "captcha_mode"
+        const val EXTRA_SHOW_ONLY = "lane_show_only"
     }
 }

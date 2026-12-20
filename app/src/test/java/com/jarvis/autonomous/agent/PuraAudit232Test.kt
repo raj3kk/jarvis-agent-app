@@ -198,4 +198,15 @@ class PuraAudit232Test {
         // Function-calling bolte hue: NON_BLOCKING sach instruction me.
         assertTrue(s.contains("bolte hue"))
     }
+
+    // ---- CEO 07:57: HUD draw/image/likhe + browser full-screen ----
+    @Test fun liveHudAurBrowserTools() {
+        val s = LiveVoice232.systemInstruction()
+        assertTrue(s.contains("show_on_hud"))
+        assertTrue(s.contains("open_browser_fullscreen"))
+        assertEquals("gemini", LiveVoice232.laneProvider("Gemini"))
+        assertEquals("flow", LiveVoice232.laneProvider("flow"))
+        assertEquals("aimode", LiveVoice232.laneProvider("ai mode"))
+        assertEquals("gemini", LiveVoice232.laneProvider("galat"))
+    }
 }

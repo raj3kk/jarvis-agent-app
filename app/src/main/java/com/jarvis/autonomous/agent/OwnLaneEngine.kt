@@ -468,6 +468,35 @@ object OwnLaneEngine {
         captchaWait?.complete(false)
     }
 
+    /**
+     * CEO 07:57: alag browser full-screen dikhao (show-only) —
+     * wahi lane container, captcha wait nahi, band user karega.
+     */
+    fun openLaneFullScreen(provider: String, mode: String = "login"): Boolean {
+        val ctx = activityRef?.get() ?: appContext ?: return false
+        return runCatching {
+            val intent = android.content.Intent(
+                ctx,
+                com.jarvis.autonomous.ui.CaptchaLaneActivity::class.java
+            ).apply {
+                putExtra(
+                    com.jarvis.autonomous.ui.CaptchaLaneActivity
+                        .EXTRA_PROVIDER, provider)
+                putExtra(
+                    com.jarvis.autonomous.ui.CaptchaLaneActivity
+                        .EXTRA_MODE, mode)
+                putExtra(
+                    com.jarvis.autonomous.ui.CaptchaLaneActivity
+                        .EXTRA_SHOW_ONLY, true)
+                if (ctx !is Activity) {
+                    addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            }
+            ctx.startActivity(intent)
+            true
+        }.getOrDefault(false)
+    }
+
     private fun openCaptchaLane(provider: String, mode: String): Boolean {
         val ctx = activityRef?.get() ?: appContext ?: return false
         return runCatching {

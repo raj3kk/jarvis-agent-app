@@ -31,7 +31,12 @@ phone-verified. Install OVER 2.3.1, kabhi uninstall nahi.
   speechConfig me asal; bolte hue function-calling command
   (NON_BLOCKING); system instruction trained (Hinglish,
   bhai, chhota jawab, kaam par command, paise/OTP par ruke).
-- Tests: PuraAudit232Test 14 (local probe 14/14).
+- CEO 07:57 fit hissa: Live show_on_hud (HUD+chat likha/
+  image-link) + open_browser_fullscreen (alag lane full-
+  screen show-only). Baki (HUD asal draw canvas, browser
+  HUD-popup, bina-ruke long-step chain) CEO plan agla
+  release — scope gate nahi toda.
+- Tests: PuraAudit232Test 15 (local probe 15/15).
 - Phone-only: captcha saamne solve+retry, key vault
   migration, Live awaaz asal badle, net-band Swara line,
   AI Mode search jawab, key dialog kadam, section purani

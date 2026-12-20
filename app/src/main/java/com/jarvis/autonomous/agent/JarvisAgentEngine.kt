@@ -682,6 +682,39 @@ class JarvisAgentEngine(
                     }
                 }
             }
+            "show_on_hud" -> {
+                // CEO 07:57: Live HUD par likhe/dikhaye — chat
+                // me bhi (shown=spoken), link ho to HUD
+                // mini-screen par asal page/image.
+                val text = args.optString("text", "").trim()
+                val url = args.optString("url", "").trim()
+                if (text.isBlank() && url.isBlank()) {
+                    "ERROR: show_on_hud me text nahi diya gaya."
+                } else {
+                    if (url.startsWith("http")) {
+                        JarvisStateRepository.setMiniScreenUrl(url)
+                    }
+                    JarvisStateRepository.addChatMessage(
+                        "Jarvis",
+                        if (url.isBlank()) text else "$text\n$url")
+                    JarvisStateRepository.setHudSubagentLine(
+                        text.take(90))
+                    "OK: HUD aur chat par dikha diya bhai."
+                }
+            }
+            "open_browser_fullscreen" -> {
+                // CEO 07:57: alag browser full-screen saamne —
+                // wahi lane, show-only (captcha wait nahi).
+                val provider = com.jarvis.autonomous.voice
+                    .LiveVoice232.laneProvider(
+                        args.optString("provider", "gemini"))
+                if (OwnLaneEngine.openLaneFullScreen(provider)) {
+                    "OK: $provider browser full-screen khul gaya bhai."
+                } else {
+                    "ERROR: browser full-screen nahi khula — " +
+                        "Jarvis app khol kar dobara bolo."
+                }
+            }
             "stop_current_task" -> {
                 StopSignal.requestStop()
                 cancelActiveTask("Live STOP")

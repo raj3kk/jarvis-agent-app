@@ -66,5 +66,21 @@ object LiveVoice232 {
             "naam bolo. Phone call: pehle aloud confirm, phir " +
             "make_call confirmed=true. Torch/volume/media/Gmail/" +
             "Drive read tools bhi hain. Translate maange to " +
-            "translate_mode tool bulao."
+            "translate_mode tool bulao. Kuch likhna/dikhana/draw " +
+            "karna ho to show_on_hud tool se HUD aur chat par " +
+            "dikhao (image ka link ho to wo bhi). Alag browser " +
+            "full-screen dikhana ho to open_browser_fullscreen " +
+            "tool bulao — wahi kaam wala browser saamne khulega."
+
+    /**
+     * CEO 07:57: full-screen browser ke liye provider naam
+     * saaf karo — galat naam Gemini par gire, session na mare.
+     */
+    fun laneProvider(name: String?): String =
+        when (name?.trim()?.lowercase()?.replace(" ", "")) {
+            "flow" -> "flow"
+            "aimode", "aimodeguest", "googleaimode" -> "aimode"
+            "chatgpt" -> "chatgpt"
+            else -> "gemini"
+        }
 }

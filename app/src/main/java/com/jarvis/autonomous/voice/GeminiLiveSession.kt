@@ -183,6 +183,15 @@ class GeminiLiveSession {
                          "required": ["kind", "prompt"]}},
                     {"name": "stop_current_task", "description": "Chalta kaam turant roko (STOP).",
                      "parameters": {"type": "OBJECT", "properties": {}, "required": []}},
+                    {"name": "show_on_hud", "description": "HUD aur chat par kuch likho/dikhao — text, note, ya image ka link. Draw/image/likha hua dikhana ho to yahi use karo.",
+                     "parameters": {"type": "OBJECT", "properties": {
+                         "text": {"type": "STRING", "description": "Dikhane wala text"},
+                         "url": {"type": "STRING", "description": "Image/page ka link (optional)"}},
+                         "required": ["text"]}},
+                    {"name": "open_browser_fullscreen", "description": "Alag kaam wala browser full-screen saamne kholo (Gemini/Flow/AI Mode/ChatGPT lane). User ko page dikhana ho tab.",
+                     "parameters": {"type": "OBJECT", "properties": {
+                         "provider": {"type": "STRING", "description": "gemini, flow, aimode, ya chatgpt"}},
+                         "required": []}},
                     {"name": "translate_mode", "description": "Translate mode shuru karo (Gemini 4 Live Translate). Is mode me sirf translate hoga, kaam nahi.",
                      "parameters": {"type": "OBJECT", "properties": {
                          "target_language": {"type": "STRING", "description": "BCP-47 code, jaise en, hi, ur"}},
