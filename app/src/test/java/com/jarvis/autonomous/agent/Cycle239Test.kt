@@ -272,6 +272,19 @@ class Cycle239Test {
         // Aam baat me confirm akela URL-risky nahi.
         assertEquals(null, PlanHandler239.riskyUrlWajah(
             "confirm kar ke batao"))
+        // Checker4 minor kinare ab band (CI fix round).
+        for (u in listOf("https://x.com/log-out",
+                "https://x.com/sign-out",
+                "https://x.com/%63onfirm",
+                "https://x.com/confirmorder",
+                "https://x.com/paynow",
+                "/x?action=confirm",
+                "https://x.com/send-money")) {
+            assertTrue(u, PlanHandler239.riskyUrlWajah(u) != null)
+        }
+        assertFalse(PlanHandler239.cardSaaf(
+            "token ghp_abcdefghij1234567890 hai")
+            .contains("ghp_"))
     }
 
     @Test fun stepsSummaryCodeChalegaSachLine() {

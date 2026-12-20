@@ -41,7 +41,9 @@ Delivered != phone-verified. Install OVER 2.3.8, kabhi uninstall nahi.
   text JS-escape pakka (backslash+quote), injection band.
   Khaali steps [] sach Failed, 0-step Done nahi. Partial
   naam se: risky-URL shabd-soochi akeli pura bachav nahi,
-  naya URL roop choot sakta hai. Hidden captcha/login
+  naya URL roop choot sakta hai; cardSaaf token-pattern
+  soochi bhi partial naam se — naya token roop choot
+  sakta hai (sk-/ghp_/Bearer/JWT/AIza mask hai). Hidden captcha/login
   par tab saamne khulta hai, user khud solve kare (auto-solve
   kabhi nahi); saamne na la paye to partial sach park. Partial
   naam se: DELEGATE budget loop-run se, hidden app-runner plan

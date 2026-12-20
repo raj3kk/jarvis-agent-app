@@ -77,9 +77,9 @@ class Cycle237CheckerFixTest {
     @Test fun m1CaptureSessionRateKeBaadHi() {
         val pump = main("voice/VideoPump237.kt")
         val sessionIdx = pump.indexOf("sessionProvider()")
-        val captureIdx = pump.indexOf("captureFrame()")
+        val captureIdx = pump.indexOf("captureFrame(")
         assertTrue(sessionIdx in 0 until captureIdx)
-        assertTrue(pump.contains("lastCaptureMs"))
+        assertTrue(pump.indexOf("now - lastCaptureMs") in 0 until captureIdx)
         assertTrue(pump.contains("capture nahi ho"))
     }
 

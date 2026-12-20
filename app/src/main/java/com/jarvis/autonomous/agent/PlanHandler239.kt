@@ -128,12 +128,32 @@ object PlanHandler239 {
             "approve", "checkout", "transfer", "deactivate",
             "verify", "accept",
         )
-        val urls = Regex("""https?://[^\s"']+|/[A-Za-z][A-Za-z0-9_\-./~%]*""")
+        val urls = Regex("""https?://[^\s"']+|/[A-Za-z][A-Za-z0-9_\-./~%?=&]*""")
             .findAll(text).map { it.value.lowercase() }
         for (url in urls) {
-            val tukde = url.split(Regex("[^a-z]+"))
+            // Checker4 minor: percent-encoding (%63onfirm)
+            // decode karke jaancho, warna kinara choot jata.
+            val saaf = Regex("%([0-9a-f]{2})").replace(url) { m ->
+                val c = m.groupValues[1].toIntOrNull(16)
+                    ?.toChar()
+                if (c != null && (c.isLetter() || c == '-')) c.toString()
+                else m.value
+            }
+            // log-out/sign-out/send-money jaise hyphen roop:
+            // tukde alag ho jate hain, isliye pura roop bhi.
+            if (listOf("log-out", "sign-out", "send-money",
+                    "order/place", "check-out", "place-order",
+                    "order-place").any { it in saaf })
+                return "risky URL"
+            val tukde = saaf.split(Regex("[^a-z]+"))
                 .filter { it.isNotBlank() }
-            if (tukde.any { it in khatra }) return "risky URL"
+            // Concat roop (confirmorder/paynow): tukda khatra
+            // shabd se shuru ho to bhi card (suraksha disha;
+            // payroll jaisa aam roop bhi card la sakta hai).
+            if (tukde.any { tukda ->
+                    khatra.any { tukda == it ||
+                        tukda.startsWith(it) } })
+                return "risky URL"
         }
         return null
     }
@@ -162,6 +182,16 @@ object PlanHandler239 {
                 "token|secret)\\b\\s*(hai|is|:|=)?\\s*\\S+"),
             "$1 ****")
         .replace(Regex("AIza[0-9A-Za-z_-]{20,}"), "****")
+        // CI 50629033815: sk- token card par leak ho raha tha
+        // (key shabd soochi me nahi, pattern bhi nahi tha).
+        // Aam token aakaar sab mask — checker4 minor ghp_ bhi.
+        .replace(Regex("\\b(sk-|ghp_|gho_|ghu_|ghs_|ghr_)" +
+            "[0-9A-Za-z_-]{10,}"), "****")
+        .replace(Regex("(?i)\\bbearer\\s+\\S+"), "Bearer ****")
+        .replace(Regex("eyJ[0-9A-Za-z_-]{10,}\\." +
+            "[0-9A-Za-z_-]{10,}"), "****")
+        .replace(Regex("github_pat_[0-9A-Za-z_]{10,}"), "****")
+        .replace(Regex("xox[baprs]-[0-9A-Za-z-]{10,}"), "****")
         .replace(Regex("\\d{4,}"), "****")
 
     /** Hidden steps ka sach summary card ke liye: har step ka
