@@ -935,7 +935,6 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-@Composable
 // 1.39.0: TopAppBar is @ExperimentalMaterial3Api in this Material3
 // version (no other file in the app uses it yet, so there was no
 // existing opt-in to follow).
@@ -992,6 +991,7 @@ object KeyCardOrigin245 {
             "wapas yahi Settings par aa jaoge"
 }
 
+@Composable
 @OptIn(ExperimentalMaterial3Api::class)
 fun JarvisMainApp(
     onStartVoice: () -> Unit,

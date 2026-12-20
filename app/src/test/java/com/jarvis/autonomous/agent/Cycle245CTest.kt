@@ -201,6 +201,19 @@ class Cycle245CTest {
             .contains("Settings"))
     }
 
+    @Test fun jarvisMainAppComposableAnnotationPin() {
+        // CI 50688835292 jad: KeyCardOrigin245 object
+        // @Composable aur JarvisMainApp ke beech ghus gaya
+        // tha, annotation object par lag gayi, compile
+        // gira. Annotation asal composable par hi rahe.
+        val main = main("ui/MainActivity.kt")
+        assertFalse(main.contains(
+            "@Composable\n// 1.39.0: TopAppBar"))
+        assertTrue(main.contains(
+            "@Composable\n@OptIn(ExperimentalMaterial3Api::class)\n" +
+                "fun JarvisMainApp("))
+    }
+
     @Test fun keyCardOriginWiringPin() {
         val main = main("ui/MainActivity.kt")
         // Settings button asal caller, origin set hota hai.
