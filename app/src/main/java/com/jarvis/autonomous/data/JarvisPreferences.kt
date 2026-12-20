@@ -1016,7 +1016,10 @@ class JarvisPreferences(context: Context) {
 
     fun saveChatHistory(entries: List<ChatEntry>) {
         val arr = JSONArray()
-        entries.takeLast(80).forEach { e ->
+        // 2.3.2 A-P0-5: disk par bhi per-section cap — global
+        // takeLast(80) restart par purane section kha jata tha.
+        ChatHistoryCap232.trim(entries) { it.sectionId }.first
+            .forEach { e ->
             arr.put(JSONObject().apply {
                 put("sender", e.sender)
                 put("message", e.message)
