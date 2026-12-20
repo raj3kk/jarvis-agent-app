@@ -826,10 +826,22 @@ object ProjectStore {
     /** Auto-preview signal: engine sets it when a build verifies;
      *  MainActivity switches to Projects, ProjectsScreen opens the
      *  preview. Consumed once. */
-    @Volatile var pendingPreviewProject: String? = null
-    fun requestPreview(project: String) { pendingPreviewProject = sanitizeProjectName(project) }
+    // 2.3.2 idle poll band: signal StateFlow hai, UI collect
+    // karegi — 700ms while(true) loop khatm (idle fetch 0).
+    private val _pendingPreviewFlow =
+        kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+    val pendingPreviewFlow:
+        kotlinx.coroutines.flow.StateFlow<String?> =
+        _pendingPreviewFlow
+    val pendingPreviewProject: String?
+        get() = _pendingPreviewFlow.value
+    fun requestPreview(project: String) {
+        _pendingPreviewFlow.value = sanitizeProjectName(project)
+    }
     fun consumePendingPreview(): String? {
-        val p = pendingPreviewProject; pendingPreviewProject = null; return p
+        val p = _pendingPreviewFlow.value
+        _pendingPreviewFlow.value = null
+        return p
     }
 
     // ---- Default website template (1.80.0 design system) ----

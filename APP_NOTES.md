@@ -36,7 +36,12 @@ phone-verified. Install OVER 2.3.1, kabhi uninstall nahi.
   screen show-only). Baki (HUD asal draw canvas, browser
   HUD-popup, bina-ruke long-step chain) CEO plan agla
   release — scope gate nahi toda.
-- Tests: PuraAudit232Test 15 (local probe 15/15).
+- CEO plan 2.3.2 fit: Phase 0 pura; checkpoint har attempt
+  disk par + restart adhura-kaam card; supervisor 60s
+  khamoshi par atka attempt cancel, agla rasta; HUD panel
+  scroll + drag bounds; idle 700ms poll band (StateFlow).
+  Baki Phase 1-5 pura 2.4.0 (CEO_PLAN_2026-12-20).
+- Tests: PuraAudit232Test 18 (local probe 18/18).
 - Phone-only: captcha saamne solve+retry, key vault
   migration, Live awaaz asal badle, net-band Swara line,
   AI Mode search jawab, key dialog kadam, section purani

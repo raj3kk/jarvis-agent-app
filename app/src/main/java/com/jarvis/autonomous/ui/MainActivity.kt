@@ -973,11 +973,31 @@ fun JarvisMainApp(
             )
         )
     }
-    // 1.80.0: website build verified -> Projects tab (preview auto-opens there).
+    // 2.3.2 idle poll band: pending preview StateFlow se,
+    // 700ms loop nahi (idle fetch 0).
+    val pendingPreview by com.jarvis.autonomous.data.ProjectStore
+        .pendingPreviewFlow.collectAsState()
+    LaunchedEffect(pendingPreview) {
+        if (pendingPreview != null) selectedTab = 4
+    }
+    // 2.3.2 CEO Phase 1: adhura kaam restart card — checkpoint
+    // taaza ho to chat me ek line (bolna nahi, silent start),
+    // phir checkpoint saaf taaki dobara na aaye.
     LaunchedEffect(Unit) {
-        while (true) {
-            if (com.jarvis.autonomous.data.ProjectStore.pendingPreviewProject != null) selectedTab = 4
-            kotlinx.coroutines.delay(700)
+        val cp = com.jarvis.autonomous.agent.JarvisBrain
+            .loadCheckpoint()
+        if (cp != null &&
+            com.jarvis.autonomous.agent.TaskCheckpoint232.fresh(
+                cp, System.currentTimeMillis())) {
+            com.jarvis.autonomous.data.JarvisStateRepository
+                .addChatMessage(
+                    "Jarvis",
+                    com.jarvis.autonomous.agent.TaskCheckpoint232
+                        .restartCardLine(cp))
+        }
+        if (cp != null) {
+            com.jarvis.autonomous.agent.JarvisBrain
+                .saveCheckpoint(null)
         }
     }
 

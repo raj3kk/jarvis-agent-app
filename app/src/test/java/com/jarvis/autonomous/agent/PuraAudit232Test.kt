@@ -209,4 +209,49 @@ class PuraAudit232Test {
         assertEquals("aimode", LiveVoice232.laneProvider("ai mode"))
         assertEquals("gemini", LiveVoice232.laneProvider("galat"))
     }
+
+    // ---- CEO Phase 1 chhota: checkpoint + restart card ----
+    @Test fun checkpointLikhaAurRestartCard() {
+        val cp = TaskCheckpoint232.Checkpoint(
+            work = "IMAGE", goal = "poster banao",
+            attempt = 2, lastOutcome = "fail: quota",
+            atMs = 1_000L)
+        val raw = TaskCheckpoint232.encode(cp)
+        val back = TaskCheckpoint232.decode(raw)
+        assertEquals(cp, back)
+        assertTrue(TaskCheckpoint232.restartCardLine(cp)
+            .contains("poster banao"))
+        assertTrue(TaskCheckpoint232.restartCardLine(cp)
+            .contains("aage badhau"))
+        // Purana checkpoint (2 ghante se zyada) card nahi banega.
+        assertFalse(TaskCheckpoint232.fresh(cp, 1_000L + 3 * 3600_000L))
+        assertTrue(TaskCheckpoint232.fresh(cp, 1_000L + 600_000L))
+        assertNull(TaskCheckpoint232.decode("kharab"))
+        assertNull(TaskCheckpoint232.decode(""))
+    }
+
+    // ---- Supervisor attempt-cancel: atka to beech me roko ----
+    @Test fun supervisorAtkaAttemptCancel() {
+        // Pehla stuck episode: sirf status, cancel nahi.
+        assertFalse(TaskCheckpoint232.shouldCancelAttempt(
+            stuckEpisodes = 1, stuckForMs = 25_000L))
+        // Dusra episode / lamba atka: attempt cancel, agla rasta.
+        assertTrue(TaskCheckpoint232.shouldCancelAttempt(
+            stuckEpisodes = 2, stuckForMs = 45_000L))
+        assertTrue(TaskCheckpoint232.shouldCancelAttempt(
+            stuckEpisodes = 1, stuckForMs = 90_000L))
+    }
+
+    // ---- HUD drag bounds: screen se bahar khoye nahi ----
+    @Test fun hudDragBoundsClamp() {
+        assertEquals(0, TaskCheckpoint232.clampHud(
+            x = -500, screen = 1080, view = 200))
+        assertEquals(880, TaskCheckpoint232.clampHud(
+            x = 5000, screen = 1080, view = 200))
+        assertEquals(300, TaskCheckpoint232.clampHud(
+            x = 300, screen = 1080, view = 200))
+        // View screen se bada: 0 par rakho.
+        assertEquals(0, TaskCheckpoint232.clampHud(
+            x = 100, screen = 300, view = 500))
+    }
 }

@@ -445,9 +445,40 @@ object JarvisBrain : BrainTransport {
             health = health,
             onHealthChanged = { prefs.brainHealthRaw = it.serialize() },
             loggedIn = { loggedIn() },
-            onLoginNeeded = { BrainSigninGate.request(prefs) }
+            onLoginNeeded = { BrainSigninGate.request(prefs) },
+            onCheckpoint = { cp -> saveCheckpoint(cp) }
         )
     }
+
+    // 2.3.2 CEO Phase 1 chhota: checkpoint Jarvis Store me —
+    // process mare to restart card wahi se bane. Safalta par
+    // saaf (null). Goal redact karke rakho.
+    fun saveCheckpoint(cp: TaskCheckpoint232.Checkpoint?) {
+        runCatching {
+            if (cp == null) {
+                com.jarvis.autonomous.data.JarvisStore
+                    .setSection(CHECKPOINT_SECTION, null)
+            } else {
+                val safe = cp.copy(
+                    goal = BrainTrainPolicy.redactForBrain(cp.goal).text)
+                com.jarvis.autonomous.data.JarvisStore.setSection(
+                    CHECKPOINT_SECTION,
+                    org.json.JSONObject().put(
+                        "data", TaskCheckpoint232.encode(safe)))
+            }
+        }
+    }
+
+    fun loadCheckpoint(): TaskCheckpoint232.Checkpoint? =
+        runCatching {
+            val raw = com.jarvis.autonomous.data.JarvisStore
+                .getSection(CHECKPOINT_SECTION)
+            val data = (raw as? org.json.JSONObject)
+                ?.optString("data", "") ?: ""
+            TaskCheckpoint232.decode(data)
+        }.getOrNull()
+
+    private const val CHECKPOINT_SECTION = "task_checkpoint_232"
 
     fun adapterAuto(
         prefs: JarvisPreferences,
