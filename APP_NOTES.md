@@ -32,7 +32,9 @@ Delivered != phone-verified. Install OVER 2.3.7, kabhi uninstall nahi.
   template asal captcha nahi (video login signin khulega,
   asal captcha phrase par hi visible-solve line); login
   human ke baad guest alternative fail ho to dusra login
-  kabhi nahi (guest hi, phir signin ek baar); park line
+  kabhi nahi (guest hi, phir signin ek baar); parallel
+  tukdo me OPEN_SIGNIN/CAPTCHA ke baad bhi dusra login
+  kabhi nahi (shared flag teeno faislo par); park line
   sirf asal park par. Asal-wajah test jode.
 - Partial naam se baki: R1 ek browser host simatna, R7
   MainActivity/BrowserScreen kaatna, A3 YouTube token hub/

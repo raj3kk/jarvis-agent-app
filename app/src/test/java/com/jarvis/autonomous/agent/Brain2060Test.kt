@@ -216,6 +216,40 @@ class Brain2060Test {
         assertEquals(1, signin)
     }
 
+    @Test fun parallelVideoOpenSigninBaadDusraLoginNahi() = runBlocking {
+        // Checker round-6: OPEN_SIGNIN_ONCE par shared flag
+        // set nahi hota tha — queue wala dusra tukda dusra
+        // flow/login dispatch kar deta tha. Ab ek hi call.
+        var signin = 0
+        val fake = ScriptTransport(script = { _, _ -> "human" },
+            humanWajah = RootFix235.videoLoginLine())
+        val out = BrainAdapter(fake, { BrainLaneProvider.AUTO },
+            { BrainMode.AUTO }, timeoutOverrideMs = 5000,
+            onLoginNeeded = { signin++ })
+            .runParallel(BrainWork.VIDEO,
+                listOf("tukdaA video", "tukdaB video"))
+        assertTrue(out is BrainOutcome.Failure)
+        assertEquals(listOf("flow/login"), fake.calls)
+        assertEquals(1, signin)
+    }
+
+    @Test fun parallelVideoCaptchaBaadDusraLoginNahi() = runBlocking {
+        // Checker round-6: CAPTCHA_VISIBLE par bhi flag set —
+        // dusra tukda captcha dobara nahi bulayega (G-11),
+        // signin screen bhi nahi khulegi.
+        var signin = 0
+        val fake = ScriptTransport(script = { _, _ -> "human" },
+            humanWajah = "captcha hai, khud solve karo")
+        val out = BrainAdapter(fake, { BrainLaneProvider.AUTO },
+            { BrainMode.AUTO }, timeoutOverrideMs = 5000,
+            onLoginNeeded = { signin++ })
+            .runParallel(BrainWork.VIDEO,
+                listOf("tukdaA video", "tukdaB video"))
+        assertTrue(out is BrainOutcome.Failure)
+        assertEquals(listOf("flow/login"), fake.calls)
+        assertEquals(0, signin)
+    }
+
     @Test fun loginHumanGuestFailDusraLoginNahi() = runBlocking {
         // Checker Bug-2: gemini/login human -> gemini/guest
         // quota -> chatgpt/login kabhi nahi, guest hi chalega.

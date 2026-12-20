@@ -489,6 +489,14 @@ class BrainAdapter(
                     val parkKadam = Park238.aglaKadam(
                         tried, helperTried, alternativeBacha,
                         loginFaisla != LoginGate238.Faisla.NONE)
+                    // Checker re-gate round-6: teeno faislo par
+                    // shared flag set — OPEN_SIGNIN/CAPTCHA par
+                    // flag na set hone se parallel dusra tukda
+                    // dusra login dispatch kar deta tha (G-11).
+                    if (loginFaisla != LoginGate238.Faisla.NONE) {
+                        synchronized(humanLoginLock) {
+                            humanLoginAtkaShared.set(true) }
+                    }
                     when (loginFaisla) {
                         LoginGate238.Faisla.TRY_ALTERNATIVE ->
                             runCatching { onProgress?.invoke(
