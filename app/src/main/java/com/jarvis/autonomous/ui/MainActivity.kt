@@ -163,6 +163,8 @@ import androidx.lifecycle.LifecycleEventObserver
 import com.jarvis.autonomous.BuildConfig
 import com.jarvis.autonomous.R
 import com.jarvis.autonomous.agent.BrainMediaPolicy
+import com.jarvis.autonomous.agent.GeminiBaat242
+import com.jarvis.autonomous.data.PhoneTest242
 import com.jarvis.autonomous.agent.BrainOutcome
 import com.jarvis.autonomous.agent.JarvisBrain
 import com.jarvis.autonomous.agent.BrainSigninGate
@@ -1473,6 +1475,10 @@ fun JarvisMainApp(
                 // 1.98.0-PRO (vc163): Logs alag section 29 — har log
                 // details, kab-se-kab-tak range, PDF export/share.
                 29 -> LogsScreen()
+
+                // 2.4.2 P1: phone-test checklist screen
+                // (asal signal par khud tick).
+                31 -> PhoneTestScreen242()
 
             }
         }
@@ -4335,8 +4341,17 @@ fun AiBrainSettingsScreen(
         OutlinedTextField(
             value = apiKey,
             onValueChange = { apiKey = it },
-            label = { Text("${selectedProvider.name} API Key") },
-            placeholder = { Text("Paste your API key here...") },
+            // 2.4.2 P0: saaf label — Gemini chuna ho to
+            // wahi shabd jo pehli screen ke khane par hai.
+            label = {
+                Text(
+                    if (selectedProvider == AiProvider.GEMINI)
+                        GeminiBaat242.keyKhanaLabel()
+                    else "${selectedProvider.displayName} " +
+                        "API key yahan dalo"
+                )
+            },
+            placeholder = { Text("Key yahan paste karo…") },
             visualTransformation = PasswordVisualTransformation(),
             modifier = Modifier.fillMaxWidth(),
             singleLine = true
@@ -4532,6 +4547,7 @@ fun AiBrainSettingsScreen(
 
         Button(
             onClick = {
+                saveBanner = ""
                 prefs.provider = selectedProvider
                 // 2.0.5: Brain chune par khaali key field purani
                 // BYOK key ko mitaye nahi (executor usi se chalta hai).
@@ -4541,6 +4557,10 @@ fun AiBrainSettingsScreen(
                 // khaali (key hatana) consent nahi maangta.
                 val keyBadli = apiKey.isNotBlank() &&
                     apiKey != prefs.apiKey
+                // 2.4.2 P0: Gemini key save safal = Live
+                // turant shuru + greeting (pehli screen
+                // wale khane jaisa hi trigger yahan bhi).
+                var keyGreeting = false
                 if (keyBadli && !com.jarvis.autonomous.agent
                         .ApiKeyConsent239.saveChale(keyConsent)) {
                     liveGateMessage = com.jarvis.autonomous.agent
@@ -4551,10 +4571,28 @@ fun AiBrainSettingsScreen(
                     prefs.apiKey = apiKey
                     // 2.3.2 bug 08:22: save sach verify —
                     // readback wahi key na ho to chup nahi.
-                    if (!com.jarvis.autonomous.agent.LiveKey232
-                            .saveOk(apiKey, prefs.apiKey)) {
+                    val readbackOk = com.jarvis.autonomous.agent
+                        .LiveKey232.saveOk(apiKey, prefs.apiKey)
+                    if (!readbackOk) {
                         liveGateMessage = com.jarvis.autonomous
                             .agent.LiveKey232.saveFailLine()
+                    } else if (keyBadli &&
+                        selectedProvider == AiProvider.GEMINI &&
+                        GeminiBaat242.saveKeBaadAction(
+                            fieldBlank = apiKey.isBlank(),
+                            consentDiya = keyConsent,
+                            readbackOk = readbackOk,
+                        ) == GeminiBaat242.SaveAction
+                            .LIVE_GREETING_START &&
+                        !(liveTouched && !liveOn)
+                    ) {
+                        keyGreeting = true
+                        liveOn = true
+                        prefs.liveModeEnabled = true
+                        liveGateMessage =
+                            GeminiBaat242.saveSafalLine()
+                        PhoneTest242.signal(
+                            aiBrainContext, "key_dala")
                     }
                 }
                 prefs.modelName = modelName
@@ -4589,24 +4627,48 @@ fun AiBrainSettingsScreen(
                 // never resurrect or kill a session on an
                 // unrelated Save. START/STOP are idempotent in
                 // the service, so a repeat Save is harmless.
-                if (liveTouched) {
+                if (keyGreeting || liveTouched) {
                     val liveIntent = Intent(
                         aiBrainContext,
                         JarvisForegroundService::class.java
                     ).apply {
-                        action = if (liveOn) {
+                        action = if (keyGreeting || liveOn) {
                             JarvisForegroundService.ACTION_START_LIVE
                         } else {
                             JarvisForegroundService.ACTION_STOP_LIVE
                         }
+                        // 2.4.2 P0: key dalte hi greeting —
+                        // setupComplete par Gemini bolegi.
+                        if (keyGreeting) {
+                            putExtra("key_greeting", true)
+                        }
                     }
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                        aiBrainContext.startForegroundService(liveIntent)
-                    } else {
-                        aiBrainContext.startService(liveIntent)
+                    // Checker B2-bacha: FGS start rok par
+                    // crash nahi, sach banner.
+                    val liveShuru = runCatching {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            aiBrainContext.startForegroundService(liveIntent)
+                        } else {
+                            aiBrainContext.startService(liveIntent)
+                        }
+                    }.isSuccess
+                    if (!liveShuru) {
+                        // Checker B2-bacha-sach: ek hi sach —
+                        // gate line, banner, chat teeno fail
+                        // line; "abhi bolegi" virodh nahi.
+                        val failLine = com.jarvis.autonomous
+                            .agent.GeminiBaat242
+                            .liveStartFailLine()
+                        saveBanner = failLine
+                        liveGateMessage = failLine
+                        JarvisStateRepository.addChatMessage(
+                            "Jarvis", failLine)
                     }
                 }
-                saveBanner = "Settings Saved & Applied Successfully ✅"
+                if (saveBanner.isEmpty() ||
+                    !saveBanner.contains("Live abhi shuru nahi")) {
+                    saveBanner = "Settings Saved & Applied Successfully ✅"
+                }
             },
             modifier = Modifier.fillMaxWidth(),
             colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)

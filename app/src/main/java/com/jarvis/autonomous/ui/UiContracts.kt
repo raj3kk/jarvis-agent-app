@@ -74,7 +74,9 @@ object UiContracts {
     // 2.3.9 checker minor: tab 30 (Brain Test alag section)
     // gaya — BrainTest AI Brain (tab 2) ke andar mila hai,
     // isliye expected 0..29 aur purana contract saaf.
-    val EXPECTED_TAB_IDS: List<Int> = (0..29).toList()
+    // 2.4.2: tab 31 Phone Test (30 reserved, section nahi).
+    val EXPECTED_TAB_IDS: List<Int> =
+        (0..29).toList() + 31
 
     val ALL: List<UiContract> = listOf(
         UiContract(
@@ -496,6 +498,16 @@ object UiContracts {
             ),
             stateSources = listOf("LogBook1980"),
             notes = "2.1.0 contract; asal screen ui/LogsScreen.kt hai."
+        ),
+        UiContract(
+            tabId = 31, tabName = "Phone Test",
+            screenFile = "ui/PhoneTestScreen242.kt",
+            actions = listOf(
+                UiAction("phoneTestTick", "Phone-test checklist tick hisaab dekho/copy karo.", "PhoneTest242"),
+                UiAction("openTab31", "Drawer se ye section kholo.", "MainActivity selectedTab")
+            ),
+            stateSources = listOf("PhoneTest242"),
+            notes = "2.4.2 contract; asal screen ui/PhoneTestScreen242.kt hai."
         ),
     )
 

@@ -39,6 +39,7 @@ import com.jarvis.autonomous.data.AgentRunState
 import com.jarvis.autonomous.data.HudPermissionAnswer
 import com.jarvis.autonomous.data.HudPermissionRequest
 import com.jarvis.autonomous.data.JarvisStateRepository
+import com.jarvis.autonomous.data.PhoneTest242
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -816,6 +817,10 @@ class FloatingJarvisOverlay(
         drawTitleView?.text = sach
         drawCanvasView?.setCommands(effective)
         drawContainer?.visibility = View.VISIBLE
+        // 2.4.2 P1: asal shape HUD canvas par draw hue
+        // (effective khaali nahi, container dikha) tabhi
+        // phone-test item 20 khud-tick.
+        PhoneTest242.signal(context, "hud_draw")
         // Nayi drawing (overlay khulne ke baad aayi) square
         // khol ke dikhe; purani replay par HUD khud nahi khulta.
         if (request.atMs >= overlayShownAtMs &&

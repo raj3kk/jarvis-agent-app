@@ -185,8 +185,13 @@ object PlanHandler239 {
         // CI 50629033815: sk- token card par leak ho raha tha
         // (key shabd soochi me nahi, pattern bhi nahi tha).
         // Aam token aakaar sab mask — checker4 minor ghp_ bhi.
+        // 2.4.2 P2-6: gho_/ghu_ samet sab prefix; seema
+        // 10 se 6 (chhota token kinara). Partial naam se:
+        // prefix ke baad 5 ya kam akshar wala tukda ab bhi
+        // nahi katta — pura token itna chhota hota nahi,
+        // par kinara test me naam se bandha hai.
         .replace(Regex("\\b(sk-|ghp_|gho_|ghu_|ghs_|ghr_)" +
-            "[0-9A-Za-z_-]{10,}"), "****")
+            "[0-9A-Za-z_-]{6,}"), "****")
         .replace(Regex("(?i)\\bbearer\\s+\\S+"), "Bearer ****")
         .replace(Regex("eyJ[0-9A-Za-z_-]{10,}\\." +
             "[0-9A-Za-z_-]{10,}"), "****")
@@ -445,6 +450,11 @@ object TrainedSach239 {
             Regex("AIza[0-9A-Za-z_-]{20,}").containsMatchIn(text) ||
                 Regex("\\bsk-[A-Za-z0-9_-]{16,}").containsMatchIn(text) ||
                 // 2.4.1 aur key roop: GitHub/AWS/Slack/Bearer.
+                // 2.4.2 P2-6 partial kinara naam se: gh*_ ke
+                // baad 19 ya kam akshar = rok nahi (asal
+                // token 36+; chhota tukda rokne se aam baat
+                // atkegi) — cardSaaf wahan 6+ par mask karta
+                // hai, dikhne wala leak band hai.
                 Regex("\\bgh[pousr]_[A-Za-z0-9]{20,}").containsMatchIn(text) ||
                 Regex("\\bgithub_pat_[A-Za-z0-9_]{20,}").containsMatchIn(text) ||
                 Regex("\\bAKIA[A-Z0-9]{16}\\b").containsMatchIn(text) ||

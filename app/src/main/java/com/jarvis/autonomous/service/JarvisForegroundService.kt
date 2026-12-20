@@ -28,6 +28,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.jarvis.autonomous.R
+import com.jarvis.autonomous.agent.GeminiBaat242
 import com.jarvis.autonomous.agent.JarvisBrain
 import com.jarvis.autonomous.agent.JarvisAgentEngine
 import com.jarvis.autonomous.agent.LlmClient
@@ -51,6 +52,7 @@ import com.jarvis.autonomous.data.MemoryIndex
 import com.jarvis.autonomous.data.SkillsClient
 import com.jarvis.autonomous.data.JarvisStateRepository
 import com.jarvis.autonomous.data.JarvisStore
+import com.jarvis.autonomous.data.PhoneTest242
 import com.jarvis.autonomous.data.PlanState
 import com.jarvis.autonomous.data.TestVoiceStageTracker
 import com.jarvis.autonomous.data.LaunchSession
@@ -335,6 +337,11 @@ class JarvisForegroundService : Service() {
     private val liveTranscriptBuf = mutableMapOf<Boolean, String>()
     // 2.3.5 shown=spoken: is turn me Live audio aaya ya nahi.
     @Volatile private var liveAudioBytesTurn: Long = 0L
+    // 2.4.2 P0: key save par greeting pending — setupComplete
+    // par Gemini salaam bolegi; refusal/stop par saaf.
+    @Volatile private var pendingKeyGreeting: Boolean = false
+    // 2.4.2 P0: pehla Live audio frame signal ek hi baar.
+    @Volatile private var liveAwaazSignalHua: Boolean = false
 
     private fun isLiveActive(): Boolean = liveActive
 
@@ -436,6 +443,45 @@ class JarvisForegroundService : Service() {
             // with the wrong outcome. Additive only: no speak
             // logic, threshold, or gate changes.
             if (origin == "test") TestVoiceStageTracker.onSpeakStarted()
+            // 2.4.2 P0 kram sach: Live chal raha ho to chat
+            // ki baat bhi Gemini bole (sendText), purani
+            // fallback awaaz skip — shown=spoken transcript
+            // se. Gate allowlist hai (liveSpeakOrigin:
+            // sirf reply/speak_text) — suraksha/status
+            // linein fallback awaaz se, Live prompt me
+            // nahi. Send fail ho
+            // to wajah chat me + neeche fallback awaaz —
+            // chup kabhi nahi.
+            val liveSess = liveSession
+            if (liveActive && liveSess != null &&
+                GeminiBaat242.liveSpeakOrigin(origin)
+            ) {
+                val sent = runCatching {
+                    liveSess.sendText(
+                        GeminiBaat242.liveSpeakPrompt(text))
+                }.getOrDefault(false)
+                if (GeminiBaat242.speakPath(
+                        liveActive = true, liveSendOk = sent,
+                    ) == GeminiBaat242.SpeakPath.GEMINI_LIVE
+                ) {
+                    JarvisStateRepository.addDiagnostic(
+                        "live", "LIVE_SPEAK",
+                        "Chat baat Gemini Live ko bheji " +
+                            "(origin=$origin, chars=${text.length})."
+                    )
+                    JarvisStateRepository.setPlaybackState(
+                        com.jarvis.autonomous.data
+                            .PlaybackState.IDLE
+                    )
+                    return@withLock true
+                }
+                JarvisStateRepository.addChatMessage(
+                    "Jarvis",
+                    GeminiBaat242.fallbackWajahLine(
+                        GeminiBaat242.FallbackWajah
+                            .LIVE_SEND_FAIL)
+                )
+            }
             if (::micManager.isInitialized) {
                 micManager.setSpeaking(true, text)
                 try {
@@ -2178,10 +2224,31 @@ class JarvisForegroundService : Service() {
             ACTION_START_LIVE -> {
                 // 1.4.17: AI Brain Save button path (gates live
                 // inside startLive; idempotent when live).
+                // 2.4.2 P0: key save wala trigger greeting
+                // maangta hai — pending flag setupComplete
+                // par bolega. Live pehle se chal raha ho to
+                // greeting turant bhejo; send fail (setup
+                // baki) to pending rahega.
+                if (intent.getBooleanExtra(
+                        "key_greeting", false)
+                ) {
+                    pendingKeyGreeting = true
+                    val sess = liveSession
+                    if (liveActive && sess != null &&
+                        runCatching {
+                            sess.sendText(
+                                GeminiBaat242.greetingPrompt())
+                        }.getOrDefault(false)
+                    ) {
+                        pendingKeyGreeting = false
+                    }
+                }
                 startLive()
             }
 
             ACTION_STOP_LIVE -> {
+                // 2.4.2 P1 asal signal: STOP ruka.
+                PhoneTest242.signal(this, "stop_ruka")
                 // 1.4.17: AI Brain Save with Live toggled OFF.
                 // ACTION_STOP_TASK deliberately does NOT stop
                 // Live — only this action, the overlay tap,
@@ -2192,6 +2259,8 @@ class JarvisForegroundService : Service() {
             }
 
             ACTION_STOP_TASK -> {
+                // 2.4.2 P1 asal signal: STOP ruka.
+                PhoneTest242.signal(this, "stop_ruka")
                 // 2.1.3 G3: instant stop + ghera/note turant hate.
                 com.jarvis.autonomous.agent.StopSignal.requestStop()
                 // 2.3.7 L2: game loop ek-tap STOP par turant band.
@@ -2630,6 +2699,34 @@ class JarvisForegroundService : Service() {
                 if (lines.isNotBlank()) liveSession?.sendText(
                     "Pichhli baat ka context (yaad rakho):\n$lines")
             }
+            // 2.4.2 P0: key dalte hi pehli awaaz — greeting
+            // prompt Gemini ko, salaam Achernar awaaz me
+            // aayega aur transcript se chat me dikhega
+            // (shown=spoken). Send fail ho to wajah chat
+            // me + fallback awaaz, chup kabhi nahi.
+            if (pendingKeyGreeting) {
+                pendingKeyGreeting = false
+                val sent = runCatching {
+                    liveSession?.sendText(
+                        GeminiBaat242.greetingPrompt())
+                }.getOrDefault(false) == true
+                JarvisStateRepository.addDiagnostic(
+                    "live", "LIVE_KEY_GREETING",
+                    "Key greeting bheja=$sent.")
+                if (!sent) {
+                    val line = GeminiBaat242
+                        .fallbackWajahLine(
+                            GeminiBaat242.FallbackWajah
+                                .LIVE_SEND_FAIL)
+                    JarvisStateRepository.addChatMessage(
+                        "Jarvis", line)
+                    serviceScope.launch {
+                        runCatching {
+                            speakWrapped(line, "live-greeting-fail")
+                        }
+                    }
+                }
+            }
             if (!liveFreeTierShown) {
                 liveFreeTierShown = true
                 JarvisStateRepository.addChatMessage("Jarvis",
@@ -2672,6 +2769,23 @@ class JarvisForegroundService : Service() {
 
         override fun onAudioFrame(pcm: ByteArray) {
             if (!liveActive) return
+            // 2.4.2 P1 asal signal: pehla Live audio frame
+            // ek hi baar tick kare.
+            if (GeminiBaat242.pehlaFrameSignal(
+                    liveAwaazSignalHua)
+            ) {
+                liveAwaazSignalHua = true
+                PhoneTest242.signal(
+                    this@JarvisForegroundService, "live_awaaz")
+                // Awaaz Achernar chunav par aayi ho tabhi
+                // alag saboot signal (session wahi voice
+                // naam leta hai jo prefs me hai).
+                if (prefs.liveVoiceName == "Achernar") {
+                    PhoneTest242.signal(
+                        this@JarvisForegroundService,
+                        "achernar_awaaz")
+                }
+            }
             liveAudioBytesTurn += pcm.size
             // 2.3.6 L1: Gemini Live awaaz stream tap (listener ho
             // tabhi; playback rasta bilkul nahi badla)
@@ -2891,10 +3005,20 @@ class JarvisForegroundService : Service() {
             return
         }
         if (!::micManager.isInitialized || !micManager.isEnabled()) {
+            // 2.4.2 P0 jad: ye refusal pehle sirf diagnostic
+            // tha — user ko chup milti thi. Ab sach line
+            // chat me bhi, fallback awaaz me bhi.
+            pendingKeyGreeting = false
             JarvisStateRepository.addDiagnostic(
                 "live", "LIVE_REFUSED",
                 "Live refused: mic loop is off — pehle mic on karo, phir Live on karo."
             )
+            val line = GeminiBaat242.fallbackWajahLine(
+                GeminiBaat242.FallbackWajah.MIC_OFF)
+            JarvisStateRepository.addChatMessage("Jarvis", line)
+            serviceScope.launch {
+                runCatching { speakWrapped(line, "live-mic-off") }
+            }
             return
         }
         val nowMs = System.currentTimeMillis()
@@ -2915,11 +3039,16 @@ class JarvisForegroundService : Service() {
         }
         val startGen = liveStartGen
         serviceScope.launch {
-            runCatching {
-                speakWrapped(
-                    com.jarvis.autonomous.agent.Skydive213Policy.liveTruthLine(),
-                    "live-started"
-                )
+            // 2.4.2 P0: key greeting pending ho to pehli
+            // awaaz Gemini ki hi ho — purani fallback
+            // awaaz ki pre-line skip.
+            if (!pendingKeyGreeting) {
+                runCatching {
+                    speakWrapped(
+                        com.jarvis.autonomous.agent.Skydive213Policy.liveTruthLine(),
+                        "live-started"
+                    )
+                }
             }
             // Manual stop bolte beech aaya ho to ye start ruke —
             // par default pref waisa hi rahega, agla tap phir Live.
@@ -2984,6 +3113,9 @@ class JarvisForegroundService : Service() {
                 return@launch
             }
             liveActive = true
+            // 2.4.2 P0: naya session — pehla frame signal
+            // phir se ek baar jayega.
+            liveAwaazSignalHua = false
             JarvisStateRepository.setCurrentStepInfo("Live mode — baat chal rahi hai")
             refreshForegroundTypes()
             startLivePlayback()
@@ -3059,6 +3191,8 @@ class JarvisForegroundService : Service() {
         // re-checks this flag after the speak and aborts.
         // 2.3.1: manual stop session band kare, default nahi.
         if (!fallback) liveStartGen++
+        // 2.4.2 P0: band session ka greeting pending na rahe.
+        pendingKeyGreeting = false
         if (!liveActive && liveSession == null && liveSnapshot == null) return
         liveActive = false
         liveCapRunnable?.let { wakeLockHandler.removeCallbacks(it) }

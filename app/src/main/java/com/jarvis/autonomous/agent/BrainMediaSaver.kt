@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
 import android.provider.MediaStore
+import com.jarvis.autonomous.data.PhoneTest242
 import java.io.File
 
 /**
@@ -52,7 +53,14 @@ object BrainMediaSaver {
                 }
                 true
             } ?: false
-            if (copied) "$relPath/$name" else null
+            if (copied) {
+                // 2.4.2 P1: asal video file gallery me gayi
+                // tabhi phone-test item 17 khud-tick.
+                if (mime.startsWith("video/")) {
+                    PhoneTest242.signal(context, "video_bana")
+                }
+                "$relPath/$name"
+            } else null
         }.getOrNull()
     }
 

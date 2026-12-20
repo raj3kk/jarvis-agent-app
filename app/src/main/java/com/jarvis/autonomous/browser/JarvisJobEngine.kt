@@ -642,12 +642,14 @@ class JarvisJobEngine(private val ctx: Context) {
         // login job login session me, guest job guest jar me
         // (login cookie guest me kabhi nahi). Load se pehle
         // set+verify; fail chup nahi, sach jobProfileSach me.
+        // 2.4.2 P2-1: jaanch throw = multi null =
+        // fail-closed (purana false login fail-open tha).
         val multi = runCatching {
             androidx.webkit.WebViewFeature.isFeatureSupported(
                 androidx.webkit.WebViewFeature.MULTI_PROFILE)
-        }.getOrDefault(false)
+        }.getOrNull()
         val asalProfile = runCatching {
-            if (multi) {
+            if (multi == true) {
                 androidx.webkit.ProfileStore.getInstance()
                     .getOrCreateProfile(profile)
                 androidx.webkit.WebViewCompat.setProfile(wv, profile)
@@ -655,13 +657,16 @@ class JarvisJobEngine(private val ctx: Context) {
             } else "default"
         }.getOrDefault("default")
         val profileOk = asalProfile == profile
-        jobProfileSach = EkStrip236.profileFailSachLine(
+        jobProfileSach = if (multi == null)
+            com.jarvis.autonomous.agent.Profile241
+                .jaanchFailSachLine(profile)
+        else EkStrip236.profileFailSachLine(
             profile, asalProfile, multi)
         com.jarvis.autonomous.data.JarvisStateRepository.addDiagnostic(
             "browser", "EK_JOBENGINE_PROFILE",
             "profile=$profile asal=$asalProfile ok=$profileOk")
         if (!com.jarvis.autonomous.agent.Profile241
-                .chale(multi, profile, asalProfile)) {
+                .chaleJaanch(multi, profile, asalProfile)) {
             // 2.4.1 R1 fail-closed dono taraf: guest fail =
             // login jar me guest kaam; login fail = default
             // jar par alag session, ek-login jhooth. Dono
@@ -800,9 +805,12 @@ class JarvisJobEngine(private val ctx: Context) {
     }
 
     private suspend fun checkCaptcha(wv: WebView): String {
-        val raw = runCatching { evalJs(wv, CAPTCHA_CHECK_JS, 8000) }.getOrDefault("")
-        val hit = decodeJsResult(raw).trim().lowercase()
-        return if (hit in setOf("turnstile", "recaptcha", "hcaptcha", "unknown", "text")) hit else "none"
+        // 2.4.2 P2-2: eval fail = jaanch-fail, "none"
+        // nahi — caller captcha wala rasta lega, page par
+        // chupke aage nahi badhega (fail-closed).
+        val raw = runCatching { evalJs(wv, CAPTCHA_CHECK_JS, 8000) }.getOrNull()
+        return com.jarvis.autonomous.agent.Captcha242
+            .hitSach(raw?.let { decodeJsResult(it) })
     }
 
     private suspend fun currentUrl(wv: WebView): String? =
@@ -823,6 +831,7 @@ class JarvisJobEngine(private val ctx: Context) {
             val safeName = sanitizeFrameKey(key)
             val dir = File(ctx.cacheDir, "jarvis-frames").apply { mkdirs() }
             val out = File(dir, safeName)
+            var drawError: Exception? = null
             val bmp = suspendCancellableCoroutine<Bitmap?> { cont ->
                 mainHandler.post {
                     try {
@@ -837,11 +846,16 @@ class JarvisJobEngine(private val ctx: Context) {
                         wv.draw(canvas)
                         cont.resume(b)
                     } catch (e: Exception) {
+                        // 2.4.2 P2-4: wajah sirf Log me nahi,
+                        // JobFailed me class+wajah naam se.
+                        drawError = e
                         Log.w(TAG, "screenshot capture failed: ${e.message}")
                         cont.resume(null)
                     }
                 }
-            } ?: throw JobFailed("screenshot capture failed — WebView draw nahi ho paya ($key)")
+            } ?: throw JobFailed(
+                com.jarvis.autonomous.agent.Generic242
+                    .wajahLine("Screenshot draw ($key)", drawError))
             try {
                 FileOutputStream(out).use { fos ->
                     bmp.compress(Bitmap.CompressFormat.PNG, 90, fos)
@@ -1328,6 +1342,13 @@ class JarvisJobEngine(private val ctx: Context) {
                             created = makeWebView(jobProfile)
                         } catch (e: JobFailed) {
                             createError = e.message
+                        } catch (e: Exception) {
+                            // 2.4.2 P2-4: non-JobFailed main
+                            // thread par crash karta tha —
+                            // class+wajah ke saath job fail.
+                            createError = com.jarvis.autonomous
+                                .agent.Generic242.wajahLine(
+                                    "WebView banana", e)
                         }
                         cont.resume(Unit)
                     }
@@ -1336,7 +1357,9 @@ class JarvisJobEngine(private val ctx: Context) {
                     setCurrentJob(null)
                     throw JobFailed(it)
                 }
-                created ?: throw JobFailed("webview init failed")
+                created ?: throw JobFailed(
+                    com.jarvis.autonomous.agent.Generic242
+                        .wajahLine("WebView banana", null))
             }
 
             // 2.3.7: profile sach result me bhi — caller/UI
