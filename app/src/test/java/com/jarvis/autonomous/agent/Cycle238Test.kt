@@ -21,6 +21,24 @@ class Cycle238Test {
             LoginGate238.Faisla.OPEN_SIGNIN_ONCE).contains("full-screen"))
     }
 
+    @Test fun genericCaptchaShabdAsalCaptchaNahi() {
+        // Checker Bug-1: video login wajah me generic
+        // "(password/OTP/captcha tum khud)" hai — signin
+        // khulna chahiye, captcha line nahi.
+        assertEquals(LoginGate238.Faisla.OPEN_SIGNIN_ONCE,
+            LoginGate238.faisla("human_required",
+                RootFix235.videoLoginLine(), false))
+        assertEquals(LoginGate238.Faisla.CAPTCHA_VISIBLE,
+            LoginGate238.faisla("human_required",
+                CaptchaLane232.sachLine("gemini"), true))
+        assertEquals(LoginGate238.Faisla.CAPTCHA_VISIBLE,
+            LoginGate238.faisla("human_required",
+                CaptchaLane232.bandLine(), false))
+        assertEquals(LoginGate238.Faisla.CAPTCHA_VISIBLE,
+            LoginGate238.faisla("human_required",
+                "Captcha dobara aaya bhai", false))
+    }
+
     @Test fun parkSePehleRetryHelperAlternative() {
         assertEquals(Park238.Kadam.ALTERNATIVE,
             Park238.aglaKadam(1, false, true, humanChahiye = true))

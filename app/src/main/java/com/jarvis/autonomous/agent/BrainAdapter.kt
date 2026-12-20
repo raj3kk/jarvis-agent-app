@@ -348,6 +348,9 @@ class BrainAdapter(
         }
         var tried = 0
         var helperTried = false
+        // Checker 2.3.8 Bug-2: login human ke baad guest
+        // alternative chala to dusra login kabhi nahi (G-11).
+        var humanLoginAtka = false
         var stuckCancels = 0
         var lastFailure: BrainOutcome.Failure? = null
         var previous: BrainAttempt? = null
@@ -437,7 +440,8 @@ class BrainAdapter(
                         LoginGate238.Faisla.NONE -> Unit
                     }
                     if (parkKadam == Park238.Kadam.PARK_SACH &&
-                        loginFaisla == LoginGate238.Faisla.NONE) {
+                        loginFaisla == LoginGate238.Faisla.NONE &&
+                        remaining.isEmpty()) {
                         runCatching { onProgress?.invoke(
                             "Retry/helper/alternative ke baad bhi rasta " +
                                 "nahi mila bhai — sach blocker de raha hoon, " +
@@ -502,12 +506,32 @@ class BrainAdapter(
                     // 2.3.8: alternative bacha ho to human_required
                     // par break nahi — guest/dusra mode pehle.
                     if (loginFaisla == LoginGate238.Faisla.TRY_ALTERNATIVE) {
+                        humanLoginAtka = true
                         remaining = BrainAuto.reorderAfter(
                             remaining, attempt, outcome.code)
                         continue
                     }
                     if (BrainAuto.stopAfter(outcome.code)) break
                     remaining = BrainAuto.reorderAfter(remaining, attempt, outcome.code)
+                    if (humanLoginAtka) {
+                        // Guest alternative fail — bache login
+                        // raste hatao, sirf guest chalega. Guest
+                        // bhi na bache to signin ek baar + sach
+                        // login line (dusra login try kabhi nahi).
+                        remaining = remaining.filter { it.mode == "guest" }
+                        if (remaining.isEmpty()) {
+                            runCatching { onProgress?.invoke(
+                                LoginGate238.sachLine(
+                                    LoginGate238.Faisla.OPEN_SIGNIN_ONCE)) }
+                            runCatching { onLoginNeeded() }
+                            lastFailure = BrainOutcome.Failure(
+                                "human_required",
+                                BrainAuto.finalLine(
+                                    work, "human_required", ""),
+                                tried)
+                            break
+                        }
+                    }
                 }
             }
         }

@@ -21,7 +21,17 @@ object LoginGate238 {
         if (c !in setOf("human_required", "login_chahiye", "login_required")) {
             return Faisla.NONE
         }
-        if (wajah.contains("captcha", ignoreCase = true)) {
+        // Checker 2.3.8 Bug-1: generic template "(password/
+        // OTP/captcha tum khud...)" asal captcha nahi hai —
+        // us par signin rokna video login ko hamesha fasata
+        // tha. Sirf asal captcha phrases pehchano.
+        val w = wajah.lowercase()
+        if (listOf(
+                "captcha hai", "captcha aaya", "captcha dobara",
+                "captcha wala", "captcha required",
+                "captcha detected", "captcha dikh"
+            ).any { it in w }
+        ) {
             return Faisla.CAPTCHA_VISIBLE
         }
         return if (alternativeGuestBacha) Faisla.TRY_ALTERNATIVE

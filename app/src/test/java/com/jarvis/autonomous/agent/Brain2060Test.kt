@@ -134,7 +134,8 @@ class Brain2060Test {
     // ---- Mock lane: khud switch asal chala kar ----
 
     private class ScriptTransport(
-        val script: (provider: String, mode: String) -> String
+        val script: (provider: String, mode: String) -> String,
+        val humanWajah: String = "login karo"
     ) : BrainTransport {
         val calls = mutableListOf<String>()
         private fun handle(provider: String, mode: String, cb: BrainCallback) {
@@ -142,7 +143,7 @@ class Brain2060Test {
             when (val r = script(provider, mode)) {
                 "ok" -> cb.onResult(mapOf("reply" to "jawab $provider"))
                 "empty" -> cb.onResult(mapOf("reply" to ""))
-                "human" -> cb.onHumanRequired("login karo")
+                "human" -> cb.onHumanRequired(humanWajah)
                 "never" -> Unit
                 else -> cb.onError(r, "wajah $r")
             }
@@ -196,6 +197,43 @@ class Brain2060Test {
         assertTrue(out is BrainOutcome.Failure)
         assertEquals(1, fake.calls.size)
         assertTrue((out as BrainOutcome.Failure).line.contains("login", true))
+    }
+
+    @Test fun videoAsalLoginWajahParSigninEkBaar() = runBlocking {
+        // Checker Bug-1: asal videoLoginLine generic captcha
+        // shabd rakhti hai — signin khulna chahiye, ek call.
+        var signin = 0
+        val fake = ScriptTransport({ _, _ -> "human" },
+            humanWajah = RootFix235.videoLoginLine())
+        val out = BrainAdapter(fake, { BrainLaneProvider.AUTO },
+            { BrainMode.AUTO }, timeoutOverrideMs = 5000,
+            onLoginNeeded = { signin++ })
+            .run(BrainWork.VIDEO, "baarish")
+        assertTrue(out is BrainOutcome.Failure)
+        assertEquals(1, fake.calls.size)
+        assertEquals(1, signin)
+    }
+
+    @Test fun loginHumanGuestFailDusraLoginNahi() = runBlocking {
+        // Checker Bug-2: gemini/login human -> gemini/guest
+        // quota -> chatgpt/login kabhi nahi, guest hi chalega.
+        var signin = 0
+        val fake = ScriptTransport { p, m ->
+            when {
+                p == "geminisdk" -> "quota_exceeded"
+                p == "gemini" && m == "login" -> "human"
+                p == "gemini" && m == "guest" -> "quota_exceeded"
+                p == "chatgpt" && m == "login" -> "human"
+                else -> "ok"
+            }
+        }
+        val out = BrainAdapter(fake, { BrainLaneProvider.AUTO },
+            { BrainMode.AUTO }, timeoutOverrideMs = 5000,
+            loggedIn = { true }, onLoginNeeded = { signin++ })
+            .run(BrainWork.CHAT, "hi")
+        assertTrue(out is BrainOutcome.Success)
+        assertFalse(fake.calls.contains("chatgpt/login"))
+        assertEquals(0, signin)
     }
 
     @Test fun badRequestParSaareProviderNahiGhume() = runBlocking {
