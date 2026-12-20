@@ -3,7 +3,7 @@
 ## 2.3.8-PRO (vc188) — Remove sach + fasna fix (2026-12-20)
 Delivered != phone-verified. Install OVER 2.3.7, kabhi uninstall nahi.
 - L1 R5: purana popup caller/comment grep 0; login gate naya
-  kram — human_required par alternative (guest/dusra mode)
+  kram — human_required par alternative (login atke par guest)
   bacha ho to pehle wahi chalega, full-screen signin sirf
   jab koi rasta na bache, captcha par signin screen kabhi
   nahi (visible solve). R4 mock/demo check: user ko demo/

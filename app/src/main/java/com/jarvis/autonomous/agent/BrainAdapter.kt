@@ -412,9 +412,11 @@ class BrainAdapter(
                     // mode) bacha ho to pehle wahi chalega; signin
                     // screen sirf tab jab koi rasta na bache.
                     // Captcha par signin screen kabhi nahi.
-                    // Duplicate same-lane retry alternative nahi
-                    // hai (video fix-lane) — alag provider/mode hi.
-                    val alternativeBacha = remaining.any { it != attempt }
+                    // Alternative sirf login-atke par guest rasta
+                    // hai. Guest khud human de to dusra guest nahi
+                    // ghumega (G-11); duplicate same-lane bhi nahi.
+                    val alternativeBacha = attempt.mode != "guest" &&
+                        remaining.any { it.mode == "guest" }
                     val loginFaisla = LoginGate238.faisla(
                         outcome.code, outcome.wajah, alternativeBacha)
                     val parkKadam = Park238.aglaKadam(

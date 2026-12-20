@@ -13,7 +13,10 @@ package com.jarvis.autonomous.agent
 object LoginGate238 {
     enum class Faisla { TRY_ALTERNATIVE, OPEN_SIGNIN_ONCE, CAPTCHA_VISIBLE, NONE }
 
-    fun faisla(code: String, wajah: String, alternativeBacha: Boolean): Faisla {
+    /** alternativeGuestBacha = login atke par bina-login guest
+     * rasta bacha hai. Guest khud human de to dusra guest nahi
+     * ghumega (captcha baar-baar bulana band, G-11 kayam). */
+    fun faisla(code: String, wajah: String, alternativeGuestBacha: Boolean): Faisla {
         val c = code.trim().lowercase()
         if (c !in setOf("human_required", "login_chahiye", "login_required")) {
             return Faisla.NONE
@@ -21,7 +24,7 @@ object LoginGate238 {
         if (wajah.contains("captcha", ignoreCase = true)) {
             return Faisla.CAPTCHA_VISIBLE
         }
-        return if (alternativeBacha) Faisla.TRY_ALTERNATIVE
+        return if (alternativeGuestBacha) Faisla.TRY_ALTERNATIVE
         else Faisla.OPEN_SIGNIN_ONCE
     }
 
