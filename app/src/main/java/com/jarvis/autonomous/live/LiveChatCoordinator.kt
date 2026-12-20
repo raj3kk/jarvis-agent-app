@@ -64,6 +64,23 @@ object LiveChatCoordinator {
 
     /** 2.3.6 L1: asal wire — encrypted store se valid token.
      * Ek hi jagah assignment; token kabhi log/show nahi. */
+    /** Token nahi/expire — wajah sach: setup tha to EXPIRED
+     * line, setup hi nahi to NOT_SETUP. Token value nahi,
+     * sirf meta (has/expiry). */
+    private fun noTokenSachLine(context: Context): String {
+        val m = YouTubeTokenStore.meta(context)
+        // getValid 30s pehle null deta hai — wahi seema
+        // EXPIRED hisaab me bhi, warna aakhri 30s me
+        // NOT_SETUP jhooth padta tha.
+        val state = YouTubeOAuthPolicy.setupState(
+            m.has, m.expiryMs, m.scopes,
+            System.currentTimeMillis() + 30_000L)
+        return YouTubeOAuthPolicy.sachLine(
+            if (state == YouTubeOAuthPolicy.SetupState.EXPIRED)
+                state
+            else YouTubeOAuthPolicy.SetupState.NOT_SETUP)
+    }
+
     fun wireTokenProvider(context: Context) {
         val app = context.applicationContext
         tokenProvider = { YouTubeTokenStore.getValid(app) }
@@ -84,7 +101,7 @@ object LiveChatCoordinator {
         if (tokenProvider?.invoke().isNullOrBlank()) {
             _status.value = ChatStatus(
                 ChatState.NOT_CONFIGURED,
-                YouTubeOAuthPolicy.sachLine(YouTubeOAuthPolicy.SetupState.NOT_SETUP)
+                noTokenSachLine(context)
             ); return
         }
         val app = context.applicationContext
@@ -101,7 +118,11 @@ object LiveChatCoordinator {
             var koshish = 0
             while (isActive) {
                 koshish++
-                when (val r = client.resolveLiveChatId()) {
+                val r = client.resolveLiveChatId()
+                // Blocking call ke beech stop ho to band ke
+                // baad status/polling zinda na ho (checker).
+                if (!isActive) return@launch
+                when (r) {
                     is YouTubeBroadcastClient.Result.Ok -> {
                         val id = r.value
                         if (!id.isNullOrBlank()) {
@@ -132,6 +153,15 @@ object LiveChatCoordinator {
                             YouTubeOAuthPolicy.errorSach(r.code, r.reason))
                         return@launch
                     }
+                    is YouTubeBroadcastClient.Result.NoToken -> {
+                        // Token beech me gaya — network galti
+                        // maan kar retry jhooth hoga. Sach:
+                        // NOT_CONFIGURED, setup dobara.
+                        _status.value = ChatStatus(
+                            ChatState.NOT_CONFIGURED,
+noTokenSachLine(app))
+                        return@launch
+                    }
                     else -> {
                         if (com.jarvis.autonomous.agent.YouTube240
                                 .aglaKadam(koshish,
@@ -139,6 +169,10 @@ object LiveChatCoordinator {
                                         .YouTube240.Natija.NETWORK_GALTI) ==
                             com.jarvis.autonomous.agent.YouTube240
                                 .Kadam.DOBARA_KOSHISH) {
+                            _status.value = ChatStatus(
+                                ChatState.IDLE,
+                                com.jarvis.autonomous.agent
+                                    .YouTube240.networkRetrySachLine(koshish))
                             delay(com.jarvis.autonomous.agent
                                 .YouTube240.RESOLVE_GAP_MS)
                             continue
@@ -173,8 +207,7 @@ object LiveChatCoordinator {
         if (tokenProvider?.invoke().isNullOrBlank()) {
             _status.value = ChatStatus(
                 ChatState.NOT_CONFIGURED,
-                "YouTube Live Chat API setup nahi hai — GCP me YouTube Data API v3 " +
-                    "enable karo aur `youtube` scope se sign-in karo (L0 step 2b)."
+                noTokenSachLine(context)
             )
             return
         }
@@ -198,7 +231,7 @@ object LiveChatCoordinator {
                     is LiveChatClient.ListResult.NoToken -> {
                         _status.value = ChatStatus(
                             ChatState.NOT_CONFIGURED,
-                            "YouTube token nahi mila — dobara sign-in karo."
+                            noTokenSachLine(appContext)
                         )
                         break
                     }
@@ -234,7 +267,9 @@ object LiveChatCoordinator {
         pollJob = null
         replyJob?.cancel()
         replyJob = null
-        if (_status.value.state == ChatState.POLLING) {
+        // Band par chalti hui retry line zinda na rahe.
+        if (_status.value.state == ChatState.POLLING ||
+            _status.value.state == ChatState.IDLE) {
             _status.value = ChatStatus(ChatState.IDLE)
         }
     }

@@ -1,6 +1,7 @@
 package com.jarvis.autonomous.agent
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -491,7 +492,14 @@ class BrainAdapter(
                         remaining.any { it.mode == "guest" }
                     val loginFaisla = LoginGate238.faisla(
                         outcome.code, outcome.wajah, alternativeBacha)
-                    val parkKadam = Park238.aglaKadam(
+                    // Captcha par guest alternative asal
+                    // chalta nahi (stopAfter break) — park
+                    // kadam PARK_SACH hi sach hai, warna park
+                    // line dabti thi (checker jad).
+                    val parkKadam = if (loginFaisla ==
+                        LoginGate238.Faisla.CAPTCHA_VISIBLE)
+                        Park238.Kadam.PARK_SACH
+                    else Park238.aglaKadam(
                         tried, helperTried, alternativeBacha,
                         loginFaisla != LoginGate238.Faisla.NONE)
                     // Checker re-gate round-6: teeno faislo par
@@ -525,32 +533,45 @@ class BrainAdapter(
                                 LoginGate238.sachLine(loginFaisla)) }
                         LoginGate238.Faisla.NONE -> Unit
                     }
-                    // 2.4.0 14:08: park sach line HAR haal me —
+                    // 2.4.0 14:08: park par sach line —
                     // human_required park par bhi (pehle chup
-                    // park hota tha, fasne ki jad). Bache raste
-                    // hon to park line nahi (kaam aage chalega).
-                    Park240.parkSachLine(
+                    // park hota tha, fasne ki jad).
+                    val parkLine = Park240.parkSachLine(
                         parkKadam,
                         humanChahiye =
                             loginFaisla != LoginGate238.Faisla.NONE,
-                        bacheRaste = remaining.size,
-                    )?.let { line ->
+                        // Human/captcha par stopAfter break —
+                        // bache login raste chalte nahi, isliye
+                        // asal bache 0 (warna park line dabti
+                        // thi, checker pakda).
+                        bacheRaste = if (loginFaisla !=
+                            LoginGate238.Faisla.NONE) 0
+                        else remaining.size,
+                        captchaHai = loginFaisla ==
+                            LoginGate238.Faisla.CAPTCHA_VISIBLE,
+                    )
+                    parkLine?.let { line ->
                         runCatching { onProgress?.invoke(line) }
                     }
                     // 2.3.1 Supervisor solution kram ASAL execute:
                     // helper->retry usi lane->alternative->blocker.
                     val solution = WorkSupervisorPolicy.nextSolution(tried, work)
-                    runCatching { onProgress?.invoke(
-                        "Supervisor: $solution kadam chal raha hai…") }
+                    // Park ke baad "kadam chal raha" jhooth —
+                    // park line boli ho to ye line nahi.
+                    if (parkLine == null) runCatching {
+                        onProgress?.invoke(
+                            "Supervisor: $solution kadam chal raha hai…") }
                     // 2.3.3 Lane-3: stuck beech-rok ginati + cap.
                     // Cap paar = aur retry nahi, sach blocker.
                     if (outcome.code == "stuck_cancelled") {
                         stuckCancels++
                         val kadam = StuckRetry233.aglaKadam(stuckCancels, work)
-                        runCatching { onProgress?.invoke(
-                            "Supervisor: atka rasta roka ($stuckCancels/" +
-                                "${StuckRetry233.MAX_STUCK_CANCELS}), " +
-                                "agla kadam $kadam chal raha hai…") }
+                        if (parkLine == null) runCatching {
+                            onProgress?.invoke(
+                                "Supervisor: atka rasta roka " +
+                                    "($stuckCancels/" +
+                                    "${StuckRetry233.MAX_STUCK_CANCELS}), " +
+                                    "agla kadam $kadam chal raha hai…") }
                         if (kadam == StuckRetry233.Kadam.SACH_BLOCKER) {
                             lastFailure = outcome.copy(
                                 line = "Bhai, ye kaam baar-baar atak " +
@@ -657,17 +678,17 @@ class BrainAdapter(
             // status + solution line. Kaam khatm = ticker band.
             var stuckEpisodes = 0
             var wasStuck = false
-            // 2.4.0 14:04: idle-zero asal gate — hardcode true
-            // naam-matra tha. Kaam asal chal raha ho tabhi
-            // ticker; block khatm = flag band = ticker band.
-            val kaamChalRaha =
-                java.util.concurrent.atomic.AtomicBoolean(true)
+            // 2.4.0 checker-fix 14:04: gate asal kaam-haalat
+            // se — block Deferred me chalta hai, ticker sirf
+            // jab tak wo pura nahi hua. Flag naam-matra tha
+            // (checker pakda); ab haalat khud sach hai.
+            val kaam = async { block() }
             val ticker = launch {
-                while (isActive &&
+                while (isActive && !kaam.isCompleted &&
                     WorkSupervisorPolicy.shouldTick(
-                        workRunning = kaamChalRaha.get()) &&
+                        workRunning = !kaam.isCompleted) &&
                         Battery240.pollChale(
-                            kaamChalRaha = kaamChalRaha.get(),
+                            kaamChalRaha = !kaam.isCompleted,
                             userDekhRaha = false)) {
                     val now = nowMs()
                     val stuck = WorkSupervisorPolicy.isStuck(
@@ -687,9 +708,8 @@ class BrainAdapter(
                 }
             }
             try {
-                block()
+                kaam.await()
             } finally {
-                kaamChalRaha.set(false)
                 ticker.cancel()
             }
         }

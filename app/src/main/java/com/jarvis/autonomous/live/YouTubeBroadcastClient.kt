@@ -49,7 +49,12 @@ class YouTubeBroadcastClient(private val tokenProvider: () -> String?) : Broadca
             is Result.Ok -> active.value.firstOrNull { it.liveChatId.isNotBlank() }
                 ?.let { return Result.Ok(it.liveChatId) }
             is Result.NoToken -> return active
-            else -> Unit
+            // Checker-fix: active HTTP/network galti nigal
+            // kar upcoming khaali par "broadcast live nahi"
+            // jhooth tha. Galti sach turant lautao; upcoming
+            // sirf active khaali (Ok) par.
+            is Result.HttpError -> return active
+            is Result.NetworkError -> return active
         }
         return when (val upcoming = listBroadcasts("upcoming")) {
             is Result.Ok -> Result.Ok(

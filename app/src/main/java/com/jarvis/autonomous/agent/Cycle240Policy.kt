@@ -28,6 +28,12 @@ object YouTube240 {
         else -> Kadam.SACH_RUKO
     }
 
+    fun networkRetrySachLine(koshish: Int): String =
+        "Network atka bhai — liveChatId auto dobara " +
+            "dhoondh raha hoon (koshish $koshish/" +
+            "$MAX_RESOLVE_KOSHISH). Network aate hi chat " +
+            "khud jud jayegi; token kabhi dikhaya nahi jata."
+
     fun retrySachLine(koshish: Int): String =
         "Broadcast abhi live nahi dikha bhai — liveChatId auto " +
             "dobara dhoondh raha hoon (koshish $koshish/" +
@@ -52,6 +58,11 @@ object Privacy240 {
         Kadam.CAPTURE_KARO
     }
 
+    fun consentBandLine(): String =
+        "Screen share consent band hai bhai — frame " +
+            "capture hi nahi kiya. Chalu karna ho to " +
+            "switch on karo."
+
     fun sachLine(k: Kadam): String = when (k) {
         Kadam.CAPTURE_KARO ->
             "Screen frame Live ko ja raha hai bhai — band karna ho to switch off."
@@ -61,7 +72,8 @@ object Privacy240 {
     }
 }
 
-/** 14:04: battery idle-zero asal gate. Poll/ticker sirf tab
+/** 14:04: battery idle-zero gate SIRF status ticker ke liye
+ * (dusre poll apne gate se). Ticker sirf tab
  * jab kaam asal chal raha ho ya user screen dekh raha ho.
  * Hardcode true naam-matra tha — caller asal haalat deta hai.
  * Asal battery naap phone proof hai (partial sach kayam). */
@@ -69,19 +81,6 @@ object Battery240 {
     fun pollChale(kaamChalRaha: Boolean, userDekhRaha: Boolean): Boolean =
         kaamChalRaha || userDekhRaha
 
-    fun sachLine(kaamChalRaha: Boolean, userDekhRaha: Boolean): String =
-        when {
-            kaamChalRaha ->
-                "Kaam chal raha hai bhai — ticker/poll sirf kaam " +
-                    "ke liye, kaam band hote hi ruk jayega."
-            userDekhRaha ->
-                "Tum screen dekh rahe ho bhai — halka refresh " +
-                    "sirf is screen ke liye; peeche idle fetch zero."
-            else ->
-                "Idle hai bhai — peeche fetch/poll zero hai. " +
-                    "Asal battery naap phone par hi pakki hogi " +
-                    "(phone proof baki)."
-        }
 }
 
 /** 14:06: support sandesh suraksha. Password/OTP/key jaisi
@@ -106,7 +105,8 @@ object Support240 {
             "nahi, ye partial sach hai."
 }
 
-/** 14:08: WAITING park sach line har haal me. Pehle park
+/** 14:08: WAITING park sach line park par (bache raste par
+ * nahi — kaam aage chalega, ye seema sach hai). Pehle park
  * line sirf login-gate NONE par aati thi — human_required
  * park par chup park ho jata tha (fasne ki jad). Ab park
  * hamesha wajah ke saath bolega; retry/helper/alternative
@@ -116,16 +116,24 @@ object Park240 {
         kadam: Park238.Kadam,
         humanChahiye: Boolean,
         bacheRaste: Int,
+        captchaHai: Boolean = false,
     ): String? = when {
         kadam != Park238.Kadam.PARK_SACH -> null
+        // Bache raste hon to kaam aage chalega — park line
+        // nahi, ye seema sach hai (har haal wala daava nahi).
         bacheRaste > 0 -> null
+        captchaHai ->
+            "Captcha saamne hai bhai — wahi screen par khud " +
+                "solve karo, main kabhi auto-solve nahi " +
+                "karunga. Ho jaye to bolo, kaam park se " +
+                "wahi chalega."
         humanChahiye ->
             "Login/captcha tumhare haath ka kaam hai bhai — " +
-                "retry/helper/alternative ke baad kaam yahin " +
+                "kaam yahin " +
                 "park hai. Sign in karke bolo, wahi se chalega; " +
                 "password/OTP/captcha main kabhi nahi dunga."
         else ->
-            "Retry/helper/alternative ke baad bhi rasta nahi " +
+            "Koshishon ke baad bhi rasta nahi " +
                 "mila bhai — sach blocker de raha hoon, kaam " +
                 "park hai, dobara bolne par wahi se chalega."
     }

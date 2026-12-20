@@ -81,6 +81,10 @@ class Cycle240Test {
                 YouTube240.Natija.KHAALI))
         assertTrue(YouTube240.retrySachLine(2)
             .contains("token kabhi dikhaya nahi"))
+        assertTrue(YouTube240.networkRetrySachLine(2)
+            .contains("Network atka"))
+        assertTrue(Privacy240.consentBandLine()
+            .contains("consent band"))
     }
 
     // A4: capture se pehle gate + canvas aankh behaviour
@@ -133,8 +137,6 @@ class Cycle240Test {
         assertFalse(Battery240.pollChale(false, false))
         assertTrue(Battery240.pollChale(true, false))
         assertTrue(Battery240.pollChale(false, true))
-        assertTrue(Battery240.sachLine(false, false)
-            .contains("phone proof baki"))
     }
 
     // 14:06 support rok — token code se, literal kabhi nahi
@@ -163,5 +165,10 @@ class Cycle240Test {
         assertEquals(null, Park240.parkSachLine(
             Park238.Kadam.PARK_SACH, humanChahiye = true,
             bacheRaste = 2))
+        // Captcha par signin salah galat thi — sahi salah.
+        assertTrue(Park240.parkSachLine(
+            Park238.Kadam.PARK_SACH, humanChahiye = true,
+            bacheRaste = 0, captchaHai = true)
+            ?.contains("khud solve karo") == true)
     }
 }

@@ -74,6 +74,7 @@ object VideoPump237 {
             var lastSentMs = 0L
             var lastGray: IntArray? = null
             var failLagatar = 0
+            var privacyLineBoli = false
             var liveBandSachBola = false
             var lastCaptureMs = 0L
             try {
@@ -134,7 +135,20 @@ object VideoPump237 {
                         privacyBlurOn = privacyBlur.get(),
                         sensitiveScreen = frame.sensitive)
                     if (privacyFaisla ==
-                        PrivacyBlur239.Faisla.ROKO) continue
+                        PrivacyBlur239.Faisla.ROKO) {
+                        if (!privacyLineBoli) {
+                            privacyLineBoli = true
+                            onLine(
+                                if (frame.wajah ==
+                                    FrameWajah.SENSITIVE)
+                                    Privacy240.sachLine(
+                                        Privacy240.Kadam
+                                            .CAPTURE_HI_NAHI)
+                                else Privacy240.consentBandLine())
+                        }
+                        continue
+                    }
+                    privacyLineBoli = false
                     val badla = lastGray == null ||
                         FrameDiffPolicy.isChanged(
                             FrameDiffPolicy.diff(lastGray!!, frame.gray))
@@ -167,9 +181,12 @@ object VideoPump237 {
         return "Screen video shuru bhai — band karna ho to switch off."
     }
 
+    internal enum class FrameWajah { OK, CONSENT_BAND, SENSITIVE }
+
     internal data class Frame(
         val jpegBase64: String, val gray: IntArray,
         val sensitive: Boolean,
+        val wajah: FrameWajah = FrameWajah.OK,
     )
 
     /** A11y screenshot -> max 768 chauda JPEG q70 + 64x36 gray
@@ -189,11 +206,16 @@ object VideoPump237 {
         // 2.4.0 A4: sensitive/consent gate capture se PEHLE —
         // sensitive screen ka bitmap banta hi nahi. Frame
         // khaali + sensitive=true, caller ROKO par rukega.
+        val consentSnapshot = consent.get()
         if (Privacy240.captureKadam(
-                consentHai = consent.get(),
+                consentHai = consentSnapshot,
                 sensitiveScreen = sensitive) ==
             Privacy240.Kadam.CAPTURE_HI_NAHI) {
-            return@runCatching Frame("", IntArray(0), true)
+            // Wajah frame ke saath, wahi consent snapshot —
+            // dusri jaanch race me wajah badal deti thi.
+            return@runCatching Frame("", IntArray(0), true,
+                if (!consentSnapshot) FrameWajah.CONSENT_BAND
+                else FrameWajah.SENSITIVE)
         }
         val bmp = acc.captureScreenshotBitmap() ?: return@runCatching null
         try {

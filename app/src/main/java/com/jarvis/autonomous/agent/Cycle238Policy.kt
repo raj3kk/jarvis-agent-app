@@ -136,13 +136,3 @@ object Support238 {
         "Sandesh app me save ho gaya bhai. Bhejne ke liye Share dabao — " +
             "jawab app ke andar aane wala system abhi nahi hai, ye sach hai."
 }
-
-/** L3: battery idle-zero — poll/ticker sirf kaam chalte hue.
- * Idle par fetch/poll zero; wake-lock kaam ke bina nahi. */
-object IdleZero238 {
-    fun pollChale(workRunning: Boolean, userNeDekha: Boolean): Boolean =
-        workRunning || userNeDekha
-
-    fun sachLine(): String =
-        "Kaam na chale to Jarvis peeche fetch/poll nahi karta — battery idle par zero kharch ka yahi sach hai."
-}

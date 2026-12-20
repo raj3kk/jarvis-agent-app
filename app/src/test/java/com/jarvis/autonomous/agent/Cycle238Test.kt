@@ -94,9 +94,9 @@ class Cycle238Test {
     }
 
     @Test fun idleZeroPollBand() {
-        assertFalse(IdleZero238.pollChale(false, false))
-        assertTrue(IdleZero238.pollChale(true, false))
-        assertTrue(IdleZero238.pollChale(false, true))
+        assertFalse(Battery240.pollChale(false, false))
+        assertTrue(Battery240.pollChale(true, false))
+        assertTrue(Battery240.pollChale(false, true))
     }
 
     @Test fun confirmScreenTapHiPakkaStopCancel() {

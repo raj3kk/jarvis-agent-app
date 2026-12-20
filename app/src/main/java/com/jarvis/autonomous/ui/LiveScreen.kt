@@ -1018,7 +1018,7 @@ fun LiveScreen() {
                         LiveChatCoordinator.ChatState.POLLING -> "Chat live hai — comments neeche aayenge."
                         LiveChatCoordinator.ChatState.ERROR ->
                             "Chat error: ${chatStatus.lastError.ifBlank { "unknown" }}"
-                        LiveChatCoordinator.ChatState.IDLE -> "Chat band hai — live chalu hote hi polling shuru hogi."
+                        LiveChatCoordinator.ChatState.IDLE -> chatStatus.lastError.ifBlank { "Chat band hai — live chalu hote hi polling shuru hogi." }
                     },
                     fontSize = 12.sp,
                     color = JarvisTheme.Muted

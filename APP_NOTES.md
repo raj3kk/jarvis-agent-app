@@ -1,48 +1,53 @@
 # APP_NOTES — Jarvis
 
-## 2.4.0-PRO (vc190) — Bache partial band, sach partial naam se (2026-12-20)
+## 2.4.0-PRO (vc190) — Bache partial, sach partial naam se (2026-12-20)
 Delivered != phone-verified. Install OVER 2.3.9, kabhi uninstall nahi.
-- R1 ek host pura: DWebView banane ki bhi ek hi jagah
-  (EkHost239.createDWebView) — BrowserScreen tab aur
-  JarvisJobEngine headless dono yahi se; plain WebView bhi
-  sirf factory se. Ek login, har tab wahi session; guest
-  fail-closed kayam. Phone proof baki naam se.
+Checker gate pehle FAIL hua (battery naam-matra, sach line
+screen par nahi) — jad fix ke baad hi ye sach likha hai.
+- R1 ek host: DWebView/WebView banane ki ek hi jagah
+  (EkHost239 factory) — tab + headless dono yahi se.
+  Partial naam se: login profile set fail ho to tab default
+  jar par chalta rehta hai (sirf guest rukta hai) — us
+  haal me ek-login pakka nahi. Phone proof baki.
 - R7 kaatna behaviour test ke saath: BrowserScreen
-  5105->4944 (URL helpers BrowserUrl240.kt), MainActivity
-  5634->5504 (rows MainRows240.kt); URL behaviour test
-  Cycle240Test me. Partial naam se: dono file ab bhi badi
-  hain, aur kaatna baki hai.
-- A3 YouTube: liveChatId auto-resolve ab seema (6 koshish,
-  20s gap) tak dobara try — broadcast live hone me der ho
-  to chat khud judti hai, chup park nahi; HTTP galti par
-  retry nahi, sach error. Partial naam se: token hub lane
-  nahi hai (phone encrypted store, token kabhi show/log
-  nahi), Gemini awaaz seedha stream me nahi jati (fallback
-  awaaz PCM tap se bolti hai), GCP setup user ka.
-- A4 canvas+blur: privacy gate capture se PEHLE — sensitive
-  screen ka bitmap banta hi nahi; canvas aankh GameLoop
-  behaviour test (wahi frame par rukna, frame na mile to
-  act band). Phone-check naam se baki: blur on/off frame,
-  canvas game asal phone par.
-- 14:04 battery: idle-zero asal gate — ticker sirf kaam
-  asal chalte hue (hardcode true hata); asal battery naap
-  phone proof baki partial naam se. Confirm+STOP kayam.
+  5105->4942, MainActivity 5634->5504; URL + GameLoop
+  behaviour test. Partial naam se: dono file ab bhi badi,
+  MainRows composable ka behaviour test nahi.
+- A3 YouTube: liveChatId auto-resolve seema (6 koshish,
+  20s gap) tak dobara try, retry sach line Live screen par
+  dikhti hai; HTTP galti/token gaya par retry nahi, sach
+  error. Partial naam se: token hub lane nahi (phone
+  encrypted store, token kabhi show/log nahi), Gemini
+  awaaz seedha stream me nahi, GCP setup user ka.
+- A4 canvas+blur: privacy gate capture se PEHLE —
+  sensitive snapshot par bitmap nahi banta, sensitive
+  sach line ek baar boli jati hai (consent band par line
+  aam taur nahi — switch tum khud band karte ho).
+  Partial naam se: snapshot aur
+  bitmap ke beech screen badal jaye to race bacha hai;
+  blur/canvas phone-check baki.
+- 14:04 battery: ticker gate asal kaam-haalat se (block
+  Deferred pura hote hi ticker band; purani dead policy
+  hati). Partial naam se: asal battery naap, memory/
+  verifier/sach-status bache hisse phone proof baki.
+  Confirm+STOP kayam.
 - 14:06 support: password/OTP/key support text me ho to
-  save/share HARD rok. Partial naam se: backend jawab app
-  ke andar abhi nahi (48 ghante ka vaada nahi), hub support
-  page alag rasta hai.
-- 14:08 fasna: WAITING park sach line har haal me
-  (human_required park par bhi, pehle chup park hota tha);
-  retry/helper/alternative kram kayam, caller-0 probe gate.
-- Swara simatna: PCM tap ka ek rasta AwaazTap240 (call/
-  live/AEC teen caller seedha SwaraTtsClient nahi pakadte);
-  ginti 35 file/279 hit -> 33 file/272 hit. Partial naam
-  se: VoiceManager/MainActivity me ab bhi bahut hai.
+  save/share rok. Partial naam se: rok regex-soochi hai
+  (naya roop choot sakta hai), purana saved secret dobara
+  nahi jaancha jata, backend jawab app me nahi (48 ghante
+  ka vaada nahi), setup/update/Hinglish bache hisse baki.
+- 14:08 fasna: park par sach line (captcha par sahi
+  salah — khud solve karo; human/captcha par bache login
+  raste nahi chalte, park line phir bhi aati hai).
+  Retry/helper/alternative kram kayam.
+- Swara simatna: PCM tap ek rasta AwaazTap240; ginti
+  35 file/279 hit -> 33 file/272 hit. Partial naam se:
+  VoiceManager/MainActivity me ab bhi bahut hai.
 - Phone proof baki naam se: 2.3.5 ke 16 + 2.3.6 ke 37 +
   2.3.7 + 2.3.8 + 2.3.9 + 2.4.0 naye (ek host tab/login,
-  chatId retry live, blur capture-pehle, support rok,
-  park sach line, tap awaaz call/live) — delivered !=
-  phone-verified.
+  chatId retry line screen par, blur capture-pehle,
+  support rok, park/captcha sach line, tap awaaz) —
+  delivered != phone-verified.
 
 ## 2.3.9-PRO (vc189) — Ek host, kaatna, sach status (2026-12-20)
 Delivered != phone-verified. Install OVER 2.3.8, kabhi uninstall nahi.
