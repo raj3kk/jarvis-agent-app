@@ -3,11 +3,18 @@ package com.jarvis.autonomous.ui.overlay
 import android.annotation.SuppressLint
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.content.ContentValues
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import android.provider.Settings
 import android.text.Editable
 import android.text.TextUtils
@@ -39,6 +46,11 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
 import kotlin.math.abs
 
 /**
@@ -94,6 +106,11 @@ class FloatingJarvisOverlay(
     private val onAlphaChanged: (Float) -> Unit = {},
     private val initialAlpha: Float = HudShapePolicy.DEFAULT_ALPHA
 ) {
+    companion object {
+        /** 2.3.3 L1: HUD image download cap — isse badi nahi. */
+        private const val HUD_IMAGE_MAX_BYTES = 8 * 1024 * 1024
+    }
+
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private var rootView: LinearLayout? = null
     private var circleView: TextView? = null
@@ -159,8 +176,27 @@ class FloatingJarvisOverlay(
     private var hiddenRunLine: String? = null
     private var hiddenRunFrameBase64: String? = null
 
+    // 2.3.3 L1: draw canvas + image bitmap + Live transcript
+    // badi line. Teeno repository flow se aate hain, overlay
+    // khud collect karta hai — idle par koi poll/fetch nahi,
+    // sirf nayi value par kaam.
+    private var overlayShownAtMs: Long = 0L
+    private var transcriptView: TextView? = null
+    private var transcriptLineValue: String? = null
+    private var partialLineValue: String? = null
+    private var drawContainer: LinearLayout? = null
+    private var drawTitleView: TextView? = null
+    private var drawCanvasView: HudCanvasView? = null
+    private var hudImageView: ImageView? = null
+    private var hudImageSaveView: TextView? = null
+    private var hudImageResultView: TextView? = null
+    private var hudImageUrl: String? = null
+    private var hudImageBytes: ByteArray? = null
+    private var hudImageJob: Job? = null
+
     @SuppressLint("ClickableViewAccessibility")
     fun show(expanded: Boolean = false) {
+        overlayShownAtMs = System.currentTimeMillis()
         if (rootView != null) {
             // Already shown — an expanded show is an expand request.
             if (expanded) expandToSquare()
@@ -352,6 +388,27 @@ class FloatingJarvisOverlay(
         }
         liveBarView = liveBar
         root.addView(liveBar)
+        // 2.3.3 L1: Live transcript / Brain partial bade akshar
+        // me — circle ho ya square, bolte hue dikhe; khali ho
+        // to GONE (kaam khatm par repository saaf karta hai).
+        val transcript = TextView(context).apply {
+            text = ""
+            textSize = 20f
+            maxWidth = 720
+            maxLines = 4
+            ellipsize = TextUtils.TruncateAt.START
+            setTextColor(Color.parseColor("#FFFFFF"))
+            setPadding(24, 16, 24, 16)
+            visibility = View.GONE
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = 28f
+                setColor(Color.parseColor("#E6000000"))
+                setStroke(2, Color.parseColor("#00E5FF"))
+            }
+        }
+        transcriptView = transcript
+        root.addView(transcript)
 
         runCatching {
             windowManager.addView(root, params)
@@ -392,6 +449,26 @@ class FloatingJarvisOverlay(
                         bar.text = lines.joinToString("\n")
                         bar.visibility = View.VISIBLE
                     }
+                }
+            }
+            // 2.3.3 L1: draw_on_hud canvas — nayi drawing aaye to
+            // square khule (purani replay par nahi, atMs jaanch).
+            launch {
+                JarvisStateRepository.hudDraw.collect { request ->
+                    applyHudDraw(request)
+                }
+            }
+            // 2.3.3 L1: Live transcript badi line (partial se upar).
+            launch {
+                JarvisStateRepository.hudTranscriptLine.collect { line ->
+                    transcriptLineValue = line
+                    refreshTranscriptView()
+                }
+            }
+            launch {
+                JarvisStateRepository.hudPartialLine.collect { line ->
+                    partialLineValue = line
+                    refreshTranscriptView()
                 }
             }
             launch {
@@ -656,6 +733,14 @@ class FloatingJarvisOverlay(
     fun setMiniScreenUrl(url: String?) {
         miniScreenUrlValue = url
         if (url == null) {
+            // 2.3.3 L1: image bhi saaf, purani bitmap atki nahi.
+            hudImageJob?.cancel()
+            hudImageUrl = null
+            hudImageBytes = null
+            hudImageView?.setImageBitmap(null)
+            hudImageView?.visibility = View.GONE
+            hudImageSaveView?.visibility = View.GONE
+            hudImageResultView?.visibility = View.GONE
             miniScreenContainer?.visibility = View.GONE
             miniScreenToggleView?.text = "Dikhao"
             return
@@ -674,6 +759,260 @@ class FloatingJarvisOverlay(
         storedDocCard?.visibility = View.VISIBLE
     }
 
+    // ---- 2.3.3 L1: draw_on_hud asal canvas ----
+    private fun applyHudDraw(
+        request: JarvisStateRepository.HudDrawRequest?
+    ) {
+        if (request == null) {
+            drawContainer?.visibility = View.GONE
+            drawCanvasView?.setCommands(emptyList())
+            return
+        }
+        val parsed = HudDraw233.parse(request.commandsJson)
+        // Clear command: usse pehle ki sab drawing saaf, baad
+        // wali nayi drawing bane.
+        var effective = parsed.commands
+        val lastClear = effective.indexOfLast {
+            it is HudDraw233.Cmd.Clear
+        }
+        if (lastClear >= 0) {
+            effective = effective.drop(lastClear + 1)
+        }
+        if (effective.isEmpty()) {
+            drawContainer?.visibility = View.GONE
+            drawCanvasView?.setCommands(emptyList())
+            return
+        }
+        val sach = buildString {
+            append("✏️ ")
+            append(request.title.ifBlank { "Drawing" })
+            append(" — ").append(effective.size).append(" shape")
+            if (parsed.skipped > 0) {
+                append(", ").append(parsed.skipped)
+                    .append(" galat command chhode")
+            }
+        }
+        drawTitleView?.text = sach
+        drawCanvasView?.setCommands(effective)
+        drawContainer?.visibility = View.VISIBLE
+        // Nayi drawing (overlay khulne ke baad aayi) square
+        // khol ke dikhe; purani replay par HUD khud nahi khulta.
+        if (request.atMs >= overlayShownAtMs &&
+            currentShape != HudShapePolicy.Shape.SQUARE &&
+            pendingPermission == null) {
+            expandToSquare()
+        } else if (currentShape == HudShapePolicy.Shape.SQUARE) {
+            resetAutoCollapseTimer()
+        }
+    }
+
+    /** Live transcript pehle, warna Brain partial — bade akshar. */
+    private fun refreshTranscriptView() {
+        val view = transcriptView ?: return
+        val line = transcriptLineValue?.takeIf { it.isNotBlank() }
+            ?: partialLineValue?.takeIf { it.isNotBlank() }
+        if (line == null) {
+            view.visibility = View.GONE
+            view.text = ""
+        } else {
+            view.text = line
+            view.visibility = View.VISIBLE
+        }
+    }
+
+    // ---- 2.3.3 L1: image HUD asal bitmap + gallery save ----
+    private fun showHudImage(url: String) {
+        miniScreenWebView?.visibility = View.GONE
+        miniScreenErrorView?.visibility = View.GONE
+        hudImageView?.visibility = View.VISIBLE
+        hudImageSaveView?.visibility = View.VISIBLE
+        if (url == hudImageUrl && hudImageBytes != null) return
+        hudImageUrl = url
+        hudImageBytes = null
+        hudImageView?.setImageBitmap(null)
+        hudImageResultView?.text = "Image aa rahi hai…"
+        hudImageResultView?.visibility = View.VISIBLE
+        hudImageJob?.cancel()
+        val scope = overlayScope ?: return
+        hudImageJob = scope.launch {
+            val fetched = withContext(Dispatchers.IO) {
+                fetchHudImage(url)
+            }
+            if (hudImageUrl != url) return@launch
+            val (bytes, bitmap, error) = fetched
+            if (bytes == null || bitmap == null) {
+                hudImageResultView?.text =
+                    "Image nahi khul payi: ${error ?: "anjaan wajah"}"
+                hudImageResultView?.visibility = View.VISIBLE
+                return@launch
+            }
+            hudImageBytes = bytes
+            hudImageView?.setImageBitmap(bitmap)
+            hudImageResultView?.text =
+                "Image aa gayi — Save dabao to gallery me jayegi."
+            hudImageResultView?.visibility = View.VISIBLE
+        }
+    }
+
+    /** http(s) image download, 8MB cap, decode sample 1024 tak.
+     *  Fail par wajah sach — khaali bitmap par success nahi. */
+    private fun fetchHudImage(
+        url: String
+    ): Triple<ByteArray?, Bitmap?, String?> {
+        if (!HudDraw233.isImageUrl(url)) {
+            return Triple(null, null, "ye image link nahi hai")
+        }
+        return runCatching {
+            val conn = URL(url).openConnection() as HttpURLConnection
+            conn.connectTimeout = 10_000
+            conn.readTimeout = 15_000
+            conn.instanceFollowRedirects = true
+            try {
+                if (conn.responseCode !in 200..299) {
+                    return@runCatching Triple(
+                        null, null, "server ${conn.responseCode}")
+                }
+                val out = ByteArrayOutputStream()
+                conn.inputStream.use { input ->
+                    val buf = ByteArray(16 * 1024)
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        out.write(buf, 0, n)
+                        if (out.size() > HUD_IMAGE_MAX_BYTES) {
+                            return@runCatching Triple(
+                                null, null, "image 8MB se badi hai")
+                        }
+                    }
+                }
+                val bytes = out.toByteArray()
+                if (bytes.isEmpty()) {
+                    return@runCatching Triple(null, null, "khaali jawab")
+                }
+                val bounds = BitmapFactory.Options().apply {
+                    inJustDecodeBounds = true
+                }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                    return@runCatching Triple(
+                        null, null, "image decode nahi hui")
+                }
+                var sample = 1
+                while (bounds.outWidth / (sample * 2) >= 1024 ||
+                    bounds.outHeight / (sample * 2) >= 1024) {
+                    sample *= 2
+                }
+                val bitmap = BitmapFactory.decodeByteArray(
+                    bytes, 0, bytes.size,
+                    BitmapFactory.Options().apply {
+                        inSampleSize = sample
+                    })
+                    ?: return@runCatching Triple(
+                        null, null, "image decode nahi hui")
+                Triple(bytes, bitmap, null)
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrElse {
+            Triple(null, null, it.message ?: "network fail")
+        }
+    }
+
+    private fun saveHudImage() {
+        resetAutoCollapseTimer()
+        val bytes = hudImageBytes
+        val url = hudImageUrl
+        if (bytes == null || url == null) {
+            hudImageResultView?.text =
+                "Save nahi hua: image abhi aayi hi nahi."
+            hudImageResultView?.visibility = View.VISIBLE
+            return
+        }
+        hudImageResultView?.text = "Gallery me save ho raha hai…"
+        hudImageResultView?.visibility = View.VISIBLE
+        val scope = overlayScope ?: return
+        scope.launch {
+            val savedPath = withContext(Dispatchers.IO) {
+                saveHudImageToGallery(bytes, url)
+            }
+            hudImageResultView?.text = if (savedPath != null) {
+                "Gallery me save ho gaya: $savedPath"
+            } else {
+                "Save nahi hua — gallery permission/storage " +
+                    "check karo, dobara try karo."
+            }
+            hudImageResultView?.visibility = View.VISIBLE
+        }
+    }
+
+    /** MediaStore Pictures/Jarvis — BrainMediaSaver wala proven
+     *  pattern; API 29 se neeche public Pictures path. Null =
+     *  sach fail, caller fail line dikhata hai. */
+    private fun saveHudImageToGallery(
+        bytes: ByteArray, url: String
+    ): String? = runCatching {
+        val path = url.substringBefore('?').substringBefore('#')
+            .lowercase()
+        val ext = when {
+            path.endsWith(".png") -> "png"
+            path.endsWith(".webp") -> "webp"
+            path.endsWith(".gif") -> "gif"
+            else -> "jpg"
+        }
+        val mime = when (ext) {
+            "png" -> "image/png"
+            "webp" -> "image/webp"
+            "gif" -> "image/gif"
+            else -> "image/jpeg"
+        }
+        val name = "jarvis_hud_${System.currentTimeMillis()}.$ext"
+        val resolver = context.contentResolver
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+            put(MediaStore.MediaColumns.MIME_TYPE, mime)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                put(
+                    MediaStore.MediaColumns.RELATIVE_PATH,
+                    "Pictures/Jarvis")
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            } else {
+                @Suppress("DEPRECATION")
+                val dir = File(
+                    Environment.getExternalStoragePublicDirectory(
+                        Environment.DIRECTORY_PICTURES), "Jarvis")
+                dir.mkdirs()
+                put(
+                    MediaStore.MediaColumns.DATA,
+                    File(dir, name).absolutePath)
+            }
+        }
+        val collection = if (Build.VERSION.SDK_INT >=
+            Build.VERSION_CODES.Q) {
+            MediaStore.Images.Media.getContentUri(
+                MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        } else {
+            @Suppress("DEPRECATION")
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        }
+        val uri = resolver.insert(collection, values)
+            ?: return@runCatching null
+        val written = resolver.openOutputStream(uri, "wt")?.use { out ->
+            out.write(bytes)
+            true
+        } ?: false
+        if (!written) {
+            runCatching { resolver.delete(uri, null, null) }
+            return@runCatching null
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val done = ContentValues().apply {
+                put(MediaStore.MediaColumns.IS_PENDING, 0)
+            }
+            resolver.update(uri, done, null, null)
+        }
+        "Pictures/Jarvis/$name"
+    }.getOrNull()
+
     private fun maybeShowMiniScreen() {
         val url = miniScreenUrlValue ?: return
         if (url == miniScreenHiddenUrl) return
@@ -684,6 +1023,15 @@ class FloatingJarvisOverlay(
         val url = miniScreenUrlValue ?: return
         miniScreenContainer?.visibility = View.VISIBLE
         miniScreenToggleView?.text = "Chhupao"
+        // 2.3.3 L1: url asal image ho to WebView page nahi —
+        // bitmap mini-screen me, Save button ke saath.
+        if (HudDraw233.isImageUrl(url)) {
+            showHudImage(url)
+            return
+        }
+        hudImageView?.visibility = View.GONE
+        hudImageSaveView?.visibility = View.GONE
+        hudImageResultView?.visibility = View.GONE
         val web = ensureMiniScreenWebView()
         if (web == null) {
             miniScreenErrorView?.visibility = View.VISIBLE
@@ -691,6 +1039,7 @@ class FloatingJarvisOverlay(
             return
         }
         miniScreenErrorView?.visibility = View.GONE
+        web.visibility = View.VISIBLE
         if (web.url != url) {
             runCatching { web.loadUrl(url) }
         }
@@ -1105,6 +1454,26 @@ class FloatingJarvisOverlay(
         }
         screenHeaderRow.addView(screenLabel)
         screenHeaderRow.addView(screenToggle)
+        // 2.3.3 L2: mini-screen se wahi asal lane full-screen
+        // (session bacha rehta hai); aam website par jhootha
+        // lane nahi khulta.
+        val screenFull = TextView(context).apply {
+            text = "Full screen"
+            setTextColor(Color.parseColor("#ECD3B5"))
+            textSize = 13f
+            setPadding(24, 14, 24, 14)
+            background = panelButtonBackground("#B3000000")
+            setOnClickListener {
+                resetAutoCollapseTimer()
+                val lane = com.jarvis.autonomous.browser
+                    .BrowserLane233.laneForMiniUrl(miniScreenUrlValue)
+                if (lane != null) {
+                    com.jarvis.autonomous.agent.OwnLaneEngine
+                        .openLaneFullScreen(lane.first, lane.second)
+                }
+            }
+        }
+        screenHeaderRow.addView(screenFull)
         panel.addView(screenHeaderRow)
         miniScreenToggleView = screenToggle
         val screenContainer = LinearLayout(context).apply {
@@ -1119,9 +1488,83 @@ class FloatingJarvisOverlay(
             visibility = View.GONE
         }
         screenContainer.addView(screenError)
+        // 2.3.3 L1: image url par asal bitmap + Save + sach
+        // result line (WebView se pehle, visibility se badle).
+        val hudImage = ImageView(context).apply {
+            visibility = View.GONE
+            adjustViewBounds = true
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            layoutParams = LinearLayout.LayoutParams(
+                (300 * density).toInt(),
+                (300 * density).toInt())
+            setOnClickListener { resetAutoCollapseTimer() }
+        }
+        screenContainer.addView(hudImage)
+        val hudSave = TextView(context).apply {
+            text = "⬇ Gallery me Save karo"
+            setTextColor(Color.parseColor("#ECD3B5"))
+            textSize = 13f
+            setPadding(24, 14, 24, 14)
+            visibility = View.GONE
+            background = panelButtonBackground("#B32E7D32")
+            setOnClickListener { saveHudImage() }
+        }
+        screenContainer.addView(hudSave)
+        val hudResult = TextView(context).apply {
+            text = ""
+            setTextColor(Color.parseColor("#A5D6A7"))
+            textSize = 12f
+            maxLines = 3
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(0, 8, 0, 0)
+            visibility = View.GONE
+        }
+        screenContainer.addView(hudResult)
+        hudImageView = hudImage
+        hudImageSaveView = hudSave
+        hudImageResultView = hudResult
         panel.addView(screenContainer)
         miniScreenContainer = screenContainer
         miniScreenErrorView = screenError
+
+        // ---- 2.3.3 L1: draw_on_hud canvas (square panel). ----
+        val drawBox = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            setPadding(0, 14, 0, 0)
+        }
+        val drawTitle = TextView(context).apply {
+            text = ""
+            setTextColor(Color.parseColor("#ECD3B5"))
+            textSize = 13f
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(0, 0, 0, 8)
+        }
+        drawBox.addView(drawTitle)
+        val drawCanvas = HudCanvasView(context).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                (300 * density).toInt(),
+                (300 * density).toInt())
+            setOnClickListener { resetAutoCollapseTimer() }
+        }
+        drawBox.addView(drawCanvas)
+        val drawClear = TextView(context).apply {
+            text = "Drawing saaf karo"
+            setTextColor(Color.parseColor("#ECD3B5"))
+            textSize = 13f
+            setPadding(24, 14, 24, 14)
+            background = panelButtonBackground("#B3000000")
+            setOnClickListener {
+                resetAutoCollapseTimer()
+                JarvisStateRepository.clearHudDraw()
+            }
+        }
+        drawBox.addView(drawClear)
+        panel.addView(drawBox)
+        drawContainer = drawBox
+        drawTitleView = drawTitle
+        drawCanvasView = drawCanvas
 
         // ---- Stored-text card ("Memory me save ho gaya"). ----
         val docCard = LinearLayout(context).apply {
@@ -1265,6 +1708,71 @@ class FloatingJarvisOverlay(
             cornerRadius = 32f
             setColor(Color.parseColor(colorHex))
             setStroke(2, Color.parseColor("#ECD3B5"))
+        }
+    }
+
+    /**
+     * 2.3.3 L1: asal Canvas custom View — parsed commands
+     * (0-1000 normalized) view ke size par scale ho ke draw
+     * hote hain. Koi image/link nahi, seedhi drawing.
+     */
+    private inner class HudCanvasView(context: Context) : View(context) {
+        private var commands: List<HudDraw233.Cmd> = emptyList()
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+        fun setCommands(cmds: List<HudDraw233.Cmd>) {
+            commands = cmds
+            invalidate()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            canvas.drawColor(Color.parseColor("#FF101418"))
+            if (width == 0 || height == 0) return
+            val sx = width / 1000f
+            val sy = height / 1000f
+            for (cmd in commands) {
+                when (cmd) {
+                    is HudDraw233.Cmd.Line -> {
+                        paint.style = Paint.Style.STROKE
+                        paint.color = cmd.colorArgb.toInt()
+                        paint.strokeWidth = cmd.width * sx
+                        paint.strokeCap = Paint.Cap.ROUND
+                        canvas.drawLine(
+                            cmd.x1 * sx, cmd.y1 * sy,
+                            cmd.x2 * sx, cmd.y2 * sy, paint)
+                    }
+                    is HudDraw233.Cmd.Circle -> {
+                        paint.style = if (cmd.fill) Paint.Style.FILL
+                            else Paint.Style.STROKE
+                        paint.color = cmd.colorArgb.toInt()
+                        paint.strokeWidth = cmd.width * sx
+                        canvas.drawCircle(
+                            cmd.cx * sx, cmd.cy * sy,
+                            cmd.r * sx, paint)
+                    }
+                    is HudDraw233.Cmd.Rect -> {
+                        paint.style = if (cmd.fill) Paint.Style.FILL
+                            else Paint.Style.STROKE
+                        paint.color = cmd.colorArgb.toInt()
+                        paint.strokeWidth = cmd.width * sx
+                        canvas.drawRect(
+                            cmd.x * sx, cmd.y * sy,
+                            (cmd.x + cmd.w) * sx,
+                            (cmd.y + cmd.h) * sy, paint)
+                    }
+                    is HudDraw233.Cmd.Text -> {
+                        paint.style = Paint.Style.FILL
+                        paint.color = cmd.colorArgb.toInt()
+                        paint.textSize = cmd.size * sx
+                        canvas.drawText(
+                            cmd.text, cmd.x * sx, cmd.y * sy, paint)
+                    }
+                    is HudDraw233.Cmd.Clear -> {
+                        canvas.drawColor(Color.parseColor("#FF101418"))
+                    }
+                }
+            }
         }
     }
 
@@ -1505,5 +2013,21 @@ class FloatingJarvisOverlay(
         hudWaved = false
         squareContainer = null
         pillRow = null
+        // 2.3.3 L1: naye hisse bhi saaf — purana bitmap/canvas
+        // agle show par atka na rahe (repository flow replay se
+        // drawing/transcript sach haalat me wapas aayegi).
+        transcriptView = null
+        transcriptLineValue = null
+        partialLineValue = null
+        drawContainer = null
+        drawTitleView = null
+        drawCanvasView = null
+        hudImageJob?.cancel()
+        hudImageJob = null
+        hudImageView = null
+        hudImageSaveView = null
+        hudImageResultView = null
+        hudImageUrl = null
+        hudImageBytes = null
     }
 }

@@ -74,7 +74,10 @@ object LiveVoice232 {
             "Drive read tools bhi hain. Translate maange to " +
             "translate_mode tool bulao. Kuch likhna/dikhana/draw " +
             "karna ho to show_on_hud tool se HUD aur chat par " +
-            "dikhao (image ka link ho to wo bhi). Alag browser " +
+            "dikhao (image ka link ho to wo bhi); diagram/chart/" +
+            "arrow draw karna ho to draw_on_hud tool se HUD " +
+            "canvas par asal drawing banao (commands JSON array, " +
+            "coords 0-1000). Alag browser " +
             "full-screen dikhana ho to open_browser_fullscreen " +
             "tool bulao — wahi kaam wala browser saamne khulega."
 

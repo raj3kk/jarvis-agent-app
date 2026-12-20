@@ -84,6 +84,11 @@ import java.util.TimeZone
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import com.jarvis.autonomous.agent.BrowserRecovery1910
+import com.jarvis.autonomous.agent.JarvisBrain
+import com.jarvis.autonomous.agent.OwnBrainPolicy
+import com.jarvis.autonomous.agent.OwnLaneEngine
+import com.jarvis.autonomous.agent.SigninCoordinator
+import com.jarvis.autonomous.browser.BrowserLane233
 import com.jarvis.autonomous.agent.BrowserSearchAnswer
 import com.jarvis.autonomous.browser.BrowserFlowTrace
 import com.jarvis.autonomous.browser.BrowserFlowTracer
@@ -3265,6 +3270,15 @@ private fun WebViewBrowserScreen(
     // applies the mode to the active WebView, and reloads the page
     // (a UA change only takes effect on reload).
     var desktopMode by remember { mutableStateOf(prefs.browserDesktopMode) }
+    // 2.3.3 Lane-2: lane switcher haalat — Tumhara browser /
+    // Jarvis lane (login profile) / Guest (AI Mode). Har lane ka
+    // aakhri page bacha rehta hai (BrowserLane233.State); label
+    // session sach bolta hai. Koi poll/fetch nahi — lane ki
+    // haalat sirf tap/composition par ek baar padhi jati hai.
+    var laneState233 by remember {
+        mutableStateOf(BrowserLane233.State())
+    }
+    var laneSach233 by remember { mutableStateOf("") }
     // Tab strip overlay in fullscreen, behind the tabs button.
     var showTabStripOverlay by remember { mutableStateOf(false) }
     // 1.28.0 (step 1): while the first tab is being created the
@@ -3370,6 +3384,67 @@ private fun WebViewBrowserScreen(
         }
         statusMessage = if (newMode) "Desktop mode ON — page reload ho raha hai."
         else "Mobile mode ON — page reload ho raha hai."
+    }
+
+    // 2.3.3 Lane-2: lane switcher asal kaam. USER = yehi Browser
+    // tab (page/session jaisa hai waisa). JARVIS/GUEST = wahi
+    // OwnLaneEngine lane full-screen show-only
+    // (openLaneFullScreen — band karne par lane/session zinda,
+    // destroy kabhi nahi); lane pehli baar bane to provider ka
+    // asal page load hota hai, khaali screen nahi. Jo page lane
+    // me khula hai wahi HUD mini-screen par jata hai
+    // (setMiniScreenUrl). Captcha aaye to lane saamne hai, user
+    // khud solve karega — auto-solve kabhi nahi, password/OTP
+    // yahan padha/save nahi hota.
+    fun switchLane233(to: BrowserLane233.Lane) {
+        val fromUrl = when (laneState233.selected) {
+            BrowserLane233.Lane.USER -> currentUrl
+            BrowserLane233.Lane.JARVIS ->
+                OwnLaneEngine.lanesMap()[
+                    OwnBrainPolicy.laneKey("gemini", "login")]?.url
+            BrowserLane233.Lane.GUEST ->
+                OwnLaneEngine.lanesMap()[
+                    OwnBrainPolicy.laneKey("aimode", "guest")]?.url
+        }
+        laneState233 = BrowserLane233.switch(
+            laneState233, to, fromUrl)
+        val provider = BrowserLane233.providerFor(to)
+        val mode = BrowserLane233.modeFor(to)
+        if (provider == null || mode == null) {
+            laneSach233 = BrowserLane233.sachLabel(
+                to, prefs.brainLoggedIn, laneOpen = true,
+                currentUrl = currentUrl)
+            JarvisStateRepository.setMiniScreenUrl(
+                BrowserLane233.miniScreenUrl(currentUrl))
+            return
+        }
+        scope.launch {
+            runCatching {
+                SigninCoordinator.unwrapActivity(context)
+                    ?.let { JarvisBrain.init(it) }
+            }
+            val wv = runCatching {
+                OwnLaneEngine.lane(provider, mode)
+            }.getOrNull()
+            val laneUrl = wv?.url?.takeIf { it.isNotBlank() }
+            if (wv != null && laneUrl == null) {
+                val home = OwnBrainPolicy.providerUrl(provider)
+                runCatching { wv.loadUrl(home) }
+            }
+            val shownUrl = laneUrl
+                ?: BrowserLane233.urlFor(laneState233, to)
+                    .ifBlank { OwnBrainPolicy.providerUrl(provider) }
+            laneSach233 = BrowserLane233.sachLabel(
+                to, prefs.brainLoggedIn,
+                laneOpen = wv != null, currentUrl = shownUrl)
+            JarvisStateRepository.setMiniScreenUrl(
+                BrowserLane233.miniScreenUrl(shownUrl))
+            if (!OwnLaneEngine.openLaneFullScreen(provider, mode)) {
+                statusMessage = "Lane full-screen nahi khuli bhai — " +
+                    "app khula rakho, phir tap karo. HUD mini-screen " +
+                    "par page bhej diya hai."
+            }
+        }
     }
 
     // 1.28.0 (step 2): one retry path for both failure shapes.
@@ -4135,6 +4210,19 @@ private fun WebViewBrowserScreen(
         }
     }
 
+    // 2.3.3 Lane-2: Browser tab khula hai aur user lane chuni
+    // hai to jo page yahan khula hai wahi HUD mini-screen par —
+    // page badalte hi mini-screen bhi wahi (koi poll nahi,
+    // sirf currentUrl badlav par). Jarvis/guest lane chuni ho
+    // to mini-screen usi lane ka page dikhata rahe, yahan se
+    // overwrite nahi.
+    LaunchedEffect(currentUrl, laneState233.selected) {
+        if (laneState233.selected == BrowserLane233.Lane.USER) {
+            JarvisStateRepository.setMiniScreenUrl(
+                BrowserLane233.miniScreenUrl(currentUrl))
+        }
+    }
+
     // 1.28.0 (step 6): first-composition marker — "Column never
     // composed" vs "WebView never attached" vs "page never loaded"
     // are distinguishable from diagnostics.jsonl alone.
@@ -4234,8 +4322,16 @@ private fun WebViewBrowserScreen(
     // already spent and no activity for 15 s. The clock lives in
     // BrowserHostState, so this survives the tab being composed
     // away and back.
-    LaunchedEffect(Unit) {
-        while (true) {
+    // 2.3.3 idle fetch 0: page pura load / stall error dikh
+    // chuka = tick band, loop chalega hi nahi. Naya load
+    // progress/loadStarted badlega, effect khud chalega.
+    LaunchedEffect(progress, host.watchdogLoadStarted,
+        host.watchdogReloaded, host.watchdogStalled) {
+        while (com.jarvis.autonomous.agent.IdleFetch233
+                .browserWatchdogTickMs(progress,
+                    host.watchdogLoadStarted,
+                    host.watchdogReloaded,
+                    host.watchdogStalled) > 0L) {
             delay(1000)
             val nowMs = System.currentTimeMillis()
             if (BrowserWatchdog.shouldReload(
@@ -4394,6 +4490,51 @@ private fun WebViewBrowserScreen(
                     ) { Text("Fullscreen", fontSize = 12.sp) }
                 }
             }
+            // 2.3.3 Lane-2: lane switcher — Tumhara / Jarvis lane
+            // / Guest, ek hi jagah, session sach label ke saath.
+            // Chuni lane Button (bhara), baaki Outlined.
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+            ) {
+                BrowserLane233.Lane.values().forEach { lane ->
+                    if (lane == laneState233.selected) {
+                        Button(onClick = { switchLane233(lane) }) {
+                            Text(BrowserLane233.chipLabel(lane),
+                                fontSize = 12.sp)
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = { switchLane233(lane) }) {
+                            Text(BrowserLane233.chipLabel(lane),
+                                fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+            Text(
+                laneSach233.ifBlank {
+                    BrowserLane233.sachLabel(
+                        laneState233.selected, prefs.brainLoggedIn,
+                        laneOpen = when (laneState233.selected) {
+                            BrowserLane233.Lane.USER -> true
+                            BrowserLane233.Lane.JARVIS ->
+                                OwnBrainPolicy.laneKey(
+                                    "gemini", "login") in
+                                    OwnLaneEngine.laneKeys()
+                            BrowserLane233.Lane.GUEST ->
+                                OwnBrainPolicy.laneKey(
+                                    "aimode", "guest") in
+                                    OwnLaneEngine.laneKeys()
+                        },
+                        currentUrl = BrowserLane233.urlFor(
+                            laneState233, laneState233.selected)
+                            .ifBlank { currentUrl })
+                },
+                fontSize = 11.sp
+            )
             if (showTabStripOverlay) {
                 TabStripRow()
                 // 1.34.0 (multitask §2.3): History dialog.

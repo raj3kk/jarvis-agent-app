@@ -702,6 +702,36 @@ class JarvisAgentEngine(
                     "OK: HUD aur chat par dikha diya bhai."
                 }
             }
+            "draw_on_hud" -> {
+                // 2.3.3 L1: HUD canvas par asal drawing —
+                // parse sach count ke saath, galat command
+                // chhode jaate hain, jhootha OK nahi.
+                val commands = args.optString("commands", "").trim()
+                val title = args.optString("title", "").trim()
+                val parsed = com.jarvis.autonomous.ui.overlay
+                    .HudDraw233.parse(commands)
+                val drawable = parsed.commands.count {
+                    it !is com.jarvis.autonomous.ui.overlay
+                        .HudDraw233.Cmd.Clear
+                }
+                if (commands.isBlank() || drawable == 0) {
+                    "ERROR: draw_on_hud me sahi commands nahi " +
+                        "mile (${parsed.skipped} galat) — " +
+                        "commands JSON array dobara bhejo, " +
+                        "coords 0-1000."
+                } else {
+                    JarvisStateRepository.setHudDraw(title, commands)
+                    JarvisStateRepository.addChatMessage(
+                        "Jarvis",
+                        "HUD par drawing bana di" +
+                            if (title.isNotBlank()) ": $title" else "")
+                    "OK: HUD canvas par $drawable shape draw " +
+                        "kar diye bhai" +
+                        if (parsed.skipped > 0)
+                            " (${parsed.skipped} galat command chhode)."
+                        else "."
+                }
+            }
             "open_browser_fullscreen" -> {
                 // CEO 07:57: alag browser full-screen saamne —
                 // wahi lane, show-only (captcha wait nahi).

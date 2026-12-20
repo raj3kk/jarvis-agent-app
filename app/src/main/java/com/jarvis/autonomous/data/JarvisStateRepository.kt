@@ -4,6 +4,7 @@ import com.jarvis.autonomous.agent.ChatLoopGuard
 import com.jarvis.autonomous.agent.ChatSurface1960
 import com.jarvis.autonomous.agent.ContextKeeper2040
 import com.jarvis.autonomous.agent.Samajh2040
+import com.jarvis.autonomous.ui.overlay.HudLive233
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -845,6 +846,61 @@ object JarvisStateRepository {
         _miniScreenUrl.value = url
     }
 
+    // 2.3.3 L1: draw_on_hud — Live tool ke commands HUD canvas
+    // par asal draw hon. Overlay seedha ye flow collect karta
+    // hai (FGS beech me nahi chahiye); atMs har nayi drawing ko
+    // alag pehchan deta hai taaki wahi commands dobara bhi aayein
+    // to canvas refresh ho.
+    data class HudDrawRequest(
+        val title: String,
+        val commandsJson: String,
+        val atMs: Long
+    )
+
+    private val _hudDraw = MutableStateFlow<HudDrawRequest?>(null)
+    val hudDraw: StateFlow<HudDrawRequest?> = _hudDraw.asStateFlow()
+
+    fun setHudDraw(title: String, commandsJson: String) {
+        _hudDraw.value = HudDrawRequest(
+            title.trim().take(80), commandsJson,
+            System.currentTimeMillis())
+    }
+
+    fun clearHudDraw() {
+        _hudDraw.value = null
+    }
+
+    // 2.3.3 L1: Live partial transcript HUD par bade akshar.
+    // GeminiLiveSession har transcription tukda yahan jodta hai
+    // (input/output alag buffer, dohra tukda HudLive233.join
+    // rokta hai); turn khatm par clear — purani line atki nahi.
+    private val _hudTranscriptLine = MutableStateFlow<String?>(null)
+    val hudTranscriptLine: StateFlow<String?> =
+        _hudTranscriptLine.asStateFlow()
+    private val liveTranscriptBuffers = mutableMapOf<Boolean, String>()
+
+    fun appendLiveTranscript(isInput: Boolean, chunk: String) {
+        if (chunk.isBlank()) return
+        synchronized(liveTranscriptBuffers) {
+            val joined = HudLive233.join(
+                liveTranscriptBuffers[isInput].orEmpty(), chunk)
+            liveTranscriptBuffers[isInput] = joined
+            _hudTranscriptLine.value = HudLive233.line(isInput, joined)
+        }
+    }
+
+    fun clearLiveTranscript() {
+        synchronized(liveTranscriptBuffers) {
+            liveTranscriptBuffers.clear()
+            _hudTranscriptLine.value = null
+        }
+    }
+
+    // 2.3.3 L1: Brain partial (setLivePartialChat) bhi HUD bade
+    // akshar line par — transcript na ho tab ye dikhta hai.
+    private val _hudPartialLine = MutableStateFlow<String?>(null)
+    val hudPartialLine: StateFlow<String?> = _hudPartialLine.asStateFlow()
+
     // 1.65.0 (§6.3): the hidden run's HUD progress. The engine
     // publishes the current hidden-run line (null = no hidden run
     // active) and the latest still (~1 fps, caller-throttled);
@@ -973,6 +1029,8 @@ object JarvisStateRepository {
 
     fun setLivePartialChat(text: String) {
         if (text.isBlank()) return
+        // 2.3.3 L1: wahi partial HUD bade akshar line par bhi.
+        _hudPartialLine.value = HudLive233.line(false, text)
         val entry = ChatEntry(
             id = LIVE_PARTIAL_ID, sender = "Jarvis",
             message = text.take(4000),
@@ -986,6 +1044,8 @@ object JarvisStateRepository {
     }
 
     fun clearLivePartialChat() {
+        // 2.3.3 L1: kaam khatm — HUD partial line bhi saaf.
+        _hudPartialLine.value = null
         _chatHistory.value = _chatHistory.value
             .filter { it.id != LIVE_PARTIAL_ID }
     }
