@@ -45,10 +45,13 @@ import java.util.Locale
  * key/OTP/personal copy me kabhi nahi.
  *
  * Screen khulna asal hai, isliye khulte hi "checklist_khuli"
- * signal sach hai. Login teeno maujooda verify record
+ * signal sach hai. Login maujooda verify record
  * (JarvisPreferences.brainTeenoVerifyRaw, SigninActivity/
  * BrainTestScreen pakka probe par likhte hain) padh ke —
- * teeno pakka ho tabhi "login_teeno" tick, warna nahi.
+ * 2.4.3 L3: har provider alag signal (login_gemini/
+ * login_flow/login_chatgpt, item 36-38), jo pakka wahi
+ * tick, baki bacha saaf dikhega. Purana ghula
+ * login_teeno signal ab nahi bheja jata.
  * Seema sach: record purana ho sakta hai, session expire
  * hua ho to bhi record wahi rahega — line screen par hai.
  */
@@ -68,11 +71,16 @@ fun PhoneTestScreen242() {
     LaunchedEffect(Unit) {
         // Screen asal khuli — item 32 ka saboot yahi hai.
         PhoneTest242.signal(context, "checklist_khuli")
-        // Login teeno: maujooda verify record asal ho tabhi tick.
+        // Login alag-alag: verify record me jo provider
+        // pakka hai, sirf usi ka signal/tick (36-38).
         val verified = SigninVerifyPolicy.decodeState(
             JarvisPreferences(context).brainTeenoVerifyRaw)
-        if (SigninVerifyPolicy.teenoPakka(verified)) {
-            PhoneTest242.signal(context, "login_teeno")
+        SigninVerifyPolicy.TEENO.forEach { naam ->
+            if (naam in verified) {
+                PhoneTest242.loginSignal(naam)?.let { signalId ->
+                    PhoneTest242.signal(context, signalId)
+                }
+            }
         }
         loginLine = "Login verify record: " +
             SigninVerifyPolicy.TEENO.joinToString(", ") { naam ->

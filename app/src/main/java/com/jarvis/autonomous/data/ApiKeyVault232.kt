@@ -32,4 +32,126 @@ object ApiKeyVault232 {
     /** Encrypted store ka file naam (credential vault se alag). */
     const val VAULT_FILE = "jarvis_api_key_vault"
     const val VAULT_KEY_NAME = "api_key_vault"
+
+    // 2.4.3 L3: consent record ke khane wahi encrypted vault
+    // file me (AUDIT_C design). Key ki value/hash record me
+    // kabhi nahi — sirf samay, source, chetaavni version.
+    const val CONSENT_AT_MS = "consent_at_ms"
+    const val CONSENT_SOURCE = "consent_source"
+    const val CONSENT_VERSION = "consent_version"
+}
+
+/**
+ * 2.4.3 L3 — API-key consent ka asal record (pure faisla).
+ * Jad: consent sirf jeeta-jagta Boolean tha, kahin store
+ * nahi — tick ya hamesha khaali ya bina saboot (jhooth).
+ * Ab record vault me hai (JarvisPreferences API); default
+ * tick record+key dono par hi, nayi key text par tick
+ * reset (har key par nayi haan), purani key bina record
+ * par backfill kabhi nahi — sach line wahi bolegi.
+ */
+object ApiKeyConsentRecord243 {
+
+    /** Chetaavni shabdon ka version — shabd badle to badhao,
+     *  purana record purane shabd ka saboot rahega. */
+    const val VERSION = 1
+
+    val SOURCES = setOf(
+        "card", "settings", "onboarding",
+        "aistudio_brain", "aistudio_signin")
+
+    data class Record(
+        val atMs: Long,
+        val source: String,
+        val version: Int
+    )
+
+    fun sourceSahi(source: String?): Boolean =
+        source != null && source in SOURCES
+
+    /** Store ke kacche khano se record; galat/aadha = null
+     *  (bina saboot tick kabhi nahi). Pure. */
+    fun validRecord(
+        atMs: Long,
+        source: String?,
+        version: Int
+    ): Record? =
+        if (atMs > 0L && sourceSahi(source) && version > 0)
+            Record(atMs, source!!, version)
+        else null
+
+    /** Checkbox default: record hai AUR key lagi hai tabhi
+     *  tick. Ek bhi na ho to tick nahi. Pure. */
+    fun defaultTick(record: Record?, keyLagiHai: Boolean): Boolean =
+        record != null && keyLagiHai
+
+    /**
+     * Key khane me nayi/badli key likhte hi tick reset —
+     * purana record purani key ka tha, nayi key par nayi
+     * haan lagegi. Field wahi purani saved key ho to tick
+     * kayam (settings khana saved key se bhara shuru hota
+     * hai). Pure.
+     */
+    fun tickAfterKeyEdit(
+        puranaTick: Boolean,
+        fieldKey: String,
+        savedKey: String
+    ): Boolean =
+        if (fieldKey.isNotBlank() && fieldKey.trim() != savedKey)
+            false
+        else puranaTick
+
+    /**
+     * Record kab bane: consent diya + save safal + readback
+     * sach + source sahi — chaaron ho tabhi. Save fail par
+     * record kabhi nahi. Pure.
+     */
+    fun recordBanega(
+        consentDiya: Boolean,
+        saveSafal: Boolean,
+        readbackOk: Boolean,
+        source: String?
+    ): Boolean =
+        consentDiya && saveSafal && readbackOk &&
+            sourceSahi(source)
+
+    /** AiStudio save gate: consentSource sahi aistudio wala
+     *  ho tabhi save chale, warna refuse. Pure. */
+    fun aiStudioSaveChale(consentSource: String?): Boolean =
+        consentSource == "aistudio_brain" ||
+            consentSource == "aistudio_signin"
+
+    /**
+     * Consent haalat ki sach line — record hai to tarikh+
+     * source record se (andaza nahi); key lagi par record
+     * nahi to backfill jhooth nahi, raasta sach. Pure.
+     */
+    fun sachLine(record: Record?, keyLagiHai: Boolean): String =
+        when {
+            record != null && keyLagiHai -> {
+                val tarikh = java.text.SimpleDateFormat(
+                    "yyyy-MM-dd", java.util.Locale.US)
+                    .format(java.util.Date(record.atMs))
+                "Consent record hai bhai — $tarikh ko " +
+                    "${record.source} se haan mili thi " +
+                    "(chetaavni version ${record.version}). " +
+                    "Nayi key daloge to nayi haan lagegi."
+            }
+            record != null ->
+                "Consent record purana hai par key lagi " +
+                    "nahi hai bhai — tick nahi lagega, " +
+                    "nayi key par nayi haan lagegi."
+            keyLagiHai ->
+                "Key lagi hai par consent record nahi hai " +
+                    "bhai — ek baar chetaavni padh kar tick " +
+                    "karke settings me Save karo (ya key " +
+                    "dobara dal ke Save karo), tab record " +
+                    "banega. " +
+                    "Purani haan ka jhootha record main " +
+                    "nahi banaunga."
+            else ->
+                "Consent record nahi hai bhai — key dalne " +
+                    "par chetaavni padh kar tick karke Save " +
+                    "karo, tab record banega."
+        }
 }

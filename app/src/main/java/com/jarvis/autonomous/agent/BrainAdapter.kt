@@ -109,7 +109,11 @@ class BrainAdapter(
     // hata diya gaya — alternative bache to pehle wahi chalega.
     private val onLoginNeeded: () -> Unit = {},
     private val nowMs: () -> Long = { System.currentTimeMillis() },
-    // 2.0.7 bada order: har ek second status refresh/fetch.
+    // 2.0.7 bada order: status refresh/fetch antar.
+    // 2.4.3 L2 shabd sach: har second check screen par;
+    // app peeche/screen band ho to 5 second antar
+    // (battery), stuck pehchan me adhiktam 5s extra
+    // deri — partial naam se. Behaviour wahi.
     private val statusTickMs: Long = 1_000L,
     private val sleeper: suspend (Long) -> Unit = { delay(it) },
     // 2.0.8 Brain Test: chosen provider/mode har attempt par live
@@ -682,8 +686,12 @@ class BrainAdapter(
     }
 
     /**
-     * 2.0.7 bada order: kaam chalte har ek second status refresh
+     * 2.0.7 bada order: kaam chalte status refresh
      * (sahi format BrainMediaPolicy.statusLine) HUD/chat ko jaye.
+     * 2.4.3 L2 shabd sach: har second check screen par;
+     * app peeche/screen band ho to 5 second antar
+     * (battery), stuck pehchan me adhiktam 5s extra
+     * deri — partial naam se.
      */
     private suspend fun <T> withStatusTicker(
         work: BrainWork,
@@ -695,9 +703,13 @@ class BrainAdapter(
         if (onProgress == null || statusTickMs <= 0) return block()
         return coroutineScope {
             val start = nowMs()
-            // 2.3.0 Supervisor: har second check SIRF kaam chalte
-            // hue (idle fetch 0), fasa lage to screen par sach
+            // 2.3.0 Supervisor: check SIRF kaam chalte hue
+            // (idle fetch 0), fasa lage to screen par sach
             // status + solution line. Kaam khatm = ticker band.
+            // 2.4.3 L2 shabd sach: har second check screen
+            // par; app peeche/screen band ho to 5 second
+            // antar (battery), stuck pehchan me adhiktam
+            // 5s extra deri — partial naam se.
             var stuckEpisodes = 0
             var wasStuck = false
             // 2.4.0 checker-fix 14:04: gate asal kaam-haalat

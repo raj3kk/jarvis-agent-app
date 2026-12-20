@@ -51,6 +51,7 @@ import com.jarvis.autonomous.agent.BrainRouting
 import com.jarvis.autonomous.agent.JarvisBrain
 import com.jarvis.autonomous.agent.BrainWork
 import com.jarvis.autonomous.data.AiProvider
+import com.jarvis.autonomous.data.ApiKeyConsentRecord243
 import com.jarvis.autonomous.data.JarvisPreferences
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -78,7 +79,17 @@ fun BrainSettingsCard(prefs: JarvisPreferences) {
     var pendingConfirm by remember { mutableStateOf<String?>(null) }
     var loggedIn by remember { mutableStateOf(JarvisBrain.loggedIn()) }
     // 2.3.9 A7: API-key consent — bina haan key save nahi.
-    var keyConsent by remember { mutableStateOf(false) }
+    // 2.4.3 L3: default tick asal record+key par, save ke
+    // baad har haal reset (dursi key bina nayi haan nahi).
+    var consentRecord by remember {
+        mutableStateOf(prefs.apiKeyConsent())
+    }
+    var keyConsent by remember {
+        mutableStateOf(
+            ApiKeyConsentRecord243.defaultTick(
+                prefs.apiKeyConsent(),
+                prefs.apiKey.isNotBlank()))
+    }
     // 2.3.9 A6: gate record UI taza karne ka counter.
     var gateRefresh by remember { mutableStateOf(0) }
 
@@ -300,6 +311,11 @@ fun BrainSettingsCard(prefs: JarvisPreferences) {
                 ApiKeyConsent239.sachLine(prefs.apiKey.isNotBlank()),
                 fontSize = 12.sp, fontWeight = FontWeight.SemiBold
             )
+            Text(
+                ApiKeyConsentRecord243.sachLine(
+                    consentRecord, prefs.apiKey.isNotBlank()),
+                fontSize = 12.sp
+            )
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(
                     checked = keyConsent,
@@ -318,12 +334,17 @@ fun BrainSettingsCard(prefs: JarvisPreferences) {
                     status = "AI Studio khul raha hai background me — signin hua hoga to " +
                         "key khud ban ke set ho jayegi…"
                     scope.launch(Dispatchers.IO) {
-                        val result = AiStudioKeyFetcher(context, prefs).fetchAndSave()
+                        val result = AiStudioKeyFetcher(context, prefs)
+                            .fetchAndSave("aistudio_brain")
                         withContext(Dispatchers.Main) {
                             status = when (result) {
                                 is AiStudioKeyFetcher.Result.Saved -> result.line
                                 is AiStudioKeyFetcher.Result.Failed -> result.line
                             }
+                            // Save khatam — consent tick har
+                            // haal reset, record taza padho.
+                            keyConsent = false
+                            consentRecord = prefs.apiKeyConsent()
                             busy = false
                         }
                     }

@@ -62,8 +62,8 @@ object Token241 {
                 "kholo; phir bhi aaye to dobara Connect karo. " +
                 "Token kabhi dikhaya nahi jata."
         Wajah.EXPIRE ->
-            "YouTube token expire ho gaya — dobara Connect " +
-                "karo. Stream band nahi hoga."
+            "YouTube token expire ho gaya/hone wala hai — " +
+                "dobara Connect karo. Stream band nahi hoga."
         Wajah.SETUP_NAHI ->
             "YouTube setup baaki hai — GCP me YouTube Data " +
                 "API v3 enable + Android OAuth client banao, " +
@@ -274,4 +274,91 @@ object ScreenBand242 {
             "hai (partial sach, pakka atka nahi keh sakta); " +
             "20 second tak na aaya to supervisor rok kar " +
             "dusre raaste se chalega."
+}
+
+/** 2.4.3 L2 kinara 1: cookie jar fail-closed. Guest jar
+ * sirf multi pakka ho tab; login jar multi pakka-na-ho
+ * (false = ek hi jar sach) par default se chal sakta hai,
+ * par jaanch fail (null) par login bhi band — galat jar
+ * par chupke kabhi nahi. Galat naam hamesha band. */
+object Profile243 {
+    fun jarChale(profile: String, multiHai: Boolean?): Boolean =
+        when (profile) {
+            "guest" -> multiHai == true
+            "login" -> multiHai != null
+            else -> false
+        }
+
+    /** Popup child: jaanch fail (null) = child band;
+     * multi sach me na ho (false) = parent bhi default
+     * jar par hai, purana rasta kayam; multi ho (true)
+     * = profile mel jaanch ke baad hi. */
+    fun popupJaanchChale(multiHai: Boolean?): Boolean =
+        multiHai != null
+
+    /** Bahari tab: profile jaanch throw (null) = job band,
+     * "default" maan kar login job guest jar me kabhi nahi. */
+    fun bahariTabChale(tabProfile: String?): Boolean =
+        tabProfile != null
+}
+
+/** 2.4.3 L2 captcha jaanch-fail sach (Audit A item 3):
+ * hit ka ek faisla dono caller (BrowserScreen +
+ * JobEngine) ke liye. 'text'/'unknown' dono jagah
+ * CAPTCHA (fail-closed — marker hai to card/rok, chupke
+ * aage nahi); jaanch-fail alag — captcha hai daava
+ * bina saboot kabhi nahi, card bhi nahi. Asal captcha
+ * par visible card rasta kayam, silent auto-solve nahi. */
+object Captcha243 {
+    enum class Faisla { NONE, CAPTCHA, JAANCH_FAIL }
+
+    fun faisla(hit: String): Faisla = when (hit) {
+        "none" -> Faisla.NONE
+        "jaanch-fail" -> Faisla.JAANCH_FAIL
+        else -> Faisla.CAPTCHA
+    }
+
+    fun jaanchFailLine(): String =
+        "Captcha check pura nahi ho paya bhai — captcha " +
+            "hai ye pakka nahi keh sakta (partial sach). " +
+            "Page wahi rakho, dobara bolo to phir check " +
+            "karunga."
+
+    fun jaanchFailJobLine(): String =
+        "jaanch-fail: captcha check pura nahi ho paya, " +
+            "captcha hai ye pakka nahi (partial sach) — " +
+            "kaam roka gaya, dobara koshish karo."
+}
+
+/** 2.4.3 L2 kinara 2: recheck tab/state mel — naya tab
+ * bana kar jaanch kabhi nahi; tab hi na raha ho to
+ * sach line ke saath false. */
+object Recheck243 {
+    fun recheckChale(
+        tabHai: Boolean, stateHai: Boolean, taskMel: Boolean,
+    ): Boolean = tabHai && stateHai && taskMel
+
+    fun tabNahiLine(): String =
+        "Captcha wala page/tab hi nahi raha bhai — dobara " +
+            "check nahi ho paya, solve hua ye pakka nahi " +
+            "keh sakta (partial sach). Browser tab me page " +
+            "khol kar phir check karo."
+}
+
+/** 2.4.3 L2 kinara 4: Browser create-fail ek sach line
+ * teeno jagah (factory onError, errorMessage, body) —
+ * timeout/profile/generic wajah alag, generic ek shabd
+ * sab jagah nahi. Body errorMessage se hi bolegi. */
+object BrowserError243 {
+    fun browserErrorLine(
+        timedOut: Boolean, profileSach: String,
+        error: Throwable?,
+    ): String = when {
+        timedOut ->
+            "Browser khulne me 15 second se zyada laga " +
+                "bhai (WebView provider atka) — Retry dabao, " +
+                "phir bhi aaye to WebView update jaancho."
+        profileSach.isNotBlank() -> profileSach
+        else -> Generic242.wajahLine("Browser banana", error)
+    }
 }

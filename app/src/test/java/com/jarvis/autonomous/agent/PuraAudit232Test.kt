@@ -86,7 +86,8 @@ class PuraAudit232Test {
             GeminiLivePolicy.voicePath(
                 hasKey = true, hasNet = true,
                 userStarted = true, liveEnabled = true))
-        assertTrue(GeminiLivePolicy.noNetLine().contains("net"))
+        assertTrue(GeminiBaat242.fallbackWajahLine(
+            GeminiBaat242.FallbackWajah.NO_NET).contains("net", true))
     }
 
     // ---- B4: search FixedRouting enforce ----

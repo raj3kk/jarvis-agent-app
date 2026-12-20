@@ -28,31 +28,58 @@ object JarvisCookieLogin {
 
     @Volatile private var multiProfileSupported: Boolean? = null
 
-    fun cookieManagerFor(profile: String = EkStrip236.LOGIN_PROFILE): CookieManager {
+    /** Aakhri jar jaanch fail hui thi — sachLine wahi bolegi,
+     * purani supported haalat se jhootha daava nahi. */
+    @Volatile private var jarJaanchFail: Boolean = false
+
+    /**
+     * 2.4.3 L2 fail-closed: jar pakka na mile to null —
+     * default jar par chupke kabhi nahi. Guest +
+     * (exception | multi-na-ho | galat naam) = null;
+     * login + exception (multi pakka nahi) = null;
+     * login + multi sach me nahi = default jar (ek jar
+     * sach, line kayam). Faisla Profile243.jarChale.
+     */
+    fun cookieManagerFor(
+        profile: String = EkStrip236.LOGIN_PROFILE
+    ): CookieManager? {
         if (!EkStrip236.validProfile(profile)) {
-            // Galat naam wala jar banana hi nahi — default jar
-            // + sach, taaki caller galti pakde, session na ghule.
-            profileJarSach = "galat profile naam '$profile' — default jar"
-            return CookieManager.getInstance()
+            jarJaanchFail = true
+            profileJarSach = "galat profile naam '$profile' — " +
+                "jar band (jaanch-fail, default jar nahi chhua)"
+            return null
         }
         return try {
             val supported = androidx.webkit.WebViewFeature
                 .isFeatureSupported(
                     androidx.webkit.WebViewFeature.MULTI_PROFILE)
             multiProfileSupported = supported
-            if (supported) {
+            if (!com.jarvis.autonomous.agent.Profile243
+                    .jarChale(profile, supported)) {
+                jarJaanchFail = true
+                profileJarSach = "multi-profile nahi — guest jar " +
+                    "band (jaanch-fail, default/login jar nahi " +
+                    "chhua; guest alag nahi rahega)"
+                null
+            } else if (supported) {
+                jarJaanchFail = false
                 profileJarSach = "profile=$profile jar"
                 androidx.webkit.ProfileStore.getInstance()
                     .getOrCreateProfile(profile).cookieManager
             } else {
+                // Sirf login + multi sach me nahi: ek hi jar.
+                jarJaanchFail = false
                 profileJarSach =
                     "multi-profile nahi — default jar (guest alag nahi rahega)"
                 CookieManager.getInstance()
             }
         } catch (e: Exception) {
-            // Fail chup nahi: sach flag me wajah, jar default.
-            profileJarSach = "profile=$profile jar fail (${e.javaClass.simpleName}) — default jar"
-            CookieManager.getInstance()
+            // Jaanch fail: multi pakka nahi, dono band.
+            jarJaanchFail = true
+            profileJarSach = "profile=$profile jar jaanch-fail " +
+                "(${e.javaClass.simpleName}) — jar band, " +
+                "default jar nahi chhua (partial sach)"
+            null
         }
     }
 
@@ -62,6 +89,7 @@ object JarvisCookieLogin {
      * Jar abhi chhua hi na ho to daava nahi — pehle jar lo.
      */
     fun sachLine(): String {
+        if (jarJaanchFail) return profileJarSach
         val supported = multiProfileSupported
             ?: return "Profile jar abhi check nahi hua bhai."
         return EkStrip236.profileFailSachLine(
@@ -71,7 +99,8 @@ object JarvisCookieLogin {
     }
 
     fun flush(profile: String = EkStrip236.LOGIN_PROFILE) {
-        runCatching { cookieManagerFor(profile).flush() }
+        // Jar band (null) = no-op, default jar flush nahi.
+        runCatching { cookieManagerFor(profile)?.flush() }
     }
 
     /** Dono jar flush — guest cookie bhi disk par pakki,
@@ -82,7 +111,8 @@ object JarvisCookieLogin {
     }
 
     private fun rawCookies(url: String, profile: String): String =
-        runCatching { cookieManagerFor(profile).getCookie(url) ?: "" }
+        // Jar band (null) = khaali, dusre jar se padhna nahi.
+        runCatching { cookieManagerFor(profile)?.getCookie(url) ?: "" }
             .getOrDefault("")
 
     /**
@@ -135,7 +165,8 @@ object JarvisCookieLogin {
         val names = BrowserSignInPolicy.cookieNames(
             rawCookies(url, profile))
         if (names.isEmpty()) return 0
-        val cm = cookieManagerFor(profile)
+        // Jar band (null) = 0, default jar ke cookie nahi mitege.
+        val cm = cookieManagerFor(profile) ?: return 0
         for (name in names) {
             runCatching {
                 cm.setCookie(url, "$name=; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/")

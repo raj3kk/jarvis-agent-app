@@ -1,5 +1,50 @@
 # APP_NOTES — Jarvis
 
+## 2.4.3-PRO (vc193) — confirmation1 kami band + kinare (2026-12-20)
+Delivered != phone-verified. Install OVER 2.4.2, kabhi uninstall nahi.
+- Confirmation1 naam wale band (code+test, phone baki): pending
+  greeting har refusal/abort par saaf (stale salaam nahi),
+  FallbackWajah 8/8 asal caller (purani wajah line gayi),
+  captcha jaanch-fail par captcha daava nahi partial sach,
+  STOP tick asal ruka saboot par hi, key khana Command launch
+  screen par bhi, nayi key par purana Live session band naya
+  session greeting, checklist 89 item (2.3.5 16=18 tick-item,
+  2.3.6 slash/plus vidhi se 37, login teen alag tick), popup/
+  cookie/bahari-tab fail-closed, consent reset har screen,
+  fail banner rang haalat se (fail par hari safalta nahi).
+- P2 kinare: browse-null FAILED sach, recheck naya tab nahi,
+  browser create-fail asal wajah, token expiry seema mel 30s,
+  gh token rok/log seema {10,} mel, stuck-jaanch har second
+  screen par, app peeche/screen band ho to 5 second antar
+  (battery), stuck pehchan me adhiktam 5s extra deri —
+  partial naam se.
+- Consent asal record: encrypted vault me tarikh/source/
+  version, save+readback safal baad hi, nayi key par purana
+  record saaf, backfill kabhi nahi, AiStudio bina consent
+  source save refuse. liveStartFail line boli bhi jati hai
+  (fallback awaaz, Live prompt me nahi). Swara simta:
+  case-naap 31 file/242 hit, -i naap 33/338 (2.4.2 31/249,
+  33/344) — partial naam se, asal fallback kayam.
+- Bache partial naam se: R7 badi file aur kaatna, A3 token
+  hub lane/Gemini awaaz stream/GCP setup, A4 canvas/blur
+  phone-check, battery garam/idle phone naap, support
+  backend jawab app me, download hosting faisla user pending
+  (public bina haan nahi), Signin consent-reset retry kinara,
+  text/unknown captcha card false-positive kinara,
+  LiveChat fallback latch/queue bypass, chupWajah238
+  tautology, Battery240 + SkillMdImporter/SoM1780/
+  HinglishEvalSet/StallDetector caller-dead policy,
+  selling line "Awaaz Swara hai" purana sach, BrowserSetup
+  default-jar accept-setting touch, banner duplicate line,
+  purana Live onEnded der-se naye session band kinara,
+  pre-line TTS overlap kinara, async-start STOP tick miss
+  (jhootha tick nahi) kinara.
+- Phone proof baki naam se: Command par key khana dikha,
+  key dala Gemini boli, Achernar awaaz, message=awaaz, STOP
+  asal ruka tick, checklist 89 screen, login teen alag tick,
+  consent record tarikh line, live-fail awaaz suni, captcha
+  visible + purani list — delivered != phone-verified.
+
 ## 2.4.2-PRO (vc192) — Gemini bole + phone-test checklist (2026-12-20)
 Delivered != phone-verified. Install OVER 2.4.1, kabhi uninstall nahi.
 - 21:25 Gemini bolna jad fix: key save par Live start trigger

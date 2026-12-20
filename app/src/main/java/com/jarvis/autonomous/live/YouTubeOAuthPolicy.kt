@@ -16,7 +16,9 @@ object YouTubeOAuthPolicy {
         !hasToken -> SetupState.NOT_SETUP
         // expiry=0 = samay likha hi nahi, getValid null
         // deta hai — READY jhooth tha, EXPIRED sach.
-        expiryMs <= nowMs -> SetupState.EXPIRED
+        // 2.4.3 L2 seema mel: isValid/Token241 wali
+        // now+30s seema hi, aakhri 30s READY jhooth band.
+        expiryMs <= nowMs + 30_000L -> SetupState.EXPIRED
         SCOPE_FORCE_SSL in scopes -> SetupState.READY_WRITE
         SCOPE_READONLY in scopes -> SetupState.READY_READ
         else -> SetupState.NEEDS_GCP
@@ -29,7 +31,7 @@ object YouTubeOAuthPolicy {
         SetupState.NEEDS_GCP -> "YouTube access adhoora hai — GCP setup kadam pure karke dobara Connect karo."
         SetupState.READY_READ -> "YouTube juda hai${if (email.isNotBlank()) " ($email)" else ""} — chat padhna + chatId auto chalega. Chat likhna/broadcast ke liye Kadam B access do."
         SetupState.READY_WRITE -> "YouTube juda hai${if (email.isNotBlank()) " ($email)" else ""} — chat + broadcast dono ka access hai."
-        SetupState.EXPIRED -> "YouTube token expire ho gaya — dobara Connect karo. Stream band nahi hoga."
+        SetupState.EXPIRED -> "YouTube token expire ho gaya/hone wala hai — dobara Connect karo. Stream band nahi hoga."
     }
 
     /** HTTP code + Google reason -> Hinglish sach. Body kabhi UI me nahi. */

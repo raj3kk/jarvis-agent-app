@@ -2,10 +2,14 @@ package com.jarvis.autonomous.agent
 
 /**
  * 2.3.0 jod (2026-12-19 21:36 IST) — Supervisor: kaam chalte hue
- * har second check kahin fasa to nahi, update rahe kya kiya/
- * karega, ruke to turant solution khud nikaal aage badhe.
- * Idle fetch 0 wala purana niyam kayam: har-second check SIRF
- * kaam chalte hue, idle me kuch nahi chalega (battery/heat).
+ * check kahin fasa to nahi, update rahe kya kiya/karega,
+ * ruke to turant solution khud nikaal aage badhe.
+ * Idle fetch 0 wala purana niyam kayam: check SIRF kaam
+ * chalte hue, idle me kuch nahi chalega (battery/heat).
+ * 2.4.3 L2 shabd sach: har second check screen par; app
+ * peeche/screen band ho to 5 second antar (battery),
+ * stuck pehchan me adhiktam 5s extra deri — partial
+ * naam se. Behaviour wahi, sirf daava-shabd sach.
  * Live screen par likhna: status/transcript turant screen par.
  */
 object WorkSupervisorPolicy {

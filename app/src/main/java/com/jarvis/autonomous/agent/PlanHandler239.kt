@@ -450,12 +450,12 @@ object TrainedSach239 {
             Regex("AIza[0-9A-Za-z_-]{20,}").containsMatchIn(text) ||
                 Regex("\\bsk-[A-Za-z0-9_-]{16,}").containsMatchIn(text) ||
                 // 2.4.1 aur key roop: GitHub/AWS/Slack/Bearer.
-                // 2.4.2 P2-6 partial kinara naam se: gh*_ ke
-                // baad 19 ya kam akshar = rok nahi (asal
-                // token 36+; chhota tukda rokne se aam baat
-                // atkegi) — cardSaaf wahan 6+ par mask karta
-                // hai, dikhne wala leak band hai.
-                Regex("\\bgh[pousr]_[A-Za-z0-9]{20,}").containsMatchIn(text) ||
+                // 2.4.3 L2 seema mel {10,}: gh*_ ke baad
+                // 10+ akshar = rok (9 ya kam = rok nahi,
+                // cardSaaf 6+ par mask karta hai). Aadha
+                // token bhi share layak nahi; aam Hinglish
+                // is roop me aata nahi.
+                Regex("\\bgh[pousr]_[A-Za-z0-9]{10,}").containsMatchIn(text) ||
                 Regex("\\bgithub_pat_[A-Za-z0-9_]{20,}").containsMatchIn(text) ||
                 Regex("\\bAKIA[A-Z0-9]{16}\\b").containsMatchIn(text) ||
                 Regex("\\bxox[baprs]-[A-Za-z0-9-]{10,}").containsMatchIn(text) ||

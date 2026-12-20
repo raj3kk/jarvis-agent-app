@@ -164,6 +164,7 @@ import com.jarvis.autonomous.BuildConfig
 import com.jarvis.autonomous.R
 import com.jarvis.autonomous.agent.BrainMediaPolicy
 import com.jarvis.autonomous.agent.GeminiBaat242
+import com.jarvis.autonomous.data.ApiKeyConsentRecord243
 import com.jarvis.autonomous.data.PhoneTest242
 import com.jarvis.autonomous.agent.BrainOutcome
 import com.jarvis.autonomous.agent.JarvisBrain
@@ -2028,6 +2029,15 @@ fun CommandCenterScreen(
     Column(
         modifier = Modifier.fillMaxSize()
     ) {
+        // 2.4.3 L3: key khana Command launch par sabse
+        // upar — key blank ho tab pura card, key lagi ho
+        // tab chhoti sach line. Home wala pura card kayam.
+        // 1.68 chat-only niyam se takrao naam se: user ka
+        // key-khana order upar hai (AUDIT_A item 5).
+        val commandKeyPrefs = remember {
+            JarvisPreferences(whiteboardContext)
+        }
+        GeminiKeyCard242(commandKeyPrefs, commandLaunch = true)
         // 1.4.3: the whole content above the input bar scrolls as
         // ONE column — previously only the chat LazyColumn scrolled
         // (weight 1f) while the fixed header/avatar/cards squeezed
@@ -3946,7 +3956,17 @@ fun AiBrainSettingsScreen(
     // 2.3.9 checker M3: yahan bhi ApiKeyConsent239 gate —
     // nayi/badli key consent bina save nahi. SHOW toggle
     // hata diya: saved key screen par kabhi nahi dikhegi.
-    var keyConsent by remember { mutableStateOf(false) }
+    // 2.4.3 L3: default tick asal record+key par hi;
+    // nayi key text par reset, Save ke baad har haal reset.
+    var consentRecord by remember {
+        mutableStateOf(prefs.apiKeyConsent())
+    }
+    var keyConsent by remember {
+        mutableStateOf(
+            ApiKeyConsentRecord243.defaultTick(
+                prefs.apiKeyConsent(),
+                prefs.apiKey.isNotBlank()))
+    }
     var modelName by remember { mutableStateOf(prefs.modelName) }
     var languageMode by remember { mutableStateOf(prefs.languageMode) }
     var personaPrompt by remember { mutableStateOf(prefs.personaPrompt) }
@@ -3969,11 +3989,17 @@ fun AiBrainSettingsScreen(
     var liveOn by remember { mutableStateOf(prefs.liveModeEnabled) }
     var liveTouched by remember { mutableStateOf(false) }
     var liveGateMessage by remember { mutableStateOf("") }
+    var liveGateHaalat by remember {
+        mutableStateOf(Banner243.Haalat.SAFAL)
+    }
     var visionMode by remember { mutableStateOf(prefs.visionModeEnabled) }
     var autoAnnounceNotifs by remember { mutableStateOf(prefs.autoAnnounceNotifications) }
     // R1: no max-steps state — the loop is budget-gated now.
     var stepDelay by remember { mutableFloatStateOf(prefs.stepDelayMs.toFloat()) }
     var saveBanner by remember { mutableStateOf("") }
+    var saveBannerHaalat by remember {
+        mutableStateOf(Banner243.Haalat.SAFAL)
+    }
     // Captured at composition level for use inside onClick handlers
     // (CompositionLocals cannot be read inside a non-composable lambda).
     val aiBrainContext = LocalContext.current
@@ -4134,10 +4160,13 @@ fun AiBrainSettingsScreen(
         // offline chat. A model downloaded by an older build stays
         // as a dead file in filesDir/models/ (never read again).
 
-        // Swara cloud voice (1.4.12, primary): Microsoft Edge
-        // Read-Aloud hi-IN-SwaraNeural — free, no key, internet
-        // needed; offline/airplane me system voice bolti hai.
-        // Koi model setup/reset nahi (koi bundled model nahi).
+        // Swara cloud voice (1.4.12): Microsoft Edge
+        // Read-Aloud hi-IN-SwaraNeural — free, no key,
+        // internet needed. 2.4.3 L3 sach: primary Gemini
+        // Live hai, Swara fallback awaaz hai wajah ke
+        // saath; offline/fail par system voice. Ek hi
+        // control yahi card me (neeche duplicate toggle
+        // hata). Asal fallback rasta chheda nahi.
         run {
             val swaraScope = rememberCoroutineScope()
             var swaraProgress by remember { mutableStateOf("") }
@@ -4162,23 +4191,54 @@ fun AiBrainSettingsScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = "Swara Voice — hi-IN-SwaraNeural (Primary)",
+                        text = "Swara Voice — hi-IN-SwaraNeural (fallback awaaz)",
                         fontWeight = FontWeight.Bold,
                         fontSize = 13.sp
                     )
                     Text(
-                        text = "Jarvis ki ek hi awaaz: Swara Hindi female cloud voice — bina key, bina quota, sirf internet se; streaming, isliye pehli awaaz turant bajti hai. Offline/airplane me ya 3 baar lagatar fail par system voice bolti hai (alag awaaz) — Jarvis kabhi silent nahi rehta. Swara OFF par bhi system voice bolti hai.",
+                        text = "Primary awaaz Gemini Live hai bhai (Achernar, key lagi ho tab). Swara Hindi female cloud voice fallback hai — Live na chale tab wajah ke saath yahi bolegi; bina key, bina quota, sirf internet se. Offline/airplane me ya 3 baar lagatar fail par system voice bolti hai (alag awaaz) — Jarvis kabhi silent nahi rehta. Swara OFF par fallback system voice bolegi.",
                         fontSize = 12.sp
                     )
                     Text(
                         text = if (swaraOn) {
-                            "Status: Swara ON — ab Jarvis isi awaaz me bolega (internet chahiye)."
+                            "Status: Swara ON — fallback ke liye taiyaar hai (internet chahiye); Live chale to Gemini bolegi."
                         } else {
-                            "Status: Swara OFF — ab Jarvis system voice me bolega (kabhi silent nahi)."
+                            "Status: Swara OFF — fallback system voice bolegi (kabhi silent nahi); Live chale to Gemini bolegi."
                         },
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold
                     )
+                    // Ek hi Swara control yahi hai.
+                    Row(
+                        verticalAlignment =
+                            Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "Swara fallback awaaz",
+                            fontSize = 12.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Switch(
+                            checked = swaraOn,
+                            onCheckedChange = { on ->
+                                swaraOn = on
+                                prefs.swaraEnabled = on
+                                JarvisStateRepository
+                                    .setSwaraEnabled(on)
+                                if (on) {
+                                    SwaraTtsClient.clearLatch(
+                                        "swara-toggle-on")
+                                    swaraProgress =
+                                        "Swara ON ✅ — " +
+                                        "fallback taiyaar hai."
+                                } else {
+                                    swaraProgress =
+                                        "Swara OFF — fallback " +
+                                        "system voice bolegi."
+                                }
+                            }
+                        )
+                    }
                     if (swaraLatched) {
                         Text(
                             text = "Swara bol nahi pa raha — 3 baar lagatar fail hone par system voice bol rahi hai. Test Voice dabao — Swara dobara try hoga.",
@@ -4189,19 +4249,6 @@ fun AiBrainSettingsScreen(
                     }
                     if (swaraProgress.isNotBlank()) {
                         Text(swaraProgress, fontSize = 12.sp)
-                    }
-                    Button(
-                        enabled = !swaraWorking,
-                        onClick = {
-                            swaraOn = true
-                            prefs.swaraEnabled = true
-                            JarvisStateRepository.setSwaraEnabled(true)
-                            SwaraTtsClient.clearLatch("swara-toggle-on")
-                            swaraProgress = "Swara ON ✅ — ab Jarvis Swara awaaz me bolega."
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Use Swara Voice")
                     }
                     Button(
                         enabled = !swaraWorking,
@@ -4321,6 +4368,10 @@ fun AiBrainSettingsScreen(
             com.jarvis.autonomous.agent.ApiKeyConsent239
                 .sachLine(prefs.apiKey.isNotBlank()),
             fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        Text(
+            ApiKeyConsentRecord243.sachLine(
+                consentRecord, prefs.apiKey.isNotBlank()),
+            fontSize = 12.sp)
         Row(verticalAlignment = Alignment.CenterVertically) {
             androidx.compose.material3.Checkbox(
                 checked = keyConsent,
@@ -4340,7 +4391,14 @@ fun AiBrainSettingsScreen(
         }
         OutlinedTextField(
             value = apiKey,
-            onValueChange = { apiKey = it },
+            onValueChange = {
+                apiKey = it
+                // Nayi/badli key text par tick reset —
+                // purana record purani key ka tha.
+                keyConsent = ApiKeyConsentRecord243
+                    .tickAfterKeyEdit(
+                        keyConsent, it, prefs.apiKey)
+            },
             // 2.4.2 P0: saaf label — Gemini chuna ho to
             // wahi shabd jo pehli screen ke khane par hai.
             label = {
@@ -4426,12 +4484,8 @@ fun AiBrainSettingsScreen(
                     checked = confirmSensitive,
                     onCheckedChange = { confirmSensitive = it }
                 )
-                SettingToggleRow(
-                    title = "Swara Voice — hi-IN-SwaraNeural (cloud, Hindi)",
-                    subtitle = "Jarvis ki ek hi awaaz, cloud se (bina key/quota, internet chahiye; OFF par system voice bolegi)",
-                    checked = swaraOn,
-                    onCheckedChange = { swaraOn = it }
-                )
+                // Swara ka ek hi control upar wale card me
+                // hai (2.4.3 L3 duplicate toggle simta).
                 // 1.4.17: Live mode — Gemini real-time baat-cheet.
                 // Directly after the Swara row. Gates run on the
                 // flip itself (toggle stays OFF with a message):
@@ -4470,6 +4524,8 @@ fun AiBrainSettingsScreen(
                                                     JarvisStateRepository
                                                         .micLoopEnabled
                                                         .value))
+                            liveGateHaalat =
+                                Banner243.Haalat.FAIL
                         } else {
                             liveOn = true
                             liveGateMessage = ""
@@ -4477,7 +4533,17 @@ fun AiBrainSettingsScreen(
                     }
                 )
                 if (liveGateMessage.isNotBlank()) {
-                    Text(liveGateMessage, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        liveGateMessage, fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = when (liveGateHaalat) {
+                            Banner243.Haalat.SAFAL ->
+                                JarvisTheme.Success
+                            Banner243.Haalat.FAIL ->
+                                JarvisTheme.Error
+                            Banner243.Haalat.PARTIAL ->
+                                JarvisTheme.Accent
+                        })
                 }
                 // 2.3.2 user jod 07:37: Live awaaz chunav — 30
                 // awaaz, pasandeeda aage. Chunav turant save,
@@ -4499,6 +4565,8 @@ fun AiBrainSettingsScreen(
                                     liveGateMessage =
                                         "Awaaz $v set ho gayi bhai — " +
                                         "agla Live isi me bolega."
+                                    liveGateHaalat =
+                                        Banner243.Haalat.SAFAL
                                 }) {
                                     Text(
                                         if (v == liveVoice) "✓ $v" else v,
@@ -4561,12 +4629,25 @@ fun AiBrainSettingsScreen(
                 // turant shuru + greeting (pehli screen
                 // wale khane jaisa hi trigger yahan bhi).
                 var keyGreeting = false
+                // 2.4.3 L3 banner ek sach: rok/readback/
+                // live/record fail me se kuch bhi ho to
+                // banner wahi wajah line PARTIAL rang me,
+                // success banner kabhi nahi (contains-
+                // shart gayi, faisla Banner243).
+                var rokLine243: String? = null
+                var readbackLine243: String? = null
+                var recordLine243: String? = null
+                var liveLine243: String? = null
+                val consentDiya243 = keyConsent
                 if (keyBadli && !com.jarvis.autonomous.agent
-                        .ApiKeyConsent239.saveChale(keyConsent)) {
-                    liveGateMessage = com.jarvis.autonomous.agent
+                        .ApiKeyConsent239
+                        .saveChale(consentDiya243)) {
+                    rokLine243 = com.jarvis.autonomous.agent
                         .ApiKeyConsent239.rokLine() +
                         " Key save nahi hui bhai, baki settings " +
                         "save ho gaye."
+                    liveGateMessage = rokLine243.orEmpty()
+                    liveGateHaalat = Banner243.Haalat.PARTIAL
                 } else if (selectedProvider != AiProvider.BRAIN || apiKey.isNotBlank()) {
                     prefs.apiKey = apiKey
                     // 2.3.2 bug 08:22: save sach verify —
@@ -4574,13 +4655,41 @@ fun AiBrainSettingsScreen(
                     val readbackOk = com.jarvis.autonomous.agent
                         .LiveKey232.saveOk(apiKey, prefs.apiKey)
                     if (!readbackOk) {
-                        liveGateMessage = com.jarvis.autonomous
+                        readbackLine243 = com.jarvis.autonomous
                             .agent.LiveKey232.saveFailLine()
-                    } else if (keyBadli &&
+                        liveGateMessage = readbackLine243.orEmpty()
+                        liveGateHaalat = Banner243.Haalat.PARTIAL
+                    } else {
+                        // Consent asal record: save+readback
+                        // safal ke baad hi, source settings.
+                        // Nayi key ho ya record hi na ho
+                        // (purani key par tick+Save se record
+                        // bane, backfill bina haan kabhi
+                        // nahi) tab record likho.
+                        if (apiKey.isNotBlank() &&
+                            (keyBadli ||
+                                prefs.apiKeyConsent() == null) &&
+                            ApiKeyConsentRecord243
+                                .recordBanega(
+                                    consentDiya =
+                                        consentDiya243,
+                                    saveSafal = true,
+                                    readbackOk = true,
+                                    source = "settings") &&
+                            !prefs.recordApiKeyConsent(
+                                "settings")) {
+                            recordLine243 =
+                                "Key save ho gayi bhai, par " +
+                                "consent record nahi ban " +
+                                "paya — tick karke dobara " +
+                                "Save kar do."
+                        }
+                        consentRecord = prefs.apiKeyConsent()
+                        if (keyBadli &&
                         selectedProvider == AiProvider.GEMINI &&
                         GeminiBaat242.saveKeBaadAction(
                             fieldBlank = apiKey.isBlank(),
-                            consentDiya = keyConsent,
+                            consentDiya = consentDiya243,
                             readbackOk = readbackOk,
                         ) == GeminiBaat242.SaveAction
                             .LIVE_GREETING_START &&
@@ -4591,8 +4700,11 @@ fun AiBrainSettingsScreen(
                         prefs.liveModeEnabled = true
                         liveGateMessage =
                             GeminiBaat242.saveSafalLine()
+                        liveGateHaalat =
+                            Banner243.Haalat.SAFAL
                         PhoneTest242.signal(
                             aiBrainContext, "key_dala")
+                        }
                     }
                 }
                 prefs.modelName = modelName
@@ -4652,23 +4764,52 @@ fun AiBrainSettingsScreen(
                             aiBrainContext.startService(liveIntent)
                         }
                     }.isSuccess
-                    if (!liveShuru) {
-                        // Checker B2-bacha-sach: ek hi sach —
-                        // gate line, banner, chat teeno fail
-                        // line; "abhi bolegi" virodh nahi.
-                        val failLine = com.jarvis.autonomous
+                    if (!liveShuru && keyGreeting) {
+                        // Checker B2-bacha-sach + 2.4.3 L3:
+                        // ek hi sach — gate line, banner,
+                        // chat, awaaz chaaron fail line;
+                        // awaaz intent bhi fail ho to line
+                        // sach badlo, vaada jhooth nahi.
+                        var failLine = com.jarvis.autonomous
                             .agent.GeminiBaat242
                             .liveStartFailLine()
-                        saveBanner = failLine
+                        if (!liveStartFailBolo243(
+                                aiBrainContext, failLine)) {
+                            failLine = Banner243
+                                .liveFailAwaazFailLine()
+                        }
+                        liveLine243 = failLine
                         liveGateMessage = failLine
+                        liveGateHaalat =
+                            Banner243.Haalat.PARTIAL
                         JarvisStateRepository.addChatMessage(
                             "Jarvis", failLine)
+                    } else if (!liveShuru) {
+                        // Live toggle wala start fail —
+                        // banner partial sach, success nahi.
+                        liveLine243 =
+                            "Settings save ho gaye bhai, par " +
+                            "Live shuru nahi ho paya — app " +
+                            "khula rakh ke Live on karo."
+                        liveGateMessage = liveLine243.orEmpty()
+                        liveGateHaalat =
+                            Banner243.Haalat.PARTIAL
                     }
                 }
-                if (saveBanner.isEmpty() ||
-                    !saveBanner.contains("Live abhi shuru nahi")) {
-                    saveBanner = "Settings Saved & Applied Successfully ✅"
-                }
+                // Banner faisla ek jagah (Banner243):
+                // rok/readback/live/record fail par wahi
+                // wajah line, success sirf sab-sach par.
+                saveBannerHaalat = Banner243.settingsHaalat(
+                    rok = rokLine243 != null,
+                    readbackFail = readbackLine243 != null,
+                    liveFail = liveLine243 != null,
+                    recordFail = recordLine243 != null)
+                saveBanner = Banner243.settingsLine(
+                    rokLine243, readbackLine243,
+                    liveLine243, recordLine243)
+                // Consent ek Save ke liye hai — har haal
+                // me Save ke baad tick reset.
+                keyConsent = false
             },
             modifier = Modifier.fillMaxWidth(),
             colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
@@ -4677,7 +4818,17 @@ fun AiBrainSettingsScreen(
         }
 
         if (saveBanner.isNotEmpty()) {
-            Text(saveBanner, color = JarvisTheme.Success, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            Text(
+                saveBanner, fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                color = when (saveBannerHaalat) {
+                    Banner243.Haalat.SAFAL ->
+                        JarvisTheme.Success
+                    Banner243.Haalat.FAIL ->
+                        JarvisTheme.Error
+                    Banner243.Haalat.PARTIAL ->
+                        JarvisTheme.Accent
+                })
         }
 
         // 1.4.2: "Gemini lagane ke baad bhi kaam nahi karta" had

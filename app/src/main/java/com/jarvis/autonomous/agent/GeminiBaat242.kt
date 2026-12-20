@@ -180,4 +180,162 @@ object GeminiBaat242 {
     /** Pehla audio frame signal ek hi baar jaye. */
     fun pehlaFrameSignal(pehleSignalHua: Boolean): Boolean =
         !pehleSignalHua
+
+    // ---- 2.4.3 L1: pending greeting / STOP tick / restart /
+    // liveStartFail awaaz — pure faisle, har ek ka asal
+    // service caller (caller-dead = tick nahi). ----
+
+    enum class PendingGreetingEvent {
+        /** Start refusal: task/no-net/no-key/mic/cooldown. */
+        REFUSAL,
+        /** Async abort: gen badla/live band/task beech me/
+         *  snapshot-record-track-arbiter fail. */
+        ABORT,
+        /** Naya session setupComplete — greeting bolo. */
+        SETUP_COMPLETE,
+        /** Session band (stopLiveInternal har rasta). */
+        STOP,
+        /** Already-live: greeting send fail / setup baki —
+         *  pending usi session ke setupComplete ka hai,
+         *  isliye jaisa hai waisa rahe. */
+        ALREADY_LIVE_RAHE,
+    }
+
+    /** Pending greeting nahi hai — generation token khaali. */
+    const val PENDING_GREETING_NONE: Long = -1L
+
+    /**
+     * 2.4.3 jad fix + checker M3: pending greeting sirf
+     * usi start-generation ka hai jiske liye set hua
+     * ([currentGen] = pending kis gen se bandha hai,
+     * [PENDING_GREETING_NONE] = pending hai hi nahi).
+     * Refusal/abort sirf APNI generation ki pending saaf
+     * kare — STOP-ke-baad-turant-START par purana coroutine
+     * gen-mismatch abort se nayi generation ki greeting
+     * saaf kar deta tha, salaam gayab. Stop/setupComplete
+     * hamesha saaf (band session / bol chuka greeting
+     * bacha na rahe). Already-live send-fail par bacha
+     * rahe (setupComplete abhi aana hai, stop saaf karega)
+     * — aur pending tha hi nahi to naya bhi nahi banta.
+     */
+    fun pendingGreetingGenAfter(
+        currentGen: Long,
+        eventGen: Long,
+        event: PendingGreetingEvent,
+    ): Long = when (event) {
+        PendingGreetingEvent.ALREADY_LIVE_RAHE -> currentGen
+        PendingGreetingEvent.STOP,
+        PendingGreetingEvent.SETUP_COMPLETE ->
+            PENDING_GREETING_NONE
+        PendingGreetingEvent.REFUSAL,
+        PendingGreetingEvent.ABORT ->
+            if (currentGen == eventGen)
+                PENDING_GREETING_NONE else currentGen
+    }
+
+    /**
+     * Checker M2: Live start coroutine asal me chal raha
+     * hai ya nahi. [inFlightGen] = chal rahe start ki
+     * generation (-1 = koi start nahi), [currentGen] =
+     * ab ki liveStartGen. Purana start STOP/restart se
+     * gen peeche reh gaya ho to wo abort hone wala hai,
+     * chal raha nahi gina jayega — naya start uske
+     * khatam hone ka intezaar kiye bina chal sakta hai,
+     * aur purana coroutine gen-check par khud rukega.
+     */
+    fun liveStartChalRaha(
+        inFlightGen: Long,
+        currentGen: Long,
+    ): Boolean = inFlightGen >= 0L && inFlightGen == currentGen
+
+    /**
+     * Start coroutine khatam: inFlight nishaan sirf apni
+     * generation ka saaf ho. Purana (abort hua) coroutine
+     * der se khatam hoke naye start ka nishaan saaf kar
+     * de to dobara double-start ka darwaza khul jayega.
+     */
+    fun liveStartInFlightKhatam(
+        currentInFlightGen: Long,
+        khatamGen: Long,
+    ): Long =
+        if (currentInFlightGen == khatamGen)
+            PENDING_GREETING_NONE else currentInFlightGen
+
+    /**
+     * 2.4.3: nayi key greeting + Live pehle se chal raha ho
+     * to purana session (purani key par bandha) band karke
+     * naya session nayi key se — greeting purani key se
+     * kabhi nahi, nayi key galat ho to salaam jhooth nahi.
+     * Checker M2: async-start window (liveActive=false,
+     * session=null, start coroutine chal raha) bhi restart
+     * hai — warna dusra startLive launch hoke dono
+     * coroutine session banayenge, pehla leak hoga.
+     * Restart ka stop gen badha ke purana start abort
+     * karta hai, ek hi naya start nayi key se chalta hai.
+     */
+    fun nayiKeyRestartChahiye(
+        keyGreeting: Boolean,
+        liveActive: Boolean,
+        liveSessionHai: Boolean,
+        liveStartInFlight: Boolean = false,
+    ): Boolean =
+        keyGreeting &&
+            (liveActive || liveSessionHai || liveStartInFlight)
+
+    /**
+     * 2.4.3 STOP tick sach: tick asal ruka par hi, iraade
+     * par nahi. STOP_TASK tabhi jab kaam tha, Executor
+     * command tha, ya bol raha tha aur stop ne roka.
+     * Teeno nahi to STOP dabna tick nahi hai.
+     */
+    fun stopTaskTickSach(
+        hadWork: Boolean,
+        hadExecutor: Boolean,
+        bolRoka: Boolean,
+    ): Boolean = hadWork || hadExecutor || bolRoka
+
+    /**
+     * STOP_LIVE tick tabhi jab pehle asal session tha.
+     * Settings me Live-off karke Save karna STOP tick
+     * nahi hai — wo toggle band hai, user STOP nahi.
+     */
+    fun stopLiveTickSach(
+        liveTha: Boolean,
+        settingsLiveOff: Boolean,
+    ): Boolean = liveTha && !settingsLiveOff
+
+    /**
+     * 2.4.3 liveStartFail awaaz: UI team ACTION_SPEAK_TEXT
+     * intent me ye extra bheje —
+     * putExtra(GeminiBaat242.EXTRA_SPEAK_ORIGIN,
+     * GeminiBaat242.SPEAK_ORIGIN_LIVE_START_FAIL).
+     * Naam/value yahi ek jagah hai, UI apna string na
+     * banaye.
+     */
+    const val EXTRA_SPEAK_ORIGIN = "extra_speak_origin"
+    const val SPEAK_ORIGIN_LIVE_START_FAIL = "live-start-fail"
+    const val SPEAK_ORIGIN_SPEAK_TEXT = "speak_text"
+
+    /**
+     * ACTION_SPEAK_TEXT origin allowlist: sirf
+     * live-start-fail aur speak_text. Kuch aur (ya khaali)
+     * aaye to purana speak_text sach — koi bahari origin
+     * Live-suppress bypass ya fallback force nahi karega.
+     */
+    fun speakTextOriginSach(raw: String?): String =
+        when (raw?.trim()) {
+            SPEAK_ORIGIN_LIVE_START_FAIL ->
+                SPEAK_ORIGIN_LIVE_START_FAIL
+            else -> SPEAK_ORIGIN_SPEAK_TEXT
+        }
+
+    /**
+     * Live-start-fail line Live chalte hue bhi boli jaye
+     * (shown=spoken, chup kabhi nahi) — suppress bypass
+     * sirf isi origin par. speakWrapped origin wahi
+     * rahega, liveSpeakOrigin use Live prompt me nahi
+     * bhejta, fallback awaaz bolegi.
+     */
+    fun liveStartFailBypass(origin: String): Boolean =
+        origin == SPEAK_ORIGIN_LIVE_START_FAIL
 }

@@ -16,6 +16,7 @@ import com.jarvis.autonomous.agent.OwnLaneEngine
 import com.jarvis.autonomous.agent.PendingBrainTask
 import com.jarvis.autonomous.agent.SigninCoordinator
 import com.jarvis.autonomous.agent.SigninVerifyPolicy
+import com.jarvis.autonomous.data.ApiKeyConsentRecord243
 import com.jarvis.autonomous.data.JarvisPreferences
 import com.jarvis.autonomous.data.JarvisStateRepository
 import kotlinx.coroutines.CoroutineScope
@@ -51,6 +52,9 @@ class SigninActivity : Activity() {
     // nahi rukta, sirf key wala hissa rukta hai, sach line ke
     // saath). Consent baad me do to key kadam tab chalega.
     @Volatile private var keyConsentDiya = false
+    // 2.4.3 L3: key kadam ke baad tick reset ke liye
+    // checkbox ka reference (har haal reset).
+    private var consentBoxRef: CheckBox? = null
     private var secureReloadDone = false
 
     /** Per-provider haalat persist — screen band/process death
@@ -84,11 +88,21 @@ class SigninActivity : Activity() {
         }
         val prefs = JarvisPreferences(this)
         keyJob = scope.async {
-            withContext(Dispatchers.IO) {
-                runCatching {
-                    AiStudioKeyFetcher(this@SigninActivity, prefs)
-                        .verifyExistingOrFetch()
-                }.getOrNull() ?: (null to true)
+            try {
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        AiStudioKeyFetcher(
+                            this@SigninActivity, prefs)
+                            .verifyExistingOrFetch(
+                                "aistudio_signin")
+                    }.getOrNull() ?: (null to true)
+                }
+            } finally {
+                // Consent ek key kadam ke liye — safal ho
+                // ya fail, tick reset (dusri key bina nayi
+                // haan save nahi hogi).
+                keyConsentDiya = false
+                consentBoxRef?.isChecked = false
             }
         }
     }
@@ -115,6 +129,11 @@ class SigninActivity : Activity() {
             setPadding(24, 4, 24, 12)
             text = SigninVerifyPolicy.startLine() + "\n" +
                 SigninVerifyPolicy.keyConsentLine() + "\n" +
+                ApiKeyConsentRecord243.sachLine(
+                    JarvisPreferences(this@SigninActivity)
+                        .apiKeyConsent(),
+                    JarvisPreferences(this@SigninActivity)
+                        .apiKey.isNotBlank()) + "\n" +
                 OwnLaneEngine.profileSachLine()
         }
         val bandButton = Button(this).apply {
@@ -124,7 +143,14 @@ class SigninActivity : Activity() {
         // Checker M3 consent checkbox (ApiKeyConsent239 wahi
         // chetaavni jo Onboarding/Brain settings/MainActivity
         // settings par hai — signin rasta bhi ab usi gate se).
+        // 2.4.3 L3: default tick asal record+key par hi;
+        // record na ho to tick khaali, backfill nahi.
+        val signinPrefs = JarvisPreferences(this)
+        keyConsentDiya = ApiKeyConsentRecord243.defaultTick(
+            signinPrefs.apiKeyConsent(),
+            signinPrefs.apiKey.isNotBlank())
         val consentBox = CheckBox(this).apply {
+            isChecked = keyConsentDiya
             text = com.jarvis.autonomous.agent.ApiKeyConsent239
                 .consentLabel() + " (login ke baad API key khud " +
                 "ban ke set hogi)"
@@ -155,6 +181,7 @@ class SigninActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
         }
+        consentBoxRef = consentBox
         root.addView(stripView)
         root.addView(statusView)
         root.addView(consentBox)
