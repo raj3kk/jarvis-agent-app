@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 /**
  * 2.4.3 L1 (Live/service lane) behaviour test.
@@ -267,6 +268,64 @@ class Cycle243L1Test {
             liveTha = true, settingsLiveOff = true))
         assertFalse(GeminiBaat242.stopLiveTickSach(
             liveTha = false, settingsLiveOff = true))
+    }
+
+    @Test fun k3AsyncStartStopTickSach() {
+        // Checker k3: async start chal raha (liveActive
+        // false, session null, inFlight apni gen par) —
+        // user STOP asal me start abort karta hai, isliye
+        // liveTha sach aur asal-ruka tick milega.
+        val liveThaInFlight = false || false ||
+            GeminiBaat242.liveStartChalRaha(
+                inFlightGen = 5L, currentGen = 5L)
+        assertTrue(liveThaInFlight)
+        assertTrue(GeminiBaat242.stopLiveTickSach(
+            liveTha = liveThaInFlight,
+            settingsLiveOff = false))
+        // Koi start nahi (-1) ya purana start gen peeche
+        // (4<5, abort hone wala) — liveTha jhooth, tick
+        // nahi. Iraade par jhootha tick kabhi nahi.
+        assertFalse(GeminiBaat242.liveStartChalRaha(
+            inFlightGen = -1L, currentGen = 5L))
+        assertFalse(GeminiBaat242.liveStartChalRaha(
+            inFlightGen = 4L, currentGen = 5L))
+        assertFalse(GeminiBaat242.stopLiveTickSach(
+            liveTha = false || false ||
+                GeminiBaat242.liveStartChalRaha(
+                    inFlightGen = -1L, currentGen = 5L),
+            settingsLiveOff = false))
+        assertFalse(GeminiBaat242.stopLiveTickSach(
+            liveTha = false || false ||
+                GeminiBaat242.liveStartChalRaha(
+                    inFlightGen = 4L, currentGen = 5L),
+            settingsLiveOff = false))
+        // Settings Live-off Save par inFlight hote hue
+        // bhi tick nahi — toggle band user STOP nahi hai.
+        assertFalse(GeminiBaat242.stopLiveTickSach(
+            liveTha = liveThaInFlight,
+            settingsLiveOff = true))
+        // Caller wiring saboot: STOP_LIVE hisse me hi
+        // liveTha inFlight se banta hai (pure faisla
+        // akela kaafi nahi). Pehle service me
+        // liveStartChalRaha( kul 2 jagah tha, ab kam se
+        // kam 3 — teesri jagah yahi STOP wali hai.
+        val rel = "src/main/java/com/jarvis/autonomous/" +
+            "service/JarvisForegroundService.kt"
+        val svc = listOf(File(rel), File("app/$rel"),
+            File("../app/$rel")).firstOrNull { it.isFile }
+            ?.readText(Charsets.UTF_8)
+            ?: error("source not found: $rel")
+        assertTrue(
+            svc.split("liveStartChalRaha(").size - 1 >= 3)
+        val stopHissa = svc
+            .substringAfter("ACTION_STOP_LIVE ->")
+            .substringBefore("ACTION_STOP_TASK ->")
+        assertTrue(stopHissa.contains(
+            "liveStartChalRaha(\n" +
+                "                        " +
+                "liveStartInFlightGen, liveStartGen)"))
+        assertTrue(stopHissa.contains(
+            "settingsLiveOff = settingsLiveOff"))
     }
 
     @Test fun speakOriginAllowlistSirfDo() {

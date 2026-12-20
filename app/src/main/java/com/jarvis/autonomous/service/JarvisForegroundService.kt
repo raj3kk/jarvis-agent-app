@@ -2343,7 +2343,12 @@ class JarvisForegroundService : Service() {
                 // settings Live-off Save par tick kabhi nahi
                 // (Save pehle liveModeEnabled=false likhta
                 // hai, phir ye intent bhejta hai).
-                val liveTha = liveActive || liveSession != null
+                // 2.4.3 k3: async start chal raha ho to STOP
+                // asal me start abort karta hai — wo bhi
+                // asal-ruka hai, tick miss nahi hoga.
+                val liveTha = liveActive || liveSession != null ||
+                    GeminiBaat242.liveStartChalRaha(
+                        liveStartInFlightGen, liveStartGen)
                 val settingsLiveOff = !prefs.liveModeEnabled
                 stopLiveInternal(
                     GeminiLiveSession.EndKind.MANUAL, fallback = false

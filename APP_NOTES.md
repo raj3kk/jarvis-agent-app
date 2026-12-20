@@ -12,6 +12,11 @@ Delivered != phone-verified. Install OVER 2.4.2, kabhi uninstall nahi.
   2.3.6 slash/plus vidhi se 37, login teen alag tick), popup/
   cookie/bahari-tab fail-closed, consent reset har screen,
   fail banner rang haalat se (fail par hari safalta nahi).
+- Async-start STOP par bhi asal-ruka tick milta hai:
+  Live start chal raha ho (session abhi bana nahi) aur
+  user STOP dabaye to start abort hota hai aur
+  stop_ruka tick milta hai; settings Live-off Save par
+  tick ab bhi nahi (phone proof baki).
 - P2 kinare: browse-null FAILED sach, recheck naya tab nahi,
   browser create-fail asal wajah, token expiry seema mel 30s,
   gh token rok/log seema {10,} mel, stuck-jaanch har second
@@ -37,8 +42,7 @@ Delivered != phone-verified. Install OVER 2.4.2, kabhi uninstall nahi.
   selling line "Awaaz Swara hai" purana sach, BrowserSetup
   default-jar accept-setting touch, banner duplicate line,
   purana Live onEnded der-se naye session band kinara,
-  pre-line TTS overlap kinara, async-start STOP tick miss
-  (jhootha tick nahi) kinara.
+  pre-line TTS overlap kinara.
 - Phone proof baki naam se: Command par key khana dikha,
   key dala Gemini boli, Achernar awaaz, message=awaaz, STOP
   asal ruka tick, checklist 89 screen, login teen alag tick,
