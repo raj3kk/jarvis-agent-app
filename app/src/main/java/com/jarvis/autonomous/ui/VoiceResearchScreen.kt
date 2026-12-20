@@ -195,8 +195,8 @@ fun VoiceResearchScreen(
             if (compareText.isNotBlank()) Text(compareText, fontSize = 13.sp, color = JarvisTheme.Ink)
         }
 
-        // C19: expiring file links
-        SectionCard("File link — samay ke saath band") {
+        // C19: expiring file access-code (2.3.2: link nahi, sach)
+        SectionCard("File access-code — samay ke saath band") {
             Text(VoiceResearch.LINK_WARNING, fontSize = 13.sp, color = JarvisTheme.Muted)
             OutlinedTextField(
                 value = fileName, onValueChange = { fileName = it },
@@ -213,11 +213,11 @@ fun VoiceResearchScreen(
                     VoiceResearch.saveFileLink(context, link)
                     withContext(Dispatchers.Main) { refresh() }
                 }
-                status = "Link bana — ${VoiceResearch.DEFAULT_LINK_DAYS} din me khud band ho jayega. " +
-                    "Token ek hi baar dikhta hai, sambhal ke rakho."
-            }) { Text("7 din wala link banao") }
+                status = "Access-code bana — ${VoiceResearch.DEFAULT_LINK_DAYS} din me khud band ho jayega. " +
+                    "Ye khulne wala link nahi hai, sirf is phone ka code hai."
+            }) { Text("7 din wala access-code banao") }
             if (shownToken.isNotBlank()) {
-                Text("Token (ek baar): $shownToken", fontSize = 12.sp, color = JarvisTheme.Ink)
+                Text("Code (ek baar): $shownToken", fontSize = 12.sp, color = JarvisTheme.Ink)
             }
             val now = System.currentTimeMillis()
             for (link in links) {
@@ -235,7 +235,7 @@ fun VoiceResearchScreen(
                                 )
                                 withContext(Dispatchers.Main) { refresh() }
                             }
-                            status = "Link band kar diya — ab koi nahi khol payega."
+                            status = "Access-code band kar diya."
                         }) { Text("Band karo") }
                     }
                 }

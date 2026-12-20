@@ -373,22 +373,23 @@ fun ShareSurfaceScreen(onSendTextCommand: (String) -> Unit) {
             }) { Text("Library me rakho") }
         }
 
-        // C8: native widgets demo (options + chart + approval)
-        SectionCard("Native cards") {
-            val options = ShareSurface.OptionsWidget("Kal ka brief kab bhejun?", listOf("Subah 7 baje", "Subah 9 baje"))
-            if (options.valid) {
-                Text(options.question, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = JarvisTheme.Ink)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    for (option in options.options) {
-                        OutlinedButton(onClick = { status = "Chuna: $option" }) { Text(option, fontSize = 12.sp) }
-                    }
-                }
+        // 2.3.2 A-P0-1: nakli demo cards HATE — chart asal
+        // automation runs se, approval asal share kiye hue
+        // item par (hash-bound, haan par asal command jata hai).
+        SectionCard("Asal haalat (native cards)") {
+            val dinMs = 24L * 60 * 60 * 1000
+            val aajShuru = System.currentTimeMillis() -
+                (System.currentTimeMillis() % dinMs)
+            val labels = listOf("3 din pehle", "2 din pehle", "Kal", "Aaj")
+            val values = (3 downTo 0).map { peeche ->
+                val dinShuru = aajShuru - peeche * dinMs
+                automations.sumOf { a ->
+                    a.runs.count { it.startedAtMs in dinShuru until dinShuru + dinMs }
+                }.toDouble()
             }
             val chart = ShareSurface.ChartWidget(
-                "Is hafte ke automation run",
-                listOf("Som", "Mangal", "Budh", "Guru"),
-                listOf(3.0, 5.0, 2.0, 6.0)
-            )
+                "Automation run — pichhle 4 din (asal ginati)",
+                labels, values)
             if (chart.valid) {
                 Text(chart.title, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = JarvisTheme.Ink)
                 val fractions = chart.barFractions()
@@ -404,25 +405,39 @@ fun ShareSurfaceScreen(onSendTextCommand: (String) -> Unit) {
                         Text(chart.values[i].toInt().toString(), fontSize = 12.sp, color = JarvisTheme.Ink)
                     }
                 }
-            }
-            val approval = ShareSurface.ApprovalWidget("Message bhejo", "Ramesh ko: kal 10 baje milte hain")
-            Text("Approval card (native, nakli nahi ban sakta):", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = JarvisTheme.Ink)
-            Text("${approval.action} — ${approval.detail}", fontSize = 13.sp, color = JarvisTheme.Ink)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { approvedHash = approval.hash; status = "Approval mil gayi (hash ${approval.hash})." }) {
-                    Text("Haan, karo")
-                }
-                OutlinedButton(onClick = { approvedHash = ""; status = "Mana kar diya — kuch nahi hoga." }) {
-                    Text("Nahi")
+                if (values.all { it == 0.0 }) {
+                    Text(
+                        "Abhi tak koi automation run nahi hua bhai — ginati asal hai, demo nahi.",
+                        fontSize = 12.sp, color = JarvisTheme.Muted)
                 }
             }
-            if (approvedHash.isNotBlank()) {
+            val shareItem = pending
+            if (shareItem == null) {
                 Text(
-                    if (ShareSurface.approvalMatches(approval, approvedHash))
-                        "Ye approval isi kaam ke liye hai — kaam badla to approval nahi lagegi."
-                    else "Approval is kaam se match nahi karti.",
-                    fontSize = 12.sp, color = JarvisTheme.Muted
-                )
+                    "Approval card tab aayega jab kuch Jarvis ko share karoge — nakli approval yahan nahi dikhega.",
+                    fontSize = 12.sp, color = JarvisTheme.Muted)
+            } else {
+                val approval = ShareSurface.ApprovalWidget(
+                    "Share kiya hua kaam karo",
+                    (shareItem.title.ifBlank { shareItem.body }).take(120))
+                Text("Approval card (native, nakli nahi ban sakta):", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = JarvisTheme.Ink)
+                Text("${approval.action} — ${approval.detail}", fontSize = 13.sp, color = JarvisTheme.Ink)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = {
+                        approvedHash = approval.hash
+                        if (ShareSurface.approvalMatches(approval, approval.hash)) {
+                            onSendTextCommand(
+                                "Share kiya hua ye kaam karo: " +
+                                    shareItem.body.ifBlank { shareItem.url })
+                            status = "Approval mil gayi — kaam Jarvis ko bhej diya."
+                        }
+                    }) {
+                        Text("Haan, karo")
+                    }
+                    OutlinedButton(onClick = { approvedHash = ""; status = "Mana kar diya — kuch nahi hoga." }) {
+                        Text("Nahi")
+                    }
+                }
             }
         }
     }

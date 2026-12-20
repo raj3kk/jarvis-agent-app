@@ -95,9 +95,15 @@ object RiskGuard {
 
     /** Classify [text] (a button label, a screen line, the model's declared effect). */
     fun classify(text: String): Classification {
-        val n = norm(text)
-        for (carve in CARVE_OUTS) {
-            if (n.contains(" $carve ")) return Classification(Tier.NONE, Strength.NONE, "")
+        var n = norm(text)
+        // 2.3.2 D-8: carve-out poori classification ko NONE nahi
+        // karega — "already paid, ab pay now dabao" me "paid"
+        // pehle aakar "pay now" ko daba deta tha. Ab carve-out
+        // shabdon ko text se HATA kar bachi baat classify hoti
+        // hai: sirf status wala text ("payment successful")
+        // saaf rehta hai, saath wala asal khatra khada rehta hai.
+        for (carve in CARVE_OUTS.sortedByDescending { it.length }) {
+            n = n.replace(" $carve ", " ")
         }
         for (w in STRONG_MONEY) if (containsWord(n, w)) return Classification(Tier.MONEY, Strength.STRONG, w)
         for (w in STRONG_SECURITY) if (containsWord(n, w)) return Classification(Tier.SECURITY, Strength.STRONG, w)

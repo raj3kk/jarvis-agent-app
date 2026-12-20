@@ -1,5 +1,41 @@
 # APP_NOTES — Jarvis
 
+## 2.3.2-PRO (vc182) — Pura-audit fix (2026-12-20)
+Pura app audit A/B/C/D ke P0/P1 gap band. Delivered !=
+phone-verified. Install OVER 2.3.1, kabhi uninstall nahi.
+- A-P0: ShareSurface nakli demo cards hate (chart asal
+  automation runs, approval asal share item par); Creator
+  mini-view asal state + asal STOP/chalaye (label-only band);
+  popup save saver-result sach line (jhootha success band);
+  VoiceResearch token link nahi — access-code sach (hosting
+  faisla user pending, public kuch nahi); section history
+  cap per-section 80 (global 80 se purani baat marti thi).
+- B-P1: API key plaintext -> encrypted vault (migration +
+  plaintext saaf); own-lane captcha full-screen saamne,
+  solve par wahi kaam ek baar dobara; Live net-check
+  voicePath asal gate (net na ho pehle Swara sach line);
+  search-answer AI Mode guest fix (scrape rasta band,
+  FixedRouting enforce); key-create dialog kadam loop
+  (project/new-project allowlist, shartein user ki).
+- C: playbook EXECUTE_SKILL jhoothi safalta band — armed =
+  kaam baki ok=false, puri instructions planner ko, dobara
+  armed loop fail. Download/hosting user faisla pending —
+  carried-forward, public kuch nahi.
+- D: gate asal button label padhe (TAP_NODE/TAP_XY),
+  carve-out "paid" ab "pay now" nahi dabata, gate direct
+  tests, CI vc-floor 181, signing debug fallback band
+  (keystore na mile release fail-loud).
+- Live voice (user jod 07:37): 30 awaaz select Settings me
+  (Charon/Fenrir/Orus/Puck/Kore/Sulafat/Gacrux aage), setup
+  speechConfig me asal; bolte hue function-calling command
+  (NON_BLOCKING); system instruction trained (Hinglish,
+  bhai, chhota jawab, kaam par command, paise/OTP par ruke).
+- Tests: PuraAudit232Test 14 (local probe 14/14).
+- Phone-only: captcha saamne solve+retry, key vault
+  migration, Live awaaz asal badle, net-band Swara line,
+  AI Mode search jawab, key dialog kadam, section purani
+  baat, popup save sach, Creator Stop asal.
+
 ## 2.3.1-PRO (vc181) — Miss-fix pura (2026-12-19)
 User order 22:28 IST: bahut kuch miss, fully functional nahi,
 audit test check karke pura karo. Audit A/B/C P0/P1/P2.

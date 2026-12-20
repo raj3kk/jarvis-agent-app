@@ -1392,6 +1392,9 @@ class JarvisAgentEngine(
     // A-C2/A-C5/B-M9 task-scoped state: confirmed sensitive actions
     // live only for the current attempt and expire at task end.
     private val confirmedSensitiveKeys = mutableSetOf<String>()
+    // 2.3.2 C: playbook armed ginati per task — wahi skill
+    // dobara armed = loop, sach fail (PlaybookSach232).
+    private val armedPlaybookSkills = mutableSetOf<String>()
     // A-C4: an OPEN_URL awaiting approval must reopen externally on
     // yes, not via the background-browser path.
     private var pendingBrowserOpenExternal: Boolean = false
@@ -1440,6 +1443,7 @@ class JarvisAgentEngine(
         learnedRoutineStore.clearPending()
         approvedBrowserUrls.clear()
         confirmedSensitiveKeys.clear()
+        armedPlaybookSkills.clear()
         // 1.28.0 (F15/F10): a parked question dies with the task
         // (cancel / supersede / new loop entry). The park branch
         // sets it AFTER this call, so the order is safe.
@@ -2514,17 +2518,42 @@ class JarvisAgentEngine(
         // and a yes records the confirm key). The dedicated
         // send/pay/post actions already ask there; the combine
         // adds the tap/type/delete cases the old gate never saw.
-        val combinedRisk = RiskGuard.combine(
-            RiskGuard.classify("${d.text} ${d.appName} ${d.contact}"),
-            d.risk, d.deleteScope
+        // 2.3.2 D-7: gate asal button label bhi padhe —
+        // TAP_NODE ka node label, TAP_XY/LONG_PRESS_XY ke
+        // neeche wala element. Model text khaali ho tab bhi
+        // "Pay Now" label confirm mangega.
+        val buttonLabel = when (d.action) {
+            "TAP_NODE" -> com.jarvis.autonomous.service
+                .JarvisAccessibilityService.instance
+                ?.elementForId(d.nodeId)
+                ?.let { it.text.ifBlank { it.contentDesc } }
+                ?: ""
+            "TAP_XY", "LONG_PRESS_XY" ->
+                com.jarvis.autonomous.service
+                    .JarvisAccessibilityService.instance
+                    ?.elementAt(d.x, d.y)
+                    ?.let { it.text.ifBlank { it.contentDesc } }
+                    ?: ""
+            "BROWSER_CLICK" -> d.text
+            else -> ""
+        }
+        val combinedRisk = GateLabel232.combinedRisk(
+            decisionText = d.text,
+            appName = d.appName,
+            contact = d.contact,
+            buttonLabel = buttonLabel,
+            declaredRisk = d.risk,
+            deleteScope = d.deleteScope
         )
         // Sensitive-action confirmation (OPEN_URL excluded here: its
         // branch runs the same browser-approval gate, A-C4).
         val payLike = snapshotHasPayment ||
-            PAY_SEND_KEYWORDS.any { (d.text + " " + d.contact).lowercase().contains(it) }
+            PAY_SEND_KEYWORDS.any {
+                (d.text + " " + d.contact + " " + buttonLabel)
+                    .lowercase().contains(it) }
         val isSensitive = (combinedRisk.needsConfirm &&
             d.action !in setOf("HAND_TO_USER", "UPDATE_PLAN", "DELEGATE")) ||
-            d.action in setOf("WHATSAPP_SEND", "REPLY_NOTIFICATION", "CALL") ||
+            GateLabel232.isSensitiveAction(d.action) ||
             (payLike && d.action in setOf("TAP_NODE", "TAP_XY", "TYPE_TEXT")) ||
             // 1.36.10: a UPI pay is money leaving the user's
             // account — it always asks first, even though the
@@ -2536,12 +2565,10 @@ class JarvisAgentEngine(
             // — it always asks first (the skill's own instructions
             // demand the same: show the content, confirm the path).
             // Reads (LIST/READ/SEARCH) never ask.
-            d.action in setOf("FILE_WRITE", "FILE_COPY", "FILE_MOVE", "FILE_DELETE", "FILE_INSTALL_APK") ||
             // 1.42.0 (N4 smart-home): a physical state change
             // always asks first (matches the catalogue gate
             // "approval" for cat-smart-home). A routine firing a
             // SMART_HOME step pauses here and waits for the user.
-            d.action == "SMART_HOME" ||
             // 1.52.0 (SL-13, user Q6): posting is a PUBLIC act —
             // POST_SOCIAL always asks first, UNLESS every platform
             // has a durable 'Allow all time' grant (the grant is
@@ -14689,72 +14716,51 @@ class JarvisAgentEngine(
                 return failSearchAnswer(url, "results page par kuch nahi mila")
             }
         }
-        // 1.34.0 (multitask §1.1): the visible-tab defer is GONE —
-        // a background search gets its OWN background tab now, so
-        // the visible page is never navigated away (M1). The
-        // same-search read shortcut above stays (no hijack, no reload).
-        val taskId = "search-" + System.currentTimeMillis()
-        val bgTab = JarvisBackgroundBrowser.acquireBackgroundTab(
-            context, taskId, goal = question
-        )
-        return runBrowserTask(
-            taskId, question.take(80), BrowserTaskKind.SEARCH, bgTab?.id
-        ) {
-            val tabNow = bgTab ?: JarvisBackgroundBrowser.acquireBackgroundTab(
-                context, taskId, goal = question
-            )
-            if (tabNow == null) {
-                failSearchAnswer(url, "koi live tab slot khaali nahi — thodi der me dobara bolo")
-            } else {
-                if (bgTab == null) {
-                    saveBrowserTaskRecord(
-                        BrowserTaskRecord(
-                            taskId = taskId, goal = question.take(80),
-                            kind = "search", status = "RUNNING", tabId = tabNow.id,
-                            currentUrl = url
-                        )
-                    )
-                }
-                val result = JarvisBackgroundBrowser.browseSearch(context, url, tabId = tabNow.id)
-                when (result.status) {
-            BrowserBrowseStatus.COMPLETED -> {
-                val parsed = BrowserSearchAnswer.parseSearchResultsJson(result.searchResultsJson)
-                val ranked = BrowserSearchAnswer.rankSearchResults(question, parsed)
-                if (ranked.isNotEmpty()) {
-                    finishSearchAnswer(url, question, parsed, speakSummary, "background browse")
+        // 2.3.2 B4 FixedRouting enforce: search-answer sawal =
+        // live research, ekmatra rasta AI Mode guest
+        // (FixedRoutingPolicy.searchAnswerProvider). Purana
+        // background search-result scrape band — search-result
+        // wala rasta sirf image/video/live ke liye pakka hai,
+        // aur live ka matlab AI Mode guest hai, scrape nahi.
+        // Upar wala visible-tab read bacha hai: wo user ki apni
+        // khuli page padhna hai, search routing nahi.
+        if (!FixedRoutingPolicy.searchResultAllowed(BrainWork.LIVE_INFO)) {
+            return failSearchAnswer(url, "live research routing band hai")
+        }
+        JarvisStateRepository.addDiagnostic(
+            "brain", "SEARCH_AIMODE",
+            "search sawal AI Mode guest se (FixedRouting B4)")
+        val outcome = JarvisBrain.adapter(prefs).run(
+            BrainWork.LIVE_INFO, question,
+            onProgress = { line ->
+                JarvisStateRepository.setHudSubagentLine(line.take(90))
+            })
+        JarvisStateRepository.setHudSubagentLine("")
+        return when (outcome) {
+            is BrainOutcome.Success -> {
+                val jawab = outcome.text.trim()
+                if (jawab.isBlank()) {
+                    failSearchAnswer(url, "AI Mode guest se jawab khaali aaya")
                 } else {
-                    // Cards empty but the page loaded: fall back to
-                    // the page's own text (non-standard results
-                    // layout). No overlap -> honest failure, never
-                    // an irrelevant dump.
-                    val fallback = BrowserSearchAnswer.fallbackResultFromText(
-                        question, result.title, url, result.mainText
-                    )
-                    if (fallback != null) {
-                        finishSearchAnswer(
-                            url, question, listOf(fallback), speakSummary, "background browse (page text)"
-                        )
-                    } else {
-                        failSearchAnswer(url, "page khul gayi par relevant kuch nahi mila")
+                    val spoken = jawab.lineSequence()
+                        .firstOrNull { it.isNotBlank() }
+                        ?.take(300) ?: jawab.take(300)
+                    JarvisStateRepository.addChatMessage(
+                        "Jarvis",
+                        jawab + "\n(Source: AI Mode guest)")
+                    persistChat()
+                    if (speakSummary) {
+                        speak(spoken, alreadyPostedToChat = true,
+                            terminal = true)
                     }
+                    lastBrowserLoadOk = true
+                    "OPEN_BROWSER search answer '$url' " +
+                        "(AI Mode guest, FixedRouting): " +
+                        "chars=${jawab.length}"
                 }
             }
-            BrowserBrowseStatus.CAPTCHA -> {
-                speak("Captcha aaya hai — Browser tab me solve karo, phir main aage badhunga.")
-                JarvisStateRepository.addChatMessage(
-                    "Jarvis",
-                    "Captcha aaya hai — ${result.errorMessage}"
-                )
-                "OPEN_BROWSER search captcha '$url' (human assist — no auto-solve)"
-            }
-            BrowserBrowseStatus.INTERRUPTED_PROCESS_KILLED -> {
-                failSearchAnswer(url, "browsing beech me ruk gaya")
-            }
-            BrowserBrowseStatus.FAILED -> {
-                failSearchAnswer(url, result.errorMessage.ifBlank { "page nahi khuli" })
-            }
-                }
-            }
+            is BrainOutcome.Failure ->
+                failSearchAnswer(url, outcome.line)
         }
     }
 
@@ -15121,17 +15127,23 @@ class JarvisAgentEngine(
         val skillRunId = SkillRunRecord.runId(skill.id, skillStartedAtMs)
         runCatching { SkillRunStore.start(skillRunId, skill.id, skillGoal, skillStartedAtMs) }
         if (steps.isEmpty()) {
-            // Samajhdar P4: playbook narration demoted to
-            // diagnostics — silent use, result only.
+            // 2.3.2 C: playbook armed safalta NAHI hai — kaam
+            // abhi baki, outcome ok=false, puri instructions
+            // planner ko. Run record bhi fail band hoga.
             JarvisStateRepository.addDiagnostic(
-                "skills", "PLAYBOOK_ARMED", "skill=${skill.id} playbook armed"
-            )
-            // A playbook-only skill has no steps to resume —
-            // nothing to keep in the journal. The run record
-            // still closes (playbook armed = done).
+                "skills", "PLAYBOOK_ARMED",
+                "skill=${skill.id} playbook padha, kaam baki")
             runCatching { TaskJournalStore.remove(skillEntryId) }
-            runCatching { SkillRunStore.finish(skillRunId, true) }
-            return ActionResult(true, "EXECUTE_SKILL('${skill.id}') -> playbook armed")
+            runCatching { SkillRunStore.finish(skillRunId, false) }
+            if (!PlaybookSach232.mayArm(
+                    if (skill.id in armedPlaybookSkills) 1 else 0)) {
+                return ActionResult(
+                    false, PlaybookSach232.loopFailLine(skill.id))
+            }
+            armedPlaybookSkills.add(skill.id)
+            val armed = PlaybookSach232.armedOutcome(
+                skill.id, skill.instructions)
+            return ActionResult(armed.ok, armed.summary)
         }
         val outcomes = ArrayList<String>()
         // 1.36.18 (U3/U4): at most ONE learn attempt per skill
@@ -15149,7 +15161,12 @@ class JarvisAgentEngine(
             val outcomeCountBefore = outcomes.size
             when {
                 SkillStepExecutor.isFollowInstructionsStep(step) -> {
-                    outcomes += "playbook armed"
+                    // 2.3.2 C: ye kadam kaam nahi karta — outcome
+                    // me "fail" aayega taaki ok jhootha na bane,
+                    // summary me puri instructions jayengi.
+                    outcomes += "step '$step' -> fail: playbook " +
+                        "padha, kaam abhi baki hai. Instructions: " +
+                        skill.instructions.trim().take(2000)
                 }
                 SkillStepExecutor.isKnownActionStep(step) -> {
                     val sub = subDecisionForSkillStep(d, step, skill.instructions)

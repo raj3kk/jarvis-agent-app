@@ -385,8 +385,10 @@ object OwnLaneEngine {
         return SigninVerifyPolicy.pakka(provider, host, flags)
     }
 
-    suspend fun probeFlags(provider: String): Pair<String, Map<String, Boolean>> {
-        val wv = lane(provider, "login") ?: return "" to emptyMap()
+    suspend fun probeFlags(
+        provider: String, mode: String = "login"
+    ): Pair<String, Map<String, Boolean>> {
+        val wv = lane(provider, mode) ?: return "" to emptyMap()
         val probe = evalJson(wv, PROBE_JS)
         val flags = mutableMapOf<String, Boolean>()
         for (k in listOf("captcha", "secureBlock", "signInButton",
@@ -452,9 +454,46 @@ object OwnLaneEngine {
         }
     }
 
+    // 2.3.2 B20: captcha solve ka intezaar — activity solve
+    // par true, band par false bhejti hai. Ek samay ek hi.
+    @Volatile private var captchaWait: CompletableDeferred<Boolean>? = null
+
+    /** CaptchaLaneActivity: solve ho gaya, wahi kaam dobara. */
+    fun retryAfterCaptcha() {
+        captchaWait?.complete(true)
+    }
+
+    /** CaptchaLaneActivity: user ne band kiya. */
+    fun cancelCaptchaRetry() {
+        captchaWait?.complete(false)
+    }
+
+    private fun openCaptchaLane(provider: String, mode: String): Boolean {
+        val ctx = activityRef?.get() ?: appContext ?: return false
+        return runCatching {
+            val intent = android.content.Intent(
+                ctx,
+                com.jarvis.autonomous.ui.CaptchaLaneActivity::class.java
+            ).apply {
+                putExtra(
+                    com.jarvis.autonomous.ui.CaptchaLaneActivity
+                        .EXTRA_PROVIDER, provider)
+                putExtra(
+                    com.jarvis.autonomous.ui.CaptchaLaneActivity
+                        .EXTRA_MODE, mode)
+                if (ctx !is Activity) {
+                    addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            }
+            ctx.startActivity(intent)
+            true
+        }.getOrDefault(false)
+    }
+
     private suspend fun runInner(
         provider: String, mode: String, prompt: String, kind: String,
-        files: List<Pair<String, ByteArray>>, cb: BrainCallback
+        files: List<Pair<String, ByteArray>>, cb: BrainCallback,
+        captchaRetried: Boolean = false
     ) {
         val wv = lane(provider, mode) ?: run {
             cb.onError("provider_unavailable",
@@ -474,9 +513,36 @@ object OwnLaneEngine {
         // Login wall / captcha pehchan — sach, jhoothi koshish nahi.
         val probe = evalJson(wv, PROBE_JS)
         if (probe.optBoolean("captcha")) {
-            cb.onHumanRequired(
-                "Page par captcha hai bhai — Brain Test me asal " +
-                    "browser khol kar khud solve karo, main kabhi nahi karunga.")
+            // 2.3.2 B20: captcha SAAMNE khulega (full-screen lane),
+            // solve par wahi kaam ek baar dobara. Dusri baar
+            // captcha = sach line, loop nahi.
+            when (CaptchaLane232.onCaptcha(captchaRetried)) {
+                CaptchaLane232.Action.SHOW_AND_RETRY -> {
+                    val wait = CompletableDeferred<Boolean>()
+                    captchaWait = wait
+                    cb.onProgress(CaptchaLane232.sachLine(provider))
+                    JarvisStateRepository.addChatMessage(
+                        "Jarvis", CaptchaLane232.sachLine(provider))
+                    if (!openCaptchaLane(provider, mode)) {
+                        captchaWait = null
+                        cb.onHumanRequired(
+                            CaptchaLane232.sachLine(provider))
+                        return
+                    }
+                    val solved = withTimeoutOrNull(5 * 60_000L) {
+                        wait.await()
+                    } ?: false
+                    captchaWait = null
+                    if (solved) {
+                        runInner(provider, mode, prompt, kind,
+                            files, cb, captchaRetried = true)
+                    } else {
+                        cb.onHumanRequired(CaptchaLane232.bandLine())
+                    }
+                }
+                CaptchaLane232.Action.HUMAN_LINE ->
+                    cb.onHumanRequired(CaptchaLane232.sachLine(provider))
+            }
             return
         }
         if (mode == "login" && probe.optBoolean("loginWall")) {

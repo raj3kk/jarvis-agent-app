@@ -95,6 +95,19 @@ class JarvisAccessibilityService : AccessibilityService() {
      */
     fun elementForId(nodeId: Int): ScreenElement? = latestElementsMap[nodeId]
 
+    /**
+     * 2.3.2 D-7: (x, y) ke neeche wala sabse chhota element —
+     * gate TAP_XY par asal button label padh sake. Latest
+     * snapshot se hi; snapshot na ho to null (gate model text
+     * par rahega, jhootha label nahi banega).
+     */
+    fun elementAt(x: Int, y: Int): ScreenElement? =
+        latestElementsMap.values
+            .filter { it.bounds.contains(x, y) }
+            .minByOrNull {
+                it.bounds.width().toLong() * it.bounds.height()
+            }
+
     // 1.28.0 (F13): torch state, tracked via CameraManager's
     // TorchCallback — Android exposes no torch-state query, so
     // the callback is the only observable state. Registered

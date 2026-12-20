@@ -4586,6 +4586,34 @@ fun AiBrainSettingsScreen(
                 if (liveGateMessage.isNotBlank()) {
                     Text(liveGateMessage, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 }
+                // 2.3.2 user jod 07:37: Live awaaz chunav — 30
+                // awaaz, pasandeeda aage. Chunav turant save,
+                // agla Live session isi awaaz me bolega.
+                var liveVoice by remember {
+                    mutableStateOf(prefs.liveVoiceName)
+                }
+                Text(
+                    "Live awaaz: $liveVoice (30 awaaz, tap karke badlo)",
+                    fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                com.jarvis.autonomous.voice.LiveVoice232.VOICES
+                    .chunked(4).forEach { rowVoices ->
+                        Row(horizontalArrangement =
+                            Arrangement.spacedBy(6.dp)) {
+                            rowVoices.forEach { v ->
+                                OutlinedButton(onClick = {
+                                    liveVoice = v
+                                    prefs.liveVoiceName = v
+                                    liveGateMessage =
+                                        "Awaaz $v set ho gayi bhai — " +
+                                        "agla Live isi me bolega."
+                                }) {
+                                    Text(
+                                        if (v == liveVoice) "✓ $v" else v,
+                                        fontSize = 11.sp)
+                                }
+                            }
+                        }
+                    }
                 SettingToggleRow(
                     title = "Speak Every Update (slower)",
                     subtitle = "OFF = fast: only final answers & questions are spoken, updates show in chat",

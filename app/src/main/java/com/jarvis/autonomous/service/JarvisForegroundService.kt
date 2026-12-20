@@ -1905,8 +1905,18 @@ class JarvisForegroundService : Service() {
                             // to), fail par Swara loop wapas —
                             // chup kabhi nahi. Mic khud nahi khulta,
                             // ye sirf user tap ka rasta hai.
-                            if (prefs.liveModeEnabled &&
-                                prefs.apiKey.isNotBlank() && !liveActive) {
+                            // 2.3.2 B14: voicePath asal gate hai —
+                            // net na ho to Live koshish hi nahi,
+                            // pehle se Swara sach line ke saath.
+                            val voicePath = com.jarvis.autonomous.voice
+                                .GeminiLivePolicy.voicePath(
+                                    hasKey = prefs.apiKey.isNotBlank(),
+                                    hasNet = isNetworkAvailable(),
+                                    userStarted = true,
+                                    liveEnabled = prefs.liveModeEnabled)
+                            if (voicePath == com.jarvis.autonomous.voice
+                                    .GeminiLivePolicy.VoicePath.LIVE &&
+                                !liveActive) {
                                 startLive()
                             } else if (prefs.liveModeEnabled &&
                                 prefs.apiKey.isBlank()) {
@@ -1914,6 +1924,12 @@ class JarvisForegroundService : Service() {
                                     "Jarvis",
                                     com.jarvis.autonomous.voice
                                         .GeminiLivePolicy.noKeyLine())
+                            } else if (prefs.liveModeEnabled &&
+                                !isNetworkAvailable()) {
+                                JarvisStateRepository.addChatMessage(
+                                    "Jarvis",
+                                    com.jarvis.autonomous.voice
+                                        .GeminiLivePolicy.noNetLine())
                             }
                         } else {
                             micArbiter.abandon(MicOwner.LOOP)
@@ -2772,6 +2788,16 @@ class JarvisForegroundService : Service() {
             }
             return
         }
+        if (!isNetworkAvailable()) {
+            JarvisStateRepository.addDiagnostic(
+                "live", "LIVE_REFUSED",
+                "Live refused: net nahi hai — Swara fallback pehle se."
+            )
+            JarvisStateRepository.addChatMessage(
+                "Jarvis",
+                com.jarvis.autonomous.voice.GeminiLivePolicy.noNetLine())
+            return
+        }
         if (prefs.apiKey.isBlank()) {
             JarvisStateRepository.addDiagnostic(
                 "live", "LIVE_REFUSED",
@@ -2883,7 +2909,8 @@ class JarvisForegroundService : Service() {
             liveSession = session
             val ok = runCatching {
                 session.start(prefs.apiKey, liveListener,
-                    liveVoiceMode, liveTargetLanguage)
+                    liveVoiceMode, liveTargetLanguage,
+                    voiceName = prefs.liveVoiceName)
             }.getOrDefault(false)
             if (!ok) {
                 stopLiveInternal(

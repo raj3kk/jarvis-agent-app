@@ -705,13 +705,18 @@ fun BrainTestScreen(prefs: JarvisPreferences) {
                                 Arrangement.spacedBy(8.dp)) {
                                 Button(onClick = {
                                     scope.launch {
-                                        withContext(Dispatchers.IO) {
+                                        // 2.3.2 A-P0-3: saver ka asal
+                                        // result check karo — jhootha
+                                        // "save ho gaya" band.
+                                        val saved = withContext(
+                                            Dispatchers.IO) {
                                             BrainMediaSaver.saveAll(
                                                 context, listOf(f))
                                         }
-                                        statusLine = "Gallery/Files me " +
-                                            "save ho gaya bhai: " +
-                                            f.fileName
+                                        statusLine =
+                                            com.jarvis.autonomous.agent
+                                                .PopupSave232.saveLine(
+                                                    saved, f.fileName)
                                     }
                                 }) { Text("Download / Save karo") }
                             }

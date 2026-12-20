@@ -105,23 +105,10 @@ class GeminiLiveSession {
          *  make calls in Live mode — ask the user aloud to confirm
          *  the person first, then call make_call with
          *  confirmed=true. Never dial without that confirmation. */
-        const val SYSTEM_INSTRUCTION =
-            "Tum Jarvis ho, Live baat-cheet mode me. User jis bhasha me bole " +
-                "(Hinglish/Hindi/English) usi me samajh ke chhota, seedha jawab do. " +
-                "Sirf jawab/result/sawaal/blocker/confirmation bolo — 'ho raha hai', " +
-                "'main soch raha hun', process filler, link ya JSON kabhi nahi. " +
-                "Kaam wala order mile to jhootha 'kar diya' mat bolo — do_task / " +
-                "browser_task / live_info / generate_media function call se Executor " +
-                "ko do, result aane par bolo. Image hamesha Gemini, video hamesha " +
-                "Flow, live research hamesha AI Mode guest — ye routing pakki hai. " +
-                "Paisa, bhejna, delete — pehle confirm karo, STOP sunte hi ruk jao. " +
-                "Password/OTP kabhi maango mat, suno to dohrao mat. Captcha kabhi " +
-                "solve mat karo. Sawaal adhura ho to ek sachha sawaal poochho, " +
-                "andaza mat lagao. Live jaankari chahiye to live_info tool use karo, " +
-                "guess kabhi nahi, source ka naam bolo. Phone call: pehle aloud " +
-                "confirm, phir make_call confirmed=true. Torch/volume/media/Gmail/" +
-                "Drive read tools bhi hain. Translate maange to translate_mode " +
-                "tool bulao."
+        // 2.3.2: trained instruction LiveVoice232 me hai
+        // (Hinglish/bhai/chhota/kaam par command/paise-OTP par ruk).
+        val SYSTEM_INSTRUCTION: String
+            get() = LiveVoice232.systemInstruction()
 
         /**
          * R3.6: the 7 live tools, as Gemini function declarations.
@@ -217,6 +204,7 @@ class GeminiLiveSession {
     @Volatile private var apiKey: String = ""
     @Volatile private var mode: GeminiLivePolicy.Mode = GeminiLivePolicy.Mode.LIVE
     @Volatile private var targetLanguage: String = "en"
+    @Volatile private var voiceName: String = LiveVoice232.DEFAULT
     @Volatile private var resumeHandle: String? = null
     @Volatile private var resumeTries: Int = 0
 
@@ -231,7 +219,8 @@ class GeminiLiveSession {
         apiKey: String, listener: Listener,
         mode: GeminiLivePolicy.Mode = GeminiLivePolicy.Mode.LIVE,
         targetLanguage: String = "en",
-        resumeHandle: String? = null
+        resumeHandle: String? = null,
+        voiceName: String = LiveVoice232.DEFAULT
     ): Boolean {
         closed.set(false)
         endedDelivered = false
@@ -241,6 +230,7 @@ class GeminiLiveSession {
         this.mode = mode
         this.targetLanguage = targetLanguage
         this.resumeHandle = resumeHandle
+        this.voiceName = LiveVoice232.validate(voiceName)
         this.resumeTries = 0
         return connect()
     }
@@ -366,11 +356,17 @@ class GeminiLiveSession {
             }
             put("generationConfig", JSONObject().apply {
                 put("responseModalities", org.json.JSONArray().put("AUDIO"))
-                if (mode == GeminiLivePolicy.Mode.TRANSLATE) {
-                    put("speechConfig", JSONObject().apply {
+                // 2.3.2: chuni hui awaaz asal setup me jaye.
+                put("speechConfig", JSONObject().apply {
+                    if (mode == GeminiLivePolicy.Mode.TRANSLATE) {
                         put("languageCode", targetLanguage)
+                    }
+                    put("voiceConfig", JSONObject().apply {
+                        put("prebuiltVoiceConfig", JSONObject().apply {
+                            put("voiceName", voiceName)
+                        })
                     })
-                }
+                })
             })
             put("inputAudioTranscription", JSONObject())
             put("outputAudioTranscription", JSONObject())

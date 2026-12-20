@@ -40,23 +40,36 @@ class AiStudioKeyFetcher(
 
     // 2.2.0: apni login lane (wahi session jisme signin hua) —
     // alag browser me key page khulta to signin nahi milta tha.
-    private suspend fun runProbe(clickText: String?): String {
+    // 2.3.2 B10: dialog kadam loop — probe har haalat pehchane
+    // (create / naya project / project chunna / shartein / key),
+    // click allowlist se hi (KeyDialog232). Page reload sirf
+    // pehli baar; dialog ke beech reload kadam mita dega.
+    // B12: password field ka value kabhi nahi padha jata.
+    private suspend fun probePage(
+        clickLabel: String?,
+        reload: Boolean
+    ): String {
         val wv = OwnLaneEngine.lane("aistudio", "login")
             ?: return "SIGNIN:lane-nahi"
-        OwnLaneEngine.loadAndWait(wv, AiStudioKeyPolicy.APIKEY_URL, 3500)
-        if (clickText != null) {
+        if (reload) {
+            OwnLaneEngine.loadAndWait(wv, AiStudioKeyPolicy.APIKEY_URL, 3500)
+        }
+        if (clickLabel != null) {
             OwnLaneEngine.eval(wv, """
-                (function(){var els=[...document.querySelectorAll('button,a')];
-                for(var e of els){if((e.innerText||'').trim().toLowerCase()===
-                  ${org.json.JSONObject.quote(clickText.lowercase())}){
+                (function(){var want=${org.json.JSONObject.quote(clickLabel.lowercase())};
+                var els=[...document.querySelectorAll('button,a,[role=button],[role=option],[role=menuitem]')];
+                for(var e of els){var t=(e.innerText||'').trim().toLowerCase();
+                  if(t===want || (want.length>=4 && t.indexOf(want)>=0 && t.length<80)){
                   e.click();return 'ok';}}return 'no';})()
             """.trimIndent())
-            delay(3500)
+            delay(3000)
         }
         val code = """
             (function(){
               var vals=[];
-              document.querySelectorAll('input,textarea').forEach(function(e){ if(e.value) vals.push(e.value); });
+              document.querySelectorAll('input,textarea').forEach(function(e){
+                if(e.type==='password') return;
+                if(e.value) vals.push(e.value); });
               var hay = vals.join(' ') + ' ' + (document.body ? document.body.innerText : '');
               var m = hay.match(/(AIza[0-9A-Za-z_\-]{30,}|AQ\.[0-9A-Za-z_\-]{20,})/);
               if (m) return 'KEY:' + m[1];
@@ -65,9 +78,27 @@ class AiStudioKeyFetcher(
                 t.indexOf('sign in to continue') >= 0 ||
                 (t.indexOf('sign in') >= 0 && t.indexOf('create api key') < 0);
               if (signin) return 'SIGNIN:' + location.href;
+              var btns=[...document.querySelectorAll('button,a,[role=button]')]
+                .map(function(e){return (e.innerText||'').trim();})
+                .filter(function(x){return x.length>0 && x.length<80;});
+              for(var b of btns){var bl=b.toLowerCase();
+                if(bl.indexOf('i agree')>=0 || bl==='agree' ||
+                   bl.indexOf('accept')>=0) return 'TERMS:' + b;}
+              for(var b of btns){var bl=b.toLowerCase();
+                if(bl.indexOf('new project')>=0) return 'DIALOG:' + b;}
+              if(t.indexOf('select a project')>=0 ||
+                 t.indexOf('choose a project')>=0 ||
+                 t.indexOf('select project')>=0){
+                for(var b of btns){var bl=b.toLowerCase();
+                  if(bl.indexOf('create')<0 && bl.indexOf('cancel')<0)
+                    return 'PROJECT:' + b;}
+                return 'DIALOG:Create API key in new project';
+              }
               if (t.indexOf('create api key') >= 0) return 'CREATE:Create API key';
               if (t.indexOf('get api key') >= 0) return 'CREATE:Get API key';
               if (t.indexOf('create key') >= 0) return 'CREATE:Create key';
+              for(var b of btns){var bl=b.toLowerCase();
+                if(bl==='continue') return 'DIALOG:' + b;}
               return 'UNKNOWN:' + location.href;
             })()
         """.trimIndent()
@@ -125,19 +156,36 @@ class AiStudioKeyFetcher(
 
     suspend fun fetchAndSave(): Result {
         return try {
-            var state = runProbe(null)
-            if (state.startsWith("SIGNIN:")) {
-                return Result.Failed(AiStudioKeyPolicy.signInNeededLine())
+            var state = probePage(null, reload = true)
+            var kadam = 0
+            while (kadam < KeyDialog232.MAX_STEPS) {
+                kadam++
+                when (KeyDialog232.nextStep(state)) {
+                    KeyDialog232.Step.DONE_KEY -> {
+                        val key = AiStudioKeyPolicy.extractKey(
+                            state.removePrefix("KEY:"))
+                            ?: return Result.Failed(
+                                AiStudioKeyPolicy.failLine("key aadhi mili."))
+                        return saveVerified(key)
+                    }
+                    KeyDialog232.Step.SIGNIN ->
+                        return Result.Failed(
+                            AiStudioKeyPolicy.signInNeededLine())
+                    KeyDialog232.Step.HUMAN_TERMS ->
+                        return Result.Failed(AiStudioKeyPolicy.failLine(
+                            KeyDialog232.termsLine()))
+                    KeyDialog232.Step.CLICK_CREATE,
+                    KeyDialog232.Step.CLICK_NEW_PROJECT,
+                    KeyDialog232.Step.CLICK_PROJECT -> {
+                        val label = state.substringAfter(':', "").trim()
+                        if (label.isBlank()) break
+                        state = probePage(label, reload = false)
+                    }
+                    KeyDialog232.Step.FAIL -> break
+                }
             }
-            if (state.startsWith("KEY:")) {
-                val key = AiStudioKeyPolicy.extractKey(state.removePrefix("KEY:"))
-                    ?: return Result.Failed(AiStudioKeyPolicy.failLine("key aadhi mili."))
-                return saveVerified(key)
-            }
-            if (state.startsWith("CREATE:")) {
-                state = runProbe(state.removePrefix("CREATE:").trim())
-            } else {
-                // Atka: Brain guest helper se salah, allowlist click hi chalega.
+            // Atka: Brain guest helper se salah, allowlist click hi.
+            if (state.startsWith("UNKNOWN:")) {
                 val help = JarvisBrain.adapter(prefs).selfHelp(
                     "Google AI Studio API key page par naya API key banane ke liye " +
                         "kaun sa button dabau? Sirf CLICK: <button naam> bolo."
@@ -145,28 +193,19 @@ class AiStudioKeyFetcher(
                 val suggested = (help as? BrainOutcome.Success)?.text.orEmpty()
                 val click = listOf("Create API key", "Get API key", "Create key")
                     .firstOrNull { suggested.contains(it, ignoreCase = true) }
-                if (click == null) {
-                    return Result.Failed(AiStudioKeyPolicy.failLine(
-                        "AI Studio page par Create API key button nahi mila " +
-                            "(page badal gaya hoga ya signin aadha hai)."
-                    ))
+                if (click != null) {
+                    state = probePage(click, reload = false)
+                    if (state.startsWith("KEY:")) {
+                        val key = AiStudioKeyPolicy.extractKey(
+                            state.removePrefix("KEY:"))
+                        if (key != null) return saveVerified(key)
+                    }
                 }
-                state = runProbe(click)
             }
-            when {
-                state.startsWith("KEY:") -> {
-                    val key = AiStudioKeyPolicy.extractKey(state.removePrefix("KEY:"))
-                        ?: return Result.Failed(AiStudioKeyPolicy.failLine("key aadhi mili."))
-                    saveVerified(key)
-                }
-                state.startsWith("SIGNIN:") ->
-                    Result.Failed(AiStudioKeyPolicy.signInNeededLine())
-                else -> Result.Failed(AiStudioKeyPolicy.failLine(
-                    "button dabane ke baad bhi key page par nahi dikhi " +
-                        "(project chunna ya shartein manna baki ho sakta hai — " +
-                        "Browser tab me AI Studio khol kar wo kadam khud pura karo)."
-                ))
-            }
+            Result.Failed(AiStudioKeyPolicy.failLine(
+                "key page par nahi dikhi (page badal gaya hoga ya " +
+                    "signin aadha hai — Browser me AI Studio khol " +
+                    "kar haath se key bana kar Settings me daal do)."))
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {
@@ -175,10 +214,6 @@ class AiStudioKeyFetcher(
                 msg.contains("captcha") -> Result.Failed(AiStudioKeyPolicy.failLine(
                     "page par captcha aaya — wo tum khud solve karoge, automation nahi karega."
                 ))
-                msg.contains("assert_text") || msg.contains("click_text") ->
-                    Result.Failed(AiStudioKeyPolicy.failLine(
-                        "AI Studio page ummeed jaisa nahi khula (signin ya page badla hoga)."
-                    ))
                 else -> Result.Failed(AiStudioKeyPolicy.failLine(
                     "browser kaam ruk gaya (${(e.message ?: "unknown").take(120)})."
                 ))

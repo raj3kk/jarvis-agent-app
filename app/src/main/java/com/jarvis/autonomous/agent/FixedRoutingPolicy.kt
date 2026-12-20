@@ -27,6 +27,19 @@ object FixedRoutingPolicy {
         else -> false
     }
 
+    /**
+     * 2.3.2 B4: search-answer sawal = live research — uska
+     * ekmatra provider AI Mode guest hai. Engine ka purana
+     * search-result scrape rasta is niyam se bahar tha; ab
+     * search URL ka jawab yahi lane degi, scrape nahi.
+     */
+    fun searchAnswerProvider(): String = "aimode"
+
+    fun searchSachLine(): String =
+        "Taaza jaankari AI Mode guest se la raha hun bhai — " +
+            "search-result wala rasta sirf image/video/live " +
+            "research ke liye pakka hai."
+
     /** SDK guest lane sirf text kaam — media/live/file/form kabhi nahi. */
     fun sdkAllowed(work: BrainWork): Boolean = when (work) {
         BrainWork.CHAT, BrainWork.DECIDE, BrainWork.EXECUTOR,

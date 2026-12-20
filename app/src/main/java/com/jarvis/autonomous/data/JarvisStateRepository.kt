@@ -979,9 +979,10 @@ object JarvisStateRepository {
             tsMs = System.currentTimeMillis(),
             sectionId = currentSectionId())
         val history = _chatHistory.value
+        // 2.3.2 A-P0-5: cap per-section hai, global 80 nahi.
         _chatHistory.value = if (history.any { it.id == LIVE_PARTIAL_ID })
             history.map { if (it.id == LIVE_PARTIAL_ID) entry else it }
-        else (history + entry).takeLast(80)
+        else ChatHistoryCap232.trim(history + entry) { it.sectionId }.first
     }
 
     fun clearLivePartialChat() {
@@ -1099,13 +1100,16 @@ object JarvisStateRepository {
         }
         val combined = history + ChatEntry(sender = sender, message = message, tsMs = now, sectionId = finalSectionId)
         // G10 (1.30.0): rolling summary — the turns that fall off
-        // the 80-turn cap are summarised BEFORE they are dropped
+        // the cap are summarised BEFORE they are dropped
         // (see chatTrimHook, wired by the FGS: MemoryIndex +
         // ChatSummary.summarize, ON-DEVICE only, never pushed to
         // the hub). The hook runs best-effort and must never break
         // the chat write itself.
-        val dropped = if (combined.size > 80) combined.take(combined.size - 80) else emptyList()
-        _chatHistory.value = combined.takeLast(80)
+        // 2.3.2 A-P0-5: cap PER-SECTION (ChatHistoryCap232) —
+        // dusra section is section ki purani baat nahi khayega.
+        val (keptHistory, dropped) =
+            ChatHistoryCap232.trim(combined) { it.sectionId }
+        _chatHistory.value = keptHistory
         if (dropped.isNotEmpty()) {
             runCatching { chatTrimHook?.invoke(dropped) }
         }
@@ -1146,15 +1150,17 @@ object JarvisStateRepository {
             }
         }
         if (!chatRestored.compareAndSet(false, true)) return
-        val saved = entries.takeLast(80)
+        // 2.3.2 A-P0-5: restore par bhi per-section cap.
+        val (saved, savedDropped) =
+            ChatHistoryCap232.trim(entries) { it.sectionId }
         val current = _chatHistory.value
         if (current.size <= 1) {
             _chatHistory.value = saved
             // G10 (1.30.0): a restore that itself drops turns
-            // (saved history longer than the cap) summarises the
-            // dropped ones through the same hook as addChatMessage.
-            if (entries.size > 80) {
-                runCatching { chatTrimHook?.invoke(entries.take(entries.size - 80)) }
+            // summarises the dropped ones through the same hook
+            // as addChatMessage.
+            if (savedDropped.isNotEmpty()) {
+                runCatching { chatTrimHook?.invoke(savedDropped) }
             }
             return
         }
@@ -1167,9 +1173,9 @@ object JarvisStateRepository {
         // would no longer dedupe the same line — dedupe on
         // (sender, message) explicitly.
         val mergedAll = (saved + current).distinctBy { it.sender to it.message }
-        val mergedDropped =
-            if (mergedAll.size > 80) mergedAll.take(mergedAll.size - 80) else emptyList()
-        _chatHistory.value = mergedAll.takeLast(80)
+        val (mergedKept, mergedDropped) =
+            ChatHistoryCap232.trim(mergedAll) { it.sectionId }
+        _chatHistory.value = mergedKept
         if (mergedDropped.isNotEmpty()) {
             runCatching { chatTrimHook?.invoke(mergedDropped) }
         }
