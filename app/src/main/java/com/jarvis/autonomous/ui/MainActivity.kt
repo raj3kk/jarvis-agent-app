@@ -23,6 +23,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
+import com.jarvis.autonomous.browser.BrowserLane233
 import com.jarvis.autonomous.browser.JarvisBrowserFileHost
 import androidx.compose.animation.animateColorAsState
 import androidx.activity.compose.BackHandler
@@ -1595,6 +1596,10 @@ fun CommandCenterScreen(
     var renameSection by remember { mutableStateOf<ChatSection?>(null) }
     var renameText by remember { mutableStateOf("") }
     var moveMessage by remember { mutableStateOf<ChatEntry?>(null) }
+    // 2.3.3 Lane-2: Command chat ke asal result ka show-popup
+    // (media/file/website) — wahi JarvisShowPopup233 jo Brain
+    // Test me hai. Null = band.
+    var popupMessage233 by remember { mutableStateOf<String?>(null) }
     val exportScope = rememberCoroutineScope()
     val sectionById = chatSections.associateBy { it.id }
     // Blank sectionId (greeting seed, pre-section lines) counts
@@ -2628,6 +2633,16 @@ fun CommandCenterScreen(
             )
         }
 
+        // 2.3.3 Lane-2: Command chat show-popup asal result par.
+        popupMessage233?.let { msg ->
+            JarvisShowPopup233(
+                bodyText = msg,
+                files = popupFilesForMessage233(msg),
+                links = popupLinksForMessage233(msg),
+                onDismiss = { popupMessage233 = null }
+            )
+        }
+
         // 1.75.0 (VOICE_FIX C2): FLAT transcript — no day/
         // section grouping headers. Sections live in the side
         // panel; the slim header names the current chat.
@@ -2701,6 +2716,23 @@ fun CommandCenterScreen(
                                         fontSize = 13.sp,
                                         color = if (isUser) JarvisTheme.OnAccent else JarvisTheme.Ink
                                     )
+                                    // 2.3.3 Lane-2: Jarvis ke asal
+                                    // result (media/file/website
+                                    // link ya file path) par wahi
+                                    // show-popup jo Brain Test me
+                                    // hai — download/save sach
+                                    // result ke saath.
+                                    if (BrowserLane233.shouldShowPopup(
+                                            item.sender, item.message)) {
+                                        Spacer(
+                                            modifier = Modifier.height(4.dp))
+                                        OutlinedButton(onClick = {
+                                            popupMessage233 = item.message
+                                        }) {
+                                            Text("Popup me dikhao",
+                                                fontSize = 12.sp)
+                                        }
+                                    }
                                 }
                             }
                         }

@@ -49,8 +49,8 @@ android {
         applicationId = "com.jarvis.autonomous"
         minSdk = 26
         targetSdk = 34
-        versionCode = 182
-        versionName = "2.3.2-PRO"
+        versionCode = 183
+        versionName = "2.3.3-PRO"
 
         // 2.0.3: AppAuth hataya — redirect scheme placeholder bhi gaya.
 

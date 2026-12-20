@@ -59,6 +59,7 @@ import com.jarvis.autonomous.agent.BrainWork
 import com.jarvis.autonomous.agent.BrainWorkQueue
 import com.jarvis.autonomous.agent.Gap212Policy
 import com.jarvis.autonomous.agent.PendingBrainTask
+import com.jarvis.autonomous.browser.BrowserLane233
 import com.jarvis.autonomous.data.JarvisPreferences
 import com.jarvis.autonomous.data.JarvisStateRepository
 import kotlinx.coroutines.Dispatchers
@@ -653,132 +654,20 @@ fun BrainTestScreen(prefs: JarvisPreferences) {
             }
         }
 
-        // C8: screen popup — website/browser/image/video/file/
-        // pdf/code kuch bhi; user download/files save kare.
+        // C8 + 2.3.3 Lane-2: show-popup ab shared composable hai
+        // (JarvisShowPopup233, isi file me neeche) — Brain Test aur
+        // Command chat dono wahi asal popup kholte hain.
         if (showPopup) {
-            Dialog(
-                onDismissRequest = { showPopup = false },
-                properties = DialogProperties(usePlatformDefaultWidth = false)
-            ) {
-                Card(
-                    modifier = Modifier.fillMaxSize().padding(12.dp),
-                    colors = CardDefaults.cardColors(
-                        containerColor = JarvisTheme.Cream)
-                ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp)
-                            .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text("Jarvis ne dikhaya",
-                            fontWeight = FontWeight.Bold, fontSize = 17.sp)
-                        Text(result, fontSize = 14.sp)
-                        lastFiles.forEach { f ->
-                            // 2.3.1 asal preview: image thumbnail,
-                            // video player — naam+button hi nahi.
-                            val isImage = f.kind == "image" ||
-                                f.mime.startsWith("image") ||
-                                f.localPath.endsWith(".png", true) ||
-                                f.localPath.endsWith(".jpg", true)
-                            val isVideo = f.kind == "video" ||
-                                f.mime.startsWith("video") ||
-                                f.localPath.endsWith(".mp4", true)
-                            if (isImage && f.localPath.isNotBlank()) {
-                                val bmp = remember(f.localPath) {
-                                    runCatching {
-                                        android.graphics.BitmapFactory
-                                            .decodeFile(f.localPath)
-                                    }.getOrNull()
-                                }
-                                if (bmp != null) {
-                                    Image(
-                                        bitmap = bmp.asImageBitmap(),
-                                        contentDescription = f.fileName,
-                                        modifier = Modifier.fillMaxWidth()
-                                            .heightIn(max = 420.dp),
-                                        contentScale = ContentScale.Fit)
-                                }
-                            }
-                            if (isVideo && f.localPath.isNotBlank()) {
-                                AndroidView(
-                                    factory = { ctx ->
-                                        android.widget.VideoView(ctx).apply {
-                                            setVideoPath(f.localPath)
-                                            setMediaController(
-                                                android.widget
-                                                    .MediaController(ctx)
-                                                    .also {
-                                                        it.setAnchorView(this)
-                                                    })
-                                            setOnPreparedListener { it.start() }
-                                        }
-                                    },
-                                    modifier = Modifier.fillMaxWidth()
-                                        .height(300.dp))
-                            }
-                            Text("File: " + f.fileName.ifBlank {
-                                f.localPath }, fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold)
-                            Row(horizontalArrangement =
-                                Arrangement.spacedBy(8.dp)) {
-                                Button(onClick = {
-                                    scope.launch {
-                                        // 2.3.2 A-P0-3: saver ka asal
-                                        // result check karo — jhootha
-                                        // "save ho gaya" band.
-                                        val saved = withContext(
-                                            Dispatchers.IO) {
-                                            BrainMediaSaver.saveAll(
-                                                context, listOf(f))
-                                        }
-                                        statusLine =
-                                            com.jarvis.autonomous.agent
-                                                .PopupSave232.saveLine(
-                                                    saved, f.fileName)
-                                    }
-                                }) { Text("Download / Save karo") }
-                            }
-                        }
-                        val links = (com.jarvis.autonomous.agent
-                            .OwnLaneEngine.lastFetch["links"]
-                            as? List<*>)?.mapNotNull { it as? String }
-                            ?: emptyList()
-                        var popupLink by remember {
-                            mutableStateOf<String?>(null) }
-                        links.take(6).forEach { link ->
-                            OutlinedButton(onClick = {
-                                popupLink = link
-                            }) { Text("Website popup me dekho: " +
-                                link.take(48)) }
-                        }
-                        popupLink?.let { link ->
-                            AndroidView(
-                                factory = { ctx ->
-                                    android.webkit.WebView(ctx).apply {
-                                        settings.javaScriptEnabled = true
-                                        webViewClient =
-                                            android.webkit.WebViewClient()
-                                        loadUrl(link)
-                                    }
-                                },
-                                update = { wv ->
-                                    if (wv.url != link) wv.loadUrl(link)
-                                },
-                                modifier = Modifier.fillMaxWidth()
-                                    .height(420.dp))
-                        }
-                        if (lastFiles.isEmpty()) {
-                            Text("Media file aaye to yahan download/" +
-                                "save button milega bhai. Code/file/" +
-                                "pdf ka pura text upar dikh raha hai.",
-                                fontSize = 12.sp)
-                        }
-                        OutlinedButton(onClick = { showPopup = false }) {
-                            Text("Band karo")
-                        }
-                    }
-                }
-            }
+            JarvisShowPopup233(
+                bodyText = result,
+                files = lastFiles,
+                links = (com.jarvis.autonomous.agent
+                    .OwnLaneEngine.lastFetch["links"]
+                    as? List<*>)?.mapNotNull { it as? String }
+                    ?: emptyList(),
+                onDismiss = { showPopup = false },
+                onSaveLine = { statusLine = it }
+            )
         }
 
         // ---------- Report ----------
@@ -834,6 +723,178 @@ fun BrainTestScreen(prefs: JarvisPreferences) {
             }
         }
     }
+}
+
+/**
+ * 2.3.3 Lane-2 — asal show-popup, ek hi jagah: Brain Test aur
+ * Command chat ke asal result (media/file/website) dono yahi
+ * kholte hain. Image thumbnail, video player, website WebView,
+ * Download/Save par saver ka asal result (PopupSave232 sach
+ * line — jhootha "save ho gaya" kabhi nahi). Website khulte hi
+ * wahi page HUD mini-screen par bhi jata hai
+ * (JarvisStateRepository.setMiniScreenUrl). Password/OTP yahan
+ * kabhi nahi; koi fetch/poll nahi (idle 0).
+ */
+@Composable
+fun JarvisShowPopup233(
+    bodyText: String,
+    files: List<BrainMedia>,
+    links: List<String>,
+    onDismiss: () -> Unit,
+    onSaveLine: (String) -> Unit = {}
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var saveLine by remember { mutableStateOf("") }
+    var popupLink by remember { mutableStateOf<String?>(null) }
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Card(
+            modifier = Modifier.fillMaxSize().padding(12.dp),
+            colors = CardDefaults.cardColors(
+                containerColor = JarvisTheme.Cream)
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("Jarvis ne dikhaya",
+                    fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                Text(bodyText, fontSize = 14.sp)
+                if (saveLine.isNotBlank()) {
+                    Text(saveLine, fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold)
+                }
+                files.forEach { f ->
+                    val isImage = f.kind == "image" ||
+                        f.mime.startsWith("image") ||
+                        f.localPath.endsWith(".png", true) ||
+                        f.localPath.endsWith(".jpg", true)
+                    val isVideo = f.kind == "video" ||
+                        f.mime.startsWith("video") ||
+                        f.localPath.endsWith(".mp4", true)
+                    if (isImage && f.localPath.isNotBlank()) {
+                        val bmp = remember(f.localPath) {
+                            runCatching {
+                                android.graphics.BitmapFactory
+                                    .decodeFile(f.localPath)
+                            }.getOrNull()
+                        }
+                        if (bmp != null) {
+                            Image(
+                                bitmap = bmp.asImageBitmap(),
+                                contentDescription = f.fileName,
+                                modifier = Modifier.fillMaxWidth()
+                                    .heightIn(max = 420.dp),
+                                contentScale = ContentScale.Fit)
+                        } else {
+                            Text("Image file hai bhai par preview " +
+                                "nahi khula — Download/Save karke " +
+                                "gallery me dekho.",
+                                fontSize = 12.sp)
+                        }
+                    }
+                    if (isVideo && f.localPath.isNotBlank()) {
+                        AndroidView(
+                            factory = { ctx ->
+                                android.widget.VideoView(ctx).apply {
+                                    setVideoPath(f.localPath)
+                                    setMediaController(
+                                        android.widget
+                                            .MediaController(ctx)
+                                            .also {
+                                                it.setAnchorView(this)
+                                            })
+                                    setOnPreparedListener { it.start() }
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                                .height(300.dp))
+                    }
+                    Text("File: " + f.fileName.ifBlank {
+                        f.localPath }, fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold)
+                    Row(horizontalArrangement =
+                        Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = {
+                            scope.launch {
+                                val saved = withContext(
+                                    Dispatchers.IO) {
+                                    BrainMediaSaver.saveAll(
+                                        context, listOf(f))
+                                }
+                                val line =
+                                    com.jarvis.autonomous.agent
+                                        .PopupSave232.saveLine(
+                                            saved, f.fileName)
+                                saveLine = line
+                                onSaveLine(line)
+                            }
+                        }) { Text("Download / Save karo") }
+                    }
+                }
+                links.take(6).forEach { link ->
+                    OutlinedButton(onClick = {
+                        popupLink = link
+                        // 2.3.3: jo page popup me khula, wahi HUD
+                        // mini-screen par bhi — asal page, mock nahi.
+                        JarvisStateRepository.setMiniScreenUrl(
+                            BrowserLane233.miniScreenUrl(link))
+                    }) { Text("Website popup me dekho: " +
+                        link.take(48)) }
+                }
+                popupLink?.let { link ->
+                    AndroidView(
+                        factory = { ctx ->
+                            android.webkit.WebView(ctx).apply {
+                                settings.javaScriptEnabled = true
+                                webViewClient =
+                                    android.webkit.WebViewClient()
+                                loadUrl(link)
+                            }
+                        },
+                        update = { wv ->
+                            if (wv.url != link) wv.loadUrl(link)
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                            .height(420.dp))
+                }
+                if (files.isEmpty() && links.isEmpty()) {
+                    Text("Media file aaye to yahan download/" +
+                        "save button milega bhai. Code/file/" +
+                        "pdf ka pura text upar dikh raha hai.",
+                        fontSize = 12.sp)
+                }
+                OutlinedButton(onClick = onDismiss) {
+                    Text("Band karo")
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 2.3.3 Lane-2: Command chat message se popup ki asal file
+ * (local media/file path ho to) — BrainMedia wahi jo Brain
+ * Test popup samajhta hai. Link ho to khaali (links alag).
+ */
+fun popupFilesForMessage233(message: String): List<BrainMedia> {
+    val t = BrowserLane233.popupTarget(message) ?: return emptyList()
+    if (!t.value.startsWith("/")) return emptyList()
+    return listOf(BrainMedia(
+        kind = t.kind,
+        fileName = t.value.substringAfterLast('/'),
+        localPath = t.value))
+}
+
+/** Command chat message se popup ka asal link (website/media). */
+fun popupLinksForMessage233(message: String): List<String> {
+    val t = BrowserLane233.popupTarget(message) ?: return emptyList()
+    return if (t.value.startsWith("http")) listOf(t.value)
+    else emptyList()
 }
 
 /** "Gemini,Flow|timestamp" -> naam list (credential kabhi nahi). */

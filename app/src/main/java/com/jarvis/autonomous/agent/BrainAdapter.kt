@@ -115,7 +115,12 @@ class BrainAdapter(
     private val onAttempt: ((BrainAttempt) -> Unit)? = null,
     // 2.3.2 CEO Phase 1 chhota: har attempt par checkpoint,
     // safalta par null (saaf). Store wiring JarvisBrain me.
-    private val onCheckpoint: ((TaskCheckpoint232.Checkpoint?) -> Unit)? = null
+    private val onCheckpoint: ((TaskCheckpoint232.Checkpoint?) -> Unit)? = null,
+    // 2.3.3 Lane-3 test hook: stuck khamoshi seema + watchdog
+    // tick chhota karke asal beech-rok naapa ja sake. Asal
+    // seema StuckRetry233 ki hai (signal ke baad 20s).
+    private val stuckLimitOverrideMs: Long? = null,
+    private val watchdogTickMs: Long = 2_000L
 ) {
     private suspend fun awaitOutcome(
         work: BrainWork,
@@ -131,32 +136,53 @@ class BrainAdapter(
         // dikha ho aur final callback timeout/error/khaali aaye
         // to wahi catch hoga, gira nahi diya jayega.
         val lastPartial = java.util.concurrent.atomic.AtomicReference("")
-        // 2.3.2 supervisor attempt-cancel: signal (partial/
-        // progress) ki ghadi; 60s khamoshi = atka attempt
-        // cancel, autoLoop agla rasta chalaye. Chhote attempt
-        // (<=60s) par watchdog nahi.
+        // 2.3.3 Lane-3 stuck asal beech-rok: signal (partial/
+        // progress) aane ke baad 20s khamoshi = atka attempt
+        // cancel, autoLoop helper+retry dusre raaste se chalaye
+        // (attempt timeout tak atka rehna band, audit B18).
+        // Bina-signal 60s (cold lane), media 60s — seema
+        // StuckRetry233 me sach ke saath. Watchdog sirf tab jab
+        // attempt timeout seema se bada ho; kaam khatm = band
+        // (idle fetch 0).
         val lastSignalMs = java.util.concurrent.atomic.AtomicLong(nowMs())
+        val signalAaya = AtomicBoolean(false)
         val outcome = withTimeoutOrNull(timeout) {
             suspendCancellableCoroutine<BrainOutcome> { cont ->
                 val done = AtomicBoolean(false)
                 fun finish(o: BrainOutcome) {
                     if (done.compareAndSet(false, true) && cont.isActive) cont.resume(o)
                 }
-                if (timeout > 60_000L) {
+                val binaSignalLimit = stuckLimitOverrideMs
+                    ?: StuckRetry233.silenceLimitMs(work, signalAaya = false)
+                if (timeout > binaSignalLimit || stuckLimitOverrideMs != null) {
                     val watchdog = kotlinx.coroutines.CoroutineScope(
                         kotlinx.coroutines.Dispatchers.Default).launch {
                         while (!done.get()) {
-                            delay(5_000L)
+                            delay(watchdogTickMs)
                             if (done.get()) break
                             val khamoshi = nowMs() - lastSignalMs.get()
-                            if (TaskCheckpoint232.shouldCancelAttempt(
-                                    stuckEpisodes = 1,
-                                    stuckForMs = khamoshi)) {
-                                finish(BrainOutcome.Failure(
-                                    "stuck_cancelled",
-                                    "Ye rasta atka tha bhai, supervisor " +
-                                        "ne rok kar dusra rasta liya.",
-                                    wajah = "60s khamoshi"))
+                            val limit = stuckLimitOverrideMs
+                                ?: StuckRetry233.silenceLimitMs(
+                                    work, signalAaya.get())
+                            val rokna = if (stuckLimitOverrideMs != null)
+                                khamoshi >= limit
+                            else StuckRetry233.shouldCancel(
+                                work, khamoshi, signalAaya.get(), timeout)
+                            if (rokna) {
+                                // Aadha jawab catch sirf lambe
+                                // kaam par (tukda-resume ka ho gaya
+                                // hissa); chhote kaam par Failure
+                                // taaki retry pura jawab laaye,
+                                // aadha hi final na ban jaye.
+                                finish((if (LongTask233.eligible(work))
+                                    BrainCatchPolicy.catchOutcome(
+                                        lastPartial.get(), provider,
+                                        modeName, "stuck_cancelled")
+                                    else null)
+                                    ?: BrainOutcome.Failure(
+                                        "stuck_cancelled",
+                                        StuckRetry233.cancelLine(khamoshi),
+                                        wajah = "${khamoshi / 1000}s khamoshi"))
                                 break
                             }
                         }
@@ -218,11 +244,13 @@ class BrainAdapter(
                     }
                     override fun onPartial(text: String) {
                         lastSignalMs.set(nowMs())
+                        signalAaya.set(true)
                         if (text.isNotBlank()) lastPartial.set(text)
                         runCatching { onPartial?.invoke(text) }
                     }
                     override fun onProgress(haalat: String) {
                         lastSignalMs.set(nowMs())
+                        signalAaya.set(true)
                         runCatching { onProgress?.invoke(haalat) }
                     }
                     override fun onError(code: String, wajah: String) {
@@ -304,6 +332,7 @@ class BrainAdapter(
         }
         var tried = 0
         var helperTried = false
+        var stuckCancels = 0
         var lastFailure: BrainOutcome.Failure? = null
         var previous: BrainAttempt? = null
         while (remaining.isNotEmpty()) {
@@ -376,21 +405,45 @@ class BrainAdapter(
                     val solution = WorkSupervisorPolicy.nextSolution(tried, work)
                     runCatching { onProgress?.invoke(
                         "Supervisor: $solution kadam chal raha hai…") }
-                    // 2.0.7 bada order: AI Mode guest atke/problem par
-                    // helper se live puchho — kahan hai, kya kar raha,
-                    // aage kya kare — phir agle raste par badho. Ek baar.
-                    if (attempt.provider == "aimode" && !helperTried &&
+                    // 2.3.3 Lane-3: stuck beech-rok ginati + cap.
+                    // Cap paar = aur retry nahi, sach blocker.
+                    if (outcome.code == "stuck_cancelled") {
+                        stuckCancels++
+                        val kadam = StuckRetry233.aglaKadam(stuckCancels, work)
+                        runCatching { onProgress?.invoke(
+                            "Supervisor: atka rasta roka ($stuckCancels/" +
+                                "${StuckRetry233.MAX_STUCK_CANCELS}), " +
+                                "agla kadam $kadam chal raha hai…") }
+                        if (kadam == StuckRetry233.Kadam.SACH_BLOCKER) {
+                            lastFailure = outcome.copy(
+                                line = "Bhai, ye kaam baar-baar atak " +
+                                    "raha hai (${outcome.wajah}) — " +
+                                    "helper aur dusre raaste bhi try " +
+                                    "ho gaye. Thodi der baad bolo, " +
+                                    "wahi se phir chalata hun.",
+                                attempts = tried)
+                            break
+                        }
+                    }
+                    // 2.0.7 bada order + 2.3.3: AI Mode atke YA
+                    // koi bhi rasta stuck-cancel ho to helper se
+                    // live puchho — kahan atka, aage kya kare —
+                    // phir agle raste par badho. Ek baar cap.
+                    if ((attempt.provider == "aimode" ||
+                            outcome.code == "stuck_cancelled") &&
+                        !helperTried &&
                         !BrainAuto.stopAfter(outcome.code)) {
                         helperTried = true
                         runCatching { onProgress?.invoke(
-                            "AI Mode helper se puch raha hoon — kahan atka, aage kya karun…") }
+                            "Helper se puch raha hoon — kahan atka, aage kya karun…") }
                         val salah = awaitOutcome(
                             BrainWork.CHAT, "aimode", "guest", null,
                             minOf(30_000L,
                                 (deadline - nowMs()).coerceAtLeast(1L))
                         ) { cb ->
                             transport.selfHelp(
-                                "AI Mode guest atka hai. Kaam: " +
+                                "Ek rasta (${attempt.provider}) atka " +
+                                    "hai (${outcome.code}). Kaam: " +
                                     goal.take(200) +
                                     ". Kahan atka, kya ho raha hai, " +
                                     "aage kya karna chahiye — salah do.", cb)
@@ -398,7 +451,7 @@ class BrainAdapter(
                         if (salah is BrainOutcome.Success &&
                             salah.text.isNotBlank()) {
                             runCatching { onProgress?.invoke(
-                                "AI Mode helper salah: " +
+                                "Helper salah: " +
                                     BrainTrainPolicy.sanitizeWajah(salah.text)
                                         .take(120)) }
                         }
@@ -603,11 +656,61 @@ class BrainAdapter(
             }
             // bad_request: prompt saaf karke EK baar USI kaam ka
             // retry — image/video/live chat NAHI banega (P0).
-            val out = if (first is BrainOutcome.Failure &&
+            var out = if (first is BrainOutcome.Failure &&
                 first.code == "bad_request" && clean.length > 120) {
                 autoLoop(work, partialTap, progressTap,
                     startFor = dispatch(clean.take(500)))
             } else first
+            // 2.3.3 Lane-3 long-task tukda resume: budget/timeout
+            // par aadha jawab catch hua (partial_catch) to kaam
+            // wahi rukta nahi — checkpoint likh kar agla tukda
+            // ho-gaya summary ke saath khud chale, cap
+            // LongTask233.MAX_CHUNKS, har tukde sach status.
+            // Tukda fail ho to ho gaya hissa sach partial naam
+            // se milega, pura daava nahi.
+            var chunk = 1
+            while (out is BrainOutcome.Success &&
+                LongTask233.shouldResume(work, out.state, chunk)) {
+                chunk++
+                val hoGaya = out
+                val cp = LongTask233.Checkpoint(
+                    goal = clean, chunk = chunk,
+                    doneSummary = hoGaya.text.takeLast(600),
+                    remaining = "asal goal ka baki hissa pura karo",
+                    atMs = nowMs())
+                runCatching {
+                    onCheckpoint?.invoke(TaskCheckpoint232.Checkpoint(
+                        work = work.name, goal = clean, attempt = chunk,
+                        lastOutcome = "tukda ${chunk - 1} ho gaya, " +
+                            "tukda $chunk resume chal raha hai",
+                        atMs = nowMs()))
+                }
+                runCatching { progressTap?.invoke(
+                    LongTask233.chunkStatusLine(chunk)) }
+                val next = withStatusTicker(
+                    work, onProgress, { lastProgress.get() },
+                    { lastStep.get() }) {
+                    autoLoop(work, partialTap, progressTap, goal = clean,
+                        startFor = dispatch(
+                            BrainRouting.promptPrefix(work) +
+                                LongTask233.resumePrompt(cp)))
+                }
+                out = when (next) {
+                    is BrainOutcome.Success -> hoGaya.copy(
+                        text = LongTask233.merge(hoGaya.text, next.text),
+                        files = hoGaya.files + next.files,
+                        state = next.state,
+                        attempts = hoGaya.attempts + next.attempts)
+                    is BrainOutcome.Failure -> {
+                        runCatching { progressTap?.invoke(
+                            "Tukda $chunk fail ho gaya bhai " +
+                                "(${next.code}) — ho gaya hissa " +
+                                "de raha hun, pura kaam nahi hua.") }
+                        hoGaya.copy(state = "partial_chunk_fail")
+                    }
+                }
+                if (next is BrainOutcome.Failure) break
+            }
             // Fast naap number me (daava nahi) — diag report me.
             if (out is BrainOutcome.Success && firstPartialMs.get() >= 0L)
                 out.copy(settingsReport = out.settingsReport.ifBlank {
@@ -615,6 +718,56 @@ class BrainAdapter(
                         work, firstPartialMs.get(), nowMs() - runStart) })
             else out
           }
+        }
+    }
+
+    /**
+     * 2.3.3 Lane-3 parallel baant: kaam tukdo me baant kar ek
+     * saath chalao (cap [ParallelBaant233.MAX_PARALLEL]), har
+     * tukda alag job — ek fail/cancel par baki na mare,
+     * checker har tukde ka result jode. Sach seema: bhaari
+     * kaam (queueYogya) andar BrainWorkQueue mutex se kram se
+     * hoga (RAM/heat), halka kaam asal parallel chalega —
+     * status line me ye sach bolta hai, naam ka parallel nahi.
+     * Partial safalta state=parallel_partial, fail tukda
+     * settingsReport me naam se; sab fail = Failure.
+     */
+    suspend fun runParallel(
+        work: BrainWork,
+        prompts: List<String>,
+        onProgress: ((String) -> Unit)? = null
+    ): BrainOutcome {
+        val tukde = ParallelBaant233.baant(prompts)
+        if (tukde.isEmpty()) return BrainOutcome.Failure(
+            "bad_request", "Koi tukda diya hi nahi bhai — kaam baant kar bolo.", 0)
+        runCatching { onProgress?.invoke(
+            if (Brain211Policy.queueYogya(work))
+                "${tukde.size} tukde baant diye bhai — bhaari kaam " +
+                    "hai, garam na ho isliye ek-ek kram se chalenge."
+            else
+                "${tukde.size} tukde ek saath chal rahe hain bhai…") }
+        val results = BrainWorkQueue.enqueueParallel(
+            tukde.map { tukda ->
+                tukda.label to suspend {
+                    when (val o = run(work, tukda.label, onProgress)) {
+                        is BrainOutcome.Success -> o.text
+                        is BrainOutcome.Failure ->
+                            throw IllegalStateException(
+                                "${o.code}: ${o.line.take(120)}")
+                    }
+                }
+            })
+        val jod = ParallelBaant233.checkerJod(results)
+        runCatching { onProgress?.invoke(jod.line) }
+        return when {
+            jod.sabOk -> BrainOutcome.Success(
+                text = jod.merged, state = "parallel_ok",
+                attempts = results.size, settingsReport = jod.line)
+            jod.merged.isNotBlank() -> BrainOutcome.Success(
+                text = jod.merged, state = "parallel_partial",
+                attempts = results.size, settingsReport = jod.line)
+            else -> BrainOutcome.Failure(
+                "parallel_fail", jod.line, results.size)
         }
     }
 

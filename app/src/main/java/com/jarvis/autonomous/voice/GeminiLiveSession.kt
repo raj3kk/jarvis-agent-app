@@ -188,6 +188,11 @@ class GeminiLiveSession {
                          "text": {"type": "STRING", "description": "Dikhane wala text"},
                          "url": {"type": "STRING", "description": "Image/page ka link (optional)"}},
                          "required": ["text"]}},
+                    {"name": "draw_on_hud", "description": "HUD canvas par asal drawing banao — line/circle/rect/text. commands ek JSON array string hai, coords 0-1000 (0,0 upar-bayein). Har command: {\"type\":\"line\",\"x1\":0,\"y1\":0,\"x2\":1000,\"y2\":0,\"color\":\"#FF5252\",\"width\":4} ya {\"type\":\"circle\",\"cx\":500,\"cy\":500,\"r\":150,\"fill\":true} ya {\"type\":\"rect\",\"x\":100,\"y\":100,\"w\":300,\"h\":200} ya {\"type\":\"text\",\"x\":50,\"y\":80,\"text\":\"likha hua\",\"size\":48} ya {\"type\":\"clear\"} purani drawing saaf karne ko. Diagram/chart/arrow samjhane me yahi use karo.",
+                     "parameters": {"type": "OBJECT", "properties": {
+                         "commands": {"type": "STRING", "description": "Commands ka JSON array (string ke roop me)"},
+                         "title": {"type": "STRING", "description": "Drawing ka chhota naam (optional)"}},
+                         "required": ["commands"]}},
                     {"name": "open_browser_fullscreen", "description": "Alag kaam wala browser full-screen saamne kholo (Gemini/Flow/AI Mode/ChatGPT lane). User ko page dikhana ho tab.",
                      "parameters": {"type": "OBJECT", "properties": {
                          "provider": {"type": "STRING", "description": "gemini, flow, aimode, ya chatgpt"}},
@@ -314,6 +319,8 @@ class GeminiLiveSession {
     /** Explicit stop: closes the socket and suppresses the end
      * event (a manual end is not a failure). Idempotent. */
     fun stop() {
+        // 2.3.3 L1: session band — HUD transcript line saaf.
+        JarvisStateRepository.clearLiveTranscript()
         closed.set(true)
         watchdogRunnable?.let { mainHandler.removeCallbacks(it) }
         watchdogRunnable = null
@@ -551,18 +558,29 @@ class GeminiLiveSession {
             return
         }
         val content = json.optJSONObject("serverContent") ?: return
-        // Shown=spoken: transcript chat me.
+        // Shown=spoken: transcript chat me. 2.3.3 L1: wahi tukda
+        // HUD bade akshar line par bhi (repository flow, overlay
+        // seedha collect karta hai) — bolte hue shabd-shabd.
         content.optJSONObject("inputTranscription")
             ?.optString("text", "")?.takeIf { it.isNotBlank() }
-            ?.let { listener?.onTranscript(true, it) }
+            ?.let {
+                JarvisStateRepository.appendLiveTranscript(true, it)
+                listener?.onTranscript(true, it)
+            }
         content.optJSONObject("outputTranscription")
             ?.optString("text", "")?.takeIf { it.isNotBlank() }
-            ?.let { listener?.onTranscript(false, it) }
+            ?.let {
+                JarvisStateRepository.appendLiveTranscript(false, it)
+                listener?.onTranscript(false, it)
+            }
         if (content.optBoolean("turnComplete", false) ||
             content.optBoolean("generationComplete", false)) {
+            // Turn khatm — HUD transcript line saaf, purani atki nahi.
+            JarvisStateRepository.clearLiveTranscript()
             listener?.onTurnComplete()
         }
         if (content.optBoolean("interrupted", false)) {
+            JarvisStateRepository.clearLiveTranscript()
             listener?.onInterrupted()
             return
         }

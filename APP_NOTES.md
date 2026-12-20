@@ -1,5 +1,45 @@
 # APP_NOTES — Jarvis
 
+## 2.3.3-PRO (vc183) — CEO plan agla release (2026-12-20)
+Watchdog cycle: 2.3.2 ke baad ka plan. Delivered !=
+phone-verified. Install OVER 2.3.2, kabhi uninstall nahi.
+- HUD draw: Live draw_on_hud tool -> HUD canvas asal
+  drawing (line/circle/rect/text, coords 0-1000, galat
+  command sach count ke saath chhode, cap 200), title sach
+  line, "Drawing saaf karo" button.
+- Image HUD: show_on_hud image url -> mini-screen me asal
+  bitmap (8MB cap), Save MediaStore Pictures/Jarvis sach
+  result line (jhootha success nahi).
+- Live transcript HUD par bade akshar shabd-shabd, turn
+  khatm par saaf; Brain partial bhi wahi line.
+- Browser lane switcher (Tumhara/Jarvis lane/Guest) sach
+  session label; khula page HUD mini-screen par; mini
+  "Full screen" wahi lane khole, aam site par jhootha
+  lane nahi. Popup asal kaam par: Command chat result me
+  link/file -> "Popup me dikhao" (image/video/website/
+  file, Download/Save sach line).
+- Long-task tukda checkpoint/resume (partial catch par,
+  max 3 tukde, har tukde sach status, merge dohra nahi).
+- Stuck: signal ke baad 20s khamoshi = attempt beech-rok
+  + helper salah + dusra rasta (bina-signal 60s cold lane
+  saboot, cap 2, phir sach blocker).
+- Parallel baant: tukde alag job, ek fail/cancel baki
+  zinda, checker jod partial naam se; bhaari kaam queue
+  kram se (RAM/heat sach), halka asal parallel.
+- Idle fetch 0: Browser stall-watchdog page load ke baad
+  band; HubWs ping 60s keepalive sach hisaab (fetch nahi).
+- Partial naam se: HUD haath-draw+padhe, generate_media
+  local file seedha HUD bitmap, Flow/ChatGPT alag chip,
+  subagent team engine parallel jod, bina-signal stuck
+  20s — agla release. Download/hosting user faisla
+  pending, public kuch nahi.
+- Tests: HudDraw233 8 + BrowserLane233 9 + Cycle233 14
+  (local probe 31/31).
+- Phone-only: draw canvas dikhe, image save gallery me,
+  transcript bade akshar, lane chip/session sach, popup
+  asal result par, lamba tukda resume, stuck rok line,
+  idle poll band.
+
 ## 2.3.2-PRO (vc182) — Pura-audit fix (2026-12-20)
 Pura app audit A/B/C/D ke P0/P1 gap band. Delivered !=
 phone-verified. Install OVER 2.3.1, kabhi uninstall nahi.
