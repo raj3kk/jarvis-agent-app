@@ -1,5 +1,72 @@
 # APP_NOTES — Jarvis
 
+## 2.3.7-PRO (vc187) — Caller-dead zinda: GameLoop/video/broadcast/EkStrip/upkeep (2026-12-20)
+Delivered != phone-verified. Install OVER 2.3.6, kabhi uninstall nahi.
+- L2 GameLoop asal caller: do_task PHONE game branch se runner
+  (capture->vision decide ek-line->paisa hit-label gate->tap/swipe/
+  multi/joystick->frame-diff verify), STOP bandKaro har STOP jagah
+  + ek-tap, ek samay ek loop. sendVideoFrame pump asal: LiveScreen
+  consent Switch PRIVACY_SACH ke saath, consent bina frame kabhi
+  nahi, wapas lene/Live band par turant band, 1fps+frame-badla+
+  payment/password sensitive gate, frame save/log kabhi nahi.
+  Checker-fix (B3/M1/M8): snapshot na mile to game tap/frame
+  fail-closed band (sensitive mano); video capture session+
+  rate jaanch ke baad hi, max 1 capture/sec, capture-fail bhi
+  3-fail band + sach line. Partial: chat-se game goal purana
+  loop (runner Live branch me); reflex/FPS seema (turn-based);
+  chalta gesture cancel Android seema; canvas hit-label
+  kamzor; video fail-band par switch stale ON reh sakta hai
+  (off/on se phir shuru).
+- L1 Broadcast transition asal caller: RTMP judte hi streamStatus
+  poll -> active par transition live; STOP par local turant band
+  + background complete (privacy-pause par complete kabhi nahi);
+  stream key safal bind ke baad hi store, kabhi show/log nahi;
+  liveChatId auto fallback, silent re-auth caller, streamList
+  (key jawab me nahi), token setup Hinglish guide+test button
+  kayam. Checker-fix B1: chat->Gemini bridge HATAYA — viewer
+  chat text tool-wale Live session me user role se kabhi nahi
+  jayega (public prompt-injection se tool/paisa gate tod
+  sakta tha); chat jawab sirf LLM+Swara (tool-bina rasta).
+  Broadcast session generation guard (purana outcome naye
+  session par nahi).
+  Partial: GCP setup/verification/quota user+phone; thumbnail/
+  scheduled, backup ingest, stereo; process mare to complete
+  nahi jayega.
+- L3 EkStrip asal route: navigate/controls decision BrowserScreen
+  + OwnLane me wire (lane load/controls borrowed lane par, user
+  tab nahi badalta), ek strip chip-row, close/evict/persist
+  guard, ek login session, guest alag, profile-fail sach UI,
+  renderer-crash wahi profile. Checker-fix B2: guest profile
+  fail = hidden tab/lane/job teeno roke (AI Mode login/default
+  jar par kabhi nahi; bahari default tab par guest job fail;
+  zinda hidden tab guest-profile pakka ho tabhi reuse).
+  EkStrip control pauseAutomation asal (user control par
+  automation STOP + sach), automationRunning job/lane samet,
+  find lane par bypass band, OwnLane crash 5-min window,
+  popup child navigate guard. Partial: top lane Row kayam
+  (pehli baar lane khulne ke liye) + strip chip dono,
+  closeTab TaskTab internal guard nahi, borrowed crash
+  body-host chip dobara tap, lane navigate par URL bar user
+  tab ka dikha sakta hai, HUD mini bitmap, Projects preview.
+- L4 Engine kaatna pehla tukda EngineUpkeep237: upkeep runner
+  asal caller (kaam-khatm + app-khulna, din ek baar, network 0,
+  delete nahi), BLOCKED_USER_ACTION producer + BLOCKED run
+  report asal caller, MemoryMap fact/citation/provenance caller,
+  tool schema/deferred planner call-site, ApprovalCard gate
+  record hash-only. Checker-fix: BLOCKED purana-plan guard
+  (goal+samay match bina BLOCKED nahi, asal park producer
+  likhta hai), upkeep+gate ek lock, memory fact delete +
+  sab-bhool-jao me fact bhi. Partial: engine poora kaatna
+  baki, BrainSettingsCard gate record UI baki,
+  DELEGATE/UPDATE_PLAN/HIDDEN_DISPLAY_RUN handler nahi,
+  REFLEX_SACH/strokesJson/make_call SL-5 naam se kayam.
+- Phone proof naam se baki (delivered != phone-verified):
+  game loop asal khel + STOP turant, video consent on/off,
+  broadcast live/complete asal, chat LLM+Swara jawab, ek strip
+  controls sahi tab, guest crash/profile-fail rukna, video
+  capture band Live-band par, upkeep report, BLOCKED
+  history + purane 2.3.5 16 + 2.3.6 37 check.
+
 ## 2.3.6-PRO (vc186) — Partial pura: YouTube token, multi-touch, ek strip (2026-12-20)
 Delivered != phone-verified. Install OVER 2.3.5, kabhi uninstall nahi.
 - CI fix (PR137 pehla CI fail, 6 compile error): BrowserScreen

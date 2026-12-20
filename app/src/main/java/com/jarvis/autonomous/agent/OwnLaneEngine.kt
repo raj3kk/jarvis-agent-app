@@ -12,7 +12,9 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import androidx.core.content.FileProvider
+import com.jarvis.autonomous.browser.EkStrip236
 import com.jarvis.autonomous.browser.JarvisBrowserSetup
+import com.jarvis.autonomous.browser.JarvisCookieLogin
 import com.jarvis.autonomous.browser.JarvisUploadBridge
 import com.jarvis.autonomous.data.JarvisStateRepository
 import kotlinx.coroutines.CompletableDeferred
@@ -77,6 +79,13 @@ object OwnLaneEngine {
     @Volatile var enabled: Boolean = true
         private set
 
+    // 2.3.7 L3: profile-fail sach line UI tak (BrowserScreen
+    // laneSach ke neeche dikhata hai) — chup fallback band.
+    @Volatile var lastLaneSach237: String = ""
+        private set
+    private val crashTimes237 =
+        ConcurrentHashMap<String, MutableList<Long>>()
+
     /** Aakhri fetch — Jarvis samajh/access kare (jod 13:53). */
     @Volatile var lastFetch: Map<String, Any?> = emptyMap()
         private set
@@ -138,6 +147,9 @@ object OwnLaneEngine {
             }
         }
         runCatching { CookieManager.getInstance().flush() }
+        // 2.3.7 L3: dono profile jar (login+guest) flush —
+        // default jar akela guest session disk par nahi le jata.
+        runCatching { JarvisCookieLogin.flushAll() }
     }
 
     fun setEnabled(on: Boolean) {
@@ -154,6 +166,11 @@ object OwnLaneEngine {
     }
 
     fun laneKeys(): List<String> = lanes.keys().toList()
+
+    /** M3: koi lane kaam chal raha hai kya (per-lane lock
+     * bandha = kaam zinda) — EkStrip takraav gate ke liye. */
+    fun kuchChalRahaHai(): Boolean =
+        laneLocks.values.any { it.isLocked }
     fun lanesMap(): Map<String, WebView> = lanes.toMap()
     fun containerView(): FrameLayout? = container
 
@@ -181,6 +198,17 @@ object OwnLaneEngine {
 
     /** Lane lao/banao — main thread par hi asal kaam. */
     suspend fun lane(provider: String, mode: String): WebView? {
+        // 2.3.7 L3: ajnabee mode typo guest NAHI banega —
+        // lane hi nahi, sach diagnostic + UI line.
+        if (mode.lowercase() !in setOf("login", "guest")) {
+            lastLaneSach237 =
+                "Lane mode samajh nahi aaya bhai ($mode) — " +
+                    "lane nahi banayi, login/guest hi chalta hai."
+            JarvisStateRepository.addDiagnostic(
+                "brain", "OWN_LANE_MODE_GALAT",
+                "provider=$provider mode=$mode lane roki")
+            return null
+        }
         val key = OwnBrainPolicy.laneKey(provider, mode)
         lanes[key]?.let { existing ->
             // 2.3.1: signin ke baad container detached na rahe —
@@ -208,7 +236,8 @@ object OwnLaneEngine {
             // Profile: login ek, guest alag (ek shareer, session
             // ek jagah). 2.3.5: set ke baad verify + diagnostic —
             // silent-fail band (Audit A Jad 6).
-            val chahaProfile = if (mode == "login") "login" else "guest"
+            val chahaProfile = EkStrip236.profileFor(
+                EkStrip236.Entry.LaneTab(provider, mode))
             val profileOk = runCatching {
                 if (androidx.webkit.WebViewFeature.isFeatureSupported(
                         androidx.webkit.WebViewFeature.MULTI_PROFILE)) {
@@ -223,6 +252,28 @@ object OwnLaneEngine {
                 "brain", "OWN_LANE_PROFILE",
                 "lane=$key chaha=$chahaProfile asal=${profileName(wv)} " +
                     "ok=$profileOk")
+            if (!profileOk) {
+                val multi = runCatching {
+                    androidx.webkit.WebViewFeature
+                        .isFeatureSupported(
+                            androidx.webkit.WebViewFeature
+                                .MULTI_PROFILE)
+                }.getOrDefault(false)
+                lastLaneSach237 = EkStrip236.profileFailSachLine(
+                    chahaProfile, profileName(wv), multi)
+                if (chahaProfile == EkStrip236.GUEST_PROFILE) {
+                    // 2.3.7 L3 suraksha: guest profile na lage
+                    // to lane login/default jar par KABHI nahi
+                    // chalegi — destroy + null + sach.
+                    runCatching { wv.destroy() }
+                    JarvisStateRepository.addDiagnostic(
+                        "brain", "OWN_LANE_GUEST_PROFILE_FAIL",
+                        "lane=$key guest profile fail, lane roki")
+                    return@withContext null
+                }
+            } else {
+                lastLaneSach237 = ""
+            }
             wv.settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true
@@ -306,6 +357,35 @@ object OwnLaneEngine {
                         ): Boolean {
                             val url = request?.url?.toString() ?: return false
                             if (v != null) ensureUa(v, url)
+                            // M9: popup child par bhi wahi
+                            // EkStrip navigate faisla (guest
+                            // lane popup ajnabee/login site
+                            // par nahi) + signin chhoot parent
+                            // jaisi hi.
+                            val prov = provider.lowercase()
+                            if (prov in setOf("gemini", "flow",
+                                    "chatgpt", "aimode", "ai_mode")) {
+                                val host = runCatching {
+                                    java.net.URI(url).host.orEmpty()
+                                }.getOrDefault("").lowercase()
+                                val signinChhoot = host in setOf(
+                                    "myaccount.google.com",
+                                    "oauth2.googleapis.com",
+                                    "consent.google.com",
+                                    "auth0.openai.com")
+                                val nav = EkStrip236.navigateDecision(
+                                    EkStrip236.Entry.LaneTab(
+                                        provider, mode), url)
+                                if (!nav.allowed && !signinChhoot) {
+                                    lastLaneSach237 = nav.sach
+                                    JarvisStateRepository
+                                        .addDiagnostic(
+                                            "brain",
+                                            "OWN_LANE_POPUP_NAV_ROKA",
+                                            "lane=$key host=$host")
+                                    return true
+                                }
+                            }
                             return false
                         }
                         override fun onPageStarted(
@@ -352,8 +432,92 @@ object OwnLaneEngine {
                     val url = request?.url?.toString() ?: return false
                     if (view != null && request.isForMainFrame) {
                         ensureUa(view, url)
+                        // 2.3.7 L3: lane apni site se bahar nahi
+                        // (EkStrip navigateDecision). Sirf jaane
+                        // provider par — aistudio jaisi lane
+                        // router me hai hi nahi, purana rasta.
+                        // Signin redirect ke kuch host router
+                        // list se bahar hain, wo roke to signin
+                        // tootega — hook-side chhoot, naam se.
+                        val prov = provider.lowercase()
+                        if (prov in setOf("gemini", "flow",
+                                "chatgpt", "aimode", "ai_mode")) {
+                            val host = runCatching {
+                                java.net.URI(url).host.orEmpty()
+                            }.getOrDefault("").lowercase()
+                            val signinChhoot = host in setOf(
+                                "myaccount.google.com",
+                                "oauth2.googleapis.com",
+                                "consent.google.com",
+                                "auth0.openai.com")
+                            val nav = EkStrip236.navigateDecision(
+                                EkStrip236.Entry.LaneTab(
+                                    provider, mode), url)
+                            if (!nav.allowed && !signinChhoot) {
+                                lastLaneSach237 = nav.sach
+                                JarvisStateRepository
+                                    .addDiagnostic(
+                                        "brain",
+                                        "OWN_LANE_NAV_ROKA",
+                                        "lane=$key host=$host")
+                                return true
+                            }
+                        }
                     }
                     return false
+                }
+                override fun onRenderProcessGone(
+                    view: WebView?,
+                    detail: android.webkit
+                        .RenderProcessGoneDetail?,
+                ): Boolean {
+                    // 2.3.7 L3: lane crash = app crash nahi.
+                    // Registry se hatao, wahi profile me nayi
+                    // lane (crashRecovery faisla, loop-bound).
+                    // Borrowed thi to body-host purana WebView
+                    // dikhayega — borrowedKey saaf + sach,
+                    // chip dobara tap par nayi lane borrow
+                    // hogi (partial naam se).
+                    val crashedUrl = view?.url.orEmpty()
+                    val times = crashTimes237.getOrPut(key) {
+                        mutableListOf()
+                    }
+                    // M6: 5-minute window (BrowserScreen jaisa)
+                    // — zindagi bhar 2 crash par lane hamesha
+                    // band nahi rahegi.
+                    val abMs = System.currentTimeMillis()
+                    times.removeAll {
+                        abMs - it > BrowserRecovery1910.WINDOW_MS
+                    }
+                    val rec = EkStrip236.crashRecovery(
+                        EkStrip236.Entry.LaneTab(provider, mode),
+                        crashedUrl, times.size)
+                    times.add(abMs)
+                    lanes.remove(key)
+                    if (borrowedKey == key) borrowedKey = null
+                    runCatching {
+                        (view?.parent as? ViewGroup)
+                            ?.removeView(view)
+                    }
+                    runCatching { view?.destroy() }
+                    lastLaneSach237 = rec.sach
+                    JarvisStateRepository.addDiagnostic(
+                        "brain", "OWN_LANE_CRASH",
+                        "lane=$key profile=${rec.profile} " +
+                            "recreate=${rec.recreate}")
+                    if (rec.recreate) {
+                        scope.launch {
+                            val fresh = lane(provider, mode)
+                            val restore = rec.restoreUrl
+                            if (fresh != null &&
+                                !restore.isNullOrBlank()) {
+                                runCatching {
+                                    fresh.loadUrl(restore)
+                                }
+                            }
+                        }
+                    }
+                    return true
                 }
                 override fun onPageStarted(
                     view: WebView?, url: String?,
@@ -465,7 +629,8 @@ object OwnLaneEngine {
 
     /** Profile sach — chup fallback band. */
     fun profileSachLine(): String =
-        if (runCatching {
+        if (lastLaneSach237.isNotBlank()) lastLaneSach237
+        else if (runCatching {
                 androidx.webkit.WebViewFeature.isFeatureSupported(
                     androidx.webkit.WebViewFeature.MULTI_PROFILE)
             }.getOrDefault(false))

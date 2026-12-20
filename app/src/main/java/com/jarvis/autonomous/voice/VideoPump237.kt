@@ -1,0 +1,192 @@
+package com.jarvis.autonomous.voice
+
+import android.graphics.Bitmap
+import android.util.Base64
+import com.jarvis.autonomous.agent.FrameDiffPolicy
+import com.jarvis.autonomous.agent.GameLoopPolicy
+import com.jarvis.autonomous.service.JarvisAccessibilityService
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.io.ByteArrayOutputStream
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * 2.3.7 L2b: sendVideoFrame ka asal caller (2.3.6 me caller 0).
+ * Consent bina frame KABHI nahi: pump sirf consentAurShuru()
+ * (user ka UI tap) se khulta hai, consentWapas() / Live band
+ * (GeminiLiveSession.stop) par turant band. Rate seema 1fps
+ * (GameLoopPolicy.maySendFrame), frame badla tabhi, sensitive
+ * screen (payment prompt / password field) par frame nahi.
+ * Capture wahi maujooda rasta: a11y takeScreenshot
+ * (captureScreenshotBitmap) — MediaProjection naya nahi banaya.
+ * Frame kahin save/log nahi hota, sirf Live session ko jata hai.
+ */
+object VideoPump237 {
+
+    const val PRIVACY_SACH =
+        "Screen video sirf tumhari haan par Live ko jayega bhai — " +
+            "max 1 frame/sekand, paisa/password screen par frame " +
+            "nahi jayega, kahin save nahi hoga. Band karte hi " +
+            "turant ruk jayega."
+
+    private val consent = AtomicBoolean(false)
+    @Volatile private var job: Job? = null
+
+    fun consentHai(): Boolean = consent.get()
+    fun chalRahaHai(): Boolean = job?.isActive == true
+
+    /** Consent wapas: pump turant band, agla frame nahi jayega.
+     * UI switch off + GeminiLiveSession.stop() dono yahi. */
+    fun consentWapas() {
+        consent.set(false)
+        job?.cancel()
+        job = null
+    }
+
+    /**
+     * Ek-line hook: user ne consent UI me haan kaha tabhi bulana.
+     * sessionProvider har frame par taza session deta hai (Live
+     * band/dobara khule to purana session frame nahi lega).
+     * onLine: sach line (shuru/band/fail) bolna-dikhana hook ka.
+     */
+    fun consentAurShuru(
+        scope: CoroutineScope,
+        sessionProvider: () -> GeminiLiveSession?,
+        onLine: (String) -> Unit,
+    ): String {
+        if (chalRahaHai()) return "Screen video pehle se chal raha hai bhai."
+        consent.set(true)
+        onLine(PRIVACY_SACH)
+        job = scope.launch {
+            var lastSentMs = 0L
+            var lastGray: IntArray? = null
+            var failLagatar = 0
+            var liveBandSachBola = false
+            var lastCaptureMs = 0L
+            try {
+                while (isActive && consent.get()) {
+                    delay(250)
+                    if (!consent.get()) break
+                    // M1: capture SABSE BAAD — pehle session/
+                    // videoReady + 1fps rate jaanch. Live band
+                    // ya rate seema me screenshot hi nahi hoga
+                    // (battery + privacy: bina wajah capture 0).
+                    val session = sessionProvider()
+                    if (session == null || !session.videoReady()) {
+                        if (!liveBandSachBola) {
+                            liveBandSachBola = true
+                            onLine("Screen video consent on hai bhai, " +
+                                "par Live band hai — frame capture " +
+                                "hi nahi ho raha. Live shuru hote " +
+                                "hi frame jayega.")
+                        }
+                        continue
+                    }
+                    liveBandSachBola = false
+                    val now = System.currentTimeMillis()
+                    // Capture bhi max 1/sec (frame na badle/
+                    // sensitive ho tab bhi 4fps screenshot nahi).
+                    if (now - lastSentMs < 1000L ||
+                        now - lastCaptureMs < 1000L) continue
+                    lastCaptureMs = now
+                    val frame = captureFrame()
+                    if (frame == null) {
+                        // Capture fail (a11y band / snapshot
+                        // fail) bhi 3-fail band me gino — switch
+                        // ON jhootha zinda nahi dikhega.
+                        if (++failLagatar >= 3) {
+                            onLine("Screen frame capture nahi ho " +
+                                "raha bhai (Accessibility/snapshot " +
+                                "jaanch) — video pump band kar " +
+                                "diya, switch off karke phir on karo.")
+                            break
+                        }
+                        continue
+                    }
+                    val badla = lastGray == null ||
+                        FrameDiffPolicy.isChanged(
+                            FrameDiffPolicy.diff(lastGray!!, frame.gray))
+                    val bhejein = VideoPumpGate237.bhejein(
+                        nowMs = now, lastSentMs = lastSentMs,
+                        liveZinda = session.videoReady(),
+                        consent = consent.get(),
+                        sensitive = frame.sensitive,
+                        frameBadla = badla)
+                    if (!bhejein) continue
+                    if (!consent.get()) break
+                    if (session.sendVideoFrame(frame.jpegBase64)) {
+                        lastSentMs = now
+                        lastGray = frame.gray
+                        failLagatar = 0
+                    } else if (++failLagatar >= 3) {
+                        onLine("Live video frame nahi ja raha bhai — " +
+                            "pump band kar diya, awaaz chalti rahegi.")
+                        break
+                    }
+                }
+            } finally {
+                // M8: purana finally naye pump ko na mare.
+                if (job === currentCoroutineContext()[Job]) {
+                    consent.set(false)
+                    job = null
+                }
+            }
+        }
+        return "Screen video shuru bhai — band karna ho to switch off."
+    }
+
+    internal data class Frame(
+        val jpegBase64: String, val gray: IntArray,
+        val sensitive: Boolean,
+    )
+
+    /** A11y screenshot -> max 768 chauda JPEG q70 + 64x36 gray
+     * (frame-badla hisaab) + sensitive pehchan. Bitmap recycle
+     * har rasta; frame save/log kabhi nahi. */
+    private suspend fun captureFrame(): Frame? = runCatching {
+        val acc = JarvisAccessibilityService.instance
+            ?: return@runCatching null
+        val snap = runCatching { acc.captureScreenSnapshot() }.getOrNull()
+            // B3 fail-closed: snapshot na mile = sensitive
+            // jaanch nahi hui = frame hi nahi (capture fail
+            // ginati me jayega, password/payment screen ka
+            // frame Live ko kabhi nahi).
+            ?: return@runCatching null
+        val sensitive = snap.hasSensitivePaymentPrompt ||
+            snap.elements.any { it.isPassword }
+        val bmp = acc.captureScreenshotBitmap() ?: return@runCatching null
+        try {
+            val small = Bitmap.createScaledBitmap(bmp, 64, 36, true)
+            val px = IntArray(64 * 36)
+            small.getPixels(px, 0, 64, 0, 0, 64, 36)
+            if (small !== bmp) small.recycle()
+            val gray = FrameDiffPolicy.toGray(px)
+            val w = minOf(768, bmp.width)
+            val h = (bmp.height.toLong() * w / bmp.width).toInt()
+                .coerceAtLeast(1)
+            val scaled = if (w == bmp.width) bmp
+                else Bitmap.createScaledBitmap(bmp, w, h, true)
+            val out = ByteArrayOutputStream()
+            scaled.compress(Bitmap.CompressFormat.JPEG, 70, out)
+            if (scaled !== bmp) scaled.recycle()
+            Frame(Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP),
+                gray, sensitive)
+        } finally {
+            bmp.recycle()
+        }
+    }.getOrNull()
+}
+
+/** Pure gate (test yahi sabit karta hai): consent/live/rate/
+ * sensitive/badla — ek bhi galat to frame nahi. */
+object VideoPumpGate237 {
+    fun bhejein(
+        nowMs: Long, lastSentMs: Long, liveZinda: Boolean,
+        consent: Boolean, sensitive: Boolean, frameBadla: Boolean,
+    ): Boolean = GameLoopPolicy.maySendFrame(
+        nowMs, lastSentMs, liveZinda, consent, sensitive, frameBadla)
+}

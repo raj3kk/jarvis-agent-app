@@ -738,7 +738,12 @@ class MainActivity : ComponentActivity() {
                         onStartVoice = { sendServiceAction(JarvisForegroundService.ACTION_START_LISTENING) },
                         onStopMic = { sendServiceAction(JarvisForegroundService.ACTION_STOP_LISTENING) },
                         onRetryMic = { sendServiceAction(JarvisForegroundService.ACTION_RETRY_MIC) },
-                        onStopTask = { sendServiceAction(JarvisForegroundService.ACTION_STOP_TASK) },
+                        onStopTask = {
+                            // 2.3.7 L2: main ek-tap STOP game loop bhi band kare
+                            com.jarvis.autonomous.agent
+                                .GameLoopRunner237.bandKaro()
+                            sendServiceAction(JarvisForegroundService.ACTION_STOP_TASK)
+                        },
                         onSendTextCommand = { text ->
                             val intent = Intent(this, JarvisForegroundService::class.java).apply {
                                 action = JarvisForegroundService.ACTION_TEXT_COMMAND
@@ -794,6 +799,8 @@ class MainActivity : ComponentActivity() {
                     // public card screen par, tap se hi haan.
                     ApprovalCardHost236(
                         onStopTask = {
+                            com.jarvis.autonomous.agent
+                                .GameLoopRunner237.bandKaro()
                             sendServiceAction(
                                 JarvisForegroundService.ACTION_STOP_TASK)
                         })

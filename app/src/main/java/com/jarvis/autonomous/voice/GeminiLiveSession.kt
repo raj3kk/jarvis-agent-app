@@ -360,6 +360,9 @@ class GeminiLiveSession {
     /** Explicit stop: closes the socket and suppresses the end
      * event (a manual end is not a failure). Idempotent. */
     fun stop() {
+        // 2.3.7 L2b: Live band = screen video consent bhi wapas,
+        // pump turant band (frame agla nahi jayega).
+        VideoPump237.consentWapas()
         // 2.3.3 L1: session band — HUD transcript line saaf.
         JarvisStateRepository.clearLiveTranscript()
         closed.set(true)
@@ -391,8 +394,13 @@ class GeminiLiveSession {
         return runCatching { ws.send(msg.toString()) }.getOrDefault(false)
     }
 
+    /** 2.3.7 L2b: pump gate ke liye — session asal zinda hai
+     * tabhi frame bhejo (setupComplete + band nahi). */
+    fun videoReady(): Boolean = !closed.get() && setupComplete
+
     /** 2.3.6 L2: realtimeInput.video JPEG frame (platform max
      * 1fps; pump rate/consent/sensitive gate caller policy me).
+     * Caller 2.3.7 se VideoPump237 (consent bina frame nahi).
      * Model reject kare to caller pump band + sach line. */
     fun sendVideoFrame(jpegBase64: String): Boolean {
         if (closed.get() || !setupComplete || jpegBase64.isBlank()) return false

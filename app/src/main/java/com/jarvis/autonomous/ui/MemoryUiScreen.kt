@@ -56,13 +56,24 @@ fun MemoryUiScreen() {
     var editText by remember { mutableStateOf("") }
     var confirmForgetAll by remember { mutableStateOf(false) }
     var confirmDeleteId by remember { mutableStateOf<String?>(null) }
+    // 2.3.7 L4 + M4: fact citation ke saath asal fact bhi,
+    // taaki har fact hataya ja sake (sirf dikhana nahi).
+    var facts by remember {
+        mutableStateOf<List<MemoryMap.FactRecord>>(emptyList())
+    }
+    var confirmDeleteFact by remember {
+        mutableStateOf<MemoryMap.FactRecord?>(null)
+    }
 
     fun refresh() {
         scope.launch(Dispatchers.IO) {
             val index = MemoryIndex(context)
+            val loadedFacts = runCatching { MemoryMap.loadFacts() }
+                .getOrDefault(emptyList())
             val summaries = index.summaries()
             val sectionMap = index.sectionsById()
             withContext(Dispatchers.Main) {
+                facts = loadedFacts
                 entries = summaries.entries
                     .map { it.key to it.value }
                     .sortedByDescending { it.first }
@@ -232,9 +243,65 @@ fun MemoryUiScreen() {
             fontSize = 12.sp
         )
 
+        // 2.3.7 L4 citation UI + M4 delete: har fact source
+        // ke saath, har fact ke saath hatane ka asal button
+        // (do-tap pakka, galti se delete nahi).
+        if (facts.isNotEmpty()) {
+            Text("Yaad ke saboot (kahan se aaya)",
+                fontWeight = FontWeight.Bold, fontSize = 13.sp)
+            for (fact in facts.take(50)) {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(
+                        containerColor = JarvisTheme.Surface)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(MemoryMap.citationLine(fact),
+                            fontSize = 12.sp)
+                        if (confirmDeleteFact == fact) {
+                            Button(
+                                enabled = !busy,
+                                onClick = {
+                                    confirmDeleteFact = null
+                                    busy = true
+                                    scope.launch(Dispatchers.IO) {
+                                        val ok = MemoryMap
+                                            .deleteFact(fact)
+                                        withContext(Dispatchers.Main) {
+                                            busy = false
+                                            statusText = if (ok) {
+                                                "Ye fact hata diya gaya."
+                                            } else {
+                                                "Fact nahi hata — " +
+                                                    "dobara koshish karo."
+                                            }
+                                        }
+                                        refresh()
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = JarvisTheme.Error)
+                            ) { Text("Pakka hatao") }
+                        } else {
+                            Button(
+                                enabled = !busy,
+                                onClick = { confirmDeleteFact = fact },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = JarvisTheme.Muted)
+                            ) { Text("Ye fact bhool jao") }
+                        }
+                    }
+                }
+            }
+        }
+
         Text("Sab bhool jao", fontWeight = FontWeight.Bold, fontSize = 13.sp)
         Text(
-            "Saari chat-summary yaadein is phone se hat jayengi. Chat history isse nahi hategi.",
+            "Saari chat-summary yaadein aur saare fact is phone " +
+                "se hat jayenge. Chat history isse nahi hategi.",
             fontSize = 12.sp
         )
         if (confirmForgetAll) {
@@ -246,9 +313,12 @@ fun MemoryUiScreen() {
                         busy = true
                         scope.launch(Dispatchers.IO) {
                             val removed = MemoryIndex(context).deleteAllSummaries()
+                            // M4: fact bhi — "sab" ka matlab sab.
+                            val removedFacts = MemoryMap.clearAllFacts()
                             withContext(Dispatchers.Main) {
                                 busy = false
-                                statusText = "$removed yaadein hata di gayin."
+                                statusText = "$removed yaadein aur " +
+                                    "$removedFacts fact hata diye gaye."
                             }
                             refresh()
                         }
@@ -263,7 +333,8 @@ fun MemoryUiScreen() {
             }
         } else {
             Button(
-                enabled = !busy && entries.isNotEmpty(),
+                enabled = !busy &&
+                    (entries.isNotEmpty() || facts.isNotEmpty()),
                 onClick = { confirmForgetAll = true },
                 colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Muted)
             ) { Text("Sab yaadein hatao") }

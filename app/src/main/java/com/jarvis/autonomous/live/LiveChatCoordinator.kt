@@ -30,12 +30,11 @@ import com.jarvis.autonomous.voice.SwaraTtsClient
  * per-message approval, and only then does [postChatReply] call
  * `liveChat/messages.insert`.
  *
- * Token (deferred, honest): [tokenProvider] is null today — the
- * hub has no YouTube OAuth scope and the GCP project has no
- * YouTube Data API v3 enabled (research L0 step 2b). Until that
- * lands, [startPolling] reports NOT_CONFIGURED and no network
- * call is made. The poller, parser, dedupe, throttle and reply
- * code are real; only the credential is missing.
+ * Token sach (2.3.7 checker minor fix): [tokenProvider]
+ * [wireTokenProvider] se encrypted store par wire hai; user
+ * ne setup nahi kiya to token null aur [startPolling]
+ * NOT_CONFIGURED sach bolta hai, network call nahi. Token
+ * kabhi show/log nahi.
  */
 object LiveChatCoordinator {
 
@@ -58,9 +57,8 @@ object LiveChatCoordinator {
     private val _status = MutableStateFlow(ChatStatus(ChatState.NOT_CONFIGURED))
     val status: StateFlow<ChatStatus> = _status.asStateFlow()
 
-    /** Set by the app when a YouTube OAuth token exists. Null
-     *  today (no `youtube` scope anywhere yet — see the file
-     *  header). The client calls it fresh on every request. */
+    /** [wireTokenProvider] se lagta hai; client har request par
+     *  fresh bulata hai. Token kabhi log/show nahi. */
     var tokenProvider: (() -> String?)? = null
 
     /** 2.3.6 L1: asal wire — encrypted store se valid token.
@@ -239,6 +237,8 @@ object LiveChatCoordinator {
         answering = true
         try {
             lastReplyAtMs = System.currentTimeMillis()
+            // B1: viewer text Live session ko nahi — sirf
+            // LLM+Swara (tool-bina rasta). Upar header sach.
             val prompt = "You are Jarvis, live on YouTube. A viewer named ${message.author} " +
                 "asked in the live chat: \"${message.text}\". Answer in 1-2 short sentences " +
                 "in Hinglish, under 200 characters. No links, no JSON, no process talk."

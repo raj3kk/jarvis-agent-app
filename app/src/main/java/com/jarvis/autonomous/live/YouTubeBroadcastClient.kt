@@ -12,7 +12,15 @@ import java.time.Instant
  * Broadcast banana confirm-gate ke peeche hai (LiveScreen dialog);
  * ye client khud kabhi nahi chalata.
  */
-class YouTubeBroadcastClient(private val tokenProvider: () -> String?) {
+/** 2.3.7 L1: transition driver ka seam — asal client yahi
+ * implement karta hai, test fake se caller-wiring sabit karta hai. */
+interface BroadcastApi {
+    fun streamStatus(streamId: String): YouTubeBroadcastClient.Result<String>
+    fun transition(broadcastId: String, to: String): YouTubeBroadcastClient.Result<Boolean>
+    fun broadcastStatus(broadcastId: String): YouTubeBroadcastClient.Result<String>
+}
+
+class YouTubeBroadcastClient(private val tokenProvider: () -> String?) : BroadcastApi {
 
     class SecretKey internal constructor(private val value: String) {
         fun revealForStore(): String = value
@@ -93,14 +101,31 @@ class YouTubeBroadcastClient(private val tokenProvider: () -> String?) {
     fun bind(broadcastId: String, streamId: String): Result<Boolean> =
         call("POST", "liveBroadcasts/bind?id=$broadcastId&streamId=$streamId&part=id", "") { true }
 
-    fun streamStatus(streamId: String): Result<String> =
+    override fun streamStatus(streamId: String): Result<String> =
         call("GET", "liveStreams?part=status&id=$streamId", null) { json ->
             JSONObject(json).optJSONArray("items")?.optJSONObject(0)
                 ?.optJSONObject("status")?.optString("streamStatus").orEmpty()
         }
 
+    /** Ek broadcast ka lifeCycleStatus (ready/live/complete...). */
+    override fun broadcastStatus(broadcastId: String): Result<String> =
+        call("GET", "liveBroadcasts?part=status&id=$broadcastId", null) { json ->
+            JSONObject(json).optJSONArray("items")?.optJSONObject(0)
+                ?.optJSONObject("status")?.optString("lifeCycleStatus").orEmpty()
+        }
+
+    /** 2.3.7 streamList: mere streams (title+status). cdn/
+     * ingestionInfo manga hi nahi — stream key jawab me aati hi
+     * nahi, isiliye show/log ka sawaal hi nahi. */
+    data class StreamInfo(val id: String, val title: String, val status: String)
+
+    fun listStreams(): Result<List<StreamInfo>> =
+        call("GET", "liveStreams?part=snippet,status&mine=true&maxResults=10", null) {
+            parseStreams(it)
+        }
+
     /** live/complete transition. Complete ulta nahi hota. */
-    fun transition(broadcastId: String, to: String): Result<Boolean> {
+    override fun transition(broadcastId: String, to: String): Result<Boolean> {
         require(to in setOf("live", "complete", "testing"))
         return call(
             "POST",
@@ -171,6 +196,21 @@ class YouTubeBroadcastClient(private val tokenProvider: () -> String?) {
                         ?.optString("liveChatId").orEmpty(),
                     status = o.optJSONObject("status")
                         ?.optString("lifeCycleStatus").orEmpty(),
+                )
+            }
+        }.getOrDefault(emptyList())
+
+        /** Streams parse — sirf id/title/status. Jawab me
+         * streamName ho bhi to yahan padha hi nahi jata. */
+        fun parseStreams(json: String): List<StreamInfo> = runCatching {
+            val items = JSONObject(json).optJSONArray("items") ?: return emptyList()
+            (0 until items.length()).mapNotNull { i ->
+                val o = items.optJSONObject(i) ?: return@mapNotNull null
+                StreamInfo(
+                    id = o.optString("id"),
+                    title = o.optJSONObject("snippet")?.optString("title").orEmpty(),
+                    status = o.optJSONObject("status")
+                        ?.optString("streamStatus").orEmpty(),
                 )
             }
         }.getOrDefault(emptyList())

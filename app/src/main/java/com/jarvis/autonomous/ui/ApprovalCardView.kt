@@ -20,6 +20,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jarvis.autonomous.agent.ApprovalGate
+import com.jarvis.autonomous.agent.EngineUpkeep237
 import com.jarvis.autonomous.data.JarvisStateRepository
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -85,6 +86,10 @@ fun ApprovalCardHost236(onStopTask: () -> Unit = {}) {
             val ok = ApprovalGate.approve(
                 current.id, current.actionHash,
                 ApprovalGate.Via.SCREEN_TAP)
+            // 2.3.7 L4: gate faisla record (hash hi, text kabhi nahi)
+            EngineUpkeep237.recordGateDecision(
+                current.kind.name, "approval_card",
+                current.actionHash, "SCREEN_TAP", ok)
             if (!ok) {
                 ApprovalGate.takeWork(current.id)
                 JarvisStateRepository.addChatMessage(
@@ -115,6 +120,9 @@ fun ApprovalCardHost236(onStopTask: () -> Unit = {}) {
             }
         },
         onReject = {
+            EngineUpkeep237.recordGateDecision(
+                current.kind.name, "approval_card",
+                current.actionHash, "SCREEN_TAP", false)
             ApprovalGate.reject(current.id)
             JarvisStateRepository.addChatMessage(
                 "Jarvis", "Theek hai bhai — wo kaam nahi kiya.")
