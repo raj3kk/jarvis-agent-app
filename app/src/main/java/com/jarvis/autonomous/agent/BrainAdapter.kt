@@ -495,7 +495,16 @@ class BrainAdapter(
                     // dusra login dispatch kar deta tha (G-11).
                     if (loginFaisla != LoginGate238.Faisla.NONE) {
                         synchronized(humanLoginLock) {
-                            humanLoginAtkaShared.set(true) }
+                            humanLoginAtkaShared.set(true)
+                            // Captcha par signin screen kabhi
+                            // nahi — claim band karo taaki
+                            // dusra tukda khaali-plan par
+                            // signin na khol de (round-6).
+                            if (loginFaisla ==
+                                LoginGate238.Faisla.CAPTCHA_VISIBLE) {
+                                signinKhulaShared.set(true)
+                            }
+                        }
                     }
                     when (loginFaisla) {
                         LoginGate238.Faisla.TRY_ALTERNATIVE ->
