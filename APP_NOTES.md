@@ -1,5 +1,28 @@
 # APP_NOTES — Jarvis
 
+## 2.3.4-PRO (vc184) — CEO cycle partials (2026-12-20)
+Watchdog cycle: 2.3.3 ke partial naam se pure. Delivered !=
+phone-verified. Install OVER 2.3.3, kabhi uninstall nahi.
+- HUD haath-draw: touch strokes canvas par, stroke/point
+  sach hisaab title me, Clear button; draw-box hamesha.
+- generate_media local image file seedha HUD bitmap
+  (file na mile to sach line, mock kabhi nahi).
+- Browser lane chips alag: Tumhara/Jarvis/Flow/ChatGPT/
+  Guest, sach target+login label (jhootha Connected nahi).
+- Popup pehla target message kram se (file vs URL jo
+  pehle aaya wahi khule).
+- HubWs ping 60s asal OkHttp pingInterval + app PING;
+  keepalive fetch nahi, idle fetch 0 sach line.
+- Subagent team parallel asal: supervisorScope, cap 3
+  batch, ek cancel/fail baki zinda, sach status har
+  worker par; fan_out bhi waisa hi.
+- Bina-signal stuck 20s: pehla signal na aaye to 20s
+  par helper/retry (60s cold gap band, cap 2).
+Partial naam se: video HUD bitmap nahi, content:// image
+pick nahi, haath strokes save nahi, popup website tap par
+khulta hai, BrainAdapter tukda-baant prod caller baki,
+download/hosting user faisla.
+
 ## 2.3.3-PRO (vc183) — CEO plan agla release (2026-12-20)
 Watchdog cycle: 2.3.2 ke baad ka plan. Delivered !=
 phone-verified. Install OVER 2.3.2, kabhi uninstall nahi.

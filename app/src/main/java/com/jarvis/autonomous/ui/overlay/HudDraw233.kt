@@ -290,3 +290,106 @@ object HudLive233 {
         return prefix + tail
     }
 }
+
+/**
+ * 2.3.4 Lane-1: HUD par haath se draw — touch strokes ka pure
+ * model. Points 0-1000 normalized (canvas scale overlay karta
+ * hai), seema se bahar clamp. Stroke/point hisaab [summary] me
+ * sach padh ke dikhta hai — andaza kabhi nahi. Cap: zyada
+ * stroke/point chup-chaap nahi badhte (memory band).
+ * Pure Kotlin — JVM test seedha.
+ */
+class HudHandDraw234 {
+
+    data class Pt(val x: Float, val y: Float)
+
+    private val done = mutableListOf<List<Pt>>()
+    private var current: MutableList<Pt>? = null
+
+    val strokeCount: Int get() = done.size + if (current != null) 1 else 0
+    val pointCount: Int
+        get() = done.sumOf { it.size } + (current?.size ?: 0)
+
+    fun begin(x: Float, y: Float) {
+        end()
+        if (done.size >= MAX_STROKES) return
+        current = mutableListOf(pt(x, y))
+    }
+
+    fun extend(x: Float, y: Float) {
+        val c = current ?: return
+        if (c.size >= MAX_POINTS_PER_STROKE) return
+        c.add(pt(x, y))
+    }
+
+    fun end() {
+        val c = current ?: return
+        current = null
+        if (c.isNotEmpty()) done.add(c.toList())
+    }
+
+    fun clear() {
+        done.clear()
+        current = null
+    }
+
+    /** Draw ke liye snapshot — chalta stroke bhi shaamil. */
+    fun strokes(): List<List<Pt>> =
+        if (current == null) done.toList()
+        else done + listOf(current!!.toList())
+
+    /** Sach hisaab line — jo asal me draw hua wahi gina. */
+    fun summary(): String =
+        "Haath-draw: $strokeCount stroke, $pointCount point"
+
+    private fun pt(x: Float, y: Float): Pt = Pt(
+        if (x.isFinite()) x.coerceIn(0f, 1000f) else 0f,
+        if (y.isFinite()) y.coerceIn(0f, 1000f) else 0f
+    )
+
+    companion object {
+        const val MAX_STROKES = 200
+        const val MAX_POINTS_PER_STROKE = 2000
+    }
+}
+
+/**
+ * 2.3.4 Lane-1: generate_media ka result local file ho to HUD
+ * bitmap path (show_on_hud wala hi mini-screen bitmap) par
+ * seedha dikhe. Sirf asal local image path (ya file:// uri);
+ * http link, video, khaali — nahi. File na mile to sach line,
+ * mock bitmap kabhi nahi. Pure Kotlin.
+ */
+object HudLocalMedia234 {
+
+    fun isLocalImagePath(path: String?): Boolean {
+        var p = path?.trim().orEmpty()
+        if (p.isEmpty()) return false
+        val lower = p.lowercase()
+        if (lower.startsWith("http://") || lower.startsWith("https://") ||
+            lower.startsWith("data:") || lower.startsWith("content://")
+        ) return false
+        if (lower.startsWith("file://")) p = p.substring(7)
+        val clean = p.substringBefore('?').substringBefore('#')
+            .lowercase()
+        return clean.endsWith(".png") || clean.endsWith(".jpg") ||
+            clean.endsWith(".jpeg") || clean.endsWith(".webp") ||
+            clean.endsWith(".gif")
+    }
+
+    /** Pehli asal local image; na mile to null (sach). */
+    fun pickLocalImage(paths: List<String>): String? =
+        paths.firstOrNull { isLocalImagePath(it) }?.trim()
+
+    /** File ho to naam ke saath, na ho to saaf sach line. */
+    fun sachLine(path: String?): String {
+        val p = path?.trim().orEmpty()
+        return if (p.isNotEmpty()) {
+            val name = p.substringAfterLast('/')
+            "HUD par asal file dikha di: $name"
+        } else {
+            "Media ka jawab aaya par local image file nahi " +
+                "mili — HUD par bitmap nahi dikhaya."
+        }
+    }
+}

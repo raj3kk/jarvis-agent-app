@@ -745,7 +745,14 @@ class FloatingJarvisOverlay(
             miniScreenToggleView?.text = "Dikhao"
             return
         }
-        if (currentShape == HudShapePolicy.Shape.SQUARE) maybeShowMiniScreen()
+        if (currentShape == HudShapePolicy.Shape.SQUARE) {
+            maybeShowMiniScreen()
+        } else if (HudLocalMedia234.isLocalImagePath(url) &&
+            pendingPermission == null) {
+            // 2.3.4 L1: generate_media ki asal local file seedha
+            // HUD bitmap par — square khul ke dikhe.
+            expandToSquare()
+        }
     }
 
     /** 1.38.0 — show the doc Jarvis just stored (null = clear). */
@@ -764,8 +771,13 @@ class FloatingJarvisOverlay(
         request: JarvisStateRepository.HudDrawRequest?
     ) {
         if (request == null) {
-            drawContainer?.visibility = View.GONE
+            // 2.3.4 L1: haath-draw hamesha uplabdh — box dikhe,
+            // title me stroke hisaab sach.
             drawCanvasView?.setCommands(emptyList())
+            drawTitleView?.text = "✏️ " +
+                (drawCanvasView?.handSummary()
+                    ?: "Haath-draw: 0 stroke, 0 point")
+            drawContainer?.visibility = View.VISIBLE
             return
         }
         val parsed = HudDraw233.parse(request.commandsJson)
@@ -779,8 +791,11 @@ class FloatingJarvisOverlay(
             effective = effective.drop(lastClear + 1)
         }
         if (effective.isEmpty()) {
-            drawContainer?.visibility = View.GONE
             drawCanvasView?.setCommands(emptyList())
+            drawTitleView?.text = "✏️ " +
+                (drawCanvasView?.handSummary()
+                    ?: "Haath-draw: 0 stroke, 0 point")
+            drawContainer?.visibility = View.VISIBLE
             return
         }
         val sach = buildString {
@@ -790,6 +805,11 @@ class FloatingJarvisOverlay(
             if (parsed.skipped > 0) {
                 append(", ").append(parsed.skipped)
                     .append(" galat command chhode")
+            }
+            val hand = drawCanvasView?.handSummary()
+            if (hand != null &&
+                !hand.contains("0 stroke")) {
+                append(" · ").append(hand)
             }
         }
         drawTitleView?.text = sach
@@ -851,6 +871,87 @@ class FloatingJarvisOverlay(
             hudImageResultView?.text =
                 "Image aa gayi — Save dabao to gallery me jayegi."
             hudImageResultView?.visibility = View.VISIBLE
+        }
+    }
+
+    /**
+     * 2.3.4 L1: generate_media ki local file seedha HUD bitmap
+     * (wahi mini-screen bitmap + Save path). File na mile /
+     * decode fail = sach line, mock bitmap kabhi nahi.
+     */
+    private fun showHudLocalImage(pathOrUri: String) {
+        miniScreenWebView?.visibility = View.GONE
+        miniScreenErrorView?.visibility = View.GONE
+        hudImageView?.visibility = View.VISIBLE
+        hudImageSaveView?.visibility = View.VISIBLE
+        if (pathOrUri == hudImageUrl && hudImageBytes != null) return
+        hudImageUrl = pathOrUri
+        hudImageBytes = null
+        hudImageView?.setImageBitmap(null)
+        hudImageResultView?.text = "File khul rahi hai…"
+        hudImageResultView?.visibility = View.VISIBLE
+        hudImageJob?.cancel()
+        val scope = overlayScope ?: return
+        hudImageJob = scope.launch {
+            val fetched = withContext(Dispatchers.IO) {
+                loadHudLocalImage(pathOrUri)
+            }
+            if (hudImageUrl != pathOrUri) return@launch
+            val (bytes, bitmap, error) = fetched
+            if (bytes == null || bitmap == null) {
+                hudImageResultView?.text =
+                    "Local file nahi khul payi: " +
+                        (error ?: "anjaan wajah")
+                hudImageResultView?.visibility = View.VISIBLE
+                return@launch
+            }
+            hudImageBytes = bytes
+            hudImageView?.setImageBitmap(bitmap)
+            hudImageResultView?.text =
+                HudLocalMedia234.sachLine(pathOrUri) +
+                    " Save dabao to gallery me jayegi."
+            hudImageResultView?.visibility = View.VISIBLE
+        }
+    }
+
+    /** Local file padho (8MB cap) + sampled decode. Fail sach. */
+    private fun loadHudLocalImage(
+        pathOrUri: String
+    ): Triple<ByteArray?, Bitmap?, String?> {
+        val path = pathOrUri.trim().removePrefix("file://")
+        val file = File(path)
+        if (!file.isFile) {
+            return Triple(null, null, "file mili hi nahi")
+        }
+        if (file.length() > HUD_IMAGE_MAX_BYTES) {
+            return Triple(null, null, "file 8MB se badi hai")
+        }
+        return runCatching {
+            val bytes = file.readBytes()
+            if (bytes.isEmpty()) {
+                return@runCatching Triple(null, null, "khaali file")
+            }
+            val bounds = BitmapFactory.Options().apply {
+                inJustDecodeBounds = true
+            }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                return@runCatching Triple(
+                    null, null, "image decode nahi hui")
+            }
+            var sample = 1
+            while (bounds.outWidth / (sample * 2) >= 1024 ||
+                bounds.outHeight / (sample * 2) >= 1024) {
+                sample *= 2
+            }
+            val bitmap = BitmapFactory.decodeByteArray(
+                bytes, 0, bytes.size,
+                BitmapFactory.Options().apply { inSampleSize = sample })
+                ?: return@runCatching Triple(
+                    null, null, "image decode nahi hui")
+            Triple(bytes, bitmap, null)
+        }.getOrElse {
+            Triple(null, null, it.message ?: "file padh nahi paya")
         }
     }
 
@@ -1025,6 +1126,10 @@ class FloatingJarvisOverlay(
         miniScreenToggleView?.text = "Chhupao"
         // 2.3.3 L1: url asal image ho to WebView page nahi —
         // bitmap mini-screen me, Save button ke saath.
+        if (HudLocalMedia234.isLocalImagePath(url)) {
+            showHudLocalImage(url)
+            return
+        }
         if (HudDraw233.isImageUrl(url)) {
             showHudImage(url)
             return
@@ -1530,11 +1635,12 @@ class FloatingJarvisOverlay(
         // ---- 2.3.3 L1: draw_on_hud canvas (square panel). ----
         val drawBox = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            visibility = View.GONE
+            // 2.3.4 L1: haath-draw ke liye box hamesha dikhe.
+            visibility = View.VISIBLE
             setPadding(0, 14, 0, 0)
         }
         val drawTitle = TextView(context).apply {
-            text = ""
+            text = "✏️ Haath-draw: 0 stroke, 0 point"
             setTextColor(Color.parseColor("#ECD3B5"))
             textSize = 13f
             maxLines = 2
@@ -1548,6 +1654,10 @@ class FloatingJarvisOverlay(
                 (300 * density).toInt())
             setOnClickListener { resetAutoCollapseTimer() }
         }
+        drawCanvas.onHandChanged = {
+            drawTitle.text = "✏️ " + drawCanvas.handSummary()
+            resetAutoCollapseTimer()
+        }
         drawBox.addView(drawCanvas)
         val drawClear = TextView(context).apply {
             text = "Drawing saaf karo"
@@ -1557,6 +1667,9 @@ class FloatingJarvisOverlay(
             background = panelButtonBackground("#B3000000")
             setOnClickListener {
                 resetAutoCollapseTimer()
+                // 2.3.4 L1: clear = haath strokes + commands dono.
+                drawCanvas.clearHand()
+                drawTitle.text = "✏️ " + drawCanvas.handSummary()
                 JarvisStateRepository.clearHudDraw()
             }
         }
@@ -1719,10 +1832,43 @@ class FloatingJarvisOverlay(
     private inner class HudCanvasView(context: Context) : View(context) {
         private var commands: List<HudDraw233.Cmd> = emptyList()
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        // 2.3.4 L1: haath-draw strokes (pure model, hisaab sach).
+        private val hand = HudHandDraw234()
+        var onHandChanged: () -> Unit = {}
 
         fun setCommands(cmds: List<HudDraw233.Cmd>) {
             commands = cmds
             invalidate()
+        }
+
+        fun handSummary(): String = hand.summary()
+
+        fun clearHand() {
+            hand.clear()
+            invalidate()
+        }
+
+        @SuppressLint("ClickableViewAccessibility")
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            if (width == 0 || height == 0) return false
+            val nx = event.x / width * 1000f
+            val ny = event.y / height * 1000f
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                    hand.begin(nx, ny)
+                }
+                MotionEvent.ACTION_MOVE -> hand.extend(nx, ny)
+                MotionEvent.ACTION_UP,
+                MotionEvent.ACTION_CANCEL -> {
+                    hand.end()
+                    parent?.requestDisallowInterceptTouchEvent(false)
+                }
+                else -> return false
+            }
+            invalidate()
+            onHandChanged()
+            return true
         }
 
         override fun onDraw(canvas: Canvas) {
@@ -1772,6 +1918,25 @@ class FloatingJarvisOverlay(
                         canvas.drawColor(Color.parseColor("#FF101418"))
                     }
                 }
+            }
+            // 2.3.4 L1: haath strokes commands ke upar.
+            paint.style = Paint.Style.STROKE
+            paint.color = Color.parseColor("#FFECD3B5")
+            paint.strokeWidth = 6f * sx
+            paint.strokeCap = Paint.Cap.ROUND
+            paint.strokeJoin = Paint.Join.ROUND
+            for (stroke in hand.strokes()) {
+                if (stroke.size == 1) {
+                    canvas.drawPoint(
+                        stroke[0].x * sx, stroke[0].y * sy, paint)
+                    continue
+                }
+                val path = android.graphics.Path()
+                path.moveTo(stroke[0].x * sx, stroke[0].y * sy)
+                for (pt in stroke.drop(1)) {
+                    path.lineTo(pt.x * sx, pt.y * sy)
+                }
+                canvas.drawPath(path, paint)
             }
         }
     }

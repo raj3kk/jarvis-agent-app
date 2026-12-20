@@ -6,8 +6,10 @@ package com.jarvis.autonomous.browser
  *
  * Asal lanes (code me jo hain, wahi):
  *  - USER   = Browser tab ke apne tabs (JarvisBackgroundBrowser)
- *  - JARVIS = OwnLaneEngine login profile lane (Gemini default;
- *             Flow/ChatGPT bhi wahi login profile)
+ *  - JARVIS = OwnLaneEngine login profile lane (Gemini)
+ *  - FLOW   = OwnLaneEngine "flow" login lane (labs.google)
+ *  - CHATGPT= OwnLaneEngine "chatgpt" login lane (chatgpt.com)
+ *             (2.3.4: dono alag chip, sach label + target URL)
  *  - GUEST  = OwnLaneEngine guest profile lane (AI Mode)
  *
  * Label hamesha session sach: login nahi hai to "login nahi",
@@ -19,19 +21,23 @@ package com.jarvis.autonomous.browser
  */
 object BrowserLane233 {
 
-    enum class Lane { USER, JARVIS, GUEST }
+    enum class Lane { USER, JARVIS, FLOW, CHATGPT, GUEST }
 
     /** Switcher ki haalat — har lane ka aakhri asal page. */
     data class State(
         val selected: Lane = Lane.USER,
         val userUrl: String = "",
         val jarvisUrl: String = "",
+        val flowUrl: String = "",
+        val chatgptUrl: String = "",
         val guestUrl: String = ""
     )
 
     fun urlFor(state: State, lane: Lane): String = when (lane) {
         Lane.USER -> state.userUrl
         Lane.JARVIS -> state.jarvisUrl
+        Lane.FLOW -> state.flowUrl
+        Lane.CHATGPT -> state.chatgptUrl
         Lane.GUEST -> state.guestUrl
     }
 
@@ -46,6 +52,8 @@ object BrowserLane233 {
         else when (state.selected) {
             Lane.USER -> state.copy(userUrl = cur)
             Lane.JARVIS -> state.copy(jarvisUrl = cur)
+            Lane.FLOW -> state.copy(flowUrl = cur)
+            Lane.CHATGPT -> state.copy(chatgptUrl = cur)
             Lane.GUEST -> state.copy(guestUrl = cur)
         }
         return saved.copy(selected = to)
@@ -55,6 +63,8 @@ object BrowserLane233 {
     fun providerFor(lane: Lane): String? = when (lane) {
         Lane.USER -> null
         Lane.JARVIS -> "gemini"
+        Lane.FLOW -> "flow"
+        Lane.CHATGPT -> "chatgpt"
         Lane.GUEST -> "aimode"
     }
 
@@ -62,13 +72,30 @@ object BrowserLane233 {
     fun modeFor(lane: Lane): String? = when (lane) {
         Lane.USER -> null
         Lane.JARVIS -> "login"
+        Lane.FLOW -> "login"
+        Lane.CHATGPT -> "login"
         Lane.GUEST -> "guest"
     }
 
     fun chipLabel(lane: Lane): String = when (lane) {
         Lane.USER -> "Tumhara"
         Lane.JARVIS -> "Jarvis lane"
+        Lane.FLOW -> "Flow"
+        Lane.CHATGPT -> "ChatGPT"
         Lane.GUEST -> "Guest"
+    }
+
+    /**
+     * Chip ka asal target — wahi URL jo OwnBrainPolicy.
+     * providerUrl(provider) deta hai (lane pehli baar bane to
+     * yahi load hota hai). USER lane ka koi target nahi (null).
+     */
+    fun targetUrl(lane: Lane): String? = when (lane) {
+        Lane.USER -> null
+        Lane.JARVIS -> "https://gemini.google.com/app"
+        Lane.FLOW -> "https://labs.google/fx/tools/flow"
+        Lane.CHATGPT -> "https://chatgpt.com/"
+        Lane.GUEST -> "https://www.google.com/search?udm=50&aep=11"
     }
 
     private fun hostOf(url: String): String =
@@ -104,6 +131,15 @@ object BrowserLane233 {
                     "Jarvis lane — login session, $host khula hai"
                 else -> "Jarvis lane — login session khula hai"
             }
+            // 2.3.4: [loggedIn] = brainLoggedIn, jo sirf 3/3
+            // (Gemini+Flow+ChatGPT) pakke saboot par true hota
+            // hai. False par in dono ka login daava jhooth hoga
+            // (partial login ho sakta hai) — sach line wahi
+            // bolti hai, asal haalat page par dikhegi.
+            Lane.FLOW -> providerSachLabel(
+                "Flow", "labs.google", loggedIn, laneOpen, host)
+            Lane.CHATGPT -> providerSachLabel(
+                "ChatGPT", "chatgpt.com", loggedIn, laneOpen, host)
             Lane.GUEST -> when {
                 laneOpen && host.isNotBlank() ->
                     "Guest lane (AI Mode) — bina login, $host khula hai"
@@ -113,6 +149,22 @@ object BrowserLane233 {
                     "Guest lane (AI Mode) — bina login, abhi khuli nahi"
             }
         }
+    }
+
+    private fun providerSachLabel(
+        name: String, targetHost: String, loggedIn: Boolean,
+        laneOpen: Boolean, host: String
+    ): String = when {
+        !loggedIn ->
+            "$name — $targetHost khulega, login pakka saboot " +
+                "nahi hai bhai (3/3 signin baki; asal haalat " +
+                "page khulne par dikhegi)"
+        !laneOpen ->
+            "$name — login session pakka hai, lane abhi khuli " +
+                "nahi (tap karte hi $targetHost khulega)"
+        host.isNotBlank() ->
+            "$name — login session, $host khula hai"
+        else -> "$name — login session khula hai ($targetHost)"
     }
 
     /**
@@ -171,22 +223,29 @@ object BrowserLane233 {
     }
 
     /**
-     * Message me pehla asal dikhane layak target: local media/
-     * file path pehle (wahi asal result file hai), phir http(s)
-     * link (image/video/website). Kuch na ho to null — popup
+     * Message me PEHLA asal dikhane layak target — message ke
+     * kram se (2.3.4): jo pehle aaya (local media/file path ya
+     * http(s) link) wahi popup ka pehla target, baad wala
+     * pehle wale ko hara nahi sakta (pehle file hamesha jeet
+     * jata tha, popup galat jagah khulta tha). URL ke andar ka
+     * /storage/ hissa alag file nahi banta (URL pehle shuru
+     * hota hai, wahi jeetega). Kuch na ho to null — popup
      * button hi nahi aayega.
      */
     fun popupTarget(message: String): PopupTarget? {
-        fileRegex.find(message)?.let {
-            val v = it.value.trimEnd('.', ',', ')', ']', '}')
-            return PopupTarget(kindOf(v), v)
-        }
-        urlRegex.find(message)?.let {
-            val v = it.value.trimEnd('.', ',', ')', ']', '}', '!')
-            if (v.length > "https://".length)
-                return PopupTarget(kindOf(v), v)
-        }
-        return null
+        val file = fileRegex.find(message)
+        val url = urlRegex.find(message)
+        val first = when {
+            file == null -> url
+            url == null -> file
+            url.range.first <= file.range.first -> url
+            else -> file
+        } ?: return null
+        val v = first.value.trimEnd(
+            '.', ',', ')', ']', '}', '!', '*', '_', '`')
+        if (v.length <= "https://".length && v.startsWith("http"))
+            return null
+        return PopupTarget(kindOf(v), v)
     }
 
     /** Popup sirf Jarvis ke result par, user ke message par nahi. */

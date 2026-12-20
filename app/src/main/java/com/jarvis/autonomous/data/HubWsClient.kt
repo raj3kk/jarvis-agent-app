@@ -122,7 +122,26 @@ class HubWsClient(
         private val _status = MutableStateFlow(WsStatus())
         val statusFlow: StateFlow<WsStatus> = _status.asStateFlow()
 
-        private const val PING_INTERVAL_MS = 60_000L
+        // 2.3.4 Lane-2: asal keepalive 60s — OkHttp protocol
+        // ping (pingInterval neeche) + app-level JSON PING
+        // (startPingLoop, hub protocol/half-open jaanch).
+        const val PING_INTERVAL_SECONDS = 60L
+        private const val PING_INTERVAL_MS =
+            PING_INTERVAL_SECONDS * 1_000L
+
+        /**
+         * Idle fetch 0 se takraav ka sach hisaab: keepalive
+         * ping fetch nahi hai — koi HTTP request/data nahi
+         * aata-jata, sirf pehle se khule WS socket par 60s me
+         * ek chhota ping frame socket zinda rakhne ke liye.
+         * Socket sirf paired haalat me banta hai; band/stop
+         * par ping bhi band. Kaam na ho to koi fetch/poll
+         * nahi chalta — idle fetch 0 waisa hi.
+         */
+        fun keepaliveSachLine(): String =
+            "Hub keepalive: 60s ping sirf socket zinda rakhne " +
+                "ke liye hai bhai — ye fetch nahi hai, idle " +
+                "me koi data nahi aata-jata (idle fetch 0)"
         private const val HELLO_TIMEOUT_MS = 30_000L
         private const val STEP_TIMEOUT_MS = 180_000L
         private val BACKOFF_MS = longArrayOf(5_000L, 10_000L, 20_000L, 30_000L)
@@ -153,7 +172,12 @@ class HubWsClient(
     }
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(25, TimeUnit.SECONDS)
-        .readTimeout(0, TimeUnit.SECONDS) // WS stays open; app-level JSON PING keeps it alive
+        .readTimeout(0, TimeUnit.SECONDS) // WS stays open
+        // 2.3.4: asal OkHttp pingInterval 60s — pong na aaye
+        // to OkHttp socket fail karta hai, reconnect loop
+        // dobara jodta hai (half-open atka nahi rehta). Ye
+        // WS control frame hai, fetch nahi (idle fetch 0).
+        .pingInterval(PING_INTERVAL_SECONDS, TimeUnit.SECONDS)
         .writeTimeout(25, TimeUnit.SECONDS)
         .build()
 
@@ -457,7 +481,7 @@ class HubWsClient(
                     WsState.CONNECTED,
                     lastHelloAckAtMs = System.currentTimeMillis(),
                     reconnectAttempt = 0,
-                    detail = "Juda hua"
+                    detail = "Juda hua — " + keepaliveSachLine()
                 )
                 diag("WS_HELLO_ACK", "Hub se HELLO_ACK mila")
             }

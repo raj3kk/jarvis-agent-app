@@ -79,6 +79,16 @@ object BrowserParallelPolicy {
      * with the combined answer. No URLs in the merged lines —
      * results are spoken text, never mechanics.
      */
+    /**
+     * 2.3.4 L3: ek sub-task ka tab band/cancel ho to uska sach
+     * fail result — baki sub-task zinda rahenge (supervisor
+     * isolation driver me). Parent STOP (poora fan-out cancel)
+     * isse alag hai, wo sab rokega.
+     */
+    fun cancelledLine(task: FanOutTask): String =
+        "Ye sub-task beech me ruk gaya bhai (${task.goal.take(60)}) — " +
+            "baki parallel sub-task chal rahe hain."
+
     fun mergeResults(results: List<Pair<FanOutTask, Pair<Boolean, String>>>): String {
         val sb = StringBuilder()
         sb.appendLine("Parallel sub-tasks (${results.size}) — inhe milakar jawab do:")

@@ -94,12 +94,37 @@ object StuckRetry233 {
     const val SIGNAL_KE_BAAD_MS = 20_000L
 
     /**
-     * Shuru se khamoshi par 60s: thandi guest lane dheemi hoti
-     * hai (BrainAuto saboot — emulator guest 97s), pehla signal
-     * der se aana atka hona nahi hai. Jhootha cancel quota
-     * jalata hai, isliye bina-signal seema alag sach hai.
+     * 2.3.4 L3: shuru se bilkul khamoshi (koi partial/progress
+     * signal nahi) par seema 20s — cold 60s gap band. Zinda
+     * lane progress signal bhejti hai (signalAaya=true, seema
+     * wahi 20s khamoshi); 20s tak ek bhi signal na aaye to
+     * attempt atka mana jayega, beech-rok + helper/retry dusre
+     * raaste se (aglaKadam, cap MAX_STUCK_CANCELS quota raksha).
+     * Sach seema: bahut thandi lane ka pehla signal 20s se der
+     * aaye to jhootha cancel ho sakta hai — retry usi ka ilaaj
+     * hai, 60s andhere me atke rehna nahi.
      */
-    const val BINA_SIGNAL_MS = 60_000L
+    const val BINA_SIGNAL_MS = 20_000L
+
+    /** Bina-signal sach status itne par (cancel se pehle). */
+    const val BINA_SIGNAL_STATUS_MS = 10_000L
+
+    /**
+     * Status ek baar, sirf bina-signal haalat me. Media par
+     * nahi — generation me khamoshi aam hai aur cancel seema
+     * 60s hai, 20s wali line wahan jhooth hogi.
+     */
+    fun shouldBinaSignalStatus(
+        work: BrainWork, silenceMs: Long,
+        signalAaya: Boolean, alreadySent: Boolean
+    ): Boolean = work !in setOf(BrainWork.IMAGE, BrainWork.VIDEO,
+        BrainWork.FILE) && !signalAaya && !alreadySent &&
+        silenceMs >= BINA_SIGNAL_STATUS_MS
+
+    fun binaSignalStatusLine(silenceMs: Long): String =
+        "Pehla signal ${silenceMs / 1000} second se nahi aaya " +
+            "bhai — lane atki lagti hai, 20 second tak na aaya " +
+            "to supervisor rok kar dusre raaste se chalega."
 
     /** Image/video/file generation me partial nahi aata — 60s. */
     const val MEDIA_MS = 60_000L

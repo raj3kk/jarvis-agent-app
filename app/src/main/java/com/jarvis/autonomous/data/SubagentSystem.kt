@@ -1,9 +1,13 @@
 package com.jarvis.autonomous.data
 
 import android.content.Context
+import com.jarvis.autonomous.agent.TeamParallel234
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
@@ -462,6 +466,10 @@ object SubagentSystem {
                     if (idle || timedOut) null else withTimeoutOrNull(1_000) { job.await() }
                 }
             } catch (e: Exception) {
+                // 2.3.4 L3: cancel ko fail-retry mat banao —
+                // parent STOP/tab-cancel sach me ruke, retry
+                // me phir na ghuse.
+                if (e is CancellationException) throw e
                 if (attempt == 1) { failureNote = e.message ?: "executor fail"; continue }
                 return Result(brief.id, brief.role, brief.goal, Status.FAILED,
                     "${brief.role.label} fail: ${e.message ?: "unknown"}", emptyList(),
@@ -521,9 +529,14 @@ object SubagentSystem {
 
     /**
      * Poori team: phone-exclusive serial (ek dusre ka kaam na
-     * bigde), parallel-safe saath (max 3). Checker aakhir me
-     * worker results ke saath; checker PARTIAL/FAILED de to ek
-     * fix round kamzor worker par, phir imaandaar merge.
+     * bigde), parallel-safe saath (cap TeamParallel234).
+     * 2.3.4 L3 supervisor isolation: ek worker cancel/fail ho
+     * to baki na mare (wajah wala FAILED result), har worker
+     * khatm hote hi sach status (done/total). Parent cancel
+     * (STOP) sab rokega — wo cancel hai, fail nahi.
+     * Checker aakhir me worker results ke saath; checker
+     * PARTIAL/FAILED de to ek fix round kamzor worker par,
+     * phir imaandaar merge.
      */
     suspend fun runTeam(
         plan: Plan,
@@ -531,7 +544,7 @@ object SubagentSystem {
         idleMs: Long = DEFAULT_IDLE_MS,
         onProgress: (String) -> Unit = {},
         keeper: Keeper = Keeper()
-    ): List<Result> = coroutineScope {
+    ): List<Result> = supervisorScope {
         val workers = plan.briefs.filter { it.role != Role.CHECKER }.map { b ->
             val pack = keeper.contextPack(b.sectionId, b.goal)
             if (pack.isBlank()) b else b.copy(inputs = (b.inputs + "\n" + pack).trim())
@@ -540,10 +553,49 @@ object SubagentSystem {
         val exclusive = workers.filter { it.role.phoneExclusive }
         val parallel = workers.filter { !it.role.phoneExclusive }
         val results = ArrayList<Result>()
-        // Parallel-safe saath chalao.
-        val parJobs = parallel.map { async { runOne(it, executor, idleMs, onProgress, keeper) } }
-        // Phone-exclusive ek-ek karke (phone seat ek hi hai).
-        for (b in exclusive) results += runOne(b, executor, idleMs, onProgress, keeper)
+        val khatm = java.util.concurrent.atomic.AtomicInteger(0)
+        // Parent job: sirf worker cancel vs poori team STOP
+        // alag pehchan (child ka isActive dono me false hota).
+        val parentJob = currentCoroutineContext()[kotlinx.coroutines.Job]
+        suspend fun ekWorker(b: Brief, statusBhejo: Boolean = true): Result {
+            val r = try {
+                runOne(b, executor, idleMs, onProgress, keeper)
+            } catch (ce: CancellationException) {
+                // Parent hi cancel = STOP, aage jaye. Sirf ye
+                // worker cancel hua (tab/seat) to wajah result,
+                // baki zinda.
+                if (parentJob?.isActive != true) throw ce
+                Result(b.id, b.role, b.goal, Status.FAILED,
+                    "${b.role.label} beech me ruk gaya — baki worker chal rahe hain.",
+                    emptyList(), 1, 1, 0, System.currentTimeMillis())
+            } catch (e: Exception) {
+                Result(b.id, b.role, b.goal, Status.FAILED,
+                    "${b.role.label} fail: ${e.message ?: "unknown"}",
+                    emptyList(), 1, 1, 0, System.currentTimeMillis())
+            }
+            if (statusBhejo) onProgress(TeamParallel234.statusLine(
+                b.role.label, r.status == Status.DONE,
+                khatm.incrementAndGet(), workers.size))
+            return r
+        }
+        // Parallel-safe cap batches me saath; phone-exclusive
+        // ek-ek karke (phone seat ek hi hai) — dono ek saath
+        // aage badhte hain, exclusive parallel ko rokta nahi.
+        val parJobs = ArrayList<kotlinx.coroutines.Deferred<Result>>()
+        val exclusiveJob = async {
+            val out = ArrayList<Result>()
+            for (b in exclusive) out += ekWorker(b)
+            out
+        }
+        for (batch in TeamParallel234.batches(parallel.size)) {
+            val jobs = batch.map { i -> async { ekWorker(parallel[i]) } }
+            parJobs += jobs
+            // Batch cap: agla batch tabhi jab ye khatm —
+            // ek saath cap se zyada kabhi nahi. Aakhri batch
+            // ka await neeche exclusive ke saath hoga.
+            if (batch.last < parallel.size - 1) jobs.forEach { it.await() }
+        }
+        results += exclusiveJob.await()
         parJobs.forEach { results += it.await() }
         // Supervisor/Watchdog: sab ko ping, atke ko route-change.
         val pingLines = results.map { "${it.role.label}:${it.status}" }
@@ -557,10 +609,10 @@ object SubagentSystem {
             val orig = workers.first { it.id == st.briefId }
             val fallbackRole = if (orig.role == Role.RESEARCH) Role.PLANNER else Role.RESEARCH
             onProgress("Supervisor route-change: ${orig.role.label} atka, ${fallbackRole.label} se karwa raha hai.")
-            val rerouted = runOne(
+            val rerouted = ekWorker(
                 orig.copy(role = fallbackRole, callBudget = fallbackRole.maxCalls,
                     goal = orig.goal + " (route-change: dusre tareeke se pura karo)"),
-                executor, idleMs, onProgress, keeper)
+                statusBhejo = false)
             routeNotes = routeNotes + "${orig.role.label}->${fallbackRole.label}:${rerouted.status}"
             if (rerouted.status == Status.DONE) {
                 val idx = results.indexOfFirst { it.briefId == st.briefId }
@@ -587,21 +639,21 @@ object SubagentSystem {
                     "${it.role.label}: ${it.status} — ${it.summary.take(160)} saboot=${it.evidence.size}"
                 }
             )
-            var checkResult = runOne(checkBrief, executor, idleMs, onProgress, keeper)
+            var checkResult = ekWorker(checkBrief, statusBhejo = false)
             if (weak.isNotEmpty() && checkResult.status != Status.DONE) {
                 // Ek fix round: kamzor worker dusre tareeke se phir.
                 onProgress("Checker ne kamzori pakdi — ek fix round chal raha hai.")
                 for (w in weak) {
                     val b = workers.first { it.id == w.briefId }
-                    val fixed = runOne(b, executor, idleMs, onProgress, keeper)
+                    val fixed = ekWorker(b, statusBhejo = false)
                     val idx = results.indexOfFirst { it.briefId == w.briefId }
                     if (idx >= 0 && fixed.status == Status.DONE) results[idx] = fixed
                 }
-                checkResult = runOne(checkBrief.copy(
+                checkResult = ekWorker(checkBrief.copy(
                     inputs = results.joinToString("\n") {
                         "${it.role.label}: ${it.status} — ${it.summary.take(160)} saboot=${it.evidence.size}"
                     }
-                ), executor, idleMs, onProgress, keeper)
+                ), statusBhejo = false)
             }
             results += checkResult
         }

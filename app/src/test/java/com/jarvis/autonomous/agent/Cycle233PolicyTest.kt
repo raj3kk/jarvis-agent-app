@@ -68,13 +68,31 @@ class Cycle233PolicyTest {
 
     // ---- 2. Stuck-20s policy ----
 
-    @Test fun stuckSignalKeBaad20sBinaSignal60sMedia60s() {
+    @Test fun stuckSignalKeBaad20sBinaSignal20sMedia60s() {
         assertEquals(20_000L,
             StuckRetry233.silenceLimitMs(BrainWork.CHAT, signalAaya = true))
-        // Shuru se khamoshi = lane garam ho sakti hai (cold guest
-        // saboot) — 60s, jhootha cancel nahi.
-        assertEquals(60_000L,
+        // 2.3.4 L3: bina-signal bhi 20s — cold 60s gap band,
+        // beech-rok + dusra raasta. 10s par sach status ek baar,
+        // media par status nahi (cancel 60s, line jhooth hogi).
+        assertEquals(20_000L,
             StuckRetry233.silenceLimitMs(BrainWork.CHAT, signalAaya = false))
+        assertTrue(StuckRetry233.shouldCancel(
+            BrainWork.CHAT, silenceMs = 20_000L,
+            signalAaya = false, attemptTimeoutMs = 90_000L))
+        assertTrue(StuckRetry233.shouldBinaSignalStatus(
+            BrainWork.CHAT, 10_000L, signalAaya = false,
+            alreadySent = false))
+        assertFalse(StuckRetry233.shouldBinaSignalStatus(
+            BrainWork.CHAT, 10_000L, signalAaya = true,
+            alreadySent = false))
+        assertFalse(StuckRetry233.shouldBinaSignalStatus(
+            BrainWork.CHAT, 15_000L, signalAaya = false,
+            alreadySent = true))
+        assertFalse(StuckRetry233.shouldBinaSignalStatus(
+            BrainWork.IMAGE, 15_000L, signalAaya = false,
+            alreadySent = false))
+        assertTrue(StuckRetry233.binaSignalStatusLine(10_000L)
+            .contains("10"))
         // Image/video generation me partial nahi aata — 60s sach.
         assertEquals(60_000L,
             StuckRetry233.silenceLimitMs(BrainWork.IMAGE, signalAaya = true))
@@ -113,6 +131,19 @@ class Cycle233PolicyTest {
         assertEquals(listOf("pehla", "dusra", "teesra"), t.map { it.label })
         assertEquals(listOf(1, 2, 3), t.map { it.id })
         assertTrue(ParallelBaant233.baant(emptyList()).isEmpty())
+    }
+
+    @Test fun teamParallel234CapBatchAurSachStatus() {
+        // 2.3.4 L3: cap batch, partial sach naam se.
+        assertEquals(listOf(0..2, 3..4), TeamParallel234.batches(5))
+        assertEquals(emptyList<IntRange>(), TeamParallel234.batches(0))
+        assertTrue(TeamParallel234.statusLine("Research", true, 1, 3)
+            .contains("(1/3)"))
+        assertTrue(TeamParallel234.statusLine("Research", false, 3, 3)
+            .contains("nahi hua"))
+        assertTrue(BrowserParallelPolicy.cancelledLine(
+            BrowserParallelPolicy.FanOutTask("price dekho",
+                "https://example.com")).contains("baki"))
     }
 
     @Test fun checkerJodPartialSachNaamSe() {

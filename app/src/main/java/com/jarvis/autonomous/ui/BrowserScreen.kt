@@ -3397,15 +3397,17 @@ private fun WebViewBrowserScreen(
     // khud solve karega — auto-solve kabhi nahi, password/OTP
     // yahan padha/save nahi hota.
     fun switchLane233(to: BrowserLane233.Lane) {
-        val fromUrl = when (laneState233.selected) {
-            BrowserLane233.Lane.USER -> currentUrl
-            BrowserLane233.Lane.JARVIS ->
-                OwnLaneEngine.lanesMap()[
-                    OwnBrainPolicy.laneKey("gemini", "login")]?.url
-            BrowserLane233.Lane.GUEST ->
-                OwnLaneEngine.lanesMap()[
-                    OwnBrainPolicy.laneKey("aimode", "guest")]?.url
-        }
+        // 2.3.4: Flow/ChatGPT alag chip — jaane wali lane ka
+        // page usi provider/mode ki lane se (generic, har chip
+        // apna page bachata hai, dusri lane ka nahi).
+        val fromProvider =
+            BrowserLane233.providerFor(laneState233.selected)
+        val fromMode =
+            BrowserLane233.modeFor(laneState233.selected)
+        val fromUrl = if (fromProvider == null || fromMode == null)
+            currentUrl
+        else OwnLaneEngine.lanesMap()[
+            OwnBrainPolicy.laneKey(fromProvider, fromMode)]?.url
         laneState233 = BrowserLane233.switch(
             laneState233, to, fromUrl)
         val provider = BrowserLane233.providerFor(to)
@@ -4490,8 +4492,9 @@ private fun WebViewBrowserScreen(
                     ) { Text("Fullscreen", fontSize = 12.sp) }
                 }
             }
-            // 2.3.3 Lane-2: lane switcher — Tumhara / Jarvis lane
-            // / Guest, ek hi jagah, session sach label ke saath.
+            // 2.3.3 Lane-2 + 2.3.4: lane switcher — Tumhara /
+            // Jarvis lane / Flow / ChatGPT / Guest alag chip,
+            // ek hi jagah, session sach label ke saath.
             // Chuni lane Button (bhara), baaki Outlined.
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -4518,16 +4521,17 @@ private fun WebViewBrowserScreen(
                 laneSach233.ifBlank {
                     BrowserLane233.sachLabel(
                         laneState233.selected, prefs.brainLoggedIn,
-                        laneOpen = when (laneState233.selected) {
-                            BrowserLane233.Lane.USER -> true
-                            BrowserLane233.Lane.JARVIS ->
-                                OwnBrainPolicy.laneKey(
-                                    "gemini", "login") in
-                                    OwnLaneEngine.laneKeys()
-                            BrowserLane233.Lane.GUEST ->
-                                OwnBrainPolicy.laneKey(
-                                    "aimode", "guest") in
-                                    OwnLaneEngine.laneKeys()
+                        // 2.3.4: har chip (Flow/ChatGPT samet)
+                        // ki laneOpen haalat usi provider/mode
+                        // se — login jhooth kabhi nahi.
+                        laneOpen = run {
+                            val pr = BrowserLane233.providerFor(
+                                laneState233.selected)
+                            val md = BrowserLane233.modeFor(
+                                laneState233.selected)
+                            if (pr == null || md == null) true
+                            else OwnBrainPolicy.laneKey(pr, md) in
+                                OwnLaneEngine.laneKeys()
                         },
                         currentUrl = BrowserLane233.urlFor(
                             laneState233, laneState233.selected)
