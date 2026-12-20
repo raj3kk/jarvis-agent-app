@@ -15,7 +15,7 @@ class UiContractsTest {
     }
 
     @Test fun `every tab 0 to 29 has a contract`() {
-        assertEquals((0..29).toList(), UiContracts.tabIds())
+        assertEquals((0..29).toList() + 31, UiContracts.tabIds())
         for (tabId in 0..29) {
             assertNotNull("tab $tabId has no contract", UiContracts.contractFor(tabId))
         }

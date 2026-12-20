@@ -63,7 +63,7 @@ fun GeminiKeyCard242(prefs: JarvisPreferences) {
     var status by remember { mutableStateOf("") }
 
     // Checker M1: khana dikhna phone-test pass nahi —
-    // key_khana_dikha haath tick hi rahega, khud tick nahi.
+    // key khana dikha haath tick hi rahega, khud tick nahi.
 
     Card(
         modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
@@ -160,6 +160,7 @@ fun GeminiKeyCard242(prefs: JarvisPreferences) {
                             return@Button
                         }
                         keyText = ""
+                        keyConsent = false
                         dikhao = false
                         keyLagi = true
                         // Checker B1: provider user ka chat

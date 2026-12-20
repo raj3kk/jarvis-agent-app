@@ -4547,6 +4547,7 @@ fun AiBrainSettingsScreen(
 
         Button(
             onClick = {
+                saveBanner = ""
                 prefs.provider = selectedProvider
                 // 2.0.5: Brain chune par khaali key field purani
                 // BYOK key ko mitaye nahi (executor usi se chalta hai).
@@ -4652,8 +4653,16 @@ fun AiBrainSettingsScreen(
                         }
                     }.isSuccess
                     if (!liveShuru) {
-                        saveBanner = com.jarvis.autonomous.agent
-                            .GeminiBaat242.liveStartFailLine()
+                        // Checker B2-bacha-sach: ek hi sach —
+                        // gate line, banner, chat teeno fail
+                        // line; "abhi bolegi" virodh nahi.
+                        val failLine = com.jarvis.autonomous
+                            .agent.GeminiBaat242
+                            .liveStartFailLine()
+                        saveBanner = failLine
+                        liveGateMessage = failLine
+                        JarvisStateRepository.addChatMessage(
+                            "Jarvis", failLine)
                     }
                 }
                 if (saveBanner.isEmpty() ||

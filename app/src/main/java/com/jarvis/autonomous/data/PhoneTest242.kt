@@ -33,7 +33,8 @@ import android.content.Context
  * - "live_awaaz": Live se asal awaaz aayi (item 12).
  * - "achernar_awaaz": awaaz Achernar voice me aayi (item 31),
  *   live_awaaz se alag saboot hai, alag bhejo.
- * - "key_khana_dikha": key khana screen par asal dikha (29).
+ * - Item 29 (key khana dikha) sirf haath-tick: khana
+ *   dikhna phone-test pass ka saboot nahi, signal nahi.
  * - "stop_ruka": STOP par kaam asal ruka (item 16).
  */
 object PhoneTest242 {
@@ -101,8 +102,7 @@ object PhoneTest242 {
         Item(27, "Paise/send/delete confirm + STOP"),
         Item(28, "Update install OVER, data bache"),
         // 29-34: 2.4.2 naye check.
-        Item(29, "Key khana dikha (pehli screen/settings)",
-            signalId = "key_khana_dikha"),
+        Item(29, "Key khana dikha (pehli screen/settings)"),
         Item(30, "Key dala save hua (boli ka tick item 12/31)",
             signalId = "key_dala"),
         Item(31, "Achernar awaaz aayi", signalId = "achernar_awaaz"),

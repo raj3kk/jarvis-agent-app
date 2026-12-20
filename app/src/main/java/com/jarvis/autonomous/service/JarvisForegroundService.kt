@@ -446,9 +446,10 @@ class JarvisForegroundService : Service() {
             // 2.4.2 P0 kram sach: Live chal raha ho to chat
             // ki baat bhi Gemini bole (sendText), purani
             // fallback awaaz skip — shown=spoken transcript
-            // se. "live-*" origin khud fallback/status line
-            // hain (no-audio/fallback), wo Live ko wapas
-            // nahi jayengi warna loop banega. Send fail ho
+            // se. Gate allowlist hai (liveSpeakOrigin:
+            // sirf reply/speak_text) — suraksha/status
+            // linein fallback awaaz se, Live prompt me
+            // nahi. Send fail ho
             // to wajah chat me + neeche fallback awaaz —
             // chup kabhi nahi.
             val liveSess = liveSession

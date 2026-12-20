@@ -30,7 +30,7 @@ class AuditFix2100Test {
 
     @Test fun uiContracts0Se29() {
         // 2.3.9: tab 30 Brain Test gaya, AI Brain (2) me mila.
-        assertEquals((0..29).toList(), UiContracts.tabIds())
+        assertEquals((0..29).toList() + 31, UiContracts.tabIds())
         assertTrue(UiContracts.validate().isEmpty())
         assertEquals("Subagent Team", UiContracts.contractFor(28)?.tabName)
         assertEquals(null, UiContracts.contractFor(30))

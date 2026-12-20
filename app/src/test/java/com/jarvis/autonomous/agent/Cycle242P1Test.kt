@@ -35,8 +35,9 @@ class Cycle242P1Test {
         assertEquals(17, PhoneTest242.itemForSignal("video_bana")?.number)
         assertEquals(19, PhoneTest242.itemForSignal("sdk_jawab")?.number)
         assertEquals(20, PhoneTest242.itemForSignal("hud_draw")?.number)
-        assertEquals(29,
-            PhoneTest242.itemForSignal("key_khana_dikha")?.number)
+        // 29 key khana dikha sirf haath-tick, signal nahi.
+        assertNull(PhoneTest242.items[28].signalId)
+        assertNull(PhoneTest242.itemForSignal("key_khana_dikha"))
         assertEquals(30, PhoneTest242.itemForSignal("key_dala")?.number)
         assertEquals(31,
             PhoneTest242.itemForSignal("achernar_awaaz")?.number)
