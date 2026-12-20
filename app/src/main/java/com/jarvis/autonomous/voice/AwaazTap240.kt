@@ -36,7 +36,7 @@ object AwaazTap240 {
 
     /** Fallback awaaz bolna bhi ek hi rasta (2.4.1):
      * LiveChat seedha client nahi pakadta. */
-    fun boloFallback(
+    suspend fun boloFallback(
         context: android.content.Context, text: String,
     ): Boolean = SwaraTtsClient.speak(context, text)
 
