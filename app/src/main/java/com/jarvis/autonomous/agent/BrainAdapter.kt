@@ -525,13 +525,17 @@ class BrainAdapter(
                                 LoginGate238.sachLine(loginFaisla)) }
                         LoginGate238.Faisla.NONE -> Unit
                     }
-                    if (parkKadam == Park238.Kadam.PARK_SACH &&
-                        loginFaisla == LoginGate238.Faisla.NONE &&
-                        remaining.isEmpty()) {
-                        runCatching { onProgress?.invoke(
-                            "Retry/helper/alternative ke baad bhi rasta " +
-                                "nahi mila bhai — sach blocker de raha hoon, " +
-                                "kaam park hai, dobara bolne par wahi se chalega.") }
+                    // 2.4.0 14:08: park sach line HAR haal me —
+                    // human_required park par bhi (pehle chup
+                    // park hota tha, fasne ki jad). Bache raste
+                    // hon to park line nahi (kaam aage chalega).
+                    Park240.parkSachLine(
+                        parkKadam,
+                        humanChahiye =
+                            loginFaisla != LoginGate238.Faisla.NONE,
+                        bacheRaste = remaining.size,
+                    )?.let { line ->
+                        runCatching { onProgress?.invoke(line) }
                     }
                     // 2.3.1 Supervisor solution kram ASAL execute:
                     // helper->retry usi lane->alternative->blocker.
@@ -653,10 +657,18 @@ class BrainAdapter(
             // status + solution line. Kaam khatm = ticker band.
             var stuckEpisodes = 0
             var wasStuck = false
+            // 2.4.0 14:04: idle-zero asal gate — hardcode true
+            // naam-matra tha. Kaam asal chal raha ho tabhi
+            // ticker; block khatm = flag band = ticker band.
+            val kaamChalRaha =
+                java.util.concurrent.atomic.AtomicBoolean(true)
             val ticker = launch {
                 while (isActive &&
-                    WorkSupervisorPolicy.shouldTick(workRunning = true) &&
-                        IdleZero238.pollChale(workRunning = true, userNeDekha = false)) {
+                    WorkSupervisorPolicy.shouldTick(
+                        workRunning = kaamChalRaha.get()) &&
+                        Battery240.pollChale(
+                            kaamChalRaha = kaamChalRaha.get(),
+                            userDekhRaha = false)) {
                     val now = nowMs()
                     val stuck = WorkSupervisorPolicy.isStuck(
                         true, lastProgressMs(), now)
@@ -677,6 +689,7 @@ class BrainAdapter(
             try {
                 block()
             } finally {
+                kaamChalRaha.set(false)
                 ticker.cancel()
             }
         }

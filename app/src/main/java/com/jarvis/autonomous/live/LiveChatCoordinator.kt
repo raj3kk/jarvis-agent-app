@@ -88,30 +88,73 @@ object LiveChatCoordinator {
             ); return
         }
         val app = context.applicationContext
-        scope.launch {
+        // 2.4.0 A3: broadcast live hone me der ho to pehla
+        // resolve khaali aata tha aur chat kabhi shuru nahi
+        // hoti thi (chup IDLE park). Ab seema ke andar
+        // dobara koshish (YouTube240), sach line ke saath;
+        // HTTP galti par retry nahi. stopPolling is job ko
+        // bhi band karta hai. Token value yahan log/show
+        // kabhi nahi — sirf hai/nahi hai ka sach.
+        resolveJob?.cancel()
+        resolveJob = scope.launch {
             val client = YouTubeBroadcastClient(tokenProvider ?: { null })
-            when (val r = client.resolveLiveChatId()) {
-                is YouTubeBroadcastClient.Result.Ok -> {
-                    val id = r.value
-                    if (id.isNullOrBlank()) {
+            var koshish = 0
+            while (isActive) {
+                koshish++
+                when (val r = client.resolveLiveChatId()) {
+                    is YouTubeBroadcastClient.Result.Ok -> {
+                        val id = r.value
+                        if (!id.isNullOrBlank()) {
+                            onResolved(id)
+                            startPolling(id, autoReply, app)
+                            return@launch
+                        }
+                        if (com.jarvis.autonomous.agent.YouTube240
+                                .aglaKadam(koshish,
+                                    com.jarvis.autonomous.agent
+                                        .YouTube240.Natija.KHAALI) ==
+                            com.jarvis.autonomous.agent.YouTube240
+                                .Kadam.DOBARA_KOSHISH) {
+                            _status.value = ChatStatus(
+                                ChatState.IDLE,
+                                com.jarvis.autonomous.agent
+                                    .YouTube240.retrySachLine(koshish))
+                            delay(com.jarvis.autonomous.agent
+                                .YouTube240.RESOLVE_GAP_MS)
+                            continue
+                        }
                         _status.value = ChatStatus(ChatState.IDLE,
                             "Active/upcoming broadcast nahi mila — chatId haath se daalo ya broadcast banao.")
-                    } else {
-                        onResolved(id)
-                        startPolling(id, autoReply, app)
+                        return@launch
+                    }
+                    is YouTubeBroadcastClient.Result.HttpError -> {
+                        _status.value = ChatStatus(ChatState.ERROR,
+                            YouTubeOAuthPolicy.errorSach(r.code, r.reason))
+                        return@launch
+                    }
+                    else -> {
+                        if (com.jarvis.autonomous.agent.YouTube240
+                                .aglaKadam(koshish,
+                                    com.jarvis.autonomous.agent
+                                        .YouTube240.Natija.NETWORK_GALTI) ==
+                            com.jarvis.autonomous.agent.YouTube240
+                                .Kadam.DOBARA_KOSHISH) {
+                            delay(com.jarvis.autonomous.agent
+                                .YouTube240.RESOLVE_GAP_MS)
+                            continue
+                        }
+                        _status.value = ChatStatus(ChatState.ERROR,
+                            "ChatId auto nahi mila — haath se daalo (manual fallback).")
+                        return@launch
                     }
                 }
-                is YouTubeBroadcastClient.Result.HttpError ->
-                    _status.value = ChatStatus(ChatState.ERROR,
-                        YouTubeOAuthPolicy.errorSach(r.code, r.reason))
-                else -> _status.value = ChatStatus(ChatState.ERROR,
-                    "ChatId auto nahi mila — haath se daalo (manual fallback).")
             }
         }
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var pollJob: Job? = null
+    private var resolveJob: Job? = null
     private var replyJob: Job? = null
     private var lastReplyAtMs: Long = 0L
     private var consecutiveNetFailures: Int = 0
@@ -185,6 +228,8 @@ object LiveChatCoordinator {
     }
 
     fun stopPolling() {
+        resolveJob?.cancel()
+        resolveJob = null
         pollJob?.cancel()
         pollJob = null
         replyJob?.cancel()

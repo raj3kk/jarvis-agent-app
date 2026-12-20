@@ -17,8 +17,8 @@ import kotlin.math.sqrt
  * The app captures the mic itself (AudioRecord, MIC source —
  * raw, no platform processing that could fight Speex), runs the
  * cleaned frames through the native SpeexDSP echo canceller
- * (far-end reference = Swara's decoded PCM, fed by
- * [SwaraTtsClient]'s far-end tap), and pipes the cleaned 16 kHz
+ * (far-end reference = fallback awaaz ki decoded PCM, fed by
+ * AwaazTap240 ke far-end tap), and pipes the cleaned 16 kHz
  * mono PCM to the system SpeechRecognizer through a
  * [ParcelFileDescriptor] pipe attached to the recognizer intent
  * ([RecognizerIntent.EXTRA_AUDIO_SOURCE], API 33+). Google's
@@ -303,7 +303,7 @@ class AecAudioPipeline(
     private var stopped: Boolean = false
     private var teardownDone: Boolean = false
 
-    private val farEndListener = SwaraTtsClient.FarEndListener { pcm, rate, channels ->
+    private val farEndListener = AwaazTap240.PcmListener { pcm, rate, channels ->
         feedFarEnd(pcm, rate, channels)
     }
 
@@ -367,7 +367,7 @@ class AecAudioPipeline(
         // old teardownDone would have swallowed the next finish.
         teardownDone = false
         isRunning = true
-        SwaraTtsClient.setFarEndListener(farEndListener, this)
+        AwaazTap240.lagao(AwaazTap240.Tap.FAR_END, farEndListener, this)
         writerThread = Thread({ writerLoop() }, "jarvis-aec-writer").apply {
             isDaemon = true
             start()
@@ -376,7 +376,7 @@ class AecAudioPipeline(
     }
 
     /**
-     * Far-end reference (Swara PCM, 16-bit little-endian). Called
+     * Far-end reference (fallback PCM, 16-bit little-endian). Called
      * from the TTS drain thread; never blocks, never throws —
      * a feed that cannot be applied is dropped, never queued.
      */
@@ -444,7 +444,7 @@ class AecAudioPipeline(
         }
         stopped = true
         isRunning = false
-        SwaraTtsClient.clearFarEndListener(this)
+        AwaazTap240.hatao(AwaazTap240.Tap.FAR_END, this)
         runCatching { source.stop() }
         val t = writerThread
         writerThread = null

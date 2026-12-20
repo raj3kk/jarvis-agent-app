@@ -8,7 +8,7 @@ import com.jarvis.autonomous.data.JarvisPreferences
 import com.jarvis.autonomous.data.JarvisStateRepository
 import com.jarvis.autonomous.shizuku.ShizukuManager
 import com.jarvis.autonomous.voice.OfflineSttEngine
-import com.jarvis.autonomous.voice.SwaraTtsClient
+import com.jarvis.autonomous.voice.AwaazTap240
 import java.io.OutputStream
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.atomic.AtomicBoolean
@@ -39,7 +39,7 @@ import kotlinx.coroutines.withContext
  * 4. Downlink reader thread: 16 kHz PCM -> energy VAD -> utterance
  *    buffer -> OfflineSttEngine (sherpa-onnx, already bundled) ->
  *    [CallConversation].
- * 5. Uplink writer: Swara's decoded 24 kHz PCM (call-uplink tap)
+ * 5. Uplink writer: Fallback awaaz ki decoded 24 kHz PCM (call-uplink tap)
  *    -> bounded queue -> uplink pipe. The tap listener never
  *    blocks: full queue drops the oldest chunk.
  * 6. Watchdog: poll callAudioStats every 1 s; a dead session ends
@@ -72,7 +72,7 @@ class CallAudioSession(
     private val upQueue = ArrayBlockingQueue<ByteArray>(32)
     private var uplinkDropped = 0
 
-    private val uplinkListener = SwaraTtsClient.FarEndListener { pcm, rate, channels ->
+    private val uplinkListener = AwaazTap240.PcmListener { pcm, rate, channels ->
         // Runs on the TTS drain thread: copy and return, never block.
         if (rate == 24000 && channels == 1) {
             if (!upQueue.offer(pcm.copyOf())) {
@@ -141,7 +141,7 @@ class CallAudioSession(
             it.copy(audioMode = CallPower.CallAudioMode.CLEAN_TAP)
         }
         // 5. Uplink tap + writer thread.
-        SwaraTtsClient.setCallUplinkListener(uplinkListener, this)
+        AwaazTap240.lagao(AwaazTap240.Tap.CALL_UPLINK, uplinkListener, this)
         scope.launch { uplinkWriterLoop() }
         // 4. Downlink reader (its own thread — blocking pipe reads).
         scope.launch(Dispatchers.IO) { downlinkLoop() }
@@ -200,7 +200,7 @@ class CallAudioSession(
         if (!stopped.compareAndSet(false, true)) return
         echoMode.set(false)
         scope.cancel()
-        SwaraTtsClient.clearCallUplinkListener(this)
+        AwaazTap240.hatao(AwaazTap240.Tap.CALL_UPLINK, this)
         runCatching { downIn?.close() }
         runCatching { upOut?.close() }
         downIn = null
