@@ -293,10 +293,7 @@ object BrainAuto {
         val base = when (code.trim().lowercase()) {
             "human_required", "login_chahiye", "login_required" ->
                 if (work == BrainWork.VIDEO) {
-                    "Video ke liye login chahiye bhai — pura browser khulega, " +
-                        "Google page par khud login karo (main password padhta/" +
-                        "save karta hi nahi), ek signin se teeno automatic jud " +
-                        "jayenge aur video khud bana dunga."
+                    RootFix235.videoLoginLine()
                 } else {
                     "Is kaam ke liye login chahiye bhai — pura browser khulega, " +
                         "Google page par khud login karo (main password padhta/" +

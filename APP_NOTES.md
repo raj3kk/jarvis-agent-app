@@ -1,6 +1,7 @@
 # APP_NOTES — Jarvis
 
 ## 2.3.5-PRO (vc185) — Zinda saathi: Live bole, haath chalaye (2026-12-20)
+- Root fix (phone log 11:00/11:02/11:03): video gate Flow ka (Flow pakka to video chalega, Brain Test human par 1-minute jhooth band, sach line); file jawab page-chrome saaf + baseline purana jawab naya nahi (Skip to main content kachra band); shown=spoken — Live transcript bina audio aaye to wahi line Swara bole, sach line chat+awaaz dono, terminal speak ek dobara koshish; baat routing — baat/about/aaj-abhi browser search nahi, reply SDK guest lane, live research sirf asal taaza par AI Mode guest, browser sirf image/video/live/asal kaam.
 Intent: ek shareer — Live munh, tap haath, game/audience/
 login sab usi ek browser shareer se. Delivered != phone-
 verified. Install OVER 2.3.4, kabhi uninstall nahi.

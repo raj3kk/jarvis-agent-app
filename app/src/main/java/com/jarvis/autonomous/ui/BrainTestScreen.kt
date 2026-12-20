@@ -336,9 +336,11 @@ fun BrainTestScreen(prefs: JarvisPreferences) {
                             line = outcome.text.take(200)))
                     }
                     is BrainOutcome.Failure -> {
-                        result = "❌ FAILED — 1 minute tak try kiya, " +
-                            "phir bhi nahi hua bhai. Report me save " +
-                            "kar diya hai.\n" + outcome.line + skipLine
+                        result = com.jarvis.autonomous.agent
+                            .RootFix235.brainTestFailLine(
+                                outcome.code, outcome.line,
+                                elapsed / 1000, outcome.attempts
+                            ) + skipLine
                         statusLine = "❌ Failed ${elapsed / 1000}s me — " +
                             "${outcome.attempts} try, wajah upar result " +
                             "me aur report me save hai."

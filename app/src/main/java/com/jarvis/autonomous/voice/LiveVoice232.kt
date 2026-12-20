@@ -91,7 +91,11 @@ object LiveVoice232 {
             "youtube_live start — confirm dialog user screen " +
             "par dabayega, voice haan se akela live kabhi nahi; " +
             "live band youtube_live stop turant. Stream key " +
-            "kabhi mat maango."
+            "kabhi mat maango. Jo bolo wahi chat me dikhega " +
+            "(shown=spoken) — isliye har jawab awaaz me pura " +
+            "bolo, aadha likh ke chup mat raho; samajh na aaye " +
+            "to sach bolo aur ek sawaal poochho, khamoshi " +
+            "kabhi nahi."
 
     /**
      * CEO 07:57: full-screen browser ke liye provider naam

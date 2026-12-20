@@ -753,6 +753,17 @@ object OwnLaneEngine {
             return
         }
         closePopups(wv) // C5: provider popup samajh ke band
+        // 2.3.5 root: send se PEHLE baseline — page par pada
+        // purana jawab/page-chrome naya jawab nahi banega
+        // (file par "Skip to main content" kachra jad yahi thi).
+        val baselineObj = if (provider != "aimode") {
+            evalJson(wv, extractJs(provider))
+        } else null
+        val baselineText = baselineObj?.optString("text", "") ?: ""
+        val baselineMediaPre = baselineObj
+            ?.optJSONArray("media")?.let { arr ->
+                (0 until arr.length()).map { arr.optString(it) }
+            } ?: emptyList()
         if (provider != "aimode") {
             // File upload pehle (staged, ek-ek karke).
             for ((name, bytes) in files) {
@@ -775,12 +786,10 @@ object OwnLaneEngine {
         // 2.3.1 purani media baseline: page par pehle se padi
         // tasveer/video naye kaam ka result nahi banegi.
         val baseline = if (kind == "image" || kind == "video") {
-            val o = evalJson(wv, extractJs(provider))
-            o.optJSONArray("media")?.let { arr ->
-                (0 until arr.length()).map { arr.optString(it) }
-            } ?: emptyList()
+            baselineMediaPre
         } else emptyList()
-        awaitReply(wv, provider, prompt, kind, cb, baseline)
+        awaitReply(wv, provider, prompt, kind, cb, baseline,
+            baselineText)
     }
 
     /** C5: cookie/modal popup band — Reject/Close pehle, khatarnak kabhi nahi. */
@@ -950,7 +959,8 @@ object OwnLaneEngine {
     private suspend fun awaitReply(
         wv: WebView, provider: String, prompt: String,
         kind: String, cb: BrainCallback,
-        baselineMedia: List<String> = emptyList()
+        baselineMedia: List<String> = emptyList(),
+        baselineText: String = ""
     ) {
         val done = AtomicBoolean(false)
         var lastText = ""
@@ -978,7 +988,11 @@ object OwnLaneEngine {
                 lastNewMedia = newMedia; mediaStableCount = 0
             }
             if (links.isNotEmpty()) lastLinks = links
-            val clean = if (OwnBrainPolicy.isEcho(text, prompt)) "" else text
+            // 2.3.5 root: chrome saaf + baseline purana jawab
+            // hatao; sirf naya asal jawab partial/final bane.
+            val naya = RootFix235.newReplyOnly(text, baselineText)
+            val clean = if (OwnBrainPolicy.isEcho(naya, prompt)) ""
+                else naya
             if (clean.isNotBlank() && clean != lastText) {
                 lastText = clean
                 stableCount = 0

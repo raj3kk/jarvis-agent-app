@@ -211,9 +211,13 @@ object JarvisBrain : BrainTransport {
         prompt + MissFix231Policy.chatSettingsPromptSuffix(settings), cb)
 
     override fun video(prompt: String, cb: BrainCallback) {
-        if (!loggedIn()) {
-            cb.onHumanRequired("Video ke liye Flow login chahiye bhai — " +
-                "ek baar signin karo, teeno jud jayenge.")
+        // 2.3.5 root: gate Flow ka hai — Flow verified ho to
+        // baki adhoora hone par bhi video chalega; purana
+        // kul-login mark ho to lane probe sach batayega.
+        if (RootFix235.videoGate(
+                verifiedProviders(), prefs()?.brainLoggedIn ?: false
+            ) == RootFix235.VideoGate.LOGIN_CHAAHIYE) {
+            cb.onHumanRequired(RootFix235.videoLoginLine())
             return
         }
         OwnLaneEngine.run("flow", "login", prompt, "video", cb = cb)
@@ -284,10 +288,12 @@ object JarvisBrain : BrainTransport {
     override fun analyze(
         fileName: String, bytes: ByteArray, question: String, cb: BrainCallback
     ) {
-        if (!loggedIn()) {
+        if ("Gemini" !in verifiedProviders() &&
+            !(prefs()?.brainLoggedIn ?: false)) {
             cb.onHumanRequired(
-                "File dekhne ke liye login chahiye bhai — ek baar " +
-                    "signin karo, phir file khud dekh kar bataunga.")
+                "File dekhne ke liye Gemini login chahiye bhai — " +
+                    "ek baar signin karo, phir file khud dekh kar " +
+                    "bataunga.")
             return
         }
         chatWithFiles("gemini", "login", question,

@@ -2298,7 +2298,9 @@ class JarvisAgentEngine(
         priority: Boolean = false,
         // 1.75.0 (VOICE_FIX S1): terminal turn (result /
         // question / final reply) — never total silence.
-        terminal: Boolean = false
+        terminal: Boolean = false,
+        // 2.3.5 root: terminal fail par ek dobara koshish.
+        speakRetried: Boolean = false
     ): Boolean {
         // 2.0.1: process/resume narration kabhi boli nahi jayegi;
         // accessibility lecture ek baar, canonical chhoti line me.
@@ -2379,6 +2381,19 @@ class JarvisAgentEngine(
         // before calling speak() must not get a duplicate line on
         // TTS failure — the failure re-post exists only for callers
         // that did NOT pre-post (greeting / askUserVoice paths).
+        if (RootFix235.shouldRetrySpeak(
+                terminal, speakRetried, spoken) &&
+            shaped.isNotBlank()) {
+            // 2.3.5: message dikha, awaaz nahi — taaza koshish
+            // ek baar, phir hi sach note (loop nahi).
+            JarvisStateRepository.addDiagnostic(
+                "tts", "SPK_RETRY_TERMINAL",
+                "Terminal speak fail — ek dobara koshish.")
+            delay(800L)
+            return speak(
+                text, origin, alreadyPostedToChat, priority,
+                terminal, speakRetried = true)
+        }
         if (!spoken) {
             // 2.0.2: chat guarantee — TTS failure (654ms fast fail
             // included) never loses the answer, even when shaping
@@ -4878,6 +4893,86 @@ class JarvisAgentEngine(
     private suspend fun CoroutineScope.runStreamingChatBody(
         goal: String, memoryContext: String, routeDecisions: Boolean = true
     ): Boolean {
+        // 2.3.5 routing sach: baat ka reply SDK wala, browser
+        // search nahi. SDK guest lane taiyaar ho to pehle wahi
+        // jawab de (chat + awaaz shown=spoken); fail par purana
+        // API stream rasta (browser phir bhi nahi khulega).
+        if (GeminiGuestSdkLane.isReady() &&
+            BaatRouting235.route(goal) ==
+            BaatRouting235.Route.BAAT_SDK) {
+            val sdkPrompt = buildString {
+                appendLine(
+                    "Tum Jarvis ho, user ke bhai jaise saathi. " +
+                        "Hinglish me chhota, seedha jawab do. " +
+                        "Sirf jawab/result/sawaal bolo, process " +
+                        "filler ya link nahi.")
+                if (memoryContext.isNotBlank()) {
+                    appendLine("(Yaad: $memoryContext)")
+                }
+                appendLine("User: $goal")
+            }
+            val sdkOutcome = withTimeoutOrNull(90_000L) {
+                suspendCancellableCoroutine<Pair<String, String>> { cont ->
+                    val done = java.util.concurrent.atomic
+                        .AtomicBoolean(false)
+                    fun finish(kind: String, text: String) {
+                        if (done.compareAndSet(false, true) &&
+                            cont.isActive) {
+                            cont.resume(kind to text)
+                        }
+                    }
+                    GeminiGuestSdkLane.onSection(
+                        JarvisStateRepository.currentSectionId())
+                    GeminiGuestSdkLane.chat(
+                        sdkPrompt, BrainWork.CHAT,
+                        object : BrainCallback {
+                            override fun onResult(
+                                result: Map<String, Any?>
+                            ) {
+                                finish(
+                                    "ok",
+                                    BrainRouting.parseResult(result).text)
+                            }
+                            override fun onError(
+                                code: String, wajah: String
+                            ) {
+                                finish("error", wajah)
+                            }
+                            override fun onHumanRequired(wajah: String) {
+                                finish("human", wajah)
+                            }
+                        })
+                }
+            }
+            if (sdkOutcome != null && sdkOutcome.first == "ok" &&
+                sdkOutcome.second.isNotBlank()) {
+                val jawab = sdkOutcome.second.trim()
+                JarvisStateRepository.addDiagnostic(
+                    "brain", "BAAT_SDK_REPLY",
+                    "baat reply SDK guest lane se, browser search nahi")
+                JarvisStateRepository.addChatMessage("Jarvis", jawab)
+                persistChat()
+                speak(jawab, alreadyPostedToChat = true,
+                    terminal = true)
+                return true
+            }
+            if (sdkOutcome != null && sdkOutcome.first == "human") {
+                // Captcha saamne hai — sach line dikhe+bole,
+                // dusra rasta chupke se nahi.
+                val line = sdkOutcome.second.ifBlank {
+                    "Captcha saamne hai bhai — solve karke phir bolo."
+                }
+                JarvisStateRepository.addChatMessage("Jarvis", line)
+                persistChat()
+                speak(line, alreadyPostedToChat = true,
+                    terminal = true)
+                return true
+            }
+            JarvisStateRepository.addDiagnostic(
+                "brain", "BAAT_SDK_FALLBACK",
+                "SDK reply nahi aaya — API stream rasta, " +
+                    "browser search phir bhi nahi")
+        }
         val prompt = buildString {
             appendLine("=== CURRENT USER GOAL / MESSAGE ===")
             appendLine(goal)
@@ -6100,46 +6195,13 @@ class JarvisAgentEngine(
      * longer word cannot false-match.
      */
     private fun isCurrentInfoQuestion(lower: String): Boolean {
-        // 2.0.2 addendum: train/live Hinglish is live-info;
-        // action commands (login kro) never are.
-        if (PhoneReport2020Policy.isLiveInfoQuestion(lower)) return true
+        // 2.3.5 routing sach: baat browser search nahi banegi.
+        // Live research sirf asal taaza topic/saaf research
+        // shabd par (BaatRouting235); "aaj/abhi/ke baare me"
+        // akela baat hai, SDK jawab dega.
         if (PhoneReport2020Policy.isActionCommand(lower)) return false
-        // 1.4.22 (item 2): task/memory turns ("aaj mere kaam kya
-        // hain", "kal ki baat yaad hai?") and app-self turns
-        // ("live preview kaisa hai", "jarvis ka voice kaisa hai")
-        // are NOT current-info questions — they keep the memory /
-        // app path. "app" is a TOKEN match only: substring would
-        // match "whatsapp" and break WhatsApp routines.
-        if (lower.contains("website") || lower.contains("banao") ||
-            lower.contains("banado") || lower.contains("kholo") ||
-            lower.contains("chalao") || lower.contains("dikhao") ||
-            lower.contains("kaam") || lower.contains("task") ||
-            lower.contains("yaad") || lower.contains("bhool") ||
-            lower.contains("routine") || lower.contains("plan") ||
-            lower.contains("schedule") || lower.contains("timetable") ||
-            lower.contains("preview") || lower.contains("project") ||
-            lower.contains("jarvis") || lower.contains("mic") ||
-            lower.contains("screen") || lower.contains("notification") ||
-            lower.contains("battery") || lower.contains("live mode") ||
-            Regex("\\bapp\\b").containsMatchIn(lower)
-        ) {
-            return false
-        }
-        val tokens = lower.replace(Regex("[^a-z0-9 ]"), " ")
-            .split(" ").filter { it.isNotBlank() }.toSet()
-        val topics = setOf(
-            "aaj", "latest", "abhi", "current", "live", "news",
-            "score", "price", "mausam", "weather", "bhav", "rate",
-            "samachar", "khabar", "taaza", "taza", "aajkal"
-        )
-        if (tokens.intersect(topics).isEmpty()) return false
-        if (lower.contains("?")) return true
-        val questionWords = setOf(
-            "kya", "kaun", "kitna", "kitne", "kaisa", "kahan",
-            "kab", "batao", "bata", "what", "when", "where",
-            "who", "why", "how", "which"
-        )
-        return tokens.intersect(questionWords).isNotEmpty()
+        if (BaatRouting235.isLiveResearch(lower)) return true
+        return false
     }
 
     /**
@@ -6475,8 +6537,7 @@ class JarvisAgentEngine(
         // today's behaviour (LLM loop / OPEN_BROWSER browse).
         // 2.3.1: live pre-check har provider par (BRAIN chuna ho
         // to bhi AI Mode guest fix rasta chalega).
-        if (isCurrentInfoQuestion(lower) ||
-            LiveInfo2010.isAboutRequest(trimmed)) {
+        if (isCurrentInfoQuestion(lower)) {
             scope.launch {
                 try {
                     // 1.76.0 (vc141 AI Mode): Google AI Mode is
