@@ -637,7 +637,7 @@ class JarvisJobEngine(private val ctx: Context) {
     private fun makeWebView(
         profile: String = EkStrip236.LOGIN_PROFILE
     ): DWebView {
-        val wv = DWebView(ctx.applicationContext)
+        val wv = EkHost239.createDWebView(ctx.applicationContext)
         // 2.3.7 L3: headless wahi profile jo job ne manga —
         // login job login session me, guest job guest jar me
         // (login cookie guest me kabhi nahi). Load se pehle

@@ -64,6 +64,23 @@ object LiveChatCoordinator {
 
     /** 2.3.6 L1: asal wire — encrypted store se valid token.
      * Ek hi jagah assignment; token kabhi log/show nahi. */
+    /** Token nahi/expire — wajah sach: setup tha to EXPIRED
+     * line, setup hi nahi to NOT_SETUP. Token value nahi,
+     * sirf meta (has/expiry). */
+    private fun noTokenSachLine(context: Context): String {
+        val m = YouTubeTokenStore.meta(context)
+        // getValid 30s pehle null deta hai — wahi seema
+        // EXPIRED hisaab me bhi, warna aakhri 30s me
+        // NOT_SETUP jhooth padta tha.
+        val state = YouTubeOAuthPolicy.setupState(
+            m.has, m.expiryMs, m.scopes,
+            System.currentTimeMillis() + 30_000L)
+        return YouTubeOAuthPolicy.sachLine(
+            if (state == YouTubeOAuthPolicy.SetupState.EXPIRED)
+                state
+            else YouTubeOAuthPolicy.SetupState.NOT_SETUP)
+    }
+
     fun wireTokenProvider(context: Context) {
         val app = context.applicationContext
         tokenProvider = { YouTubeTokenStore.getValid(app) }
@@ -84,34 +101,94 @@ object LiveChatCoordinator {
         if (tokenProvider?.invoke().isNullOrBlank()) {
             _status.value = ChatStatus(
                 ChatState.NOT_CONFIGURED,
-                YouTubeOAuthPolicy.sachLine(YouTubeOAuthPolicy.SetupState.NOT_SETUP)
+                noTokenSachLine(context)
             ); return
         }
         val app = context.applicationContext
-        scope.launch {
+        // 2.4.0 A3: broadcast live hone me der ho to pehla
+        // resolve khaali aata tha aur chat kabhi shuru nahi
+        // hoti thi (chup IDLE park). Ab seema ke andar
+        // dobara koshish (YouTube240), sach line ke saath;
+        // HTTP galti par retry nahi. stopPolling is job ko
+        // bhi band karta hai. Token value yahan log/show
+        // kabhi nahi — sirf hai/nahi hai ka sach.
+        resolveJob?.cancel()
+        resolveJob = scope.launch {
             val client = YouTubeBroadcastClient(tokenProvider ?: { null })
-            when (val r = client.resolveLiveChatId()) {
-                is YouTubeBroadcastClient.Result.Ok -> {
-                    val id = r.value
-                    if (id.isNullOrBlank()) {
+            var koshish = 0
+            while (isActive) {
+                koshish++
+                val r = client.resolveLiveChatId()
+                // Blocking call ke beech stop ho to band ke
+                // baad status/polling zinda na ho (checker).
+                if (!isActive) return@launch
+                when (r) {
+                    is YouTubeBroadcastClient.Result.Ok -> {
+                        val id = r.value
+                        if (!id.isNullOrBlank()) {
+                            onResolved(id)
+                            startPolling(id, autoReply, app)
+                            return@launch
+                        }
+                        if (com.jarvis.autonomous.agent.YouTube240
+                                .aglaKadam(koshish,
+                                    com.jarvis.autonomous.agent
+                                        .YouTube240.Natija.KHAALI) ==
+                            com.jarvis.autonomous.agent.YouTube240
+                                .Kadam.DOBARA_KOSHISH) {
+                            _status.value = ChatStatus(
+                                ChatState.IDLE,
+                                com.jarvis.autonomous.agent
+                                    .YouTube240.retrySachLine(koshish))
+                            delay(com.jarvis.autonomous.agent
+                                .YouTube240.RESOLVE_GAP_MS)
+                            continue
+                        }
                         _status.value = ChatStatus(ChatState.IDLE,
                             "Active/upcoming broadcast nahi mila — chatId haath se daalo ya broadcast banao.")
-                    } else {
-                        onResolved(id)
-                        startPolling(id, autoReply, app)
+                        return@launch
+                    }
+                    is YouTubeBroadcastClient.Result.HttpError -> {
+                        _status.value = ChatStatus(ChatState.ERROR,
+                            YouTubeOAuthPolicy.errorSach(r.code, r.reason))
+                        return@launch
+                    }
+                    is YouTubeBroadcastClient.Result.NoToken -> {
+                        // Token beech me gaya — network galti
+                        // maan kar retry jhooth hoga. Sach:
+                        // NOT_CONFIGURED, setup dobara.
+                        _status.value = ChatStatus(
+                            ChatState.NOT_CONFIGURED,
+noTokenSachLine(app))
+                        return@launch
+                    }
+                    else -> {
+                        if (com.jarvis.autonomous.agent.YouTube240
+                                .aglaKadam(koshish,
+                                    com.jarvis.autonomous.agent
+                                        .YouTube240.Natija.NETWORK_GALTI) ==
+                            com.jarvis.autonomous.agent.YouTube240
+                                .Kadam.DOBARA_KOSHISH) {
+                            _status.value = ChatStatus(
+                                ChatState.IDLE,
+                                com.jarvis.autonomous.agent
+                                    .YouTube240.networkRetrySachLine(koshish))
+                            delay(com.jarvis.autonomous.agent
+                                .YouTube240.RESOLVE_GAP_MS)
+                            continue
+                        }
+                        _status.value = ChatStatus(ChatState.ERROR,
+                            "ChatId auto nahi mila — haath se daalo (manual fallback).")
+                        return@launch
                     }
                 }
-                is YouTubeBroadcastClient.Result.HttpError ->
-                    _status.value = ChatStatus(ChatState.ERROR,
-                        YouTubeOAuthPolicy.errorSach(r.code, r.reason))
-                else -> _status.value = ChatStatus(ChatState.ERROR,
-                    "ChatId auto nahi mila — haath se daalo (manual fallback).")
             }
         }
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var pollJob: Job? = null
+    private var resolveJob: Job? = null
     private var replyJob: Job? = null
     private var lastReplyAtMs: Long = 0L
     private var consecutiveNetFailures: Int = 0
@@ -130,8 +207,7 @@ object LiveChatCoordinator {
         if (tokenProvider?.invoke().isNullOrBlank()) {
             _status.value = ChatStatus(
                 ChatState.NOT_CONFIGURED,
-                "YouTube Live Chat API setup nahi hai — GCP me YouTube Data API v3 " +
-                    "enable karo aur `youtube` scope se sign-in karo (L0 step 2b)."
+                noTokenSachLine(context)
             )
             return
         }
@@ -155,7 +231,7 @@ object LiveChatCoordinator {
                     is LiveChatClient.ListResult.NoToken -> {
                         _status.value = ChatStatus(
                             ChatState.NOT_CONFIGURED,
-                            "YouTube token nahi mila — dobara sign-in karo."
+                            noTokenSachLine(appContext)
                         )
                         break
                     }
@@ -185,11 +261,15 @@ object LiveChatCoordinator {
     }
 
     fun stopPolling() {
+        resolveJob?.cancel()
+        resolveJob = null
         pollJob?.cancel()
         pollJob = null
         replyJob?.cancel()
         replyJob = null
-        if (_status.value.state == ChatState.POLLING) {
+        // Band par chalti hui retry line zinda na rahe.
+        if (_status.value.state == ChatState.POLLING ||
+            _status.value.state == ChatState.IDLE) {
             _status.value = ChatStatus(ChatState.IDLE)
         }
     }

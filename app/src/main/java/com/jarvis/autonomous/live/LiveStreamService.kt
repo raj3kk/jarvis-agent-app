@@ -22,7 +22,7 @@ import com.jarvis.autonomous.R
 import com.jarvis.autonomous.ui.MainActivity
 import com.jarvis.autonomous.voice.MicArbiterHolder
 import com.jarvis.autonomous.voice.MicOwner
-import com.jarvis.autonomous.voice.SwaraTtsClient
+import com.jarvis.autonomous.voice.AwaazTap240
 import com.pedro.common.ConnectChecker
 import com.pedro.encoder.input.sources.audio.BufferAudioSource
 import com.pedro.encoder.input.sources.video.Camera2Source
@@ -57,7 +57,7 @@ import kotlinx.coroutines.launch
  * RootEncoder sources — see MultiStreamPolicy).
  *
  * Audio: Jarvis's voice reaches the stream as decoded PCM from
- * the TTS live tap (SwaraTtsClient, in-process only), resampled
+ * the TTS live tap (AwaazTap240, in-process only), resampled
  * 24 kHz -> 48 kHz mono and fed to every destination's
  * [BufferAudioSource] (silence when Jarvis is not speaking).
  * When the mic is on (camera mode always; screen mode only with
@@ -389,7 +389,7 @@ class LiveStreamService : Service() {
     private var ttsResamplerRate: Int = -1
     private var ttsResamplerChannels: Int = -1
 
-    private val ttsListener = SwaraTtsClient.FarEndListener { pcm, rate, channels ->
+    private val ttsListener = AwaazTap240.PcmListener { pcm, rate, channels ->
         runCatching {
             if (ttsResampler == null || ttsResamplerRate != rate || ttsResamplerChannels != channels) {
                 ttsResampler = PcmResampler(rate, channels)
@@ -645,10 +645,10 @@ class LiveStreamService : Service() {
 
         // TTS voice -> stream audio (in-process PCM tap; the AEC
         // far-end tap is a separate slot and is untouched).
-        SwaraTtsClient.setLiveStreamListener(ttsListener, this)
+        AwaazTap240.lagao(AwaazTap240.Tap.LIVE_STREAM, ttsListener, this)
         // 2.3.6 L1: Gemini Live awaaz bhi wahi resampler/mixer raste
         LiveVoiceTap.set(LiveVoiceTap.Listener { pcm, rate, ch ->
-            ttsListener.onFarEndPcm(pcm, rate, ch)
+            ttsListener.onPcm(pcm, rate, ch)
         }, this)
 
         // Mic: camera mode always (the user talks on camera);
@@ -821,7 +821,7 @@ class LiveStreamService : Service() {
         // 1.68.0 (§7.3): give the mic back — the arbiter
         // restores the always-on loop if it was on before.
         releaseLiveMic()
-        SwaraTtsClient.clearLiveStreamListener(this)
+        AwaazTap240.hatao(AwaazTap240.Tap.LIVE_STREAM, this)
         LiveVoiceTap.clear(this)
         for (ds in destStreams) {
             runCatching { ds.stream.stopStream() }

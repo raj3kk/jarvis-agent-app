@@ -3,6 +3,7 @@ package com.jarvis.autonomous.voice
 import android.graphics.Bitmap
 import android.util.Base64
 import com.jarvis.autonomous.agent.FrameDiffPolicy
+import com.jarvis.autonomous.agent.Privacy240
 import com.jarvis.autonomous.agent.PrivacyBlur239
 import com.jarvis.autonomous.agent.GameLoopPolicy
 import com.jarvis.autonomous.service.JarvisAccessibilityService
@@ -73,6 +74,7 @@ object VideoPump237 {
             var lastSentMs = 0L
             var lastGray: IntArray? = null
             var failLagatar = 0
+            var privacyLineBoli = false
             var liveBandSachBola = false
             var lastCaptureMs = 0L
             try {
@@ -123,17 +125,33 @@ object VideoPump237 {
                         }
                         continue
                     }
-                    val badla = lastGray == null ||
-                        FrameDiffPolicy.isChanged(
-                            FrameDiffPolicy.diff(lastGray!!, frame.gray))
                     // Sensitive screen par blur bhi nahi —
-                    // frame pura roko (fail-closed).
+                    // frame pura roko (fail-closed). 2.4.0:
+                    // ye jaanch diff se PEHLE hai kyunki
+                    // sensitive frame ab banta hi nahi
+                    // (khaali frame, gray khaali).
                     val privacyFaisla = PrivacyBlur239.faisla(
                         consentHai = consent.get(),
                         privacyBlurOn = privacyBlur.get(),
                         sensitiveScreen = frame.sensitive)
                     if (privacyFaisla ==
-                        PrivacyBlur239.Faisla.ROKO) continue
+                        PrivacyBlur239.Faisla.ROKO) {
+                        if (!privacyLineBoli) {
+                            privacyLineBoli = true
+                            onLine(
+                                if (frame.wajah ==
+                                    FrameWajah.SENSITIVE)
+                                    Privacy240.sachLine(
+                                        Privacy240.Kadam
+                                            .CAPTURE_HI_NAHI)
+                                else Privacy240.consentBandLine())
+                        }
+                        continue
+                    }
+                    privacyLineBoli = false
+                    val badla = lastGray == null ||
+                        FrameDiffPolicy.isChanged(
+                            FrameDiffPolicy.diff(lastGray!!, frame.gray))
                     val bhejein = VideoPumpGate237.bhejein(
                         nowMs = now, lastSentMs = lastSentMs,
                         liveZinda = session.videoReady(),
@@ -163,9 +181,12 @@ object VideoPump237 {
         return "Screen video shuru bhai — band karna ho to switch off."
     }
 
+    internal enum class FrameWajah { OK, CONSENT_BAND, SENSITIVE }
+
     internal data class Frame(
         val jpegBase64: String, val gray: IntArray,
         val sensitive: Boolean,
+        val wajah: FrameWajah = FrameWajah.OK,
     )
 
     /** A11y screenshot -> max 768 chauda JPEG q70 + 64x36 gray
@@ -182,6 +203,20 @@ object VideoPump237 {
             ?: return@runCatching null
         val sensitive = snap.hasSensitivePaymentPrompt ||
             snap.elements.any { it.isPassword }
+        // 2.4.0 A4: sensitive/consent gate capture se PEHLE —
+        // sensitive screen ka bitmap banta hi nahi. Frame
+        // khaali + sensitive=true, caller ROKO par rukega.
+        val consentSnapshot = consent.get()
+        if (Privacy240.captureKadam(
+                consentHai = consentSnapshot,
+                sensitiveScreen = sensitive) ==
+            Privacy240.Kadam.CAPTURE_HI_NAHI) {
+            // Wajah frame ke saath, wahi consent snapshot —
+            // dusri jaanch race me wajah badal deti thi.
+            return@runCatching Frame("", IntArray(0), true,
+                if (!consentSnapshot) FrameWajah.CONSENT_BAND
+                else FrameWajah.SENSITIVE)
+        }
         val bmp = acc.captureScreenshotBitmap() ?: return@runCatching null
         try {
             val small = Bitmap.createScaledBitmap(bmp, 64, 36, true)

@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.sp
 import com.jarvis.autonomous.BuildConfig
 import com.jarvis.autonomous.agent.Support238
 import com.jarvis.autonomous.agent.Support239
+import com.jarvis.autonomous.agent.Support240
 import com.jarvis.autonomous.data.JarvisPreferences
 import com.jarvis.autonomous.data.LicenceKeyStore
 import com.jarvis.autonomous.data.PairingManager
@@ -372,8 +373,7 @@ fun LicenceScreen() {
                     fontWeight = FontWeight.Bold)
                 // 2.3.9: support backend sach pehle se saaf —
                 // sirf save+share hai, jawab ka vaada nahi.
-                Text(Support239.sachStatus(
-                    backendJawabAaya = false, saveHua = false),
+                Text(Support240.sachLine(),
                     fontSize = 12.sp, color = JarvisTheme.Muted)
                 OutlinedTextField(
                     value = supportText,
@@ -384,6 +384,15 @@ fun LicenceScreen() {
                     Button(
                         enabled = supportText.isNotBlank(),
                         onClick = {
+                            // 2.4.0 14:06: password/OTP/key
+                            // support text me ho to save/share
+                            // HARD rok (pehle bina jaanch share
+                            // ho jata tha).
+                            val rok = Support240.rokWajah(supportText)
+                            if (rok != null) {
+                                supportStatus = rok
+                                return@Button
+                            }
                             val sandesh = Support238.sandesh(
                                 supportText, BuildConfig.VERSION_NAME,
                                 java.text.SimpleDateFormat(
