@@ -34,6 +34,7 @@ import android.widget.SeekBar
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
 import com.jarvis.autonomous.R
+import com.jarvis.autonomous.browser.EkHost239
 import com.jarvis.autonomous.data.AgentRunState
 import com.jarvis.autonomous.data.HudPermissionAnswer
 import com.jarvis.autonomous.data.HudPermissionRequest
@@ -1165,18 +1166,11 @@ class FloatingJarvisOverlay(
         val container = miniScreenContainer ?: return null
         val density = context.resources.displayMetrics.density
         return runCatching {
-            WebView(context).apply {
-                // 2.3.6 HUD mini login profile KABHI nahi: guest
-                // profile; login page mini me login nahi dikhega
-                // bhai — Full screen dabao, asal lane khulega.
-                runCatching {
-                    if (androidx.webkit.WebViewFeature.isFeatureSupported(
-                            androidx.webkit.WebViewFeature.MULTI_PROFILE)) {
-                        androidx.webkit.ProfileStore.getInstance()
-                            .getOrCreateProfile("guest")
-                        androidx.webkit.WebViewCompat.setProfile(this, "guest")
-                    }
-                }
+            // 2.3.9 R1 + checker B1: ek factory, guest
+            // fail-closed — profile na lage to null, mini
+            // login/default jar par kabhi nahi khulega.
+            (EkHost239.createGuest(context) ?: return@runCatching null)
+                .apply {
                 settings.javaScriptEnabled = true
                 webViewClient = WebViewClient()
                 setOnTouchListener { _, event ->

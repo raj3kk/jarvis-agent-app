@@ -3,6 +3,7 @@ package com.jarvis.autonomous.voice
 import android.graphics.Bitmap
 import android.util.Base64
 import com.jarvis.autonomous.agent.FrameDiffPolicy
+import com.jarvis.autonomous.agent.PrivacyBlur239
 import com.jarvis.autonomous.agent.GameLoopPolicy
 import com.jarvis.autonomous.service.JarvisAccessibilityService
 import kotlinx.coroutines.CoroutineScope
@@ -34,6 +35,13 @@ object VideoPump237 {
             "turant ruk jayega."
 
     private val consent = AtomicBoolean(false)
+    // 2.3.9 A4: privacy blur toggle (LiveScreen switch).
+    // Consent se alag hai — blur on ho tab bhi bina consent
+    // frame kabhi nahi (PrivacyBlur239 fail-closed).
+    private val privacyBlur = AtomicBoolean(false)
+
+    fun privacyBlurHai(): Boolean = privacyBlur.get()
+    fun privacyBlurSet(on: Boolean) { privacyBlur.set(on) }
     @Volatile private var job: Job? = null
 
     fun consentHai(): Boolean = consent.get()
@@ -93,7 +101,15 @@ object VideoPump237 {
                     if (now - lastSentMs < 1000L ||
                         now - lastCaptureMs < 1000L) continue
                     lastCaptureMs = now
-                    val frame = captureFrame()
+                    // 2.3.9 A4: frame bhejne se pehle privacy
+                    // gate — blur on ho to capture hi dhundla
+                    // (chhota) banta hai, asal frame banta hi nahi.
+                    val blurChahiye = PrivacyBlur239.faisla(
+                        consentHai = consent.get(),
+                        privacyBlurOn = privacyBlur.get(),
+                        sensitiveScreen = false,
+                    ) == PrivacyBlur239.Faisla.BLUR_KARKE_BHEJO
+                    val frame = captureFrame(blurChahiye)
                     if (frame == null) {
                         // Capture fail (a11y band / snapshot
                         // fail) bhi 3-fail band me gino — switch
@@ -110,6 +126,14 @@ object VideoPump237 {
                     val badla = lastGray == null ||
                         FrameDiffPolicy.isChanged(
                             FrameDiffPolicy.diff(lastGray!!, frame.gray))
+                    // Sensitive screen par blur bhi nahi —
+                    // frame pura roko (fail-closed).
+                    val privacyFaisla = PrivacyBlur239.faisla(
+                        consentHai = consent.get(),
+                        privacyBlurOn = privacyBlur.get(),
+                        sensitiveScreen = frame.sensitive)
+                    if (privacyFaisla ==
+                        PrivacyBlur239.Faisla.ROKO) continue
                     val bhejein = VideoPumpGate237.bhejein(
                         nowMs = now, lastSentMs = lastSentMs,
                         liveZinda = session.videoReady(),
@@ -147,7 +171,7 @@ object VideoPump237 {
     /** A11y screenshot -> max 768 chauda JPEG q70 + 64x36 gray
      * (frame-badla hisaab) + sensitive pehchan. Bitmap recycle
      * har rasta; frame save/log kabhi nahi. */
-    private suspend fun captureFrame(): Frame? = runCatching {
+    private suspend fun captureFrame(blur: Boolean): Frame? = runCatching {
         val acc = JarvisAccessibilityService.instance
             ?: return@runCatching null
         val snap = runCatching { acc.captureScreenSnapshot() }.getOrNull()
@@ -165,13 +189,15 @@ object VideoPump237 {
             small.getPixels(px, 0, 64, 0, 0, 64, 36)
             if (small !== bmp) small.recycle()
             val gray = FrameDiffPolicy.toGray(px)
-            val w = minOf(768, bmp.width)
+            // Blur = max 64 chauda frame: likha padha nahi
+            // jayega, sirf dhundla aakaar dikhega.
+            val w = minOf(if (blur) 64 else 768, bmp.width)
             val h = (bmp.height.toLong() * w / bmp.width).toInt()
                 .coerceAtLeast(1)
             val scaled = if (w == bmp.width) bmp
                 else Bitmap.createScaledBitmap(bmp, w, h, true)
             val out = ByteArrayOutputStream()
-            scaled.compress(Bitmap.CompressFormat.JPEG, 70, out)
+            scaled.compress(Bitmap.CompressFormat.JPEG, if (blur) 50 else 70, out)
             if (scaled !== bmp) scaled.recycle()
             Frame(Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP),
                 gray, sensitive)

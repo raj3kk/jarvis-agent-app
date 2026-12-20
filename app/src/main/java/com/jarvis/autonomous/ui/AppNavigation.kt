@@ -97,7 +97,7 @@ val APP_SECTION_GROUPS: List<Pair<String, List<Int>>> = listOf(
     "Browser & Live" to listOf(5, 14),
     "Seekhna & Yaad" to listOf(3, 9, 10, 20),
     "Phone" to listOf(12, 16, 11),
-    "System" to listOf(1, 2, 30, 6, 7, 8, 29)
+    "System" to listOf(1, 2, 6, 7, 8, 29)
 )
 
 val APP_SECTIONS: List<AppSection> = listOf(
@@ -171,10 +171,7 @@ val APP_SECTIONS: List<AppSection> = listOf(
     AppSection(28, Icons.Default.List, "Subagent Team", "Kaam"),
     // 1.98.0-PRO (vc163): Logs alag section — har log details,
     // kab-se-kab-tak range select, PDF export/share.
-    AppSection(29, Icons.Default.List, "Logs", "System"),
-    // 2.0.8-PRO (vc173): Brain Test alag section — result upar,
-    // signin+teeno status, input+upload+send, niche live preview.
-    AppSection(30, Icons.Default.Search, "Brain Test", "System")
+    AppSection(29, Icons.Default.List, "Logs", "System")
 )
 
 /** The TopAppBar title for a tab index; "Jarvis" for an unknown index. */

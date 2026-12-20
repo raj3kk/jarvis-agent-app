@@ -58,6 +58,8 @@ import com.jarvis.autonomous.live.YouTubeBroadcastClient
 import com.jarvis.autonomous.live.YouTubeOAuthPolicy
 import com.jarvis.autonomous.live.YouTubeTokenStore
 import com.jarvis.autonomous.service.JarvisForegroundService
+import com.jarvis.autonomous.agent.PrivacyBlur239
+import com.jarvis.autonomous.agent.YouTube239
 import com.jarvis.autonomous.voice.VideoPump237
 import androidx.activity.result.IntentSenderRequest
 import kotlinx.coroutines.Dispatchers
@@ -192,6 +194,11 @@ fun LiveScreen() {
         mutableStateOf(VideoPump237.consentHai())
     }
     var videoSach by remember { mutableStateOf("") }
+    // 2.3.9 A4: privacy blur toggle — consent pehle (bina
+    // consent frame nahi), blur on ho to dhundla frame hi.
+    var privacyBlur by remember {
+        mutableStateOf(VideoPump237.privacyBlurHai())
+    }
     LaunchedEffect(status.state) {
         videoConsent = VideoPump237.consentHai()
     }
@@ -289,6 +296,29 @@ fun LiveScreen() {
                                 videoSach =
                                     "Screen video band kar diya bhai."
                             }
+                        }
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Privacy blur (dhundla frame)",
+                        fontSize = 13.sp,
+                        color = JarvisTheme.Ink
+                    )
+                    Switch(
+                        checked = privacyBlur,
+                        onCheckedChange = { checked ->
+                            privacyBlur = checked
+                            VideoPump237.privacyBlurSet(checked)
+                            videoSach = PrivacyBlur239.sachLine(
+                                PrivacyBlur239.faisla(
+                                    consentHai = videoConsent,
+                                    privacyBlurOn = checked,
+                                    sensitiveScreen = false))
                         }
                     )
                 }
@@ -839,6 +869,18 @@ fun LiveScreen() {
                     System.currentTimeMillis())
                 Text(YouTubeOAuthPolicy.sachLine(ytState, ytMeta.email),
                     fontSize = 12.sp, color = JarvisTheme.Muted)
+                // 2.3.9 A3: YouTube sach-status ek line me —
+                // token hai/nahi, liveChatId, broadcast haal.
+                // Token ki value yahan aati hi nahi.
+                Text(
+                    YouTube239.sachStatus(
+                        tokenHai = ytMeta.has,
+                        tokenExpiryMs = ytMeta.expiryMs,
+                        nowMs = System.currentTimeMillis(),
+                        liveChatIdHai = chatId.isNotBlank() ||
+                            !prepared?.chatId.isNullOrBlank(),
+                        broadcastState = prepared?.state ?: ""),
+                    fontSize = 12.sp, color = JarvisTheme.Ink)
                 for (kadam in YouTubeOAuthPolicy.GCP_KADAM) {
                     Text(kadam, fontSize = 12.sp, color = JarvisTheme.Muted)
                 }

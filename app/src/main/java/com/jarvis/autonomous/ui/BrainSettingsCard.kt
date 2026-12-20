@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.OutlinedButton
@@ -31,6 +32,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jarvis.autonomous.agent.AiStudioKeyFetcher
+import com.jarvis.autonomous.agent.ApiKeyConsent239
+import com.jarvis.autonomous.agent.EngineUpkeep237
+import com.jarvis.autonomous.agent.GateRecordUi239
+import com.jarvis.autonomous.agent.LoginGate238
+import com.jarvis.autonomous.agent.PlanHandler239
 import com.jarvis.autonomous.agent.BrainCallback
 import com.jarvis.autonomous.agent.SigninCoordinator
 import com.jarvis.autonomous.agent.SigninVerifyPolicy
@@ -71,6 +77,10 @@ fun BrainSettingsCard(prefs: JarvisPreferences) {
     var commandText by remember { mutableStateOf("") }
     var pendingConfirm by remember { mutableStateOf<String?>(null) }
     var loggedIn by remember { mutableStateOf(JarvisBrain.loggedIn()) }
+    // 2.3.9 A7: API-key consent — bina haan key save nahi.
+    var keyConsent by remember { mutableStateOf(false) }
+    // 2.3.9 A6: gate record UI taza karne ka counter.
+    var gateRefresh by remember { mutableStateOf(0) }
 
     fun showOutcome(outcome: BrainOutcome) {
         status = when (outcome) {
@@ -279,8 +289,30 @@ fun BrainSettingsCard(prefs: JarvisPreferences) {
                 modifier = Modifier.fillMaxWidth()
             ) { Text("Ek baar signin — pura browser (teeno automatic)") }
 
+            // 2.3.9 A7 API-key consent chetaavni: key user ki,
+            // kharch/quota sach, key kabhi show/log nahi.
+            // Consent bina neeche wala save button band hai.
+            Text("API key — pehle samajh lo bhai:", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            ApiKeyConsent239.chetaavniLines().forEach { line ->
+                Text("• $line", fontSize = 12.sp)
+            }
+            Text(
+                ApiKeyConsent239.sachLine(prefs.apiKey.isNotBlank()),
+                fontSize = 12.sp, fontWeight = FontWeight.SemiBold
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(
+                    checked = keyConsent,
+                    onCheckedChange = { keyConsent = it }
+                )
+                Text(ApiKeyConsent239.consentLabel(), fontSize = 12.sp)
+            }
+            if (!ApiKeyConsent239.saveChale(keyConsent)) {
+                Text(ApiKeyConsent239.rokLine(), fontSize = 12.sp)
+            }
+
             Button(
-                enabled = !busy,
+                enabled = !busy && ApiKeyConsent239.saveChale(keyConsent),
                 onClick = {
                     busy = true
                     status = "AI Studio khul raha hai background me — signin hua hoga to " +
@@ -523,6 +555,57 @@ fun BrainSettingsCard(prefs: JarvisPreferences) {
                 },
                 modifier = Modifier.fillMaxWidth()
             ) { Text("Brain band karo (killAll)") }
+
+            // 2.3.9 human_required hal (LoginGate238): guest
+            // alternative pehle, full-screen signin ek baar
+            // sirf rasta na bache tab, purana HUD popup nahi.
+            Text("Login atke to kya hoga bhai:", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Text(
+                LoginGate238.sachLine(
+                    LoginGate238.faisla(
+                        "human_required", "", alternativeGuestBacha = true
+                    )
+                ),
+                fontSize = 12.sp
+            )
+            Text(
+                "Guest rasta bhi na bache tabhi: " +
+                    LoginGate238.sachLine(LoginGate238.Faisla.OPEN_SIGNIN_ONCE) +
+                    " Purana chhota HUD popup wala rasta band hai — signin hamesha pure browser me, ek baar.",
+                fontSize = 12.sp
+            )
+            Text(
+                LoginGate238.sachLine(LoginGate238.Faisla.CAPTCHA_VISIBLE),
+                fontSize = 12.sp
+            )
+
+            // 2.3.9 A6 gate record UI: asal record
+            // EngineUpkeep237.gateRecords se (khaali ho to sach
+            // khaali-state, jhootha data kabhi nahi).
+            Text("Gate faisle (tumhari haan/na ka record):", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            val gateRecords = remember(gateRefresh) {
+                runCatching { EngineUpkeep237.gateRecords() }
+                    .getOrDefault(emptyList())
+            }
+            Text(
+                PlanHandler239.gateSachLine(
+                    gateRecords.size,
+                    gateRecords.count { it.approved },
+                    gateRecords.count { !it.approved }
+                ),
+                fontSize = 12.sp
+            )
+            gateRecords.takeLast(10).reversed().forEach { record ->
+                val dateLine = java.text.SimpleDateFormat(
+                    "dd MMM, hh:mm a", java.util.Locale.getDefault()
+                ).format(java.util.Date(record.atMs))
+                Text(GateRecordUi239.line(record, dateLine), fontSize = 12.sp)
+            }
+            OutlinedButton(
+                enabled = !busy,
+                onClick = { gateRefresh++ },
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("Gate faisle taza karo") }
 
             if (status.isNotBlank()) {
                 Text(status, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)

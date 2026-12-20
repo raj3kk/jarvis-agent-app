@@ -43,6 +43,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import com.jarvis.autonomous.agent.ApiKeyConsent239
+import com.jarvis.autonomous.agent.TrainedSach239
 import com.jarvis.autonomous.data.AiProvider
 import com.jarvis.autonomous.data.SellingPolicy2000
 import com.jarvis.autonomous.data.JarvisPreferences
@@ -198,6 +200,10 @@ private fun WelcomeStep() {
         OnboardingPolicy.PRIVACY_LINES.forEach { line ->
             Text("• $line", fontSize = 12.sp)
         }
+        // 2.3.9 A7 trained-memory sach pehle din se saaf.
+        TrainedSach239.sachLines(0).drop(1).forEach { line ->
+            Text("• $line", fontSize = 12.sp)
+        }
     }
 }
 
@@ -222,6 +228,8 @@ private fun LicencePairingStep(prefs: JarvisPreferences, onOpenLicence: () -> Un
 private fun ByokStep(prefs: JarvisPreferences) {
     val context = LocalContext.current
     var keyText by remember { mutableStateOf("") }
+    // 2.3.9 A7: consent bina key save nahi.
+    var keyConsent by remember { mutableStateOf(false) }
     var message by remember {
         mutableStateOf(
             if (prefs.apiKey.isNotBlank()) "Key pehle se lagi hai ✅ — badalna ho to nayi paste karo."
@@ -252,6 +260,26 @@ private fun ByokStep(prefs: JarvisPreferences) {
             },
             colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)
         ) { Text("Google AI Studio kholo — key banao", color = JarvisTheme.OnDark) }
+        // 2.3.9 A7 API-key consent chetaavni: key user ki,
+        // kharch/quota sach, key kabhi show/log nahi.
+        Text("Key lagane se pehle samajh lo bhai:", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+        ApiKeyConsent239.chetaavniLines().forEach { line ->
+            Text("• $line", fontSize = 12.sp)
+        }
+        Text(
+            ApiKeyConsent239.sachLine(prefs.apiKey.isNotBlank()),
+            fontSize = 12.sp, fontWeight = FontWeight.SemiBold
+        )
+        Row {
+            Checkbox(
+                checked = keyConsent,
+                onCheckedChange = { keyConsent = it }
+            )
+            Text(ApiKeyConsent239.consentLabel(), fontSize = 12.sp)
+        }
+        if (!ApiKeyConsent239.saveChale(keyConsent)) {
+            Text(ApiKeyConsent239.rokLine(), fontSize = 12.sp)
+        }
         OutlinedTextField(
             value = keyText,
             onValueChange = { keyText = it },
@@ -260,9 +288,12 @@ private fun ByokStep(prefs: JarvisPreferences) {
             singleLine = true
         )
         Button(
-            enabled = keyText.isNotBlank(),
+            enabled = keyText.isNotBlank() &&
+                ApiKeyConsent239.saveChale(keyConsent),
             onClick = {
-                if (!OnboardingPolicy.looksLikeApiKey(keyText)) {
+                if (!ApiKeyConsent239.saveChale(keyConsent)) {
+                    message = ApiKeyConsent239.rokLine()
+                } else if (!OnboardingPolicy.looksLikeApiKey(keyText)) {
                     message = "Ye key poori nahi lag rahi — AI Studio se poori key copy karke paste karo."
                 } else {
                     prefs.provider = AiProvider.GEMINI

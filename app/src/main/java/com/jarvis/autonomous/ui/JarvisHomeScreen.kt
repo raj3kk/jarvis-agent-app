@@ -55,6 +55,7 @@ import com.jarvis.autonomous.data.DocumentMemoryStore
 import com.jarvis.autonomous.data.FileDocumentStorage
 import com.jarvis.autonomous.data.JarvisPreferences
 import com.jarvis.autonomous.data.JarvisStateRepository
+import com.jarvis.autonomous.agent.TrainedSach239
 import com.jarvis.autonomous.data.SemanticMemoryCoordinator
 import com.jarvis.autonomous.service.JarvisWhiteboardService
 import java.text.SimpleDateFormat
@@ -539,7 +540,19 @@ fun JarvisHomeScreen(
                         onClick = {
                             val title = docSaveTitle
                             val text = docSaveText
-                            uiScope.launch {
+                            // 2.3.9 checker RE-GATE M4-bacha:
+                            // Home paste seedha saveDocument tha,
+                            // funnel wali hard rok yahan nahi thi.
+                            // Ab password/OTP/key/Aadhaar jaisa
+                            // doc save KABHI nahi — dobara
+                            // dabane par bhi nahi, sach line ke
+                            // saath (funnel jaisa hi).
+                            val wajah = TrainedSach239
+                                .personalDetailWajah("$title\n$text")
+                            if (wajah != null) {
+                                docSaveNote =
+                                    TrainedSach239.rokLine(wajah)
+                            } else uiScope.launch {
                                 val result = withContext(Dispatchers.IO) {
                                     docStore.saveDocument(title, text, "pasted")
                                 }
@@ -648,7 +661,26 @@ fun DocConfirmTransientCard(onConfirmed: () -> Unit = {}) {
         ConfirmCard(
             state = doc,
             onConfirm = { fields ->
-                uiScope.launch {
+                // 2.3.9 checker RE-GATE M4-bacha: doc-confirm
+                // fields seedha saveDocument jate the. Ab
+                // password/OTP/key/Aadhaar jaisa field ho to
+                // hard rok — confirm/save dono nahi, sach line
+                // chat + card par (funnel jaisa hi).
+                val inputText = fields.entries
+                    .joinToString("\n") { "${it.key}: ${it.value}" }
+                val wajah = TrainedSach239
+                    .personalDetailWajah(inputText)
+                if (wajah != null) {
+                    val rok = TrainedSach239.rokLine(wajah)
+                    JarvisStateRepository.setDocConfirm(
+                        doc.copy(
+                            status = DocConfirmStatus.ERROR,
+                            message = rok
+                        )
+                    )
+                    JarvisStateRepository.addChatMessage(
+                        "Jarvis", rok)
+                } else uiScope.launch {
                     val result = DocConfirmClient.confirmDoc(
                         context, doc.docJobId, fields,
                         (doc.missing + doc.fields.keys.toList()).distinct()
@@ -668,14 +700,24 @@ fun DocConfirmTransientCard(onConfirmed: () -> Unit = {}) {
                             )
                             val fieldsText = result.fields.entries
                                 .joinToString("\n") { "${it.key}: ${it.value}" }
-                            withContext(Dispatchers.IO) {
-                                docStore.saveDocument(
-                                    "Document #${doc.docJobId}",
-                                    fieldsText,
-                                    "doc-confirm"
-                                )
+                            // Laute fields par bhi wahi hard rok
+                            // save se pehle (M4-bacha).
+                            val saveWajah = TrainedSach239
+                                .personalDetailWajah(fieldsText)
+                            if (saveWajah != null) {
+                                JarvisStateRepository.addChatMessage(
+                                    "Jarvis",
+                                    TrainedSach239.rokLine(saveWajah))
+                            } else {
+                                withContext(Dispatchers.IO) {
+                                    docStore.saveDocument(
+                                        "Document #${doc.docJobId}",
+                                        fieldsText,
+                                        "doc-confirm"
+                                    )
+                                }
+                                onConfirmed()
                             }
-                            onConfirmed()
                         }
                         is DocConfirmClient.ConfirmResult.Missing -> {
                             JarvisStateRepository.setDocConfirm(

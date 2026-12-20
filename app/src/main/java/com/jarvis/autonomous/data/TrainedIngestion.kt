@@ -160,6 +160,19 @@ class TrainedIngestion(
     ): IngestResult {
         val clean = text.trim()
         if (clean.isEmpty()) return IngestResult.Err("Khaali text — kuch likha hi nahi.")
+        // 2.3.9 checker M4 HARD ROK: password/OTP/key/Aadhaar
+        // jaisa doc save/hub/field-extract KABHI nahi — dobara
+        // dabane par bhi nahi. Ye funnel hai: paste/file/link/
+        // PDF/image sab ingestText se guzarte hain, isliye har
+        // rasta band hai. Wajah line me secret value kabhi nahi.
+        // RE-GATE-3 M4-bacha2: title bhi jaancho — title me
+        // password ho to save + hub summary dono jate the.
+        com.jarvis.autonomous.agent.TrainedSach239
+            .personalDetailWajah("$title\n$clean")?.let { wajah ->
+                return IngestResult.Err(
+                    com.jarvis.autonomous.agent.TrainedSach239
+                        .rokLine(wajah))
+            }
         val saved = withContext(Dispatchers.IO) {
             runCatching { documentMemory.saveDocument(title, clean, source) }.getOrNull()
         } ?: return IngestResult.Err("Phone par save nahi ho paya.")
@@ -430,6 +443,14 @@ class TrainedIngestion(
      *  title are redacted (DocRedactor) before the hub push — the
      *  on-device save above already kept the FULL text. */
     private suspend fun pushSummaryToHub(title: String, text: String): Pair<Boolean, String> {
+        // RE-GATE-3 M4-bacha2: hub push par bhi wahi rok —
+        // evicted archive re-push purana doc bina jaanch hub
+        // bhej deta tha. Wajah mile to push nahi (local
+        // archive entry rehta hai, hub copy nahi jati).
+        if (com.jarvis.autonomous.agent.TrainedSach239
+                .personalDetailWajah("$title\n$text") != null) {
+            return false to "Hub sync nahi hua — personal detail jaisi cheez hai, hub par nahi bheja."
+        }
         val summary = "[Doc: ${DocRedactor.redactForHub(title)}]\n" +
             DocRedactor.redactForHub(text).take(D1_SUMMARY_CHARS)
         return when (val r = runCatching { memoryClient.storeMemory(summary, "document") }.getOrNull()) {

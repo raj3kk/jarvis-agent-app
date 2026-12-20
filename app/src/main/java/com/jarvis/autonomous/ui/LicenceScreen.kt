@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jarvis.autonomous.BuildConfig
 import com.jarvis.autonomous.agent.Support238
+import com.jarvis.autonomous.agent.Support239
 import com.jarvis.autonomous.data.JarvisPreferences
 import com.jarvis.autonomous.data.LicenceKeyStore
 import com.jarvis.autonomous.data.PairingManager
@@ -369,6 +370,11 @@ fun LicenceScreen() {
                 var supportStatus by remember { mutableStateOf("") }
                 Text("Support — app ke andar", fontSize = 13.sp,
                     fontWeight = FontWeight.Bold)
+                // 2.3.9: support backend sach pehle se saaf —
+                // sirf save+share hai, jawab ka vaada nahi.
+                Text(Support239.sachStatus(
+                    backendJawabAaya = false, saveHua = false),
+                    fontSize = 12.sp, color = JarvisTheme.Muted)
                 OutlinedTextField(
                     value = supportText,
                     onValueChange = { supportText = it },
@@ -384,7 +390,8 @@ fun LicenceScreen() {
                                     "yyyy-MM-dd HH:mm", java.util.Locale.US)
                                     .format(java.util.Date()))
                             prefs.edit().putString("support_sandesh_238", supportText).apply()
-                            supportStatus = Support238.sachLine()
+                            supportStatus = Support239.sachStatus(
+                                backendJawabAaya = false, saveHua = true)
                             val send = Intent(Intent.ACTION_SEND).apply {
                                 type = "text/plain"
                                 putExtra(Intent.EXTRA_SUBJECT,

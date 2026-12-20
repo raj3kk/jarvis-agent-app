@@ -162,7 +162,11 @@ object SigninVerifyPolicy {
             "ChatGPT teeno khud jud jayenge, phir API key khud ban ke set hogi."
 
     fun keyConsentLine(): String =
-        "Login ke baad API key khud ban ke set hogi — key sirf is phone par rahegi."
+        "Login ke baad API key khud ban ke set hogi — par sirf " +
+            "tab jab upar consent checkbox par haan karo (key " +
+            "tumhari hai, kharch/quota tumhare Google account " +
+            "par lagega, key sirf is phone par rahegi, kabhi " +
+            "dikhayi/log nahi hogi)."
 
     fun successLine(keySet: Boolean, pendingDone: Boolean): String =
         "Teeno login ho gaya bhai — Gemini, Flow, ChatGPT." +

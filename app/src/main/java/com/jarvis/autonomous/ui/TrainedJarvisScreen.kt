@@ -42,6 +42,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
+import com.jarvis.autonomous.agent.TrainedSach239
 import com.jarvis.autonomous.data.DocumentMemoryStore
 import com.jarvis.autonomous.data.DocumentMeta
 import com.jarvis.autonomous.data.FieldHit
@@ -132,6 +133,9 @@ fun TrainedJarvisScreen() {
     var detailValue by remember { mutableStateOf("") }
     var linkUrl by remember { mutableStateOf("") }
     var deleteArmedId by remember { mutableStateOf<String?>(null) }
+    // 2.3.9 A7: view user ke haath me + personal-detail rok.
+    var viewDocId by remember { mutableStateOf<String?>(null) }
+    var viewText by remember { mutableStateOf("") }
     var photoUri by remember { mutableStateOf<Uri?>(null) }
     // 1.46.0 (M3 — OSS OCR): mode + A/B state for the OCR card.
     val prefs = remember { JarvisPreferences(context.applicationContext) }
@@ -427,6 +431,20 @@ fun TrainedJarvisScreen() {
             fontSize = 13.sp,
             color = JarvisTheme.Muted
         )
+        // 2.3.9 A7 trained sach: personal detail nahi,
+        // view/delete user haath me, hub summary sach.
+        Card(colors = CardDefaults.cardColors(containerColor = JarvisTheme.Cream)) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = "Yaad ka sach bhai",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.sp
+                )
+                TrainedSach239.sachLines(docs.size).forEach { line ->
+                    Text(text = "• $line", fontSize = 12.sp, color = JarvisTheme.Ink)
+                }
+            }
+        }
         Text(
             text = "Yaad rakhe documents (${docs.size}/${DocumentMemoryStore.MAX_DOCUMENTS})" +
                 (stats?.let { " · ${(it.totalBytes / 1024)} KB / 20 MB" } ?: "") +
@@ -485,14 +503,26 @@ fun TrainedJarvisScreen() {
                 )
                 OutlinedTextField(
                     value = pasteText,
-                    onValueChange = { pasteText = it },
+                    onValueChange = {
+                        pasteText = it
+                    },
                     label = { Text("Text likho ya bolo — Jarvis yaad rakhega") },
                     modifier = Modifier.fillMaxWidth()
                 )
                 Button(
                     onClick = {
-                        runIngest {
-                            ingestion.ingestText(pasteTitle.ifBlank { "note" }, pasteText, "pasted")
+                        // 2.3.9 checker M4 HARD ROK: password/
+                        // OTP/key jaisa lage to save kabhi
+                        // nahi — dobara dabane par bhi nahi
+                        // (purana pakka-dabao rasta band; asal
+                        // rok TrainedIngestion funnel par bhi).
+                        val wajah = TrainedSach239.personalDetailWajah(pasteText)
+                        if (wajah != null) {
+                            status = TrainedSach239.rokLine(wajah)
+                        } else {
+                            runIngest {
+                                ingestion.ingestText(pasteTitle.ifBlank { "note" }, pasteText, "pasted")
+                            }
                         }
                     },
                     enabled = !busy && pasteText.isNotBlank()
@@ -697,6 +727,34 @@ fun TrainedJarvisScreen() {
                         color = JarvisTheme.Muted
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        // 2.3.9 A7: view user ke haath me —
+                        // jo yaad hai wahi pura dikhao.
+                        OutlinedButton(
+                            onClick = {
+                                if (viewDocId == doc.id) {
+                                    viewDocId = null
+                                    viewText = ""
+                                } else {
+                                    val id = doc.id
+                                    scope.launch {
+                                        val text = withContext(Dispatchers.IO) {
+                                            runCatching {
+                                                documentMemory.getDocument(id)?.text.orEmpty()
+                                            }.getOrDefault("")
+                                        }
+                                        viewDocId = id
+                                        viewText = text
+                                        status = if (text.isBlank()) {
+                                            "Is document ka text nahi mila bhai — yaad khaali hai, jhooth nahi bolunga."
+                                        } else {
+                                            TrainedSach239.viewLine(doc.title, text.length)
+                                        }
+                                    }
+                                }
+                            }
+                        ) {
+                            Text(if (viewDocId == doc.id) "Band karo" else "Dekho")
+                        }
                         // M4: pin — a pinned doc is never evicted.
                         OutlinedButton(
                             onClick = {
@@ -758,6 +816,14 @@ fun TrainedJarvisScreen() {
                                 Text("Ruko")
                             }
                         }
+                    }
+                    if (viewDocId == doc.id && viewText.isNotBlank()) {
+                        Text(
+                            text = viewText.take(4000) +
+                                if (viewText.length > 4000) "\n… (aage ka text yahan kata hai bhai, yaad pura hai)" else "",
+                            fontSize = 12.sp,
+                            color = JarvisTheme.Ink
+                        )
                     }
                 }
             }

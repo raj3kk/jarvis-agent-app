@@ -3448,6 +3448,10 @@ class JarvisAgentEngine(
         // se guzarta hai — game loop turant band, hamesha.
         GameLoopRunner237.bandKaro()
         gameMode235 = false
+        // 2.3.9: STOP par Live video capture bhi band, consent
+        // wapas — frame dobara khud nahi uthega, user ko
+        // LiveScreen switch phir se on karna hoga.
+        com.jarvis.autonomous.voice.VideoPump237.consentWapas()
         // F1: STOP pending approval card + bandha kaam bhi cancel.
         ApprovalGate.stopAll()
         // 2.1.3 G3: instant-stop signal — gesture/type ke beech
