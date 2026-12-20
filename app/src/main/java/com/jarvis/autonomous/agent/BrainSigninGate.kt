@@ -7,8 +7,8 @@ import java.lang.ref.WeakReference
 
 /**
  * 2.3.0 — login chahiye tab full-screen kaam wala browser khule.
- * Purana HUD popup (email/password background fill) pura remove
- * hai: user khud page par login karta hai, one tap teeno judte
+ * Purana popup (email/password background fill) pura remove
+ * hai (2.3.8: caller grep 0): user khud page par login karta hai, one tap teeno judte
  * hain. Throttle: band karne ke baad tang nahi; screen khuli ho
  * to dobara nahi. Password yahan kabhi nahi aata.
  */

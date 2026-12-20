@@ -551,7 +551,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }, 900L)
-        // 2.0.7: login chahiye tab HUD popup khud khule.
+        // 2.3.8: login chahiye tab full-screen signin khule (ek baar).
         BrainSigninGate.register(this)
         // 1.4.4 per-launch guard window: reset HOME/BACK blocking
         // for THIS launch (see LaunchSession.onActivityLaunch).

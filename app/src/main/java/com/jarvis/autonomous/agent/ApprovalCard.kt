@@ -134,8 +134,10 @@ object ApprovalGate {
         val p = pending ?: run { publish(); return false }
         if (p.expiresAtMs < nowMs) { publish(); return false }
         if (p.id != id || p.actionHash != actionHash) return false
-        if ((p.kind == Kind.MONEY || p.kind == Kind.PUBLIC) &&
-            via != Via.SCREEN_TAP) return false
+        // 2.3.8 L3: har sensitive kaam (paisa/send/delete/
+        // login/public) screen tap se hi pakka — voice haan
+        // ya model confirmed akela kabhi nahi. STOP stopAll().
+        if (via != Via.SCREEN_TAP) return false
         pending = queue.removeFirstOrNull()
         expire(nowMs)
         publish()

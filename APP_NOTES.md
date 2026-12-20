@@ -1,5 +1,39 @@
 # APP_NOTES — Jarvis
 
+## 2.3.8-PRO (vc188) — Remove sach + fasna fix (2026-12-20)
+Delivered != phone-verified. Install OVER 2.3.7, kabhi uninstall nahi.
+- L1 R5: purana popup caller/comment grep 0; login gate naya
+  kram — human_required par alternative (guest/dusra mode)
+  bacha ho to pehle wahi chalega, full-screen signin sirf
+  jab koi rasta na bache, captcha par signin screen kabhi
+  nahi (visible solve). R4 mock/demo check: user ko demo/
+  mock asal jaisa kabhi nahi (ShareSurface/BrainTest sach
+  line kayam). R6 VirtualDisplaySpike -> VirtualDisplayProbe
+  naam, asal caller kayam.
+- L2 R2 ek fallback kram: Live Achernar primary, phir Swara,
+  phir system awaaz; sab fail to wajah wali line chat me
+  (chup kabhi nahi). R3 BrainTest preview ek browser tab
+  sach line user ko dikhti hai. Partial naam se: BrainTest
+  alag screen merge nahi hua, Swara 33-file duplicate poora
+  simatna baki.
+- L3: memory export share chooser se (key/password/OTP
+  kabhi nahi), support app ke andar save+share (jawab app
+  me aane ka system abhi nahi — sach line), confirm har
+  sensitive kaam screen tap se hi (voice haan akela nahi),
+  STOP sab cancel, idle poll/fetch zero gate ticker par,
+  first-run Hinglish pehle line, update par data bacha
+  rahega line kayam, verifier caller kayam. Partial:
+  battery/heat phone saboot baki, support backend jawab
+  baki.
+- L4: WAITING park se pehle retry/helper/alternative kram
+  policy + asal caller BrainAdapter me; caller-0 = tick
+  nahi probe gate har naye symbol par.
+- Partial naam se baki: R1 ek browser host simatna, R7
+  MainActivity/BrowserScreen kaatna, A3 YouTube token hub/
+  awaaz stream, A4 game canvas aankh, Live video privacy
+  blur, download hosting faisla user pending (public kuch
+  nahi).
+
 ## 2.3.7-PRO (vc187) — Caller-dead zinda: GameLoop/video/broadcast/EkStrip/upkeep (2026-12-20)
 Delivered != phone-verified. Install OVER 2.3.6, kabhi uninstall nahi.
 - L2 GameLoop asal caller: do_task PHONE game branch se runner

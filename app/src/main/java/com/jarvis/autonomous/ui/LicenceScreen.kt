@@ -40,6 +40,8 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.jarvis.autonomous.BuildConfig
+import com.jarvis.autonomous.agent.Support238
 import com.jarvis.autonomous.data.JarvisPreferences
 import com.jarvis.autonomous.data.LicenceKeyStore
 import com.jarvis.autonomous.data.PairingManager
@@ -358,6 +360,47 @@ fun LicenceScreen() {
                             )
                         }
                     }) { Text("Support") }
+                }
+                // 2.3.8 L3: support app ke andar — samasya yahin
+                // likho, save yahin, bhejna share tap se. Jawab
+                // app me aane ka jhootha daava nahi (sach line).
+                var supportText by remember {
+                    mutableStateOf(prefs.getString("support_sandesh_238", "") ?: "") }
+                var supportStatus by remember { mutableStateOf("") }
+                Text("Support — app ke andar", fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold)
+                OutlinedTextField(
+                    value = supportText,
+                    onValueChange = { supportText = it },
+                    label = { Text("Samasya likho (password/OTP kabhi nahi)") },
+                    modifier = Modifier.fillMaxWidth())
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        enabled = supportText.isNotBlank(),
+                        onClick = {
+                            val sandesh = Support238.sandesh(
+                                supportText, BuildConfig.VERSION_NAME,
+                                java.text.SimpleDateFormat(
+                                    "yyyy-MM-dd HH:mm", java.util.Locale.US)
+                                    .format(java.util.Date()))
+                            prefs.edit().putString("support_sandesh_238", supportText).apply()
+                            supportStatus = Support238.sachLine()
+                            val send = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_SUBJECT,
+                                    "Jarvis support")
+                                putExtra(Intent.EXTRA_TEXT, sandesh)
+                            }
+                            runCatching {
+                                context.startActivity(
+                                    Intent.createChooser(
+                                        send, "Support sandesh bhejo"))
+                            }
+                        }) { Text("Save + Share se bhejo") }
+                }
+                if (supportStatus.isNotBlank()) {
+                    Text(supportStatus, fontSize = 12.sp,
+                        color = JarvisTheme.Muted)
                 }
             }
         }

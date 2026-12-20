@@ -190,7 +190,7 @@ class JarvisJobEngine(private val ctx: Context) {
             // foreground-picker behaviour.
             "upload_staged",
             // 1.50.0 (vc 115): virtual-display spike probe as a
-            // job step — the spike is runnable on the phone
+            // job step — the probe is runnable on the phone
             // through the normal job path, no UI change; the
             // result lands in `extracted` under `key`.
             "probe_virtual_display"
@@ -1752,14 +1752,14 @@ class JarvisJobEngine(private val ctx: Context) {
                         "probe_virtual_display" -> {
                             val phoneState = com.jarvis.autonomous.data.PhoneControlStore.load(ctx)
                             val report = if (phoneState.helperAlive && phoneState.helperDisplayId >= 0) {
-                                VirtualDisplaySpike(ctx).reportHostState(
+                                VirtualDisplayProbe(ctx).reportHostState(
                                     displayId = phoneState.helperDisplayId,
                                     trusted = phoneState.helperTrusted,
                                     helperAlive = true,
                                     reason = "Phone Control store"
                                 )
                             } else {
-                                VirtualDisplaySpike(ctx).probe()
+                                VirtualDisplayProbe(ctx).probe()
                             }
                             val probeJson = JSONObject().apply {
                                 put("created", report.created)

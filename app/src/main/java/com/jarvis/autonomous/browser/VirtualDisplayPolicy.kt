@@ -4,7 +4,7 @@ package com.jarvis.autonomous.browser
  * 1.50.0-PRO (vc 115) — Browser agent P2: virtual-display /
  * hidden-background-screen SPIKE (plan §2, §8 P2(a) — Mika's
  * mechanism on Android 14+). Pure assessment + a CI-gated probe
- * ([VirtualDisplaySpike]); this file is the verdict, not a
+ * ([VirtualDisplayProbe]); this file is the verdict, not a
  * feature.
  *
  * WHAT A VIRTUAL DISPLAY IS: DisplayManager.createVirtualDisplay
@@ -20,7 +20,7 @@ package com.jarvis.autonomous.browser
  * - OWN WebView on a virtual display: VIABLE in principle
  *   (createVirtualDisplay + Presentation + WebView are all
  *   public APIs, no special permission for own content). The
- *   probe ([VirtualDisplaySpike.probe]) creates + releases the
+ *   probe ([VirtualDisplayProbe.probe]) creates + releases the
  *   display; attaching a WebView via Presentation is the
  *   NEXT step, not proven here.
  * - THIRD-PARTY apps on the virtual display: NOT VIABLE without

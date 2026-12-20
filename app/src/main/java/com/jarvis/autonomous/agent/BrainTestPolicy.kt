@@ -60,7 +60,7 @@ object BrainTestPolicy {
      * Brain Test hamesha AUTO: login/guest haalat dekh ke jo
      * chal sakta hai wahi kram (BrainAuto.plan) — bina login
      * guest-only, login par login pehle, file AI Mode guest
-     * pehle, video bina login khaali (HUD popup wala rasta).
+     * pehle, video bina login khaali (full-screen signin rasta).
      */
     fun autoPlan(
         work: BrainWork,

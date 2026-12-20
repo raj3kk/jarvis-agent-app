@@ -103,8 +103,9 @@ class BrainAdapter(
     private val health: BrainHealth = BrainHealth(),
     private val onHealthChanged: (BrainHealth) -> Unit = {},
     private val loggedIn: () -> Boolean = { false },
-    // 2.0.7: login chahiye tab HUD popup khud khule (gate wiring
-    // JarvisBrain me; test me gin sakte hain). Ek kaam me ek baar.
+    // 2.3.8 R5: login chahiye tab full-screen signin ek baar
+    // khule (gate wiring JarvisBrain me). Purana popup caller
+    // hata diya gaya — alternative bache to pehle wahi chalega.
     private val onLoginNeeded: () -> Unit = {},
     private val nowMs: () -> Long = { System.currentTimeMillis() },
     // 2.0.7 bada order: har ek second status refresh/fetch.
@@ -333,8 +334,8 @@ class BrainAdapter(
         if (remaining.isEmpty()) {
             val isAuto = choice() == BrainLaneProvider.AUTO && mode() == BrainMode.AUTO
             if (isAuto && !runCatching { loggedIn() }.getOrDefault(false)) {
-                // 2.0.7: login-only kaam, session nahi — login lane
-                // chalakar HUMAN_SIGNIN mat bulao; HUD popup kholo.
+                // 2.3.8: login-only kaam, session nahi, alternative
+                // bhi nahi — full-screen signin ek baar kholo.
                 runCatching { onLoginNeeded() }
                 return BrainOutcome.Failure(
                     "human_required",
@@ -406,14 +407,39 @@ class BrainAdapter(
                         line = BrainAuto.finalLine(work, outcome.code, outcome.wajah),
                         attempts = tried
                     )
-                    // Guide R1/R6: human/kill/bad_request par wahi ruko —
-                    // dusra login try aur captcha bulana band (G-11).
-                    if (outcome.code in setOf(
-                            "human_required", "login_chahiye", "login_required") &&
-                        !outcome.wajah.contains("captcha", ignoreCase = true)) {
-                        // Captcha par signin screen NAHI — captcha
-                        // browser me solve hoga, login alag baat hai.
-                        runCatching { onLoginNeeded() }
+                    // 2.3.8 L4 fasna-fix: human_required par turant
+                    // park/signin nahi. Alternative (guest/dusra
+                    // mode) bacha ho to pehle wahi chalega; signin
+                    // screen sirf tab jab koi rasta na bache.
+                    // Captcha par signin screen kabhi nahi.
+                    // Duplicate same-lane retry alternative nahi
+                    // hai (video fix-lane) — alag provider/mode hi.
+                    val alternativeBacha = remaining.any { it != attempt }
+                    val loginFaisla = LoginGate238.faisla(
+                        outcome.code, outcome.wajah, alternativeBacha)
+                    val parkKadam = Park238.aglaKadam(
+                        tried, helperTried, alternativeBacha,
+                        loginFaisla != LoginGate238.Faisla.NONE)
+                    when (loginFaisla) {
+                        LoginGate238.Faisla.TRY_ALTERNATIVE ->
+                            runCatching { onProgress?.invoke(
+                                LoginGate238.sachLine(loginFaisla)) }
+                        LoginGate238.Faisla.OPEN_SIGNIN_ONCE -> {
+                            runCatching { onProgress?.invoke(
+                                LoginGate238.sachLine(loginFaisla)) }
+                            runCatching { onLoginNeeded() }
+                        }
+                        LoginGate238.Faisla.CAPTCHA_VISIBLE ->
+                            runCatching { onProgress?.invoke(
+                                LoginGate238.sachLine(loginFaisla)) }
+                        LoginGate238.Faisla.NONE -> Unit
+                    }
+                    if (parkKadam == Park238.Kadam.PARK_SACH &&
+                        loginFaisla == LoginGate238.Faisla.NONE) {
+                        runCatching { onProgress?.invoke(
+                            "Retry/helper/alternative ke baad bhi rasta " +
+                                "nahi mila bhai — sach blocker de raha hoon, " +
+                                "kaam park hai, dobara bolne par wahi se chalega.") }
                     }
                     // 2.3.1 Supervisor solution kram ASAL execute:
                     // helper->retry usi lane->alternative->blocker.
@@ -471,6 +497,13 @@ class BrainAdapter(
                                         .take(120)) }
                         }
                     }
+                    // 2.3.8: alternative bacha ho to human_required
+                    // par break nahi — guest/dusra mode pehle.
+                    if (loginFaisla == LoginGate238.Faisla.TRY_ALTERNATIVE) {
+                        remaining = BrainAuto.reorderAfter(
+                            remaining, attempt, outcome.code)
+                        continue
+                    }
                     if (BrainAuto.stopAfter(outcome.code)) break
                     remaining = BrainAuto.reorderAfter(remaining, attempt, outcome.code)
                 }
@@ -503,7 +536,8 @@ class BrainAdapter(
             var wasStuck = false
             val ticker = launch {
                 while (isActive &&
-                    WorkSupervisorPolicy.shouldTick(workRunning = true)) {
+                    WorkSupervisorPolicy.shouldTick(workRunning = true) &&
+                        IdleZero238.pollChale(workRunning = true, userNeDekha = false)) {
                     val now = nowMs()
                     val stuck = WorkSupervisorPolicy.isStuck(
                         true, lastProgressMs(), now)

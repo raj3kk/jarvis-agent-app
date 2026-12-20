@@ -33,7 +33,7 @@ import kotlinx.coroutines.withContext
  * Gemini -> Flow -> ChatGPT watcher automatic, 3/3 par hi
  * loggedIn mark + API key + ruka kaam. Password/OTP/captcha
  * Jarvis padhta/bharta/save karta hi nahi; captcha visible.
- * Purana HUD popup rasta pura remove hai.
+ * Purana popup rasta pura remove hai (2.3.8 caller grep 0).
  */
 class SigninActivity : Activity() {
 
