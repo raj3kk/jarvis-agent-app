@@ -398,7 +398,8 @@ fun BrainTestScreen(prefs: JarvisPreferences) {
         Text(
             "Auto provider: login/guest haalat dekh ke jo chal sakta " +
                 "hai wahi khud chunege. Fail ho to 1 minute tak try, " +
-                "phir FAILED report me save. Password/OTP save nahi hota.",
+                "phir FAILED report me save. Password/OTP save nahi hota. " +
+                "Preview ek browser ke tab me khulta hai, alag browser nahi.",
             fontSize = 12.sp, color = JarvisTheme.Muted)
 
         // ---------- RESULT upar ----------

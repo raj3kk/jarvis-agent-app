@@ -182,8 +182,8 @@ object BrainAuto {
             // 2.0.7 J3: session hai hi nahi to login lane pakka
             // HUMAN_SIGNIN ("password sirf tum daloge") dekar rukta
             // hai — auto me login attempt rakho hi mat. Login-only
-            // kaam (video) par plan khaali -> adapter HUD popup
-            // wala human_required dega. Explicit strict alag hai.
+            // kaam (video) par plan khaali -> adapter full-screen
+            // signin wala human_required dega (2.3.8 LoginGate238). Explicit strict alag hai.
             (firstModes + altModes).distinct()
                 .filter { loggedIn || it.mode != "login" }
         }

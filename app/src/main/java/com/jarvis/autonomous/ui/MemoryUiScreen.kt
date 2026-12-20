@@ -1,5 +1,6 @@
 package com.jarvis.autonomous.ui
 
+import android.content.Intent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -25,6 +26,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.jarvis.autonomous.agent.MemoryExport238
 import com.jarvis.autonomous.data.MemoryIndex
 import com.jarvis.autonomous.data.MemoryMap
 import kotlinx.coroutines.Dispatchers
@@ -109,6 +111,28 @@ fun MemoryUiScreen() {
             fontSize = 12.sp
         )
         Text(statusText, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        // 2.3.8 L3: memory export user ke haath me — share
+        // chooser se, key/password/OTP kabhi nahi.
+        Button(
+            enabled = entries.isNotEmpty() || facts.isNotEmpty(),
+            onClick = {
+                val text = MemoryExport238.banao(
+                    entries,
+                    facts.map { it.text },
+                    java.text.SimpleDateFormat(
+                        "yyyy-MM-dd HH:mm", java.util.Locale.US)
+                        .format(java.util.Date()))
+                val send = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_SUBJECT, "Jarvis meri yaad export")
+                    putExtra(Intent.EXTRA_TEXT, text)
+                }
+                runCatching {
+                    context.startActivity(
+                        Intent.createChooser(send, "Yaad export bhejo"))
+                }
+            }
+        ) { Text("Yaad export karo (share)") }
         OutlinedTextField(
             value = searchText,
             onValueChange = { searchText = it },

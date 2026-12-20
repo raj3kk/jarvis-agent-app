@@ -186,7 +186,8 @@ private fun StepCard(title: String, body: @Composable () -> Unit) {
 private fun WelcomeStep() {
     StepCard("Jarvis me swagat hai") {
         Text(
-            "Main tumhara phone wala saathi hoon — bol kar ya likh kar kaam batao, main karke dunga. " +
+            "Hinglish pehle bhai — jaise tum bolo, waise hi jawab dunga, har bhasha chalegi. " +
+                "Main tumhara phone wala saathi hoon — bol kar ya likh kar kaam batao, main karke dunga. " +
                 "Pehle 2 minute ka setup kar lete hain, ek-ek karke, wajah ke saath. Kuch bhi zabardasti nahi hai.",
             fontSize = 13.sp
         )

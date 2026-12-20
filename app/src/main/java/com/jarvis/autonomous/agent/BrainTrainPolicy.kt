@@ -7,7 +7,7 @@ package com.jarvis.autonomous.agent
  * selfHelp kab, personal detail Brain se pehle saaf, user line jaanch.
  * Guide takraav sach: HUD one-time signin author ka naya niyam hai
  * (guide R1 se alag, APP_NOTES me darj); chat me password/OTP phir
- * bhi kabhi nahi — sirf HUD popup, save kabhi nahi.
+ * bhi kabhi nahi — sirf full-screen signin, save kabhi nahi.
  */
 object BrainTrainPolicy {
 

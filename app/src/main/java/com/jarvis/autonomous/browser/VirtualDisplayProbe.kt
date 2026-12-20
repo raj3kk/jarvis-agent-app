@@ -29,13 +29,13 @@ import com.jarvis.autonomous.data.JarvisStateRepository
  * hidden display at all?" — and records the rest as unproven.
  *
  * Wiring: the `probe_virtual_display` JarvisJobEngine step runs
- * the probe (result in `extracted`, so the spike is runnable on
+ * the probe (result in `extracted`, so the probe is runnable on
  * the phone through the normal job path with no UI change).
  * [probeAndLog] runs the probe and posts the report as a
  * diagnostic, so the next release's Phone Health trigger has one
  * call to make.
  */
-class VirtualDisplaySpike(private val ctx: Context) {
+class VirtualDisplayProbe(private val ctx: Context) {
 
     data class Report(
         val created: Boolean,
@@ -107,6 +107,6 @@ class VirtualDisplaySpike(private val ctx: Context) {
     }
 
     companion object {
-        private const val TAG = "VirtualDisplaySpike"
+        private const val TAG = "VirtualDisplayProbe"
     }
 }

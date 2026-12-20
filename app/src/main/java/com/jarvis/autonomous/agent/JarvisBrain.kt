@@ -126,7 +126,7 @@ object JarvisBrain : BrainTransport {
 
     /**
      * 2.3.0: ek hi signin rasta — full-screen kaam wala browser,
-     * user khud login, one tap teeno automatic. Purana HUD popup
+     * user khud login, one tap teeno automatic. Purana popup
      * aur load-karke-chhodne wala rasta pura remove hai.
      */
     fun login(activity: Activity, cb: BrainCallback) {

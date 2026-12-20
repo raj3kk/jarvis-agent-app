@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import androidx.core.content.ContextCompat
+import com.jarvis.autonomous.agent.EkFallback238
 import com.jarvis.autonomous.data.AgentRunState
 import com.jarvis.autonomous.data.JarvisPreferences
 import com.jarvis.autonomous.data.JarvisStateRepository
@@ -300,6 +301,24 @@ class VoiceManager(
         speakMutex.unlock()
     }
 
+
+    /** 2.3.8 R2: ek hi fallback kram (Live Achernar primary
+     * LiveScreen me, yahan Swara -> system). Sab fail ho to
+     * chup kabhi nahi — wajah wali line chat me. */
+    private fun chupWajah238() {
+        val rasta = EkFallback238.rasta(
+            liveOk = false, swaraOk = false, systemOk = false)
+        if (rasta == EkFallback238.Rasta.CHUP_WAJAH_LINE) {
+            JarvisStateRepository.addDiagnostic(
+                "tts", "TTS_CHUP_WAJAH",
+                "sab awaaz raste fail — wajah line chat me gayi")
+            JarvisStateRepository.addChatMessage(
+                "Jarvis", EkFallback238.wajahLine(
+                    "Live is turn me nahi chala",
+                    SwaraTtsClient.lastFailure ?: ""))
+        }
+    }
+
     /** The slot holder's speak: Swara primary, system-TTS
      * fallback when latched or toggled OFF (1.4.12). Runs with
      * the queue slot held — never call directly without a slot. */
@@ -378,6 +397,7 @@ class VoiceManager(
             // 1.4.19: restart wake on EVERY speak exit, not only on
             // ok — a failed speak used to strand wake (no restart,
             // no listening) until the next successful speak.
+            chupWajah238()
             restartWakeIfNeeded()
             return false
         }
@@ -453,6 +473,7 @@ class VoiceManager(
         // fallback paths here (unconditional), failed-Swara path
         // above. Wake is never (re)started mid-speak: this runs
         // only after playback/failure has fully exited.
+        if (!ok) chupWajah238()
         restartWakeIfNeeded()
         return ok
     }

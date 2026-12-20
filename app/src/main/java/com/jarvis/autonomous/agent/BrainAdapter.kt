@@ -103,8 +103,9 @@ class BrainAdapter(
     private val health: BrainHealth = BrainHealth(),
     private val onHealthChanged: (BrainHealth) -> Unit = {},
     private val loggedIn: () -> Boolean = { false },
-    // 2.0.7: login chahiye tab HUD popup khud khule (gate wiring
-    // JarvisBrain me; test me gin sakte hain). Ek kaam me ek baar.
+    // 2.3.8 R5: login chahiye tab full-screen signin ek baar
+    // khule (gate wiring JarvisBrain me). Purana popup caller
+    // hata diya gaya — alternative bache to pehle wahi chalega.
     private val onLoginNeeded: () -> Unit = {},
     private val nowMs: () -> Long = { System.currentTimeMillis() },
     // 2.0.7 bada order: har ek second status refresh/fetch.
@@ -322,20 +323,50 @@ class BrainAdapter(
         onPartial: ((String) -> Unit)?,
         onProgress: ((String) -> Unit)? = null,
         goal: String = "",
+        // Checker re-gate FAIL: humanLoginAtkaShared.get() run-scope state
+        // hai — bad_request-retry/chunk-resume fresh autoLoop
+        // me flag reset hone se dusra login chal padta tha.
+        humanLoginAtkaShared:
+            java.util.concurrent.atomic.AtomicBoolean =
+            java.util.concurrent.atomic.AtomicBoolean(false),
+        signinKhulaShared:
+            java.util.concurrent.atomic.AtomicBoolean =
+            java.util.concurrent.atomic.AtomicBoolean(false),
+        humanLoginLock: Any = Any(),
         startFor: (BrainAttempt, BrainCallback) -> Unit
     ): BrainOutcome {
         val budget = timeoutOverrideMs ?: BrainAuto.totalBudgetMs(work)
         val deadline = nowMs() + budget
-        var remaining = BrainAuto.plan(
-            work, choice(), mode(), runCatching { loggedIn() }.getOrDefault(false),
-            health, nowMs()
-        )
+        fun signinEkBaar() {
+            // Round-7 race band: claim captcha-claim wale
+            // ek hi lock me — captcha pehle aaya to signin
+            // kabhi nahi, signin pehle claim hua to ek baar.
+            val kholo = synchronized(humanLoginLock) {
+                if (signinKhulaShared.get()) false
+                else { signinKhulaShared.set(true); true }
+            }
+            if (kholo) runCatching { onLoginNeeded() }
+        }
+        var remaining = LoginGate238.bacheRaste(
+            BrainAuto.plan(
+                work, choice(), mode(),
+                runCatching { loggedIn() }.getOrDefault(false),
+                health, nowMs()),
+            humanLoginAtkaShared.get())
         if (remaining.isEmpty()) {
+            if (humanLoginAtkaShared.get()) {
+                // Login human ke baad guest rasta hi nahi bacha
+                // — dusra login kabhi nahi, signin ek baar.
+                signinEkBaar()
+                return BrainOutcome.Failure(
+                    "human_required",
+                    BrainAuto.finalLine(work, "human_required", ""), 0)
+            }
             val isAuto = choice() == BrainLaneProvider.AUTO && mode() == BrainMode.AUTO
             if (isAuto && !runCatching { loggedIn() }.getOrDefault(false)) {
-                // 2.0.7: login-only kaam, session nahi — login lane
-                // chalakar HUMAN_SIGNIN mat bulao; HUD popup kholo.
-                runCatching { onLoginNeeded() }
+                // 2.3.8: login-only kaam, session nahi, alternative
+                // bhi nahi — full-screen signin ek baar kholo.
+                signinEkBaar()
                 return BrainOutcome.Failure(
                     "human_required",
                     BrainAuto.finalLine(work, "human_required", ""), 0)
@@ -347,10 +378,17 @@ class BrainAdapter(
         }
         var tried = 0
         var helperTried = false
+        // Checker 2.3.8 Bug-2: login human ke baad guest
+        // alternative chala to dusra login kabhi nahi (G-11).
+        // Shared flag hi sach hai (parallel tukde bhi bandhe).
         var stuckCancels = 0
         var lastFailure: BrainOutcome.Failure? = null
         var previous: BrainAttempt? = null
         while (remaining.isNotEmpty()) {
+            // Residual bypass jad-band: humanLoginAtkaShared.get() ke baad
+            // login attempt loop-top par bhi kabhi nahi chalega.
+            remaining = LoginGate238.bacheRaste(remaining, humanLoginAtkaShared.get())
+            if (remaining.isEmpty()) break
             val attempt = remaining.first()
             remaining = remaining.drop(1)
             // 2.3.1: fix-lane retry skip band — duplicate attempt
@@ -367,6 +405,13 @@ class BrainAdapter(
                     if (capped > 0) sleeper(capped)
                 }
             }
+            // Checker round-3 race: chuna login attempt
+            // retry-wait (sleeper suspend) ke dauraan dusre
+            // tukde ke human se flag set ho sakta hai —
+            // dispatch se turant pehle re-check, login phenko.
+            // Check-to-dispatch beech me suspension nahi hai.
+            if (attempt.mode == "login" &&
+                humanLoginAtkaShared.get()) continue
             val timeout = BrainAuto.attemptTimeoutMs(
                 work, (deadline - nowMs()).coerceAtLeast(1L),
                 lastAttempt = remaining.isEmpty()
@@ -383,7 +428,18 @@ class BrainAdapter(
             }
             val outcome = awaitOutcome(
                 work, attempt.provider, attempt.mode, onPartial, timeout, onProgress
-            ) { cb -> startFor(attempt, cb) }
+            ) { cb ->
+                // Checker round-4: check+dispatch atomic —
+                // flag-set bhi isi lock me hai, isliye ya
+                // dispatch flag se pehle (in-flight) ya
+                // flag ke baad login start hi nahi hoga.
+                synchronized(humanLoginLock) {
+                    if (attempt.mode == "login" &&
+                        humanLoginAtkaShared.get()) {
+                        cb.onHumanRequired("login karo")
+                    } else startFor(attempt, cb)
+                }
+            }
             when (outcome) {
                 is BrainOutcome.Success -> {
                     if (outcome.text.isNotBlank() || outcome.files.isNotEmpty()) {
@@ -397,7 +453,24 @@ class BrainAdapter(
                     lastFailure = BrainOutcome.Failure(
                         "empty", BrainAuto.finalLine(work, "empty", ""), tried
                     )
-                    remaining = BrainAuto.reorderAfter(remaining, attempt, "empty")
+                    remaining = LoginGate238.bacheRaste(
+                        BrainAuto.reorderAfter(remaining, attempt, "empty"),
+                        humanLoginAtkaShared.get())
+                    if (humanLoginAtkaShared.get() && remaining.isEmpty()) {
+                        // Guest alternative khaali jawab, guest
+                        // bhi khatm — dusra login kabhi nahi,
+                        // signin ek baar + sach login line.
+                        runCatching { onProgress?.invoke(
+                            LoginGate238.sachLine(
+                                LoginGate238.Faisla.OPEN_SIGNIN_ONCE)) }
+                        signinEkBaar()
+                        lastFailure = BrainOutcome.Failure(
+                            "human_required",
+                            BrainAuto.finalLine(
+                                work, "human_required", ""),
+                            tried)
+                        break
+                    }
                 }
                 is BrainOutcome.Failure -> {
                     health.record(attempt, outcome.code, nowMs())
@@ -406,14 +479,59 @@ class BrainAdapter(
                         line = BrainAuto.finalLine(work, outcome.code, outcome.wajah),
                         attempts = tried
                     )
-                    // Guide R1/R6: human/kill/bad_request par wahi ruko —
-                    // dusra login try aur captcha bulana band (G-11).
-                    if (outcome.code in setOf(
-                            "human_required", "login_chahiye", "login_required") &&
-                        !outcome.wajah.contains("captcha", ignoreCase = true)) {
-                        // Captcha par signin screen NAHI — captcha
-                        // browser me solve hoga, login alag baat hai.
-                        runCatching { onLoginNeeded() }
+                    // 2.3.8 L4 fasna-fix: human_required par turant
+                    // park/signin nahi. Alternative (guest/dusra
+                    // mode) bacha ho to pehle wahi chalega; signin
+                    // screen sirf tab jab koi rasta na bache.
+                    // Captcha par signin screen kabhi nahi.
+                    // Alternative sirf login-atke par guest rasta
+                    // hai. Guest khud human de to dusra guest nahi
+                    // ghumega (G-11); duplicate same-lane bhi nahi.
+                    val alternativeBacha = attempt.mode != "guest" &&
+                        remaining.any { it.mode == "guest" }
+                    val loginFaisla = LoginGate238.faisla(
+                        outcome.code, outcome.wajah, alternativeBacha)
+                    val parkKadam = Park238.aglaKadam(
+                        tried, helperTried, alternativeBacha,
+                        loginFaisla != LoginGate238.Faisla.NONE)
+                    // Checker re-gate round-6: teeno faislo par
+                    // shared flag set — OPEN_SIGNIN/CAPTCHA par
+                    // flag na set hone se parallel dusra tukda
+                    // dusra login dispatch kar deta tha (G-11).
+                    if (loginFaisla != LoginGate238.Faisla.NONE) {
+                        synchronized(humanLoginLock) {
+                            humanLoginAtkaShared.set(true)
+                            // Captcha par signin screen kabhi
+                            // nahi — claim band karo taaki
+                            // dusra tukda khaali-plan par
+                            // signin na khol de (round-6).
+                            if (loginFaisla ==
+                                LoginGate238.Faisla.CAPTCHA_VISIBLE) {
+                                signinKhulaShared.set(true)
+                            }
+                        }
+                    }
+                    when (loginFaisla) {
+                        LoginGate238.Faisla.TRY_ALTERNATIVE ->
+                            runCatching { onProgress?.invoke(
+                                LoginGate238.sachLine(loginFaisla)) }
+                        LoginGate238.Faisla.OPEN_SIGNIN_ONCE -> {
+                            runCatching { onProgress?.invoke(
+                                LoginGate238.sachLine(loginFaisla)) }
+                            signinEkBaar()
+                        }
+                        LoginGate238.Faisla.CAPTCHA_VISIBLE ->
+                            runCatching { onProgress?.invoke(
+                                LoginGate238.sachLine(loginFaisla)) }
+                        LoginGate238.Faisla.NONE -> Unit
+                    }
+                    if (parkKadam == Park238.Kadam.PARK_SACH &&
+                        loginFaisla == LoginGate238.Faisla.NONE &&
+                        remaining.isEmpty()) {
+                        runCatching { onProgress?.invoke(
+                            "Retry/helper/alternative ke baad bhi rasta " +
+                                "nahi mila bhai — sach blocker de raha hoon, " +
+                                "kaam park hai, dobara bolne par wahi se chalega.") }
                     }
                     // 2.3.1 Supervisor solution kram ASAL execute:
                     // helper->retry usi lane->alternative->blocker.
@@ -471,8 +589,42 @@ class BrainAdapter(
                                         .take(120)) }
                         }
                     }
+                    // 2.3.8: alternative bacha ho to human_required
+                    // par break nahi — guest/dusra mode pehle.
+                    if (loginFaisla == LoginGate238.Faisla.TRY_ALTERNATIVE) {
+                        synchronized(humanLoginLock) {
+                            humanLoginAtkaShared.set(true) }
+                        // Login raste turant hatao — remaining
+                        // kram me login guest se pehle ho tab bhi
+                        // dusra login kabhi nahi chalega.
+                        remaining = LoginGate238.bacheRaste(
+                            BrainAuto.reorderAfter(
+                                remaining, attempt, outcome.code),
+                            humanLoginAtkaShared.get())
+                        continue
+                    }
                     if (BrainAuto.stopAfter(outcome.code)) break
                     remaining = BrainAuto.reorderAfter(remaining, attempt, outcome.code)
+                    if (humanLoginAtkaShared.get()) {
+                        // Guest alternative fail — bache login
+                        // raste hatao, sirf guest chalega. Guest
+                        // bhi na bache to signin ek baar + sach
+                        // login line (dusra login try kabhi nahi).
+                        remaining = LoginGate238.bacheRaste(
+                            remaining, humanLoginAtkaShared.get())
+                        if (remaining.isEmpty()) {
+                            runCatching { onProgress?.invoke(
+                                LoginGate238.sachLine(
+                                    LoginGate238.Faisla.OPEN_SIGNIN_ONCE)) }
+                            signinEkBaar()
+                            lastFailure = BrainOutcome.Failure(
+                                "human_required",
+                                BrainAuto.finalLine(
+                                    work, "human_required", ""),
+                                tried)
+                            break
+                        }
+                    }
                 }
             }
         }
@@ -503,7 +655,8 @@ class BrainAdapter(
             var wasStuck = false
             val ticker = launch {
                 while (isActive &&
-                    WorkSupervisorPolicy.shouldTick(workRunning = true)) {
+                    WorkSupervisorPolicy.shouldTick(workRunning = true) &&
+                        IdleZero238.pollChale(workRunning = true, userNeDekha = false)) {
                     val now = nowMs()
                     val stuck = WorkSupervisorPolicy.isStuck(
                         true, lastProgressMs(), now)
@@ -616,6 +769,22 @@ class BrainAdapter(
         onProgress: ((String) -> Unit)? = null,
         // onPartial AAKHRI param — trailing lambda wale purane caller na tootein.
         onPartial: ((String) -> Unit)? = null
+    ): BrainOutcome = runInternal(
+        work, prompt, onProgress, onPartial,
+        java.util.concurrent.atomic.AtomicBoolean(false),
+        java.util.concurrent.atomic.AtomicBoolean(false), Any())
+
+    // Checker round-2: runParallel ke tukde ek hi kaam hain —
+    // humanLoginAtkaShared.get()/signin shared AtomicBoolean se bandhe,
+    // tukda dusra login/signin dobara nahi kholega.
+    private suspend fun runInternal(
+        work: BrainWork,
+        prompt: String,
+        onProgress: ((String) -> Unit)?,
+        onPartial: ((String) -> Unit)?,
+        humanLoginAtkaShared: java.util.concurrent.atomic.AtomicBoolean,
+        signinKhulaShared: java.util.concurrent.atomic.AtomicBoolean,
+        humanLoginLock: Any
     ): BrainOutcome {
         val clean = BrainTrainPolicy.redactForBrain(prompt, work).text
         val fullPrompt = BrainRouting.promptPrefix(work) + clean
@@ -667,6 +836,9 @@ class BrainAdapter(
                 work, onProgress, { lastProgress.get() },
                 { lastStep.get() }) {
                 autoLoop(work, partialTap, progressTap, goal = clean,
+                    humanLoginAtkaShared = humanLoginAtkaShared,
+                    signinKhulaShared = signinKhulaShared,
+                    humanLoginLock = humanLoginLock,
                     startFor = dispatch(fullPrompt))
             }
             // bad_request: prompt saaf karke EK baar USI kaam ka
@@ -674,6 +846,9 @@ class BrainAdapter(
             var out = if (first is BrainOutcome.Failure &&
                 first.code == "bad_request" && clean.length > 120) {
                 autoLoop(work, partialTap, progressTap,
+                    humanLoginAtkaShared = humanLoginAtkaShared,
+                    signinKhulaShared = signinKhulaShared,
+                    humanLoginLock = humanLoginLock,
                     startFor = dispatch(clean.take(500)))
             } else first
             // 2.3.3 Lane-3 long-task tukda resume: budget/timeout
@@ -706,6 +881,9 @@ class BrainAdapter(
                     work, onProgress, { lastProgress.get() },
                     { lastStep.get() }) {
                     autoLoop(work, partialTap, progressTap, goal = clean,
+                        humanLoginAtkaShared = humanLoginAtkaShared,
+                        signinKhulaShared = signinKhulaShared,
+                    humanLoginLock = humanLoginLock,
                         startFor = dispatch(
                             BrainRouting.promptPrefix(work) +
                                 LongTask233.resumePrompt(cp)))
@@ -761,10 +939,18 @@ class BrainAdapter(
                     "hai, garam na ho isliye ek-ek kram se chalenge."
             else
                 "${tukde.size} tukde ek saath chal rahe hain bhai…") }
+        val humanLoginAtkaShared =
+            java.util.concurrent.atomic.AtomicBoolean(false)
+        val signinKhulaShared =
+            java.util.concurrent.atomic.AtomicBoolean(false)
+        val humanLoginLock = Any()
         val results = BrainWorkQueue.enqueueParallel(
             tukde.map { tukda ->
                 tukda.label to suspend {
-                    when (val o = run(work, tukda.label, onProgress)) {
+                    when (val o = runInternal(
+                        work, tukda.label, onProgress, null,
+                        humanLoginAtkaShared, signinKhulaShared,
+                        humanLoginLock)) {
                         is BrainOutcome.Success -> o.text
                         is BrainOutcome.Failure ->
                             throw IllegalStateException(
