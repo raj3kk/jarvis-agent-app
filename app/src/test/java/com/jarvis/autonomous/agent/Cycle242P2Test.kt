@@ -94,7 +94,7 @@ class Cycle242P2Test {
             val token = prefix + "A".repeat(24)
             val saaf = PlanHandler239.cardSaaf("token $token hai")
             assertFalse("$prefix leak", saaf.contains(prefix))
-            assertTrue(PlanHandler239.personalDetailWajah(
+            assertTrue(TrainedSach239.personalDetailWajah(
                 "mera $token hai") != null)
         }
         // Chhota token kinara: 6 akshar card par mask.
@@ -105,7 +105,7 @@ class Cycle242P2Test {
         // cardSaaf 6+ mask se dikhne wala leak band hai).
         assertTrue(PlanHandler239.cardSaaf(
             "x " + "gho_" + "A".repeat(5) + " y").contains("gho_"))
-        assertNull(PlanHandler239.personalDetailWajah(
+        assertNull(TrainedSach239.personalDetailWajah(
             "mera " + "ghu_" + "A".repeat(19) + " hai"))
     }
 }
