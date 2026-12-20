@@ -660,11 +660,15 @@ class JarvisJobEngine(private val ctx: Context) {
         com.jarvis.autonomous.data.JarvisStateRepository.addDiagnostic(
             "browser", "EK_JOBENGINE_PROFILE",
             "profile=$profile asal=$asalProfile ok=$profileOk")
-        if (!profileOk && profile == EkStrip236.GUEST_PROFILE) {
-            // Guest fail = login jar me guest kaam — suraksha
-            // tod, job yahi roko, sach ke saath.
+        if (!com.jarvis.autonomous.agent.Profile241
+                .chale(multi, profile, asalProfile)) {
+            // 2.4.1 R1 fail-closed dono taraf: guest fail =
+            // login jar me guest kaam; login fail = default
+            // jar par alag session, ek-login jhooth. Dono
+            // haal job yahi roko, sach ke saath. Multi hi
+            // na ho to ek jar = ek-login pakka, chale.
             runCatching { wv.destroy() }
-            throw JobFailed("guest_profile_fail: $jobProfileSach")
+            throw JobFailed("profile_fail: $jobProfileSach")
         }
         wv.settings.javaScriptEnabled = true
         wv.settings.domStorageEnabled = true

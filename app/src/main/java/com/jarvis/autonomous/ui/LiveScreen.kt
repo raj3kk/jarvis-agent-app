@@ -867,7 +867,12 @@ fun LiveScreen() {
                 val ytState = YouTubeOAuthPolicy.setupState(
                     ytMeta.has, ytMeta.expiryMs, ytMeta.scopes,
                     System.currentTimeMillis())
-                Text(YouTubeOAuthPolicy.sachLine(ytState, ytMeta.email),
+                Text(
+                    if (ytMeta.metaPadhFail)
+                        LiveChatCoordinator
+                            .noTokenSachLine(context)
+                    else YouTubeOAuthPolicy.sachLine(
+                        ytState, ytMeta.email),
                     fontSize = 12.sp, color = JarvisTheme.Muted)
                 // 2.3.9 A3: YouTube sach-status ek line me —
                 // token hai/nahi, liveChatId, broadcast haal.
@@ -881,6 +886,9 @@ fun LiveScreen() {
                             !prepared?.chatId.isNullOrBlank(),
                         broadcastState = prepared?.state ?: ""),
                     fontSize = 12.sp, color = JarvisTheme.Ink)
+                Text(com.jarvis.autonomous.agent.Token241
+                        .partialSachLine(),
+                    fontSize = 12.sp, color = JarvisTheme.Muted)
                 for (kadam in YouTubeOAuthPolicy.GCP_KADAM) {
                     Text(kadam, fontSize = 12.sp, color = JarvisTheme.Muted)
                 }
@@ -933,7 +941,7 @@ fun LiveScreen() {
                                     "Test OK: chatId auto mil gaya (auto)."
                                 }
                             is YouTubeBroadcastClient.Result.NoToken ->
-                                "Test: token nahi hai — pehle Connect karo (GCP setup)."
+                                "Test: " + LiveChatCoordinator.noTokenSachLine(context)
                             is YouTubeBroadcastClient.Result.HttpError ->
                                 "Test fail: " + YouTubeOAuthPolicy.errorSach(r.code, r.reason)
                             is YouTubeBroadcastClient.Result.NetworkError ->
@@ -958,7 +966,7 @@ fun LiveScreen() {
                                     "• ${it.title.ifBlank { "(bina title)" }} — ${it.status.ifBlank { "?" }}"
                                 }
                             is YouTubeBroadcastClient.Result.NoToken ->
-                                "Token nahi hai — pehle Connect karo (GCP setup)."
+                                LiveChatCoordinator.noTokenSachLine(context)
                             is YouTubeBroadcastClient.Result.HttpError ->
                                 YouTubeOAuthPolicy.errorSach(r.code, r.reason)
                             is YouTubeBroadcastClient.Result.NetworkError ->

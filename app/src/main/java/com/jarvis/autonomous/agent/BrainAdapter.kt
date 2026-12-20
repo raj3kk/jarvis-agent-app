@@ -558,20 +558,25 @@ class BrainAdapter(
                     val solution = WorkSupervisorPolicy.nextSolution(tried, work)
                     // Park ke baad "kadam chal raha" jhooth —
                     // park line boli ho to ye line nahi.
-                    if (parkLine == null) runCatching {
-                        onProgress?.invoke(
-                            "Supervisor: $solution kadam chal raha hai…") }
+                    Park241.supervisorLine(
+                        parkHai = parkLine != null,
+                        stopHoga = BrainAuto.stopAfter(
+                            outcome.code),
+                        solutionNaam = solution.name,
+                    )?.let { line -> runCatching {
+                        onProgress?.invoke(line) } }
                     // 2.3.3 Lane-3: stuck beech-rok ginati + cap.
                     // Cap paar = aur retry nahi, sach blocker.
                     if (outcome.code == "stuck_cancelled") {
                         stuckCancels++
                         val kadam = StuckRetry233.aglaKadam(stuckCancels, work)
-                        if (parkLine == null) runCatching {
-                            onProgress?.invoke(
-                                "Supervisor: atka rasta roka " +
-                                    "($stuckCancels/" +
-                                    "${StuckRetry233.MAX_STUCK_CANCELS}), " +
-                                    "agla kadam $kadam chal raha hai…") }
+                        Park241.stuckLine(
+                            parkHai = parkLine != null,
+                            kadamNaam = kadam.name,
+                            ginati = stuckCancels,
+                            seema = StuckRetry233.MAX_STUCK_CANCELS,
+                        )?.let { line -> runCatching {
+                            onProgress?.invoke(line) } }
                         if (kadam == StuckRetry233.Kadam.SACH_BLOCKER) {
                             lastFailure = outcome.copy(
                                 line = "Bhai, ye kaam baar-baar atak " +
@@ -684,12 +689,13 @@ class BrainAdapter(
             // (checker pakda); ab haalat khud sach hai.
             val kaam = async { block() }
             val ticker = launch {
+                // Ticker sirf kaam chalte hue; screen band
+                // ho to antar 5 guna — battery bachat asal
+                // asar (purana pollChale tautology tha,
+                // checker pakda). Idle = ticker hi nahi.
                 while (isActive && !kaam.isCompleted &&
                     WorkSupervisorPolicy.shouldTick(
-                        workRunning = !kaam.isCompleted) &&
-                        Battery240.pollChale(
-                            kaamChalRaha = !kaam.isCompleted,
-                            userDekhRaha = false)) {
+                        workRunning = !kaam.isCompleted)) {
                     val now = nowMs()
                     val stuck = WorkSupervisorPolicy.isStuck(
                         true, lastProgressMs(), now)
@@ -704,7 +710,8 @@ class BrainAdapter(
                         onProgress(WorkSupervisorPolicy.statusLine(
                             work, now - start, stuck, step))
                     }
-                    delay(statusTickMs) // default 1s, test me chhota
+                    delay(if (AppDekh241.screenParHai)
+                        statusTickMs else statusTickMs * 5)
                 }
             }
             try {

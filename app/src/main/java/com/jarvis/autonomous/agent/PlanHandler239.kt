@@ -444,6 +444,13 @@ object TrainedSach239 {
             // bhi (sk-…), sirf AIza nahi.
             Regex("AIza[0-9A-Za-z_-]{20,}").containsMatchIn(text) ||
                 Regex("\\bsk-[A-Za-z0-9_-]{16,}").containsMatchIn(text) ||
+                // 2.4.1 aur key roop: GitHub/AWS/Slack/Bearer.
+                Regex("\\bgh[pousr]_[A-Za-z0-9]{20,}").containsMatchIn(text) ||
+                Regex("\\bgithub_pat_[A-Za-z0-9_]{20,}").containsMatchIn(text) ||
+                Regex("\\bAKIA[A-Z0-9]{16}\\b").containsMatchIn(text) ||
+                Regex("\\bxox[baprs]-[A-Za-z0-9-]{10,}").containsMatchIn(text) ||
+                Regex("\\bbearer\\s+[A-Za-z0-9._-]{16,}", RegexOption.IGNORE_CASE)
+                    .containsMatchIn(text) ||
                 Regex("\\b(api[_ -]?key|secret key|access token)\\b" +
                     "\\s*(hai|is|:|=)?\\s*\\S{8,}").containsMatchIn(t) ->
                 "Isme API key jaisi cheez dikh rahi hai bhai"

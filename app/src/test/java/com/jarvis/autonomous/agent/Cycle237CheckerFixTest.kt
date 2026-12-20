@@ -36,7 +36,7 @@ class Cycle237CheckerFixTest {
         assertFalse(coord.contains("LiveChatGeminiBridge"))
         assertFalse(fgs.contains("LiveChatGeminiBridge"))
         assertFalse(coord.contains("injector"))
-        assertTrue(coord.contains("SwaraTtsClient.speak"))
+        assertTrue(coord.contains("boloFallback"))
         assertTrue(coord.contains("LlmClient"))
     }
 
@@ -56,7 +56,7 @@ class Cycle237CheckerFixTest {
             "tabProfile != EkStrip236.GUEST_PROFILE"))
         // OwnLane wala kayam.
         val own = main("agent/OwnLaneEngine.kt")
-        assertTrue(own.contains("OWN_LANE_GUEST_PROFILE_FAIL"))
+        assertTrue(own.contains("OWN_LANE_PROFILE_FAIL"))
         // Sach line: guest kaam roka, ek-jar bharosa nahi.
         assertTrue(EkStrip236.profileFailSachLine(
             "guest", "default", false).contains("roka gaya"))

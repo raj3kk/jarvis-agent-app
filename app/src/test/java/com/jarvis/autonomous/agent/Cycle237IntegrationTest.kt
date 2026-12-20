@@ -85,7 +85,7 @@ class Cycle237IntegrationTest {
         assertTrue(own.contains("EkStrip236.navigateDecision("))
         assertTrue(own.contains("EkStrip236.crashRecovery("))
         assertTrue(own.contains("JarvisCookieLogin.flushAll()"))
-        assertTrue(own.contains("OWN_LANE_GUEST_PROFILE_FAIL"))
+        assertTrue(own.contains("OWN_LANE_PROFILE_FAIL"))
         assertTrue(own.contains("OWN_LANE_MODE_GALAT"))
         assertTrue(own.contains("onRenderProcessGone"))
     }

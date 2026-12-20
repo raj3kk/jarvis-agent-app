@@ -205,7 +205,7 @@ class Cycle237L3Test {
             "guest", "login", true)
         assertTrue(guestFail.contains("bharosa mat karo"))
         assertTrue(EkStrip236.profileFailSachLine(
-            "login", "default", true).contains("nahi milega"))
+            "login", "default", true).contains("roka gaya"))
         val loginNoMulti = EkStrip236.profileFailSachLine(
             "login", "default", false)
         assertTrue(loginNoMulti.contains("ek hi jar"))
@@ -223,7 +223,7 @@ class Cycle237L3Test {
         assertTrue(job.contains("optString(\"lane_provider\""))
         assertTrue(job.contains("guest job me login_url"))
         assertTrue(job.contains("profile takraav"))
-        assertTrue(job.contains("guest_profile_fail"))
+        assertTrue(job.contains("profile_fail"))
         assertTrue(job.contains("makeWebView(jobProfile)"))
         // cookie jar profile ke saath
         assertTrue(job.contains("hasSessionCookiesFor("))

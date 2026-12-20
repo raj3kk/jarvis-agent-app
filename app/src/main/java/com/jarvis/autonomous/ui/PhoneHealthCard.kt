@@ -26,6 +26,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jarvis.autonomous.agent.Battery239
+import com.jarvis.autonomous.agent.Battery241
 import com.jarvis.autonomous.data.AgentRunState
 import com.jarvis.autonomous.data.CallPower
 import com.jarvis.autonomous.data.JarvisPreferences
@@ -93,6 +94,33 @@ fun PhoneHealthCard(prefs: JarvisPreferences) {
                 text = Battery239.sachStatus(
                     kaamChalRaha = agentState != AgentRunState.IDLE,
                     userDekhRaha = true),
+                fontSize = 12.sp,
+                color = JarvisTheme.Muted
+            )
+            // 2.4.1 14:04 asal naap: BatteryManager sticky
+            // intent + Runtime heap, andaza nahi. Card
+            // screen par hai tabhi padha jata hai — poll
+            // nahi, ek baar ka naap (idle kharch nahi).
+            val healthCtx = androidx.compose.ui.platform
+                .LocalContext.current
+            Text(
+                text = run {
+                    val bm = healthCtx.getSystemService(
+                        android.content.Context.BATTERY_SERVICE)
+                        as? android.os.BatteryManager
+                    val level = bm?.getIntProperty(
+                        android.os.BatteryManager
+                            .BATTERY_PROPERTY_CAPACITY) ?: -1
+                    val charging = bm?.isCharging ?: false
+                    val rt = Runtime.getRuntime()
+                    Battery241.naapSachLine(
+                        levelPct = level, charging = charging,
+                        kaamChalRaha =
+                            agentState != AgentRunState.IDLE,
+                        heapUsedMb = (rt.totalMemory() -
+                            rt.freeMemory()) / 1048576L,
+                        heapMaxMb = rt.maxMemory() / 1048576L)
+                },
                 fontSize = 12.sp,
                 color = JarvisTheme.Muted
             )

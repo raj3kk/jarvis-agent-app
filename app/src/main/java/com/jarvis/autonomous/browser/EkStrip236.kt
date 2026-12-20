@@ -359,9 +359,10 @@ object EkStrip236 {
                 "'$asalProfile' profile par hai, bina-login ka " +
                 "bharosa mat karo. Kaam roka gaya hai suraksha ke liye."
         else ->
-            "Login profile nahi laga bhai — ye tab '$asalProfile' " +
-                "profile par hai, signin wala session yahan " +
-                "nahi milega. Dobara kholo ya signin phir karo."
+            "Login profile nahi laga bhai — tab roka gaya " +
+                "hai taaki signin session alag jar me na " +
+                "bikhre. Dobara kholo; phir bhi aaye to " +
+                "WebView update jaancho."
     }
 
     const val PARTIAL =

@@ -15,7 +15,6 @@ import kotlinx.coroutines.launch
 import com.jarvis.autonomous.agent.EkFallback238
 import com.jarvis.autonomous.agent.LlmClient
 import com.jarvis.autonomous.data.JarvisPreferences
-import com.jarvis.autonomous.voice.SwaraTtsClient
 
 /**
  * 1.53.0 (Live L2 — Jarvis speaks + listens) — the live-chat
@@ -25,7 +24,7 @@ import com.jarvis.autonomous.voice.SwaraTtsClient
  * Flow: poll `liveChat/messages.list` server pollingInterval se while LIVE →
  * dedupe by id → show in the Live tab → worth-answering messages
  * (a question, or addressed to Jarvis) get a VOICE reply spoken
- * into the stream (LLM short answer → Swara TTS → the v1 tap).
+ * into the stream (LLM short answer → fallback TTS → the v1 tap).
  * A TEXT reply to the chat is never automatic: the Live tab's
  * "Chat me jawab do" button + confirm dialog is the SL-13
  * per-message approval, and only then does [postChatReply] call
@@ -67,18 +66,15 @@ object LiveChatCoordinator {
     /** Token nahi/expire — wajah sach: setup tha to EXPIRED
      * line, setup hi nahi to NOT_SETUP. Token value nahi,
      * sirf meta (has/expiry). */
-    private fun noTokenSachLine(context: Context): String {
+    /** 2.4.1: ek hi sach-line har caller ke liye (LiveScreen
+     * test/stream-list bhi yahi) — meta-fail/expiry=0 wajah
+     * alag (Token241). Token value kabhi nahi. */
+    fun noTokenSachLine(context: Context): String {
         val m = YouTubeTokenStore.meta(context)
-        // getValid 30s pehle null deta hai — wahi seema
-        // EXPIRED hisaab me bhi, warna aakhri 30s me
-        // NOT_SETUP jhooth padta tha.
-        val state = YouTubeOAuthPolicy.setupState(
-            m.has, m.expiryMs, m.scopes,
-            System.currentTimeMillis() + 30_000L)
-        return YouTubeOAuthPolicy.sachLine(
-            if (state == YouTubeOAuthPolicy.SetupState.EXPIRED)
-                state
-            else YouTubeOAuthPolicy.SetupState.NOT_SETUP)
+        return com.jarvis.autonomous.agent.Token241.sachLine(
+            com.jarvis.autonomous.agent.Token241.wajah(
+                m.has, m.expiryMs, m.metaPadhFail,
+                System.currentTimeMillis()))
     }
 
     fun wireTokenProvider(context: Context) {
@@ -218,7 +214,11 @@ noTokenSachLine(app))
             var pageToken: String? = null
             var nextDelayMs = LiveChatPolicy.POLL_INTERVAL_MS
             while (isActive) {
-                when (val result = client.listMessages(chatId, pageToken)) {
+                val result = client.listMessages(chatId, pageToken)
+                // Blocking poll ke beech stop ho to band ke
+                // baad status/message zinda na ho (checker 4b).
+                if (!isActive) break
+                when (result) {
                     is LiveChatClient.ListResult.Success -> {
                         consecutiveNetFailures = 0
                         // 2.3.5: nextPageToken aage, server
@@ -319,7 +319,7 @@ noTokenSachLine(app))
         try {
             lastReplyAtMs = System.currentTimeMillis()
             // B1: viewer text Live session ko nahi — sirf
-            // LLM+Swara (tool-bina rasta). Upar header sach.
+            // LLM+fallback awaaz (tool-bina rasta).
             val prompt = "You are Jarvis, live on YouTube. A viewer named ${message.author} " +
                 "asked in the live chat: \"${message.text}\". Answer in 1-2 short sentences " +
                 "in Hinglish, under 200 characters. No links, no JSON, no process talk."
@@ -331,20 +331,18 @@ noTokenSachLine(app))
                     if (spokenChars >= LiveChatPolicy.MAX_REPLY_CHARS) return@streamChatReply
                     val clean = LiveChatPolicy.sanitizeReply(sentence)
                     if (clean.isEmpty()) return@streamChatReply
-                    // 2.3.9 Swara ek rasta: LiveChat seedha
-                    // Swara nahi — EkFallback238 kram se hi
-                    // (Live Achernar yahan nahi, PCM tap par
-                    // Swara; system awaaz PCM tap me ja nahi
-                    // sakti, isliye Swara OFF par stream me
-                    // jawab nahi bolega — message Live tab me
-                    // dikhta rahega, chuppi ka jhooth nahi).
+                    // Fallback ek rasta: EkFallback238 kram
+                    // se hi, bolna AwaazTap240 se (seedha
+                    // client yahan nahi). OFF par stream me
+                    // jawab nahi bolega — message Live tab
+                    // me dikhta rahega, chuppi ka jhooth nahi.
                     val rasta = EkFallback238.rasta(
                         liveOk = false,
                         swaraOk = JarvisPreferences(context)
                             .swaraEnabled,
                         systemOk = false)
                     val ok = if (rasta == EkFallback238.Rasta.SWARA) {
-                        SwaraTtsClient.speak(context, clean)
+                        com.jarvis.autonomous.voice.AwaazTap240.boloFallback(context, clean)
                     } else false
                     if (ok) {
                         spokenAny = true
