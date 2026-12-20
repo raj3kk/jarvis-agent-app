@@ -91,8 +91,21 @@ object LiveChatCoordinator {
         onResolved: (String) -> Unit = {},
     ) {
         wireTokenProvider(context)
-        if (manualChatId.isNotBlank() && LiveChatPolicy.isValidChatId(manualChatId)) {
-            startPolling(manualChatId, autoReply, context); return
+        if (manualChatId.isNotBlank()) {
+            if (LiveChatPolicy.isValidChatId(manualChatId)) {
+                startPolling(manualChatId, autoReply, context)
+            } else {
+                // 2.4.5 B fail-closed: galat manual chatId
+                // chupke ignore karke auto-resolve dusre
+                // broadcast ki chat padh sakta tha. Sach
+                // error, polling nahi.
+                _status.value = ChatStatus(
+                    ChatState.ERROR,
+                    "Manual Live Chat ID galat hai bhai — " +
+                        "chat nahi padhi jayegi. ID sahi karo " +
+                        "ya khaali chhodo, tab auto milega.")
+            }
+            return
         }
         if (tokenProvider?.invoke().isNullOrBlank()) {
             _status.value = ChatStatus(
@@ -195,6 +208,9 @@ noTokenSachLine(app))
      *  → NOT_CONFIGURED, no network call. */
     fun startPolling(chatId: String, autoReply: Boolean, context: Context) {
         stopPolling()
+        // 2.4.5 B: seedha caller wire na kare to token
+        // hote hue bhi NOT_CONFIGURED jhooth tha.
+        wireTokenProvider(context)
         if (!LiveChatPolicy.isValidChatId(chatId)) {
             _status.value = ChatStatus(
                 ChatState.ERROR, "Live Chat ID galat hai — YouTube Studio se sahi ID daalo."
@@ -275,10 +291,6 @@ noTokenSachLine(app))
         }
     }
 
-    fun clearMessages() {
-        _messages.value = emptyList()
-    }
-
     private fun onNewMessages(
         incoming: List<LiveChatMessage>,
         autoReply: Boolean,
@@ -344,7 +356,20 @@ noTokenSachLine(app))
                         systemOk = false)
                     val ok = if (rasta == EkFallback238.Rasta.SWARA) {
                         com.jarvis.autonomous.voice.AwaazTap240.boloFallback(context, clean)
-                    } else false
+                    } else {
+                        // 2.4.5 B: Swara band = stream me
+                        // jawab nahi bolega (system awaaz
+                        // tap me nahi jati) — chup jhooth
+                        // nahi, sach status line. Polling
+                        // kayam, sirf lastError badla.
+                        _status.value = ChatStatus(
+                            _status.value.state,
+                            "Chat jawab stream me nahi bola " +
+                                "bhai — Swara fallback band hai " +
+                                "aur system awaaz stream me nahi " +
+                                "jati. Message yahin dikh raha hai.")
+                        false
+                    }
                     if (ok) {
                         spokenAny = true
                         spokenChars += clean.length
@@ -376,9 +401,35 @@ noTokenSachLine(app))
         text: String,
         chatId: String,
     ): Boolean {
+        // 2.4.5 B fail-closed: galat/khaali chatId ya
+        // khaali text par API call hi nahi; token na ho
+        // to NOT_CONFIGURED sach, generic fail nahi.
+        if (!LiveChatPolicy.isValidChatId(chatId) ||
+            text.isBlank()) {
+            _status.value = ChatStatus(
+                ChatState.ERROR,
+                "Chat jawab nahi likha bhai — chatId ya " +
+                    "jawab khaali/galat hai.")
+            return false
+        }
+        if (tokenProvider?.invoke().isNullOrBlank()) {
+            _status.value = ChatStatus(
+                ChatState.NOT_CONFIGURED,
+                "Chat jawab nahi likha bhai — YouTube token " +
+                    "nahi hai/expire hai, dobara Connect karo.")
+            return false
+        }
         val client = LiveChatClient(tokenProvider ?: { null })
-        val ok = when (client.postReply(chatId, text)) {
+        val ok = when (val r = client.postReply(chatId, text)) {
             is LiveChatClient.PostResult.Success -> true
+            is LiveChatClient.PostResult.HttpError -> {
+                _status.value = ChatStatus(
+                    ChatState.ERROR,
+                    YouTubeOAuthPolicy.errorSach(
+                        r.code,
+                        YouTubeOAuthPolicy.parseReason(r.detail)))
+                false
+            }
             else -> false
         }
         if (ok) {

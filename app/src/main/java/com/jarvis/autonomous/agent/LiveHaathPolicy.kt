@@ -99,6 +99,41 @@ object LiveHaathPolicy {
         return gameMode
     }
 
+    /**
+     * 2.4.5 A4+N3 snapshot race: snapshot aur tap ke beech
+     * screen badal jaye (package badla, ya canvas par element
+     * aa gaye / element wali screen canvas ban gayi) to purane
+     * snapshot par tap NAHI — caller tap se turant pehle fresh
+     * snapshot le aur yahi faisla chalaye. Fresh jaanch hi na
+     * ho payi (freshPackage null) = band, fail-closed.
+     */
+    fun snapshotBadla245(
+        snapshotPackage: String,
+        snapshotElementsEmpty: Boolean,
+        freshPackage: String?,
+        freshElementsEmpty: Boolean?
+    ): Boolean =
+        freshPackage == null || freshElementsEmpty == null ||
+            freshPackage != snapshotPackage ||
+            freshElementsEmpty != snapshotElementsEmpty
+
+    /** Canvas tap ka pura faisla: race + canvasTapAllowed. */
+    fun canvasTapFaisla245(
+        gameMode: Boolean,
+        elementsEmpty: Boolean,
+        inBounds: Boolean,
+        sensitive: Boolean,
+        snapshotPackage: String,
+        freshPackage: String?,
+        freshElementsEmpty: Boolean?
+    ): Boolean =
+        !snapshotBadla245(
+            snapshotPackage, elementsEmpty,
+            freshPackage, freshElementsEmpty
+        ) && canvasTapAllowed(
+            gameMode, elementsEmpty, inBounds, sensitive
+        )
+
     /** Point ke neeche ke label me sabse chhota non-blank:
      * parent container blank ho aur baccha "Pay" ho to wahi
      * milega — firstOrNull parent-blank chhed band (checker).
