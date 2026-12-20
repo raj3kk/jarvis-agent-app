@@ -678,7 +678,10 @@ object JarvisBackgroundBrowser {
      * exists. WebViewBrowserScreen calls this in `remember`
      * before the tab strip reads the active tab id.
      */
-    fun ensureFirstTab(context: Context): BrowserTab = activeTab(context)
+    /** Pehla tab na bane (profile fail-closed) to null —
+     * crash nahi, sach line profileSach237 me dikhegi. */
+    fun ensureFirstTab(context: Context): BrowserTab? =
+        runCatching { activeTab(context) }.getOrNull()
 
     /** The ACTIVE tab's DWebView (null when no tab exists yet). */
     fun activeTabDWebView(context: Context): DWebView? {
@@ -703,7 +706,10 @@ object JarvisBackgroundBrowser {
             activeTabId = first.id
             return first
         }
-        return newTab(context)!!
+        return newTab(context) ?: throw IllegalStateException(
+            profileSach237.ifBlank {
+                "Browser tab nahi bana bhai — profile jaanch " +
+                    "fail, sach line upar hai." })
     }
 
     /**
@@ -1537,10 +1543,11 @@ object JarvisBackgroundBrowser {
      * call into the app on its own.
      */
     @SuppressLint("SetJavaScriptEnabled")
-    /** B2 fail-closed: guest profile na lage to null — caller
-     * tab/lane/AI Mode rokega, guest kaam login/default jar
-     * par kabhi nahi. Login profile fail par default jar hi
-     * purana login jar hai, sach line ke saath tab banta hai. */
+    /** Fail-closed dono taraf (2.4.1): guest ya login,
+     * multi ho aur asal profile chaha na ho to null —
+     * caller rokega, sach line profileSach237 me. Guest
+     * multi na ho tab bhi nahi chalega; login multi na
+     * ho to ek jar = ek-login pakka. */
     private fun createTabWebView(
         appContext: Context, tabId: String, isPopup: Boolean = false,
         profile: String = com.jarvis.autonomous.browser.EkBrowser235.LOGIN_PROFILE,
@@ -1579,8 +1586,13 @@ object JarvisBackgroundBrowser {
             }.getOrDefault("default")
             profileSach237 = EkStrip236.profileFailSachLine(
                 profile, asal, multi)
-            if (profile ==
-                com.jarvis.autonomous.browser.EkBrowser235.GUEST_PROFILE) {
+            // 2.4.1 R1 fail-closed dono taraf: multi ho aur
+            // asal profile chaha na ho to login tab bhi
+            // default jar par chupke nahi chalega — tab
+            // nahi banega, sach line profileSach237 me.
+            // Multi hi na ho to ek jar = ek-login pakka.
+            if (!com.jarvis.autonomous.agent.Profile241
+                    .chale(multi, profile, asal)) {
                 runCatching { created.destroy() }
                 return null
             }

@@ -34,6 +34,12 @@ object AwaazTap240 {
         }
     }
 
+    /** Fallback awaaz bolna bhi ek hi rasta (2.4.1):
+     * LiveChat seedha client nahi pakadta. */
+    fun boloFallback(
+        context: android.content.Context, text: String,
+    ): Boolean = SwaraTtsClient.speak(context, text)
+
     /** Sirf apna lagaya tap hat-ta hai (owner match). */
     fun hatao(tap: Tap, owner: Any?) {
         when (tap) {

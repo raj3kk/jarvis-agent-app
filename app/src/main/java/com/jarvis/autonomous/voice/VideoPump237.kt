@@ -138,13 +138,12 @@ object VideoPump237 {
                         PrivacyBlur239.Faisla.ROKO) {
                         if (!privacyLineBoli) {
                             privacyLineBoli = true
-                            onLine(
-                                if (frame.wajah ==
-                                    FrameWajah.SENSITIVE)
-                                    Privacy240.sachLine(
-                                        Privacy240.Kadam
-                                            .CAPTURE_HI_NAHI)
-                                else Privacy240.consentBandLine())
+                            // Wajah pal ka sach: consent wapas
+                            // on ho to "band hai" jhooth tha.
+                            onLine(com.jarvis.autonomous.agent
+                                .Privacy241.rokoLine(
+                                    frame.wajah.name,
+                                    consent.get()))
                         }
                         continue
                     }
@@ -218,6 +217,22 @@ object VideoPump237 {
                 else FrameWajah.SENSITIVE)
         }
         val bmp = acc.captureScreenshotBitmap() ?: return@runCatching null
+        // 2.4.1 A4 race band (jitna ho sake): bitmap ke
+        // BAAD dusra snapshot — beech me sensitive screen
+        // aa gayi ho ya consent band ho gaya ho to frame
+        // yahi phenko, compress/bhejna nahi. Dusri jaanch
+        // ke baad ka chhota pal partial naam se kayam.
+        val snap2 = runCatching {
+            acc.captureScreenSnapshot() }.getOrNull()
+        val sensitiveAb = snap2 == null ||
+            snap2.hasSensitivePaymentPrompt ||
+            snap2.elements.any { it.isPassword }
+        if (sensitiveAb || !consent.get()) {
+            bmp.recycle()
+            return@runCatching Frame("", IntArray(0), true,
+                if (!consent.get()) FrameWajah.CONSENT_BAND
+                else FrameWajah.SENSITIVE)
+        }
         try {
             val small = Bitmap.createScaledBitmap(bmp, 64, 36, true)
             val px = IntArray(64 * 36)

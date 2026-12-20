@@ -366,9 +366,26 @@ fun LicenceScreen() {
                 // 2.3.8 L3: support app ke andar — samasya yahin
                 // likho, save yahin, bhejna share tap se. Jawab
                 // app me aane ka jhootha daava nahi (sach line).
+                // 2.4.1: purana saved secret pehle frame me
+                // bhi na dikhe — remember banne se pehle
+                // jaanch, mile to saaf + sach line.
+                val puranaSaved = remember {
+                    prefs.getString("support_sandesh_238", "") ?: "" }
+                val puranaSaaf = remember {
+                    !com.jarvis.autonomous.agent.Support241
+                        .puranaSavedChale(puranaSaved) }
                 var supportText by remember {
-                    mutableStateOf(prefs.getString("support_sandesh_238", "") ?: "") }
-                var supportStatus by remember { mutableStateOf("") }
+                    mutableStateOf(
+                        if (puranaSaaf) "" else puranaSaved) }
+                var supportStatus by remember {
+                    mutableStateOf(
+                        if (puranaSaaf) com.jarvis.autonomous
+                            .agent.Support241.puranaSaafLine()
+                        else "") }
+                androidx.compose.runtime.LaunchedEffect(Unit) {
+                    if (puranaSaaf) prefs.edit().remove(
+                        "support_sandesh_238").apply()
+                }
                 Text("Support — app ke andar", fontSize = 13.sp,
                     fontWeight = FontWeight.Bold)
                 // 2.3.9: support backend sach pehle se saaf —

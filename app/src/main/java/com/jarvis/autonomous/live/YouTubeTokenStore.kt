@@ -20,7 +20,7 @@ object YouTubeTokenStore {
         )
     }
 
-    data class Meta(val has: Boolean, val email: String, val expiryMs: Long, val scopes: Set<String>)
+    data class Meta(val has: Boolean, val email: String, val expiryMs: Long, val scopes: Set<String>, val metaPadhFail: Boolean = false)
 
     fun put(context: Context, token: String, expiryMs: Long, scopes: Set<String>, email: String) {
         if (token.isBlank()) return
@@ -51,7 +51,7 @@ object YouTubeTokenStore {
             expiryMs = p.getLong("expiry", 0L),
             scopes = (p.getString("scopes", "") ?: "").split(" ").filter { it.isNotBlank() }.toSet(),
         )
-    }.getOrDefault(Meta(false, "", 0L, emptySet()))
+    }.getOrDefault(Meta(false, "", 0L, emptySet(), metaPadhFail = true))
 
     fun clear(context: Context) {
         runCatching { prefs(context).edit().clear().apply() }

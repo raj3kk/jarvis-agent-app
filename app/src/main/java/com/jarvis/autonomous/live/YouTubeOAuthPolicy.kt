@@ -14,7 +14,9 @@ object YouTubeOAuthPolicy {
 
     fun setupState(hasToken: Boolean, expiryMs: Long, scopes: Set<String>, nowMs: Long): SetupState = when {
         !hasToken -> SetupState.NOT_SETUP
-        expiryMs in 1..nowMs -> SetupState.EXPIRED
+        // expiry=0 = samay likha hi nahi, getValid null
+        // deta hai — READY jhooth tha, EXPIRED sach.
+        expiryMs <= nowMs -> SetupState.EXPIRED
         SCOPE_FORCE_SSL in scopes -> SetupState.READY_WRITE
         SCOPE_READONLY in scopes -> SetupState.READY_READ
         else -> SetupState.NEEDS_GCP

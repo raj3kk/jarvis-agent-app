@@ -1,5 +1,52 @@
 # APP_NOTES — Jarvis
 
+## 2.4.1-PRO (vc191) — Bache kinare band, partial naam se (2026-12-20)
+Delivered != phone-verified. Install OVER 2.4.0, kabhi uninstall nahi.
+- Park supervisor shabd sach: park/stop par "kadam chal raha"
+  nahi bolta; SACH_BLOCKER par blocker line. Poll blocking
+  call ke baad stop jaanch — band ke baad status/message nahi.
+- LiveScreen test/stream-list expire line bhi wahi sach-line
+  (setup/expire/meta-padh-fail alag wajah; expiry=0 expire
+  sach). Token value kabhi show/log nahi.
+- R1 profile fail-closed dono taraf: multi-profile ho aur
+  asal profile chaha na ho to login tab/lane/job bhi nahi
+  chalega (default jar par chupke nahi), crash nahi sach
+  line ke saath rukega. Guest multi-profile bina bhi
+  kabhi nahi chalega; login multi na ho to ek hi jar
+  hai — ek-login wahi se pakka. Phone proof baki.
+- R7 aur kaatna: MainActivity 5504->5471 (thumbnail +
+  accessibility jaanch alag file), MainRows faisle pure
+  policy me behaviour test ke saath. Partial naam se: dono
+  badi file (MainActivity/BrowserScreen) ab bhi badi hain.
+- A3 partial sach naam se screen par: token phone ke
+  surakshit store me hi (hub lane abhi nahi), chat jawab
+  fallback awaaz se stream me, Gemini Live awaaz seedha
+  stream me abhi nahi, GCP setup user ka.
+- A4 race: bitmap ke baad dusra snapshot — beech me
+  sensitive screen/consent band ho to frame phenka jata
+  hai, bheja nahi. Consent wapas on par roko-line pal ka
+  sach bolti hai. Partial naam se: dusri jaanch ke baad ka
+  chhota pal, canvas/blur phone-check baki.
+- 14:04 battery: screen par hai ya nahi asal lifecycle
+  se, screen band par ticker antar 5 guna (battery
+  bachat), Phone Health me asal battery % +
+  memory naap sach line. Partial naam se: garam/heat aur
+  idle kharch ka phone naap, verifier bache hisse phone
+  proof baki. Confirm+STOP kayam.
+- 14:06 support: purana saved secret load par jaanch ke
+  saaf, naye key roop (GitHub/AWS/Slack/Bearer) bhi rok.
+  Partial naam se: rok regex-soochi hai (naya roop choot
+  sakta hai), backend jawab app me nahi (48 ghante ka
+  vaada nahi), setup/update/Hinglish bache hisse baki.
+- Swara simatna: LiveChat bolna bhi ek rasta AwaazTap240
+  se; ginti 33 file/272 hit -> 32 file/265 hit. Partial
+  naam se: VoiceManager/MainActivity me ab bhi bahut hai.
+- Phone proof baki naam se: 2.3.5 ke 16 + 2.3.6 ke 37 +
+  2.3.7 + 2.3.8 + 2.3.9 + 2.4.0 + 2.4.1 naye (supervisor
+  shabd, poll stop, expire line, login profile fail rukna,
+  dusra snapshot frame rok, battery naap line, purana
+  support saaf) — delivered != phone-verified.
+
 ## 2.4.0-PRO (vc190) — Bache partial, sach partial naam se (2026-12-20)
 Delivered != phone-verified. Install OVER 2.3.9, kabhi uninstall nahi.
 Checker gate pehle FAIL hua (battery naam-matra, sach line

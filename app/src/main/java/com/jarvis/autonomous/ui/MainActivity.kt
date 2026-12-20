@@ -844,6 +844,7 @@ class MainActivity : ComponentActivity() {
     // paused/destroyed or the process just died.
     override fun onResume() {
         super.onResume()
+        com.jarvis.autonomous.agent.AppDekh241.screenParHai = true
         JarvisStateRepository.addDiagnostic("nav", "LIFE_RESUME", "MainActivity resumed.")
         // 2.3.5: signin band ke baad orphan container owner
         // decor par wapas (Audit A Jad 1) — lane/session zinda.
@@ -884,6 +885,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onPause() {
+        com.jarvis.autonomous.agent.AppDekh241.screenParHai = false
         JarvisStateRepository.addDiagnostic("nav", "LIFE_PAUSE", "MainActivity paused.")
         // 1.34.0 (multitask §2.1): app backgrounding is a tab-save
         // trigger — tabs + scroll + cookies flush now, so a kill
@@ -3450,31 +3452,6 @@ class SeeAskVoiceInput(
     fun destroy() = stop()
 }
 
-/**
- * Thumbnail for the See & Ask sheet: downsampled to a 512 px
- * longest side (bounds-first decode, never the full frame in
- * memory). Null = undecodable — the sheet still asks, and the
- * engine reports the real failure honestly.
- */
-fun loadSeeAskThumbnail(context: Context, uri: Uri): Bitmap? {
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    runCatching {
-        context.contentResolver.openInputStream(uri)?.use {
-            BitmapFactory.decodeStream(it, null, bounds)
-        }
-    }
-    val longest = maxOf(bounds.outWidth, bounds.outHeight)
-    if (longest <= 0) return null
-    var sample = 1
-    while (longest / sample > 512) sample *= 2
-    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-    return runCatching {
-        context.contentResolver.openInputStream(uri)?.use {
-            BitmapFactory.decodeStream(it, null, opts)
-        }
-    }.getOrNull()
-}
-
 // 1.4.21 Agent Mode: plan card (Jarvis Home tab 17 since the
 // 1.68.0 amendment, under the telemetry card). Same Card style as
 // the telemetry card. Terse Hinglish,
@@ -5491,14 +5468,4 @@ private fun buildDiagnosticsReport(
     sb.appendLine(lastCrash ?: "none")
     sb.appendLine("=== end report (no keys, no contacts, no messages) ===")
     return sb.toString()
-}
-
-private fun isAccessibilityServiceEnabled(context: Context): Boolean {
-    val expectedComponentName = "${context.packageName}/${JarvisAccessibilityService::class.java.canonicalName}"
-    val enabledServices = Settings.Secure.getString(
-        context.contentResolver,
-        Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
-    ) ?: return false
-    return enabledServices.contains(expectedComponentName, ignoreCase = true) ||
-        JarvisAccessibilityService.instance != null
 }

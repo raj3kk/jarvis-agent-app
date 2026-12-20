@@ -57,7 +57,8 @@ fun PermissionItemCard(
                     modifier = Modifier.weight(1f)
                 )
                 Text(
-                    text = if (isGranted) "GRANTED ✅" else "REQUIRED ⚠️",
+                    text = com.jarvis.autonomous.agent.MainRows241
+                        .permissionStatus(isGranted),
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
                     color = if (isGranted) JarvisTheme.Success else JarvisTheme.Executing
@@ -73,7 +74,8 @@ fun PermissionItemCard(
                 )
             ) {
                 Text(
-                    text = if (isGranted) "Re-check / Configure" else buttonText,
+                    text = com.jarvis.autonomous.agent.MainRows241
+                        .permissionButton(isGranted, buttonText),
                     color = JarvisTheme.OnDark,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold
@@ -113,7 +115,8 @@ fun ChecklistTickRow(
                 )
             ) {
                 Text(
-                    text = if (done) "✓ Kar liya" else "Maine kar liya",
+                    text = com.jarvis.autonomous.agent.MainRows241
+                        .checklistButton(done),
                     color = Color.White,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold

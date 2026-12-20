@@ -262,14 +262,17 @@ object OwnLaneEngine {
                 }.getOrDefault(false)
                 lastLaneSach237 = EkStrip236.profileFailSachLine(
                     chahaProfile, profileName(wv), multi)
-                if (chahaProfile == EkStrip236.GUEST_PROFILE) {
-                    // 2.3.7 L3 suraksha: guest profile na lage
-                    // to lane login/default jar par KABHI nahi
-                    // chalegi — destroy + null + sach.
+                if (!Profile241.chale(
+                        multi, chahaProfile, profileName(wv))) {
+                    // 2.4.1 R1 fail-closed dono taraf: guest
+                    // ya login, asal profile chaha na ho to
+                    // lane default jar par KABHI nahi —
+                    // destroy + null + sach. Multi hi na ho
+                    // to ek jar = ek-login pakka.
                     runCatching { wv.destroy() }
                     JarvisStateRepository.addDiagnostic(
-                        "brain", "OWN_LANE_GUEST_PROFILE_FAIL",
-                        "lane=$key guest profile fail, lane roki")
+                        "brain", "OWN_LANE_PROFILE_FAIL",
+                        "lane=$key profile fail, lane roki")
                     return@withContext null
                 }
             } else {
