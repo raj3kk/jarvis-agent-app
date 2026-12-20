@@ -51,6 +51,9 @@ phone-verified. Install OVER 2.3.1, kabhi uninstall nahi.
   toggle gate me chat provider tha. Ab gate sirf mic+key,
   ek hi saved key (vault) Live bolegi, Save readback verify
   sach line ke saath.
+- Order 08:24: jo chala hai wahi Brain — Live instruction
+  me pura kaam, jarurat par solution khud, dusra rasta,
+  aadha nahi; rukna sirf paisa/OTP/captcha/confirm.
 - Tests: PuraAudit232Test 20 (local probe 20/20).
 - Phone-only: captcha saamne solve+retry, key vault
   migration, Live awaaz asal badle, net-band Swara line,

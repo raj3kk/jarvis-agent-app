@@ -197,6 +197,11 @@ class PuraAudit232Test {
         assertTrue(s.contains("Paisa"))
         // Function-calling bolte hue: NON_BLOCKING sach instruction me.
         assertTrue(s.contains("bolte hue"))
+        // Order 08:24: jo chala hai wahi Brain — pura kaam,
+        // jarurat par solution khud dhundhe, aadha na chhode.
+        assertTrue(s.contains("Brain ho"))
+        assertTrue(s.contains("solution khud dhundho"))
+        assertTrue(s.contains("aadha"))
     }
 
     // ---- CEO 07:57: HUD draw/image/likhe + browser full-screen ----
