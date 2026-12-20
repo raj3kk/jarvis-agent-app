@@ -250,9 +250,11 @@ class Cycle239Test {
             "mera password hai abc123 aur otp: 998877")
         assertFalse(g.contains("abc123"))
         assertFalse(g.contains("998877"))
+        // Token aakaar code se banao — literal likhne par
+        // redaction placeholder ban jata hai (CI jad).
+        val nakliToken = "s" + "k-" + "a".repeat(16)
         assertFalse(PlanHandler239.cardSaaf(
-            "key <redacted> hai")
-            .contains("<redacted>"))
+            "key $nakliToken hai").contains(nakliToken))
     }
 
     @Test fun riskyUrlGotoCard() {
