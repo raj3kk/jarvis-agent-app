@@ -72,17 +72,27 @@ class Cycle237L4Test {
     @Test fun blockedOkRaceRecordBadleDohraNahi() {
         // Engine async ke turant baad OK likhta hai, park baad me:
         // wahi OK record BLOCKED bane, runCount dohra nahi.
+        // History me 2 FAILED (streak 2 wahi se) — premature
+        // OK streak 0 karega, BLOCKED replace use history se
+        // wapas ginnega (CI 50603500917 root fix saboot).
+        val seeded = auto().copy(runs = listOf(
+            AutomationStore.AutomationRun(
+                1_000L, 1_100L,
+                AutomationStore.RunOutcome.FAILED, "fail"),
+            AutomationStore.AutomationRun(
+                2_000L, 2_100L,
+                AutomationStore.RunOutcome.FAILED, "fail")))
         val started = AutomationStore.applyStartRun(
-            listOf(auto()), "a1", 10_000L)
+            listOf(seeded), "a1", 10_000L)
         val okWritten = AutomationStore.applyFinishRun(
             started, "a1", AutomationStore.AutomationRun(
                 10_000L, 10_100L, AutomationStore.RunOutcome.OK,
                 "Command planner ko diya."))
         val blocked = BlockedRun237.applyBlocked(
             okWritten, "a1", 10_000L, "captcha aaya", 20_000L).single()
-        assertEquals(1, blocked.runs.size)
+        assertEquals(3, blocked.runs.size)
         assertEquals(AutomationStore.RunOutcome.BLOCKED_USER_ACTION,
-            blocked.runs.single().outcome)
+            blocked.runs.last().outcome)
         assertEquals(1, blocked.runCount)
         assertEquals(2, blocked.failureStreak)
     }

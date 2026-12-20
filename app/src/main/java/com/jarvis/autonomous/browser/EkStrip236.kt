@@ -347,10 +347,13 @@ object EkStrip236 {
             if (chahaProfile == GUEST_PROFILE)
                 "Guest tab bina login ke hai — tumhari pehchan isme nahi jati."
             else "Login session ek hi jagah hai — sab login tab wahi session."
-        !multiProfileSupported ->
+        !multiProfileSupported && chahaProfile == GUEST_PROFILE ->
             "Is phone par alag profile nahi banta bhai — " +
                 "isliye guest kaam roka gaya hai suraksha ke " +
                 "liye (login jar par guest kabhi nahi chalega)."
+        !multiProfileSupported ->
+            "Is phone par ek hi jar hai bhai — login session " +
+                "yahi rehta hai, guest kaam is par nahi chalega."
         chahaProfile == GUEST_PROFILE ->
             "Guest profile nahi laga bhai — ye tab asal me " +
                 "'$asalProfile' profile par hai, bina-login ka " +

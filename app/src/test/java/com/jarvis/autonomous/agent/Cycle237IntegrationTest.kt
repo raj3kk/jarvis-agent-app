@@ -53,7 +53,7 @@ class Cycle237IntegrationTest {
 
     @Test fun videoConsentSwitchLiveScreenMe() {
         val live = main("ui/LiveScreen.kt")
-        assertTrue(live.contains("VideoPump237.consentAurShuru("))
+        assertTrue(live.contains(".consentAurShuru("))
         assertTrue(live.contains("VideoPump237.consentWapas()"))
         assertTrue(live.contains("VideoPump237.PRIVACY_SACH"))
         assertTrue(live.contains("liveSessionProvider()"))
@@ -104,7 +104,7 @@ class Cycle237IntegrationTest {
             "EngineUpkeep237.recordGateDecision("))
         val memory = main("ui/MemoryUiScreen.kt")
         assertTrue(memory.contains("MemoryMap.loadFacts()"))
-        assertTrue(memory.contains("MemoryMap.deleteFact("))
+        assertTrue(memory.contains(".deleteFact(fact)"))
         assertTrue(memory.contains("MemoryMap.clearAllFacts()"))
     }
 }

@@ -206,6 +206,10 @@ class Cycle237L3Test {
         assertTrue(guestFail.contains("bharosa mat karo"))
         assertTrue(EkStrip236.profileFailSachLine(
             "login", "default", true).contains("nahi milega"))
+        val loginNoMulti = EkStrip236.profileFailSachLine(
+            "login", "default", false)
+        assertTrue(loginNoMulti.contains("ek hi jar"))
+        assertFalse(loginNoMulti.contains("roka gaya"))
     }
 
     @Test fun callerWiringJobEngineCookie() {

@@ -30,12 +30,11 @@ import com.jarvis.autonomous.voice.SwaraTtsClient
  * per-message approval, and only then does [postChatReply] call
  * `liveChat/messages.insert`.
  *
- * Token (deferred, honest): [tokenProvider] is null today — the
- * hub has no YouTube OAuth scope and the GCP project has no
- * YouTube Data API v3 enabled (research L0 step 2b). Until that
- * lands, [startPolling] reports NOT_CONFIGURED and no network
- * call is made. The poller, parser, dedupe, throttle and reply
- * code are real; only the credential is missing.
+ * Token sach (2.3.7 checker minor fix): [tokenProvider]
+ * [wireTokenProvider] se encrypted store par wire hai; user
+ * ne setup nahi kiya to token null aur [startPolling]
+ * NOT_CONFIGURED sach bolta hai, network call nahi. Token
+ * kabhi show/log nahi.
  */
 object LiveChatCoordinator {
 

@@ -259,11 +259,28 @@ object BlockedRun237 {
                 it.startedAtMs == startedAtMs
         }
         if (!hasRunning && okIdx >= 0) {
+            // CI 50603500917 root: premature OK ne failureStreak
+            // 0 kar diya tha; BLOCKED safalta nahi hai, isliye
+            // streak is record se pehle ke trailing FAILED
+            // history se dobara ginno (OK-reset wapas). History
+            // cap se bahar ka purana streak wapas nahi aa sakta
+            // — seema naam se, jhootha number nahi banega.
+            var streak = 0
+            for (i in okIdx - 1 downTo 0) {
+                when (auto.runs[i].outcome) {
+                    AutomationStore.RunOutcome.FAILED -> streak++
+                    AutomationStore.RunOutcome.OK -> break
+                    // BLOCKED/RUNNING streak nahi badalte
+                    // (applyFinishRun hisaab same).
+                    else -> Unit
+                }
+            }
             return existing.map {
                 if (it.id != automationId) it else it.copy(
                     runs = it.runs.toMutableList()
                         .also { runs -> runs[okIdx] = run },
                     lastError = run.detail,
+                    failureStreak = streak,
                 )
             }
         }

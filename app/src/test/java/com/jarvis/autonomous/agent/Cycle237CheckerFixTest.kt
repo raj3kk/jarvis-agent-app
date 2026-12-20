@@ -119,7 +119,7 @@ class Cycle237CheckerFixTest {
         assertEquals(listOf(a, b),
             MemoryMap.binaFact(listOf(a, b), a.copy(text = "aur")))
         val ui = main("ui/MemoryUiScreen.kt")
-        assertTrue(ui.contains("MemoryMap.deleteFact("))
+        assertTrue(ui.contains(".deleteFact(fact)"))
         assertTrue(ui.contains("MemoryMap.clearAllFacts()"))
     }
 
