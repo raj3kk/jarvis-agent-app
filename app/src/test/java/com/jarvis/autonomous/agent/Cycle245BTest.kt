@@ -138,7 +138,10 @@ class Cycle245BTest {
     @Test fun supportJawabRastaHubTicketSach() {
         val sach = Support240.sachLine()
         assertTrue(sach.contains("hub support ticket"))
-        assertTrue(sach.contains("login"))
+        // 2.4.5 confirmation: email jawab vaada code se
+        // bada tha, jawab hub page 'Mere ticket' sach.
+        assertTrue(sach.contains("Mere ticket"))
+        assertFalse(sach.contains("email par milega"))
         assertTrue(sach.contains("48 ghante ka vaada"))
         assertTrue(sach.contains("nahi"))
         val saved = Support239.sachStatus(
