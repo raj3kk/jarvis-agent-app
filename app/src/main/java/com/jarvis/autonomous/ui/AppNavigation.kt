@@ -97,7 +97,7 @@ val APP_SECTION_GROUPS: List<Pair<String, List<Int>>> = listOf(
     "Browser & Live" to listOf(5, 14),
     "Seekhna & Yaad" to listOf(3, 9, 10, 20),
     "Phone" to listOf(12, 16, 11),
-    "System" to listOf(1, 2, 6, 7, 8, 29, 30)
+    "System" to listOf(1, 2, 6, 7, 8, 29, 31)
 )
 
 val APP_SECTIONS: List<AppSection> = listOf(

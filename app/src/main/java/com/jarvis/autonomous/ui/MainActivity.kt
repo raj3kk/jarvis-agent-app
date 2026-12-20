@@ -4642,13 +4642,24 @@ fun AiBrainSettingsScreen(
                             putExtra("key_greeting", true)
                         }
                     }
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                        aiBrainContext.startForegroundService(liveIntent)
-                    } else {
-                        aiBrainContext.startService(liveIntent)
+                    // Checker B2-bacha: FGS start rok par
+                    // crash nahi, sach banner.
+                    val liveShuru = runCatching {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            aiBrainContext.startForegroundService(liveIntent)
+                        } else {
+                            aiBrainContext.startService(liveIntent)
+                        }
+                    }.isSuccess
+                    if (!liveShuru) {
+                        saveBanner = com.jarvis.autonomous.agent
+                            .GeminiBaat242.liveStartFailLine()
                     }
                 }
-                saveBanner = "Settings Saved & Applied Successfully ✅"
+                if (saveBanner.isEmpty() ||
+                    !saveBanner.contains("Live abhi shuru nahi")) {
+                    saveBanner = "Settings Saved & Applied Successfully ✅"
+                }
             },
             modifier = Modifier.fillMaxWidth(),
             colors = ButtonDefaults.buttonColors(containerColor = JarvisTheme.Primary)

@@ -54,9 +54,9 @@ fun GeminiKeyCard242(prefs: JarvisPreferences) {
     val context = LocalContext.current
     var keyText by remember { mutableStateOf("") }
     var dikhao by remember { mutableStateOf(false) }
-    var keyConsent by remember {
-        mutableStateOf(prefs.apiKey.isNotBlank())
-    }
+    // Checker M5: consent har nayi key par khud tick —
+    // purani key lagi hona consent saboot nahi.
+    var keyConsent by remember { mutableStateOf(false) }
     var keyLagi by remember {
         mutableStateOf(prefs.apiKey.isNotBlank())
     }
