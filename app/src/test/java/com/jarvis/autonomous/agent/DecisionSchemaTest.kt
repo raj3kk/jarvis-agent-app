@@ -65,7 +65,9 @@ class DecisionSchemaTest {
             "risk", "effect", "deleteScope",
             "handReason", "delegateTask", "planText",
             // Cafe 1: CAFE op/person/service/args.
-            "cafeOp", "cafePerson", "cafeService", "cafeArgs"
+            "cafeOp", "cafePerson", "cafeService", "cafeArgs",
+            // 2.3.5: SWIPE dusra kinara.
+            "endX", "endY"
         )
         assertEquals(expected.size, props.length())
         for (field in expected) {
