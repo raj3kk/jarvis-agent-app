@@ -38,6 +38,19 @@ object LoginGate238 {
         else Faisla.OPEN_SIGNIN_ONCE
     }
 
+    /** Checker re-gate residual bypass jad-band: login human
+     * atka to bache raste me login kabhi nahi bachega — chahe
+     * guest alternative quota fail ho, khaali (empty) jawab de,
+     * ya remaining kram me login guest se pehle khada ho.
+     * Caller BrainAdapter har kadam (TRY_ALTERNATIVE, empty,
+     * failure, loop-top) par yahi filter lagata hai. */
+    fun bacheRaste(
+        remaining: List<BrainAttempt>,
+        humanLoginAtka: Boolean,
+    ): List<BrainAttempt> =
+        if (humanLoginAtka) remaining.filter { it.mode == "guest" }
+        else remaining
+
     fun sachLine(f: Faisla): String = when (f) {
         Faisla.TRY_ALTERNATIVE ->
             "Login wala rasta atka bhai — bina login wala dusra rasta khud try kar raha hoon."

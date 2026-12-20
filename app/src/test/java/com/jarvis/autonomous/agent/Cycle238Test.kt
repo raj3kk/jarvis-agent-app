@@ -39,6 +39,20 @@ class Cycle238Test {
                 "Captcha dobara aaya bhai", false))
     }
 
+    @Test fun bacheRasteLoginHumanBaadLoginKabhiNahi() {
+        // Kram me login guest se pehle ho tab bhi hatao.
+        val remaining = listOf(
+            BrainAttempt("chatgpt", "login"),
+            BrainAttempt("chatgpt", "guest"))
+        assertEquals(listOf(BrainAttempt("chatgpt", "guest")),
+            LoginGate238.bacheRaste(remaining, humanLoginAtka = true))
+        assertEquals(remaining,
+            LoginGate238.bacheRaste(remaining, humanLoginAtka = false))
+        assertTrue(LoginGate238.bacheRaste(
+            listOf(BrainAttempt("chatgpt", "login")),
+            humanLoginAtka = true).isEmpty())
+    }
+
     @Test fun parkSePehleRetryHelperAlternative() {
         assertEquals(Park238.Kadam.ALTERNATIVE,
             Park238.aglaKadam(1, false, true, humanChahiye = true))

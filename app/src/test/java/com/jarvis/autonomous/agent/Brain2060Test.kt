@@ -236,6 +236,216 @@ class Brain2060Test {
         assertEquals(0, signin)
     }
 
+    @Test fun loginHumanGuestEmptyDusraLoginNahi() = runBlocking {
+        // Checker re-gate residual bypass: guest alternative
+        // khaali (empty) jawab de to purana filter chalta hi
+        // nahi tha aur chatgpt/login chal padta tha.
+        var signin = 0
+        val fake = ScriptTransport { p, m ->
+            when {
+                p == "geminisdk" -> "quota_exceeded"
+                p == "gemini" && m == "login" -> "human"
+                p == "gemini" && m == "guest" -> "empty"
+                p == "chatgpt" && m == "login" -> "human"
+                else -> "ok"
+            }
+        }
+        val out = BrainAdapter(fake, { BrainLaneProvider.AUTO },
+            { BrainMode.AUTO }, timeoutOverrideMs = 5000,
+            loggedIn = { true }, onLoginNeeded = { signin++ })
+            .run(BrainWork.CHAT, "hi")
+        assertTrue(out is BrainOutcome.Success)
+        assertFalse(fake.calls.contains("chatgpt/login"))
+        assertEquals(0, signin)
+    }
+
+    @Test fun loginHumanGuestEmptySabKhatmSigninEkBaar() = runBlocking {
+        // Guest alternative empty + baki guest bhi empty:
+        // dusra login kabhi nahi, signin sirf ek baar.
+        var signin = 0
+        val fake = ScriptTransport { p, m ->
+            when {
+                p == "geminisdk" -> "quota_exceeded"
+                p == "gemini" && m == "login" -> "human"
+                m == "guest" -> "empty"
+                else -> "human"
+            }
+        }
+        val out = BrainAdapter(fake, { BrainLaneProvider.AUTO },
+            { BrainMode.AUTO }, timeoutOverrideMs = 5000,
+            loggedIn = { true }, onLoginNeeded = { signin++ })
+            .run(BrainWork.CHAT, "hi")
+        assertTrue(out is BrainOutcome.Failure)
+        assertEquals("human_required", (out as BrainOutcome.Failure).code)
+        assertFalse(fake.calls.contains("chatgpt/login"))
+        assertEquals(1, signin)
+    }
+
+    @Test fun loginHumanGuestBadRequestRetryDusraLoginNahi() = runBlocking {
+        // Checker re-gate FAIL: guest alternative bad_request
+        // par run() fresh autoLoop chalata tha, flag reset,
+        // chatgpt/login pehla attempt ban jata tha (prompt
+        // >120 chars). Ab flag run-scope hai.
+        var signin = 0
+        var geminiGuestCalls = 0
+        val fake = ScriptTransport { p, m ->
+            when {
+                p == "geminisdk" -> "quota_exceeded"
+                p == "gemini" && m == "login" -> "human"
+                // Pehli baar bad_request (retry trigger), retry
+                // me wahi guest ok — success + no-login dono saboot.
+                p == "gemini" && m == "guest" ->
+                    if (++geminiGuestCalls == 1) "bad_request" else "ok"
+                p == "chatgpt" && m == "login" -> "human"
+                else -> "ok"
+            }
+        }
+        val lamba = "bhai ye lamba sawal hai ".repeat(10)
+        val out = BrainAdapter(fake, { BrainLaneProvider.AUTO },
+            { BrainMode.AUTO }, timeoutOverrideMs = 5000,
+            loggedIn = { true }, onLoginNeeded = { signin++ })
+            .run(BrainWork.CHAT, lamba)
+        assertTrue(out is BrainOutcome.Success)
+        assertFalse(fake.calls.contains("chatgpt/login"))
+        assertEquals(0, signin)
+    }
+
+    @Test fun parallelRaceFlagBaadLoginStartNahi() = runBlocking {
+        // Checker round-3 race: tukda-B login chun kar
+        // retry-wait me soya, tukda-A human se flag set,
+        // B jaag kar login start na kare.
+        val calls = java.util.Collections.synchronizedList(
+            mutableListOf<String>())
+        val releaseB = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val bSleeperEntered =
+            kotlinx.coroutines.CompletableDeferred<Unit>()
+        val sleeperCalls = java.util.concurrent.atomic.AtomicInteger(0)
+        val fake = object : BrainTransport {
+            override fun chat(provider: String, mode: String,
+                prompt: String, cb: BrainCallback) {
+                val tukda = if (prompt.contains("tukdaA")) "A" else "B"
+                calls.add("$tukda:$provider/$mode")
+                when {
+                    provider == "geminisdk" && tukda == "A" ->
+                        Thread {
+                            // Timing nahi, latch: A tabhi aage
+                            // jab B sleeper me ghus chuka ho.
+                            kotlinx.coroutines.runBlocking {
+                                bSleeperEntered.await() }
+                            cb.onError("quota_exceeded", "seema")
+                        }.start()
+                    provider == "geminisdk" ->
+                        cb.onError("quota_exceeded", "seema")
+                    provider == "gemini" && mode == "login" &&
+                        tukda == "A" -> cb.onHumanRequired("login karo")
+                    provider == "gemini" && mode == "guest" &&
+                        tukda == "A" -> {
+                        releaseB.complete(Unit)
+                        cb.onResult(mapOf("reply" to "jawab A"))
+                    }
+                    mode == "login" -> cb.onHumanRequired("login karo")
+                    else -> cb.onResult(mapOf("reply" to "jawab $tukda"))
+                }
+            }
+            override fun image(provider: String, mode: String,
+                prompt: String, cb: BrainCallback) =
+                chat(provider, mode, prompt, cb)
+            override fun video(prompt: String, cb: BrainCallback) =
+                chat("flow", "login", prompt, cb)
+            override fun decide(trigger: String, context: String,
+                cb: BrainCallback) = chat("auto", "guest", trigger, cb)
+            override fun chatWithFiles(provider: String, mode: String,
+                prompt: String, files: List<Pair<String, ByteArray>>,
+                cb: BrainCallback) = chat(provider, mode, prompt, cb)
+            override fun chatWithFilesGuest(prompt: String,
+                files: List<Pair<String, ByteArray>>,
+                cb: BrainCallback) =
+                chat("aimode", "guest", prompt, cb)
+        }
+        val out = BrainAdapter(fake, { BrainLaneProvider.AUTO },
+            { BrainMode.AUTO }, loggedIn = { true },
+            sleeper = {
+                if (sleeperCalls.incrementAndGet() == 1) {
+                    bSleeperEntered.complete(Unit)
+                    releaseB.await()
+                }
+            }).runParallel(
+                BrainWork.CHAT, listOf("tukdaA sawal", "tukdaB sawal"))
+        assertTrue(out is BrainOutcome.Success)
+        assertFalse(calls.contains("B:gemini/login"))
+        assertFalse(calls.contains("B:chatgpt/login"))
+    }
+
+    @Test fun parallelAtomicGuardCheckpointRace() =
+        runBlocking(kotlinx.coroutines.Dispatchers.Default) {
+        // Checker round-5: B pre-check pass karke checkpoint
+        // (disk-write window) me ruka, A flag set kare, phir
+        // B dispatch — atomic guard login start roke. Bina
+        // lock wale code par B login dispatch karke fail hoga.
+        val calls = java.util.Collections.synchronizedList(
+            mutableListOf<String>())
+        val bCheckpointEntered =
+            kotlinx.coroutines.CompletableDeferred<Unit>()
+        val releaseB = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val bBlocked = java.util.concurrent.atomic.AtomicBoolean(false)
+        val fake = object : BrainTransport {
+            override fun chat(provider: String, mode: String,
+                prompt: String, cb: BrainCallback) {
+                val tukda = if (prompt.contains("tukdaA")) "A" else "B"
+                calls.add("$tukda:$provider/$mode")
+                when {
+                    provider == "geminisdk" && tukda == "A" ->
+                        Thread {
+                            kotlinx.coroutines.runBlocking {
+                                bCheckpointEntered.await() }
+                            cb.onError("quota_exceeded", "seema")
+                        }.start()
+                    provider == "geminisdk" ->
+                        cb.onError("quota_exceeded", "seema")
+                    provider == "gemini" && mode == "login" &&
+                        tukda == "A" -> cb.onHumanRequired("login karo")
+                    provider == "gemini" && mode == "guest" &&
+                        tukda == "A" -> {
+                        releaseB.complete(Unit)
+                        cb.onResult(mapOf("reply" to "jawab A"))
+                    }
+                    mode == "login" -> cb.onHumanRequired("login karo")
+                    else -> cb.onResult(mapOf("reply" to "jawab $tukda"))
+                }
+            }
+            override fun image(provider: String, mode: String,
+                prompt: String, cb: BrainCallback) =
+                chat(provider, mode, prompt, cb)
+            override fun video(prompt: String, cb: BrainCallback) =
+                chat("flow", "login", prompt, cb)
+            override fun decide(trigger: String, context: String,
+                cb: BrainCallback) = chat("auto", "guest", trigger, cb)
+            override fun chatWithFiles(provider: String, mode: String,
+                prompt: String, files: List<Pair<String, ByteArray>>,
+                cb: BrainCallback) = chat(provider, mode, prompt, cb)
+            override fun chatWithFilesGuest(prompt: String,
+                files: List<Pair<String, ByteArray>>,
+                cb: BrainCallback) =
+                chat("aimode", "guest", prompt, cb)
+        }
+        val out = BrainAdapter(fake, { BrainLaneProvider.AUTO },
+            { BrainMode.AUTO }, loggedIn = { true }, sleeper = {},
+            onCheckpoint = { cp ->
+                if (cp != null && cp.goal.contains("tukdaB") &&
+                    cp.attempt == 2 &&
+                    bBlocked.compareAndSet(false, true)) {
+                    bCheckpointEntered.complete(Unit)
+                    kotlinx.coroutines.runBlocking {
+                        kotlinx.coroutines.withTimeout(10_000) {
+                            releaseB.await() } }
+                }
+            }).runParallel(
+                BrainWork.CHAT, listOf("tukdaA sawal", "tukdaB sawal"))
+        assertTrue(out is BrainOutcome.Success)
+        assertFalse(calls.contains("B:gemini/login"))
+        assertFalse(calls.contains("B:chatgpt/login"))
+    }
+
     @Test fun badRequestParSaareProviderNahiGhume() = runBlocking {
         val fake = ScriptTransport { _, _ -> "bad_request" }
         val out = BrainAdapter(fake, { BrainLaneProvider.AUTO }, { BrainMode.AUTO },
