@@ -853,6 +853,13 @@ class JarvisJobEngine(private val ctx: Context) {
         // Captcha243.faisla se alag branch lega, page par
         // chupke aage nahi badhega (fail-closed).
         // 'text'/'unknown' dono jagah CAPTCHA faisla hai.
+        // 2.4.5: markersThik asal caller — marker soochi adhoori
+        // ho (JS badla/kata) to eval hi nahi, jaanch-fail
+        // fail-closed; adhoori soochi par "none" jhooth nahi.
+        if (!JobCaptcha244.markersThik(CAPTCHA_CHECK_JS)) {
+            return com.jarvis.autonomous.agent.Captcha242
+                .hitSach(null)
+        }
         val raw = runCatching { evalJs(wv, CAPTCHA_CHECK_JS, 8000) }.getOrNull()
         return com.jarvis.autonomous.agent.Captcha242
             .hitSach(raw?.let { decodeJsResult(it) })
@@ -1439,6 +1446,12 @@ class JarvisJobEngine(private val ctx: Context) {
                     throw JobFailed(
                         "session_expired: no session cookies for $loginUrl — " +
                             "user ko pehle login karna hoga (Browser tab me)." +
+                            // 2.4.5: sachLineFor asal caller — usi
+                            // profile jar ki haalat login-fail line
+                            // me hi dikhe (guest fail login ko,
+                            // login fail guest ko na mitaye).
+                            " Jar haalat: " +
+                            JarvisCookieLogin.sachLineFor(jobProfile) +
                             " (Auto-login: ${AutoLoginDriver.hintLine(outcome)})"
                     )
                 }

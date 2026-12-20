@@ -926,6 +926,10 @@ fun LiveScreen() {
                     }
                     if (ytMeta.has) {
                         OutlinedButton(onClick = {
+                            // 2.4.5 B: token gaya to chat
+                            // polling bhi band — warna error
+                            // loop + "chat live" jhooth.
+                            LiveChatCoordinator.stopPolling()
                             YouTubeTokenStore.clear(context)
                             ytMeta = YouTubeTokenStore.meta(context)
                             message = "YouTube disconnect ho gaya. Google account se revoke khud bhi kar sakte ho."
@@ -1033,7 +1037,10 @@ fun LiveScreen() {
                             "Chat API setup nahi hai — GCP me YouTube Data API v3 enable karo aur " +
                                 "`youtube` scope se sign-in karo. Tab tak chat yahan nahi dikhega. " +
                                 (chatStatus.lastError.ifBlank { "" })
-                        LiveChatCoordinator.ChatState.POLLING -> "Chat live hai — comments neeche aayenge."
+                        LiveChatCoordinator.ChatState.POLLING ->
+                            "Chat live hai — comments neeche aayenge." +
+                                if (chatStatus.lastError.isBlank()) ""
+                                else " " + chatStatus.lastError
                         LiveChatCoordinator.ChatState.ERROR ->
                             "Chat error: ${chatStatus.lastError.ifBlank { "unknown" }}"
                         LiveChatCoordinator.ChatState.IDLE -> chatStatus.lastError.ifBlank { "Chat band hai — live chalu hote hi polling shuru hogi." }

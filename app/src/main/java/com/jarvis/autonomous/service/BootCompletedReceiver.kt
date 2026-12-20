@@ -11,6 +11,22 @@ import com.jarvis.autonomous.data.JarvisPreferences
 import com.jarvis.autonomous.data.LocalScheduler
 import com.jarvis.autonomous.shizuku.ShizukuManager
 
+/**
+ * 2.4.5 N4 pure faisla: boot restore ka timeout kinara.
+ * goAsync wala PendingResult ~10s broadcast khidki me band
+ * hona chahiye; runBlocking bina timeout ke atke to process
+ * kill/ANR kinara. Timeout = fail-closed sach line, safal
+ * daava kabhi nahi.
+ */
+internal object Boot245 {
+    const val RESTORE_TIMEOUT_MS: Long = 8_000L
+
+    fun restoreSachLine(result: String?): String =
+        result ?: ("Boot wireless restore timeout " +
+            "(${RESTORE_TIMEOUT_MS}ms) — band kiya bhai, " +
+            "safal daava nahi (fail-closed partial sach).")
+}
+
 class BootCompletedReceiver : BroadcastReceiver() {
     /**
      * 1.4.10 (Step 5) BOOT confirmation: the receiver starts the
@@ -134,7 +150,15 @@ class BootCompletedReceiver : BroadcastReceiver() {
                 }
                 // (b)+(c) Wireless restore + helper restart.
                 if (phoneState.paired) {
+                    // 2.4.5 N4: runBlocking sirf is bg thread par
+                    // (main thread kabhi nahi) AUR timeout ke
+                    // saath — attempt atke to goAsync khidki ke
+                    // andar fail-closed band, pending.finish()
+                    // finally me pakka.
                     val result = kotlinx.coroutines.runBlocking {
+                        kotlinx.coroutines.withTimeoutOrNull(
+                            Boot245.RESTORE_TIMEOUT_MS
+                        ) {
                         com.jarvis.autonomous.shell.WirelessDebugRestore.attempt(
                             context = context,
                             paired = true,
@@ -163,9 +187,13 @@ class BootCompletedReceiver : BroadcastReceiver() {
                                 }
                             }
                         )
+                        }
                     }
                     com.jarvis.autonomous.data.JarvisStateRepository.addDiagnostic(
-                        "phone-control", "BOOT_RESTORE", "Boot wireless restore: $result"
+                        "phone-control", "BOOT_RESTORE",
+                        "Boot wireless restore: " +
+                            Boot245.restoreSachLine(
+                                result?.toString())
                     )
                 }
             } catch (e: Exception) {

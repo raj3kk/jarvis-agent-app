@@ -415,19 +415,35 @@ fun LicenceScreen() {
                                 java.text.SimpleDateFormat(
                                     "yyyy-MM-dd HH:mm", java.util.Locale.US)
                                     .format(java.util.Date()))
-                            prefs.edit().putString("support_sandesh_238", supportText).apply()
+                            // 2.4.5 B: save commit+read-back
+                            // verify — apply par "save ho
+                            // gaya" bina saboot tha.
+                            val saveHua = prefs.edit()
+                                .putString("support_sandesh_238", supportText)
+                                .commit() &&
+                                prefs.getString(
+                                    "support_sandesh_238", null) ==
+                                    supportText
                             supportStatus = Support239.sachStatus(
-                                backendJawabAaya = false, saveHua = true)
+                                backendJawabAaya = false,
+                                saveHua = saveHua)
                             val send = Intent(Intent.ACTION_SEND).apply {
                                 type = "text/plain"
                                 putExtra(Intent.EXTRA_SUBJECT,
                                     "Jarvis support")
                                 putExtra(Intent.EXTRA_TEXT, sandesh)
                             }
-                            runCatching {
+                            // 2.4.5 B: chooser khule hi na
+                            // to bheja nahi gaya — sach line,
+                            // "Share dabao" jhooth nahi.
+                            val shareKhula = runCatching {
                                 context.startActivity(
                                     Intent.createChooser(
                                         send, "Support sandesh bhejo"))
+                            }.isSuccess
+                            if (!shareKhula) {
+                                supportStatus =
+                                    Support240.shareFailLine(saveHua)
                             }
                         }) { Text("Save + Share se bhejo") }
                 }

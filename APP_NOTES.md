@@ -1,5 +1,45 @@
 # APP_NOTES — Jarvis
 
+## 2.4.5-PRO (vc195) — caller-dead jad + R7 + kinare (2026-12-21)
+Delivered != phone-verified. Install OVER 2.4.4, kabhi
+uninstall nahi. partial naam se, zero claim nahi.
+- A4+N3 canvasTapAllowed asal caller engine me (canvas
+  sensitive payment par band) + tap_screen snapshot race
+  fresh jaanch fail-closed. Battery240 pollChale asal
+  caller stall-poll me (idle+screen band poll nahi;
+  screenParHai default kinara partial). sachLineFor +
+  markersThik asal caller. N4 boot runBlocking timeout
+  8s fail-closed. STOP hadWork live-tool/fallback ginti
+  pehle capture, STOP_TASK live tool asal cancel.
+  Bounce dedupe pura text (hash takraav drop band).
+- A3 YouTube: galat manual chatId fail-closed (dusri
+  chat nahi padhega), postChatReply galat chatId/token
+  par API nahi, disconnect polling band, GCP kadam
+  screen par; partial naam se: GCP setup user ka,
+  Gemini tap stream phone-proof baki. Support: hub
+  /support ticket jawab login email, in-app jawab
+  backend abhi nahi partial naam se, share-fail sach,
+  save commit+read-back. Swara fallback sach (2 speak caller;
+  ginati 32 file/245 hit, simatna baki partial), selling skill ginti hub-mel Free 45 kul 84
+  (82 purana gaya), daam 999/2999 kayam.
+- R7 BrowserScreen 5256->4893, helpers alag file 407
+  line sirf move; partial naam se: Engine 19293 aur
+  MainActivity 5850 kaatna baki. Key-card settings-origin
+  wapas rasta (Home button caller partial). Lambe-step
+  watchdog khatm = step shuru nahi Blocked park, aadha
+  kata kaam nahi; partial: blocking OkHttp cancel nahi
+  sunta. Caller-dead vidhi: top-level naam-ginti,
+  test-only ~30, self-only 31, dead-no-ref 1 manifest
+  entry; seema naam-based (comment/string gin sakta
+  hai) — purani 275 token-ginti se alag vidhi, mel
+  naam se partial. Nested popup band+sach kayam,
+  epoch-drain shown!=spoken kinara partial.
+- download hosting user faisla baki, bina haan public
+  nahi. Phone proof naam se baki: key khana, key dala
+  Gemini boli, Achernar, message=awaaz, STOP, checklist
+  89, haath tick, copy, login teen tick + purani list.
+
+
 ## 2.4.4-PRO (vc194) — Confirm2 gate G1-G6 + kinare (2026-12-21)
 Delivered != phone-verified. Install OVER 2.4.3, kabhi
 uninstall nahi. Neeche sab code+pure-test saboot hai,

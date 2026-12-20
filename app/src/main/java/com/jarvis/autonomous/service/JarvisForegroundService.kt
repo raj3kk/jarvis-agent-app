@@ -86,6 +86,33 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
+/**
+ * 2.4.5 pure faisle (Lane A): STOP hadWork aur bounce
+ * double-bol. Engine ka hasWorkToStop live tool job aur
+ * fallback bolna nahi ginata tha — sirf wahi chal raha ho
+ * to hadWork jhootha false, STOP tick/rok-diya line gayab.
+ * Bounce dedupe sirf hashCode par tha — alag line, wahi
+ * hash, 2s ke andar = asal line chupke drop.
+ */
+internal object Stop245 {
+    fun hadWork245(
+        engineWork: Boolean,
+        liveToolActive: Boolean,
+        fallbackBolRaha: Boolean
+    ): Boolean = engineWork || liveToolActive || fallbackBolRaha
+}
+
+internal object Bounce245 {
+    fun isDuplicate245(
+        lastAction: String?, lastText: String?, lastAtMs: Long,
+        action: String, text: String, nowMs: Long,
+        windowMs: Long = 2_000L
+    ): Boolean =
+        lastAction == action && lastText != null &&
+            lastText == text && lastAtMs > 0L &&
+            nowMs - lastAtMs in 0..windowMs
+}
+
 class JarvisForegroundService : Service() {
 
     companion object {
@@ -212,6 +239,9 @@ class JarvisForegroundService : Service() {
         // 2.0.2: duplicate speak-intent guard (launch bounce).
         @Volatile var lastSpeakIntentAction: String? = null
         @Volatile var lastSpeakIntentHash: Int = 0
+        // 2.4.5: pura text bhi — hash takraav par alag line
+        // duplicate keh ke drop na ho (Bounce245).
+        @Volatile var lastSpeakIntentText: String? = null
         @Volatile var lastSpeakIntentAtMs: Long = 0L
     }
 
@@ -249,7 +279,23 @@ class JarvisForegroundService : Service() {
     // above; the engine call is a suspend fun, so it runs in the
     // service scope (never on the main thread).
     private val stallCheckRunnable: Runnable = Runnable {
-        if (::agentEngine.isInitialized) {
+        // 2.4.5 Battery240.pollChale asal caller: idle +
+        // user screen nahi dekh raha = poll kaam band
+        // (checkStalledJobs launch hi nahi). Asal signal:
+        // kaam = live/engine work, dekh = AppDekh241
+        // (MainActivity onResume/onPause), hardcode nahi.
+        // Reschedule kayam taaki kaam shuru hote hi agla
+        // tick poll dobara chalaye (band = kaam, ghadi nahi).
+        val kaamChalRaha = liveActive ||
+            (::agentEngine.isInitialized &&
+                agentEngine.hasWorkToStop())
+        if (::agentEngine.isInitialized &&
+            com.jarvis.autonomous.agent.Battery240.pollChale(
+                kaamChalRaha = kaamChalRaha,
+                userDekhRaha =
+                    com.jarvis.autonomous.agent.AppDekh241
+                        .screenParHai)
+        ) {
             serviceScope.launch {
                 runCatching { agentEngine.checkStalledJobs() }
             }
@@ -1261,6 +1307,18 @@ class JarvisForegroundService : Service() {
             // the old path only cancelled the task, so speech kept
             // playing after the user hit stop.
             onStopTap = {
+                // 2.4.5: hadWork SAB rokne se PEHLE pakdo —
+                // purana kram liveToolJobs cancel ke BAAD
+                // ginata tha aur engine live-tool/fallback-
+                // bolna ginata hi nahi, to sirf wahi chal
+                // raha ho to "rok diya" line gayab (jhootha
+                // hadWork=false).
+                val hadWork = Stop245.hadWork245(
+                    engineWork = agentEngine.hasWorkToStop(),
+                    liveToolActive =
+                        liveToolJobs.values.any { it.isActive },
+                    fallbackBolRaha =
+                        fallbackSpeakChalRaha.get() > 0)
                 voiceManager.stopSpeaking("HUD stop")
                 // 2.3.5: HUD STOP Live ke chalte tool job bhi
                 // asal cancel kare (sirf task nahi).
@@ -1271,7 +1329,6 @@ class JarvisForegroundService : Service() {
                 // hasWorkToStop BEFORE the cancel: when work was
                 // stopped but no Executor command ran (so the bus
                 // speaks no CANCELLED line), speak "rok diya".
-                val hadWork = agentEngine.hasWorkToStop()
                 val hadExecutor = agentEngine.cancelActiveTask("Stopped from Floating HUD.")
                 if (hadWork && !hadExecutor) {
                     // 2.1.3 G3 stop summary + takeover-resume ask.
@@ -1823,9 +1880,10 @@ class JarvisForegroundService : Service() {
                     GeminiBaat242.EXTRA_SPEAK_ORIGIN))
         if (speakIntentText != null && dedupeChale) {
             val nowMs = System.currentTimeMillis()
-            if (com.jarvis.autonomous.agent.PhoneReport2020Policy.isDuplicateSpeakIntent(
-                    lastSpeakIntentAction, lastSpeakIntentHash, lastSpeakIntentAtMs,
-                    intent?.action ?: "", speakIntentText.hashCode(), nowMs
+            if (Bounce245.isDuplicate245(
+                    lastSpeakIntentAction, lastSpeakIntentText,
+                    lastSpeakIntentAtMs,
+                    intent?.action ?: "", speakIntentText, nowMs
                 )
             ) {
                 JarvisStateRepository.addDiagnostic(
@@ -1836,6 +1894,7 @@ class JarvisForegroundService : Service() {
             }
             lastSpeakIntentAction = intent?.action
             lastSpeakIntentHash = speakIntentText.hashCode()
+            lastSpeakIntentText = speakIntentText
             lastSpeakIntentAtMs = nowMs
         }
         when (intent?.action) {
@@ -2425,7 +2484,16 @@ class JarvisForegroundService : Service() {
                 // stopSpeaking se epoch badla. Live ki
                 // awaaz is STOP se nahi rukti, isliye
                 // liveActive par bol-roka tick nahi.
-                val hadWork = agentEngine.hasWorkToStop()
+                // 2.4.5: engine ke alawa live tool job +
+                // fallback bolna bhi asal kaam hai — warna
+                // hadWork jhootha false aur STOP tick sach
+                // kaam rukne par bhi nahi (ya ulta daava).
+                val hadWork = Stop245.hadWork245(
+                    engineWork = agentEngine.hasWorkToStop(),
+                    liveToolActive =
+                        liveToolJobs.values.any { it.isActive },
+                    fallbackBolRaha =
+                        fallbackSpeakChalRaha.get() > 0)
                 val asalBolRahaTha = !liveActive &&
                     fallbackSpeakChalRaha.get() > 0
                 val epochPehle = fgsSpeakEpoch
@@ -2434,6 +2502,11 @@ class JarvisForegroundService : Service() {
                 // 2.3.7 L2: game loop ek-tap STOP par turant band.
                 com.jarvis.autonomous.agent.GameLoopRunner237
                     .bandKaro()
+                // 2.4.5: hadWork me gina live tool kaam asal
+                // roko bhi (HUD STOP parity) — ginti sach,
+                // rokna bhi sach, warna tick jhooth bolega.
+                liveToolJobs.values.forEach { it.cancel() }
+                liveToolJobs.clear()
                 TapCursorOverlay.hideAll(this)
                 voiceManager.stopSpeaking("user STOP_TASK")
                 val bolRahaTha = GeminiBaat242

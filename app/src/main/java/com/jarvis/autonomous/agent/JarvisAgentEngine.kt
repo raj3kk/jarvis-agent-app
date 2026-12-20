@@ -394,7 +394,15 @@ class JarvisAgentEngine(
         // 2.3.5 game canvas: element khaali ho par game mode ho
         // to tap chalega (ek tap, verify-label par dobara tap
         // nahi — game me double-tap galat hota hai).
-        val canvasGame = preSnapshot.elements.isEmpty() && gameMode235
+        // 2.4.5 A4+N3: canvasTapAllowed asal caller — sensitive
+        // payment prompt par canvas tap bhi band (fail-closed).
+        val canvasGame = preSnapshot.elements.isEmpty() &&
+            LiveHaathPolicy.canvasTapAllowed(
+                gameMode = gameMode235,
+                elementsEmpty = true,
+                inBounds = true,
+                sensitive = preSnapshot.hasSensitivePaymentPrompt
+            )
         if (preSnapshot.elements.isEmpty() && !canvasGame) {
             return ActionResult(
                 false,
@@ -809,8 +817,31 @@ class JarvisAgentEngine(
                                 if (args.optBoolean("game", false)) {
                                     gameMode235 = true
                                 }
-                                val ok = acc.tapCoordinates(px, py)
+                                // 2.4.5 A4+N3 snapshot race: tap se
+                                // turant pehle fresh snapshot, screen
+                                // badli ho to purane par tap nahi.
+                                // Sensitive approval upar ho chuka,
+                                // isliye yahan sensitive=false.
+                                val fresh245 = runCatching {
+                                    acc.captureScreenSnapshot()
+                                }.getOrNull()
+                                val tapAllowed245 = snap != null &&
+                                    LiveHaathPolicy.canvasTapFaisla245(
+                                        gameMode = gameMode235,
+                                        elementsEmpty = snap.elements.isEmpty(),
+                                        inBounds = true,
+                                        sensitive = false,
+                                        snapshotPackage = snap.packageName,
+                                        freshPackage = fresh245?.packageName,
+                                        freshElementsEmpty = fresh245?.elements?.isEmpty()
+                                    )
+                                val ok = tapAllowed245 &&
+                                    acc.tapCoordinates(px, py)
                                 if (ok) "OK: tap lag gaya bhai ($nx,$ny)."
+                                else if (!tapAllowed245)
+                                    "ERROR: screen badal gayi bhai, " +
+                                        "purani jagah tap nahi kiya — " +
+                                        "screen dekh kar dobara bolo."
                                 else "ERROR: tap nahi laga bhai — " +
                                     "screen dekh kar dobara bolo."
                             }

@@ -78,8 +78,9 @@ object Token241 {
         "Sach partial bhai: YouTube token phone ke surakshit " +
             "store me hi hai (hub lane abhi nahi, token kabhi " +
             "show/log nahi); chat jawab fallback awaaz se " +
-            "stream me bolta hai, Gemini Live awaaz seedha " +
-            "stream me abhi nahi jati. GCP setup tumhara hai."
+            "stream me bolta hai, Gemini Live awaaz tap se " +
+            "stream me ja sakti hai jab Live aur stream dono " +
+            "chalein (phone proof baki). GCP setup tumhara hai."
 }
 
 /** R1 profile fail-closed dono taraf: MULTI_PROFILE ho aur

@@ -100,6 +100,93 @@ import java.util.concurrent.TimeUnit
  * message, never a crash. Supabase/Vercel direct calls STAY
  * (user's own projects).
  */
+/**
+ * 2.4.5 Lane C — lambe-step profile/timeout kinara
+ * (pure faisla, executeStepTimed asal caller hai).
+ * Jad (audit): remaining watchdog khatm hone par bhi
+ * coerceAtLeast(1_000) se step 1 second CHAL jata tha —
+ * gate ka intezaar samay kha jaye ya extension-retry
+ * timeout ke baad aaye, aadha side-effect (send/push)
+ * ho ke Failed "atak gaya" jhooth banta tha, retry par
+ * dobara chal sakta tha. Lambe kind (browser job,
+ * delegate, deploy) minute-14 par shuru ho to 1 minute
+ * me beech se kata, Failed + fix-retry wahi kata kaam
+ * dobara chalata tha. Ab: watchdog khatm = step shuru
+ * hi nahi (Blocked park, continuable); lambe kind ko
+ * profile se kam samay bacha ho to shuru hi nahi (park,
+ * aadha kata kaam nahi); beech me timeout = Failed
+ * sach line aadha-hua-sakta-hai ke saath.
+ * Partial naam se: blocking call (OkHttp execute)
+ * cancellation nahi sunta — apne readTimeout (45s) tak
+ * peeche chal sakta hai; wall-clock watchdog hai
+ * (TaskBudget), ghadi badle to kinara wahi rahega.
+ * Stuck-check heartbeat step ke andar nahi hai —
+ * timeout hi ek jaanch hai, ye partial hai.
+ */
+object LambeStep245 {
+
+    enum class Faisla { SHURU, WATCHDOG_KHATM, LAMBE_KAM_SAMAY }
+
+    /** Lambe kind ka kam-se-kam profile samay (ms).
+     *  Aam kind 0 — unpar floor nahi, purana vyavhaar. */
+    fun profileMinMs(kind: String): Long = when (kind) {
+        "BROWSER_JOB", "DELEGATE", "HIDDEN_DISPLAY_RUN" ->
+            90_000L
+        "VERCEL_DEPLOY" -> 60_000L
+        "GITHUB_PUSH", "SUPABASE_TABLES", "DRIVE_UPLOAD" ->
+            45_000L
+        "BUILD" -> 30_000L
+        else -> 0L
+    }
+
+    /** Asal floor: profile, par kul watchdog ke teesre
+     *  hisse se zyada kabhi nahi — chhota watchdog ho to
+     *  lambe step hamesha park na ho jaye. */
+    fun floorMs(kind: String, watchdogTotalMs: Long): Long =
+        minOf(profileMinMs(kind),
+            (watchdogTotalMs / 3L).coerceAtLeast(0L))
+
+    fun remainingMs(
+        watchdogMinutes: Int, startedAtMs: Long, nowMs: Long
+    ): Long = watchdogMinutes * 60_000L - (nowMs - startedAtMs)
+
+    fun faisla(
+        kind: String, remainingMs: Long,
+        watchdogTotalMs: Long
+    ): Faisla = when {
+        remainingMs <= 0L -> Faisla.WATCHDOG_KHATM
+        remainingMs < floorMs(kind, watchdogTotalMs) ->
+            Faisla.LAMBE_KAM_SAMAY
+        else -> Faisla.SHURU
+    }
+
+    fun watchdogKhatmLine(
+        title: String, watchdogMinutes: Int
+    ): String =
+        "'$title' shuru hi nahi kiya bhai — " +
+            "$watchdogMinutes minute ka samay pehle hi " +
+            "khatm ho chuka tha, aadha kaam chalana sahi " +
+            "nahi. Dobara bolo to wahi se aage badhunga."
+
+    fun lambeKamSamayLine(
+        title: String, kind: String,
+        remainingMs: Long, floorMs: Long
+    ): String =
+        "'$title' abhi shuru nahi kiya bhai — ye lambe " +
+            "wala kaam hai ($kind), kam se kam " +
+            "${floorMs / 1000}s chahiye par sirf " +
+            "${remainingMs / 1000}s bacha hai; beech me " +
+            "katne se aadha kaam bigad sakta tha. Dobara " +
+            "bolo to pure samay ke saath chalega."
+
+    fun timeoutLine(title: String, watchdogMinutes: Int): String =
+        "Step ka time khatm ho gaya (watchdog " +
+            "$watchdogMinutes min) — '$title' beech me " +
+            "kata gaya bhai, kaam aadha hua ho sakta " +
+            "hai; dobara chalane se pehle haalat jaanch " +
+            "lena."
+}
+
 class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
 
     private val httpClient = OkHttpClient.Builder()
@@ -1990,11 +2077,43 @@ class AgentPlanExecutor(private val engine: JarvisAgentEngine) {
      * step started at minute 14 gets ~1 min, never a fresh 15.
      */
     private suspend fun executeStepTimed(step: PlanStep, plan: AgentPlan, budget: TaskBudget): StepOutcome {
-        val remainingMs = (budget.watchdogMinutes * 60_000L -
-            (System.currentTimeMillis() - budget.startedAtMs)).coerceAtLeast(1_000L)
+        // 2.4.5 Lane C: 1-second grace wala purana rasta
+        // band — watchdog khatm/lambe-kind kam samay par
+        // step shuru hi nahi, Blocked park (continuable,
+        // fix-attempt nahi jalega, extension-retry bhi
+        // dobara nahi chalayega). Faisla LambeStep245.
+        val watchdogTotalMs = budget.watchdogMinutes * 60_000L
+        val remainingMs = LambeStep245.remainingMs(
+            budget.watchdogMinutes, budget.startedAtMs,
+            System.currentTimeMillis())
+        // Park par fresh budget snapshot: warna resume par
+        // remaining wahi kam/khatm bachta aur wahi park
+        // loop banta (continuable finishPlan wala hi
+        // precedent — fresh 15-min window, user ke
+        // dobara bolne par hi resume hota hai).
+        if (LambeStep245.faisla(
+                step.kind, remainingMs, watchdogTotalMs) !=
+            LambeStep245.Faisla.SHURU) {
+            taskBudget = TaskBudget()
+        }
+        when (LambeStep245.faisla(
+            step.kind, remainingMs, watchdogTotalMs)) {
+            LambeStep245.Faisla.WATCHDOG_KHATM ->
+                return StepOutcome.Blocked(
+                    LambeStep245.watchdogKhatmLine(
+                        step.title, budget.watchdogMinutes))
+            LambeStep245.Faisla.LAMBE_KAM_SAMAY ->
+                return StepOutcome.Blocked(
+                    LambeStep245.lambeKamSamayLine(
+                        step.title, step.kind, remainingMs,
+                        LambeStep245.floorMs(
+                            step.kind, watchdogTotalMs)))
+            LambeStep245.Faisla.SHURU -> Unit
+        }
         return withTimeoutOrNull(remainingMs) { executeStep(step, plan) }
             ?: StepOutcome.Failed(
-                "Step ka time khatm ho gaya (watchdog ${budget.watchdogMinutes} min) — '${step.title}' atak gaya tha."
+                LambeStep245.timeoutLine(
+                    step.title, budget.watchdogMinutes)
             )
     }
 

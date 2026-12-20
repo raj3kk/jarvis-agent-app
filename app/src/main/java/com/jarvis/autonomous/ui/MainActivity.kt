@@ -935,10 +935,63 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-@Composable
 // 1.39.0: TopAppBar is @ExperimentalMaterial3Api in this Material3
 // version (no other file in the app uses it yet, so there was no
 // existing opt-in to follow).
+/**
+ * 2.4.5 Lane C — key-card origin kinara (pure faisla).
+ * Jad (audit): Gemini key card Command (tab 0) + Home
+ * (17) par hai, Settings (2) se card khulne ka raasta hi
+ * nahi tha; drawer se ghum ke aane par wapas ka bharosa
+ * sirf async back-stack par tha. Ab Settings se card
+ * khule to origin yaad (wapas Settings), seedha Command
+ * khule to origin saaf (wapas ka jhootha button nahi).
+ * Origin button-click par turant set hota hai, effect
+ * race nahi. Generic back-stack kayam hai.
+ */
+object KeyCardOrigin245 {
+    const val TAB_COMMAND = 0
+    const val TAB_SETTINGS = 2
+    const val TAB_HOME = 17
+
+    /** Card kholne wala tab hi origin; Command se khula
+     *  to origin nahi (wahi ghar hai). Ajnabi tab null. */
+    fun originAfterOpen(fromTab: Int): Int? =
+        if (fromTab == TAB_SETTINGS || fromTab == TAB_HOME)
+            fromTab else null
+
+    /** Card wale tab (Command) par origin alag ho tabhi
+     *  wapas wahi tab; warna generic back chalega. */
+    fun backTab(origin: Int?, currentTab: Int): Int? =
+        if (currentTab == TAB_COMMAND && origin != null &&
+            origin != TAB_COMMAND) origin else null
+
+    /** Seedha nav (drawer/request) purana origin saaf
+     *  karta hai — card phir Command se khula mana
+     *  jayega. Sirf key-card button origin kayam rakhta
+     *  hai. */
+    fun originAfterNav(
+        origin: Int?, toTab: Int, viaKeyCardButton: Boolean
+    ): Int? = if (viaKeyCardButton) origin else null
+
+    fun wapasLine(origin: Int?): String? = when (origin) {
+        TAB_SETTINGS ->
+            "Key card Settings se khula tha bhai — " +
+                "wapas Settings jaana ho to neeche wala " +
+                "button dabao, Back bhi wahi le jayega."
+        TAB_HOME ->
+            "Key card Home se khula tha bhai — wapas " +
+                "Home jaana ho to neeche wala button " +
+                "dabao, Back bhi wahi le jayega."
+        else -> null
+    }
+
+    fun kholoLine(): String =
+        "Gemini key card kholo (Command par hai bhai) — " +
+            "wapas yahi Settings par aa jaoge"
+}
+
+@Composable
 @OptIn(ExperimentalMaterial3Api::class)
 fun JarvisMainApp(
     onStartVoice: () -> Unit,
@@ -983,6 +1036,11 @@ fun JarvisMainApp(
     }
     var prevTab1980 by remember { mutableIntStateOf(selectedTab) }
     var backNav1980 by remember { mutableStateOf(false) }
+    // 2.4.5 Lane C: key-card origin (Settings/Home se
+    // khula to wapas wahi; seedha Command = null).
+    var keyCardOrigin245 by remember {
+        mutableStateOf<Int?>(null)
+    }
     LaunchedEffect(selectedTab, backStack1980) {
         if (selectedTab != prevTab1980) {
             if (!backNav1980) {
@@ -1004,7 +1062,11 @@ fun JarvisMainApp(
     val pendingPreview by com.jarvis.autonomous.data.ProjectStore
         .pendingPreviewFlow.collectAsState()
     LaunchedEffect(pendingPreview) {
-        if (pendingPreview != null) selectedTab = 4
+        if (pendingPreview != null) {
+            keyCardOrigin245 = KeyCardOrigin245
+                .originAfterNav(keyCardOrigin245, 4, false)
+            selectedTab = 4
+        }
     }
     // 2.3.2 CEO Phase 1: adhura kaam restart card — checkpoint
     // taaza ho to chat me ek line (bolna nahi, silent start),
@@ -1058,9 +1120,20 @@ fun JarvisMainApp(
     val drawerScope = rememberCoroutineScope()
     // 1.98.0: Back = drawer band, phir pichhla page, phir home;
     // home par Back normal app-band (handler disabled).
-    BackHandler(enabled = drawerState.isOpen || backStack1980.isNotEmpty() || selectedTab != 0) {
+    BackHandler(enabled = drawerState.isOpen || backStack1980.isNotEmpty() || selectedTab != 0 ||
+        KeyCardOrigin245.backTab(keyCardOrigin245, selectedTab) != null) {
         if (drawerState.isOpen) {
             drawerScope.launch { drawerState.close() }
+        } else if (KeyCardOrigin245.backTab(
+                keyCardOrigin245, selectedTab) != null) {
+            // 2.4.5: key card Settings/Home se khula tha
+            // — Back pehle origin par, generic stack
+            // uske baad kayam.
+            val originTab = KeyCardOrigin245.backTab(
+                keyCardOrigin245, selectedTab)!!
+            keyCardOrigin245 = null
+            backNav1980 = true
+            selectedTab = originTab
         } else {
             PageState1980.back(backStack1980, selectedTab, validTabs1980)?.let { (tab, rest) ->
                 backNav1980 = true
@@ -1104,6 +1177,8 @@ fun JarvisMainApp(
     val openTabRequest by JarvisStateRepository.openTabRequest.collectAsState()
     LaunchedEffect(openTabRequest) {
         val tab = openTabRequest ?: return@LaunchedEffect
+        keyCardOrigin245 = KeyCardOrigin245
+            .originAfterNav(keyCardOrigin245, tab, false)
         selectedTab = tab
         JarvisStateRepository.clearOpenTabRequest()
     }
@@ -1278,6 +1353,9 @@ fun JarvisMainApp(
                 googleEmail = drawerGoogleEmail,
                 licenceActivated = drawerLicenceActive,
                 onSelectTab = { index ->
+                    keyCardOrigin245 = KeyCardOrigin245
+                        .originAfterNav(
+                            keyCardOrigin245, index, false)
                     selectedTab = index
                     drawerScope.launch { drawerState.close() }
                 }
@@ -1336,14 +1414,30 @@ fun JarvisMainApp(
                     // live in CommandCenterScreen, reusing the
                     // 1.68.0 chat camera/gallery plumbing in ask
                     // mode (SPEC §3.5 launcher swap).
-                    onAskSeeAsk = onAskSeeAsk
+                    onAskSeeAsk = onAskSeeAsk,
+                    keyCardOrigin245 = keyCardOrigin245,
+                    onKeyCardBack245 = {
+                        val originTab = KeyCardOrigin245
+                            .backTab(keyCardOrigin245, selectedTab)
+                        if (originTab != null) {
+                            keyCardOrigin245 = null
+                            backNav1980 = true
+                            selectedTab = originTab
+                        }
+                    }
                 )
 
                 1 -> PermissionsChecklistScreen()
 
                 2 -> AiBrainSettingsScreen(
                     prefs = prefs,
-                    onSettingsUpdated = onRefreshServiceSettings
+                    onSettingsUpdated = onRefreshServiceSettings,
+                    onOpenKeyCard245 = {
+                        keyCardOrigin245 = KeyCardOrigin245
+                            .originAfterOpen(selectedTab)
+                        selectedTab =
+                            KeyCardOrigin245.TAB_COMMAND
+                    }
                 )
 
                 3 -> MemoryRoutinesLogsScreen(
@@ -1548,7 +1642,11 @@ fun CommandCenterScreen(
      *  service. The photo state lives in this screen (the sheet
      *  trigger); the camera/gallery launchers are the shared
      *  1.68.0 chat launchers below, run in ask mode. */
-    onAskSeeAsk: (Uri, String) -> Unit = { _, _ -> }
+    onAskSeeAsk: (Uri, String) -> Unit = { _, _ -> },
+    // 2.4.5 Lane C: key-card origin — Settings/Home se
+    // khula ho to wapas button; seedha Command = null.
+    keyCardOrigin245: Int? = null,
+    onKeyCardBack245: () -> Unit = {}
 ) {
     val agentState by JarvisStateRepository.agentState.collectAsState()
     // WAVE-2 (§D-8): true playback state — the avatar ring /
@@ -2037,6 +2135,13 @@ fun CommandCenterScreen(
         val commandKeyPrefs = remember {
             JarvisPreferences(whiteboardContext)
         }
+        KeyCardOrigin245.wapasLine(keyCardOrigin245)
+            ?.let { line ->
+                Text(line, fontSize = 12.sp)
+                TextButton(onClick = onKeyCardBack245) {
+                    Text("← Wapas jao")
+                }
+            }
         GeminiKeyCard242(commandKeyPrefs, commandLaunch = true)
         // 1.4.3: the whole content above the input bar scrolls as
         // ONE column — previously only the chat LazyColumn scrolled
@@ -3949,7 +4054,10 @@ fun PermissionsChecklistScreen() {
 @Composable
 fun AiBrainSettingsScreen(
     prefs: JarvisPreferences,
-    onSettingsUpdated: () -> Unit
+    onSettingsUpdated: () -> Unit,
+    // 2.4.5 Lane C: Settings se key card kholna —
+    // origin yaad rahega, wapas yahi Settings.
+    onOpenKeyCard245: () -> Unit = {}
 ) {
     var selectedProvider by remember { mutableStateOf(prefs.provider) }
     var apiKey by remember { mutableStateOf(prefs.apiKey) }
@@ -4446,6 +4554,12 @@ fun AiBrainSettingsScreen(
             modifier = Modifier.fillMaxWidth(),
             singleLine = true
         )
+
+        // 2.4.5 Lane C: key card yahan se bhi khule —
+        // wapas Settings origin yaad (KeyCardOrigin245).
+        TextButton(onClick = onOpenKeyCard245) {
+            Text(KeyCardOrigin245.kholoLine())
+        }
 
         // Model Input
         OutlinedTextField(

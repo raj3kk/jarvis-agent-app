@@ -19,6 +19,14 @@ object SellingPolicy2000 {
     const val SUPPORT_URL = "$HUB_URL/support"
     const val DOWNLOAD_URL = "$HUB_URL/download"
 
+    // 2.4.5 B hub-mel (2026-12-21 live /pricing jaanch):
+    // Free 45, Pro/Business poori library 84. App me asal
+    // registry hub catalog hai (SkillsClient count) — ye
+    // ginti hub pricing se mel hai, purani 82 hata di.
+    // Hub ginti badle to yahi do number badlo.
+    const val FREE_SKILLS = 45
+    const val TOTAL_SKILLS = 84
+
     const val TRIAL_DAYS = 7
     const val GRACE_DAYS = 3
 
@@ -34,7 +42,7 @@ object SellingPolicy2000 {
             "free", "Free", "₹0 — hamesha muft",
             listOf(
                 "100 AI replies / mahina",
-                "1 device · 45 skills, apne aap taiyaar",
+                "1 device · $FREE_SKILLS skills, apne aap taiyaar",
                 "Apni Gemini key (BYOK) — kharcha tumhare control me"
             )
         ),
@@ -42,7 +50,7 @@ object SellingPolicy2000 {
             "pro", "Pro", "₹999 / mahina · ₹10,989 / saal",
             listOf(
                 "2,500 AI replies / mahina",
-                "3 device · saari 82 skills, apne aap taiyaar",
+                "3 device · saari $TOTAL_SKILLS skills, apne aap taiyaar",
                 "Pehle 7 din muft trial — card nahi chahiye"
             )
         ),
@@ -50,7 +58,7 @@ object SellingPolicy2000 {
             "business", "Business", "₹2,999 / mahina · ₹32,989 / saal",
             listOf(
                 "7,500 AI replies / mahina",
-                "10 device · saari skills",
+                "10 device · saari $TOTAL_SKILLS skills",
                 "Priority support"
             )
         )
@@ -85,7 +93,7 @@ object SellingPolicy2000 {
         "Refund: payment ke 7 din ke andar maango to UPI refund manual milta hai (admin approve karke bhejta hai). Duplicate payment poora wapas."
 
     val SUPPORT_LINES: List<String> = listOf(
-        "Madad chahiye to support page par ticket banao — login wale email se hi jawab milega.",
+        "Madad chahiye to hub support page par ticket banao — jawab login wale email par milega. App ke andar Share se bheje sandesh ka jawab app me nahi aata (backend abhi nahi hai).",
         "Ticket me licence key, OTP, PIN ya password kabhi mat likho — Jarvis team ye kabhi nahi maangti.",
         "Plan khatam hone par $GRACE_DAYS din ka grace milta hai, phir plan Free par aa jata hai — data nahi udta."
     )
@@ -93,7 +101,7 @@ object SellingPolicy2000 {
     /** First-run: naam, awaaz, pehla goal — zabardasti kuch nahi. */
     val FIRST_RUN_LINES: List<String> = listOf(
         "Apna naam bata do to Jarvis tumhe naam se bulayega — na batao to bhi sab chalta hai.",
-        "Awaaz Swara hai; mic dabakar bolo ya likh kar batao — dono chalta hai.",
+        "Awaaz Gemini Live (Achernar) primary hai; Swara sirf fallback hai. Mic dabakar bolo ya likh kar batao — dono chalta hai.",
         "Pehla goal ek chhota kaam rakho, jaise \"kal subah 7 baje reminder lagao\" — Jarvis karke dikhayega.",
         "Update hamesha purane version ke upar install karo, app uninstall mat karna."
     )

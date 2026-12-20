@@ -69,8 +69,9 @@ object YouTube239 {
                     "YouTube par LIVE hoga, khud nahi uthega."
             Haal.BROADCAST_LIVE ->
                 "Broadcast YouTube par LIVE hai bhai — Stop Live use band " +
-                    "(complete) karega; chat jawab awaaz se stream me jayega, " +
-                    "Gemini Live ki awaaz seedha stream me abhi nahi jati (partial)."
+                    "(complete) karega; chat jawab fallback awaaz se stream me jayega. " +
+                    "Gemini Live awaaz tap se stream me ja sakti hai jab Live aur " +
+                    "stream dono chalein (phone proof baki, partial)."
             Haal.BROADCAST_BAND ->
                 "Pichhla broadcast band ho chuka hai bhai — naya live " +
                     "chahiye to naya broadcast banao."
@@ -166,9 +167,11 @@ object Support239 {
             backendJawabAaya ->
                 "Support jawab app ke andar aa gaya bhai — upar dekho."
             saveHua ->
-                "Sandesh save ho gaya bhai — bhejne ke liye Share dabao. " +
+                "Sandesh save ho gaya bhai — Share se bhejna tumhare haath hai. " +
                     "Jawab app ke andar aane wala backend abhi nahi hai, " +
-                    "isliye 48 ghante ka vaada nahi kar sakta — ye sach hai."
+                    "isliye 48 ghante ka vaada nahi. Jawab chahiye to hub " +
+                    "support page par ticket banao — jawab login email par " +
+                    "milega (partial sach yahi hai)."
             else ->
                 "Support sandesh yahin banta aur save hota hai bhai, " +
                     "bhejna tumhare Share tap se hoga. Jawab app ke andar " +

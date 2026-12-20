@@ -29,8 +29,16 @@ import okhttp3.WebSocketListener
 import okio.ByteString
 
 /**
- * 1.4.12 — Swara PRIMARY voice (Microsoft Edge Read-Aloud,
- * hi-IN-SwaraNeural, cloud, free, no key, no account).
+ * 1.4.12 — Swara FALLBACK voice (2.4.5 B sach: Gemini
+ * Live Achernar primary hai, ye sirf fallback hai —
+ * Microsoft Edge Read-Aloud, hi-IN-SwaraNeural, cloud,
+ * free, no key, no account). Caller ginati (2.4.5 B):
+ * speak ke 2 asal caller — VoiceManager.speakViaSwaraOnce
+ * (fallback kram) + AwaazTap240.boloFallback (live chat);
+ * tap lagao/hatao AwaazTap240 ek rasta; latch clear
+ * MainActivity ke user-action; warmUp VoiceManager.
+ * Seedha naya caller mat jodo — fallback kram
+ * EkFallback238/VoiceManager se hi chale, chup kabhi nahi.
  *
  * Replaces the 1.4.11 bundled on-device voice entirely: no bundled
  * model, no native engine, no isolated :tts process. Speech
