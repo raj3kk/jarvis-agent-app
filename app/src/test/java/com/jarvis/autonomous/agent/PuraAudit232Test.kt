@@ -197,6 +197,11 @@ class PuraAudit232Test {
         assertTrue(s.contains("Paisa"))
         // Function-calling bolte hue: NON_BLOCKING sach instruction me.
         assertTrue(s.contains("bolte hue"))
+        // Order 08:24: jo chala hai wahi Brain — pura kaam,
+        // jarurat par solution khud dhundhe, aadha na chhode.
+        assertTrue(s.contains("Brain ho"))
+        assertTrue(s.contains("solution khud dhundho"))
+        assertTrue(s.contains("aadha"))
     }
 
     // ---- CEO 07:57: HUD draw/image/likhe + browser full-screen ----
@@ -271,5 +276,32 @@ class PuraAudit232Test {
             .contains("pass"))
         assertTrue(SdkLane232.testResultLine(false, 0)
             .contains("fail"))
+    }
+
+    // ---- Bug 08:22: key hai phir Gemini bolti kahan ----
+    @Test fun liveGateEkHiKey() {
+        // Saved key hai, provider kuch bhi ho — Live chalegi.
+        assertEquals(LiveKey232.Gate.OK,
+            LiveKey232.gate(savedKey = "AIza-x", fieldKey = "",
+                micOn = true))
+        // Field me nayi key likhi, save baki — bhi chalegi
+        // (Save par wahi key prefs me jayegi, ek hi key).
+        assertEquals(LiveKey232.Gate.OK,
+            LiveKey232.gate(savedKey = "", fieldKey = "AIza-y",
+                micOn = true))
+        // Key hi nahi — sach wajah key, provider nahi.
+        assertEquals(LiveKey232.Gate.NO_KEY,
+            LiveKey232.gate(savedKey = "", fieldKey = " ",
+                micOn = true))
+        assertTrue(LiveKey232.gateLine(LiveKey232.Gate.NO_KEY)
+            .contains("key"))
+        // Mic band — pehle mic.
+        assertEquals(LiveKey232.Gate.NO_MIC,
+            LiveKey232.gate(savedKey = "AIza-x", fieldKey = "",
+                micOn = false))
+        // Save verify: readback blank = save fail sach line.
+        assertFalse(LiveKey232.saveOk("AIza-x", ""))
+        assertTrue(LiveKey232.saveOk("AIza-x", "AIza-x"))
+        assertTrue(LiveKey232.saveFailLine().contains("save"))
     }
 }
