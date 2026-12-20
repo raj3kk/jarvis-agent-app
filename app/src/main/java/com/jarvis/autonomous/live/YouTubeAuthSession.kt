@@ -19,7 +19,7 @@ import kotlinx.coroutines.withTimeoutOrNull
  * user banayega). Token kabhi log/show nahi.
  */
 class YouTubeAuthSession {
-    private val resolutionDeferred = CompletableDeferred<ActivityResult>()
+    private var resolutionDeferred = CompletableDeferred<ActivityResult>()
 
     fun completeResolution(result: ActivityResult) {
         if (!resolutionDeferred.isCompleted) resolutionDeferred.complete(result)
@@ -36,6 +36,9 @@ class YouTubeAuthSession {
         scopes: List<String>,
         launchResolution: (IntentSender) -> Unit,
     ): Result {
+        // Har authorize naya deferred: Kadam A ke baad Kadam B /
+        // cancel ke baad retry purana result na uthaye (checker A).
+        resolutionDeferred = CompletableDeferred()
         val client = Identity.getAuthorizationClient(activity)
         val request = AuthorizationRequest.Builder()
             .setRequestedScopes(scopes.map { Scope(it) })

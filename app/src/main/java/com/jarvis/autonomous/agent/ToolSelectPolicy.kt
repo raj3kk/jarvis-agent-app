@@ -30,7 +30,7 @@ object ToolSelectPolicy {
     fun describeDetail(entry: ToolRegistry.ToolEntry): String {
         val args = if (entry.argSpecs.isNotEmpty()) {
             entry.argSpecs.joinToString(", ") {
-                it.name + ":" + it.type + if (it.required) "*" else "" +
+                it.name + ":" + it.type + (if (it.required) "*" else "") +
                     if (it.formatHint.isNotBlank()) " (${it.formatHint})" else ""
             }
         } else entry.args.joinToString(", ")

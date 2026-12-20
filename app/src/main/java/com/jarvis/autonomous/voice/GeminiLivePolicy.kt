@@ -82,7 +82,7 @@ object GeminiLivePolicy {
         // 2.3.1 shabd-seema: "sendwich" par confirm nahi,
         // "send karo" par hai. generate_media/live_info bhi gate me.
         val sensitive = Regex(
-            "\\b(paisa|payment|upi|delete|bhejo|send|otp|password|pin)\\b")
+            "\\b(paisa|payment|upi|delete|bhejo|send|otp|password|pin|transfer|rupaye|kharido|buy|order|login|hatao|mitao|message)\\b")
             .containsMatchIn(a)
         return sensitive &&
             toolName in setOf("do_task", "browser_task",

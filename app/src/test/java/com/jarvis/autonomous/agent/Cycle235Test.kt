@@ -170,6 +170,6 @@ class Cycle235Test {
 
     @Test fun swipeSchemaMeHai() {
         assertTrue("SWIPE" in DecisionSchema.ACTIONS)
-        assertEquals(70, DecisionSchema.ACTIONS.size)
+        assertEquals(72, DecisionSchema.ACTIONS.size)
     }
 }

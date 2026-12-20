@@ -583,6 +583,15 @@ class JarvisAgentEngine(
      * haal me yahi rasta; confirmed=true akela kabhi nahi chalta.
      * Screen tap approve safal ho tab host bandha kaam ek baar
      * approvalConsumedHash ke saath chalata hai. */
+    private fun hitLabelAt236(
+        snap: ScreenSnapshot?, px: Int, py: Int,
+    ): String = LiveHaathPolicy.hitLabel236(
+        snap?.elements.orEmpty()
+            .filter { px in it.bounds.left..it.bounds.right &&
+                py in it.bounds.top..it.bounds.bottom }
+            .map { (it.text.ifBlank { it.contentDesc }) to
+                it.bounds.width().toLong() * it.bounds.height() })
+
     private fun approvalCard236(
         name: String, argsJson: String, kind: ApprovalGate.Kind,
         title: String, kisko: String,
@@ -592,6 +601,7 @@ class JarvisAgentEngine(
             kisko = kisko.replace(Regex("\\d{4,}"), "****").take(90),
             kyaHoga = "Ye kaam screen tap ki haan ke baad ek hi baar hoga; " +
                 "voice/model haan akela kaafi nahi.",
+            amountText = amount236(argsJson, kisko),
             tool = name, canonicalArgs = argsJson)
         ApprovalGate.registerWork(req.id) {
             executeLiveTool236(name, argsJson, req.actionHash)
@@ -614,10 +624,22 @@ class JarvisAgentEngine(
             "haan akela kabhi nahi chalega."
     }
 
+    private fun kindLabel236(labels: String, paymentPrompt: Boolean) =
+        if (paymentPrompt || Regex("\\b(pay|buy|payment|order|kharido|₹)\\b")
+                .containsMatchIn(labels.lowercase()) || "₹" in labels)
+            ApprovalGate.Kind.MONEY else ApprovalGate.Kind.DELETE
+
+    private fun amount236(argsJson: String, kisko: String): String? {
+        val src = "$argsJson $kisko"
+        return Regex("(?:₹|rs\\.?|rupaye?)\\s*([0-9][0-9,]{0,12})|" +
+            "([0-9][0-9,]{0,12})\\s*(?:₹|rupaye?)",
+            RegexOption.IGNORE_CASE).find(src)?.value?.take(24)
+    }
+
     private fun kindForGoal236(goal: String): ApprovalGate.Kind {
         val g = goal.lowercase()
         return when {
-            Regex("\\b(paisa|payment|upi|pay|kharid)\\b").containsMatchIn(g) ->
+            Regex("\\b(paisa|payment|upi|pay|kharid|kharido|transfer|rupaye|buy|order)\\b").containsMatchIn(g) ->
                 ApprovalGate.Kind.MONEY
             Regex("\\b(public|publish|post)\\b").containsMatchIn(g) ->
                 ApprovalGate.Kind.PUBLIC
@@ -762,11 +784,7 @@ class JarvisAgentEngine(
                         val snap = runCatching {
                             acc.captureScreenSnapshot()
                         }.getOrNull()
-                        val hitLabel = snap?.elements?.firstOrNull {
-                            px in it.bounds.left..it.bounds.right &&
-                                py in it.bounds.top..it.bounds.bottom
-                        }?.let { it.text.ifBlank { it.contentDesc } }
-                            .orEmpty()
+                        val hitLabel = hitLabelAt236(snap, px, py)
                         val sensitive = LiveHaathPolicy
                             .sensitiveLabel("$label $hitLabel") ||
                             (snap?.hasSensitivePaymentPrompt == true)
@@ -780,7 +798,8 @@ class JarvisAgentEngine(
                                 ApprovalGate.Faisla236.CARD_BANAO_ROKO ->
                                 approvalCard236(
                                     name, argsJson,
-                                    if (snap?.hasSensitivePaymentPrompt == true)
+                                    if (snap?.hasSensitivePaymentPrompt == true ||
+                                        LiveHaathPolicy.sensitiveLabel(hitLabel))
                                         ApprovalGate.Kind.MONEY
                                     else ApprovalGate.Kind.DELETE,
                                     "Sensitive button tap confirm karo",
@@ -818,10 +837,8 @@ class JarvisAgentEngine(
                         // 2.3.6 swipeSensitive236: start+end hit-label
                         val swipeSnap = runCatching {
                             acc.captureScreenSnapshot() }.getOrNull()
-                        fun hitAt(px: Int, py: Int) = swipeSnap?.elements
-                            ?.firstOrNull { px in it.bounds.left..it.bounds.right &&
-                                py in it.bounds.top..it.bounds.bottom }
-                            ?.let { it.text.ifBlank { it.contentDesc } }.orEmpty()
+                        fun hitAt(px: Int, py: Int) =
+                            hitLabelAt236(swipeSnap, px, py)
                         val swipeSensitive236 = LiveHaathPolicy.sensitiveLabel(
                             hitAt(x1, y1) + " " + hitAt(x2, y2)) ||
                             (swipeSnap?.hasSensitivePaymentPrompt == true)
@@ -834,9 +851,8 @@ class JarvisAgentEngine(
                                 ApprovalGate.Faisla236.CARD_BANAO_ROKO) {
                             approvalCard236(
                                 name, argsJson,
-                                if (swipeSnap?.hasSensitivePaymentPrompt == true)
-                                    ApprovalGate.Kind.MONEY
-                                else ApprovalGate.Kind.DELETE,
+                                kindLabel236(hitAt(x1, y1) + " " + hitAt(x2, y2),
+                                    swipeSnap?.hasSensitivePaymentPrompt == true),
                                 "Sensitive swipe confirm karo",
                                 hitAt(x1, y1) + " " + hitAt(x2, y2))
                         } else {
@@ -874,10 +890,7 @@ class JarvisAgentEngine(
                         val (nx, ny) = s.pointsNorm.first()
                         val px = LiveHaathPolicy.toPx(nx, size.first)
                         val py = LiveHaathPolicy.toPx(ny, size.second)
-                        val hit = snap?.elements?.firstOrNull {
-                            px in it.bounds.left..it.bounds.right &&
-                                py in it.bounds.top..it.bounds.bottom }
-                            ?.let { it.text.ifBlank { it.contentDesc } }.orEmpty()
+                        val hit = hitLabelAt236(snap, px, py)
                         LiveHaathPolicy.sensitiveLabel(hit)
                     } || (snap?.hasSensitivePaymentPrompt == true)
                     when (val v = GesturePlanPolicy.validate(
@@ -886,9 +899,8 @@ class JarvisAgentEngine(
                             if (sensitive && !approvalOk236 &&
                                 v.wajah.startsWith("CONFIRM_NEEDED")) approvalCard236(
                                 name, argsJson,
-                                if (snap?.hasSensitivePaymentPrompt == true)
-                                    ApprovalGate.Kind.MONEY
-                                else ApprovalGate.Kind.DELETE,
+                                kindLabel236("pay",
+                                    snap?.hasSensitivePaymentPrompt == true),
                                 "Sensitive multi-tap confirm karo",
                                 "${strokes.size} jagah tap")
                             else v.wajah
@@ -923,10 +935,7 @@ class JarvisAgentEngine(
                     fun hitNorm(nx: Int, ny: Int): String {
                         val px = LiveHaathPolicy.toPx(nx, size.first)
                         val py = LiveHaathPolicy.toPx(ny, size.second)
-                        return snap?.elements?.firstOrNull {
-                            px in it.bounds.left..it.bounds.right &&
-                                py in it.bounds.top..it.bounds.bottom }
-                            ?.let { it.text.ifBlank { it.contentDesc } }.orEmpty()
+                        return hitLabelAt236(snap, px, py)
                     }
                     val joyLabels = hitNorm(stroke.pointsNorm.first().first,
                         stroke.pointsNorm.first().second) + " " +
@@ -940,9 +949,8 @@ class JarvisAgentEngine(
                             if (sensitive && !approvalOk236 &&
                                 v.wajah.startsWith("CONFIRM_NEEDED")) approvalCard236(
                                 name, argsJson,
-                                if (snap?.hasSensitivePaymentPrompt == true)
-                                    ApprovalGate.Kind.MONEY
-                                else ApprovalGate.Kind.DELETE,
+                                kindLabel236(joyLabels,
+                                    snap?.hasSensitivePaymentPrompt == true),
                                 "Sensitive joystick confirm karo", joyLabels)
                             else v.wajah
                         GesturePlanPolicy.Verdict.Go -> {
@@ -16753,11 +16761,7 @@ class JarvisAgentEngine(
                         val (nx, ny) = st.pointsNorm.first()
                         val px = LiveHaathPolicy.toPx(nx, size?.first ?: 0)
                         val py = LiveHaathPolicy.toPx(ny, size?.second ?: 0)
-                        val hit = snap236?.elements?.firstOrNull {
-                            px in it.bounds.left..it.bounds.right &&
-                                py in it.bounds.top..it.bounds.bottom }
-                            ?.let { it.text.ifBlank { it.contentDesc } }
-                            .orEmpty()
+                        val hit = hitLabelAt236(snap236, px, py)
                         LiveHaathPolicy.sensitiveLabel(hit)
                     } || (snap236?.hasSensitivePaymentPrompt == true)
                     val verdict = GesturePlanPolicy.validate(
@@ -16791,12 +16795,8 @@ class JarvisAgentEngine(
                         android.view.Display.DEFAULT_DISPLAY)
                     val snap236 = runCatching {
                         acc.captureScreenSnapshot() }.getOrNull()
-                    fun hitPx(px: Int, py: Int) = snap236?.elements
-                        ?.firstOrNull {
-                            px in it.bounds.left..it.bounds.right &&
-                                py in it.bounds.top..it.bounds.bottom }
-                        ?.let { it.text.ifBlank { it.contentDesc } }
-                        .orEmpty()
+                    fun hitPx(px: Int, py: Int) =
+                        hitLabelAt236(snap236, px, py)
                     val joystickSensitive236 = LiveHaathPolicy
                         .sensitiveLabel(
                             hitPx(d.x, d.y) + " " + hitPx(d.endX, d.endY)) ||

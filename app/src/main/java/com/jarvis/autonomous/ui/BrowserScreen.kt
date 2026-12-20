@@ -54,6 +54,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -1784,28 +1785,24 @@ object JarvisBackgroundBrowser {
     @SuppressLint("SetJavaScriptEnabled")
     private fun createTabWebView(
         appContext: Context, tabId: String, isPopup: Boolean = false,
-        profile: String = com.jarvis.autonomous.browser.profile,
+        profile: String = com.jarvis.autonomous.browser.EkBrowser235.LOGIN_PROFILE,
     ): DWebView {
         val created = DWebView(appContext)
-        // 2.3.5 ek hi browser shareer: Browser tab ke sab tab
-        // wahi "login" profile par jo signin lane ka hai —
-        // login session ek hi jagah, Browser tab me login =
-        // Gemini/Flow/ChatGPT lane me wahi session. Load se
+        // Ek hi browser shareer: aam tab "login" profile par
+        // (signin lane wahi session), hidden-backend AI Mode
+        // tab "guest" par (login pehchan chhupe kaam me nahi).
+        // Param asal lagta hai — pehle ignore hota tha, guest
+        // tab bhi login ban jata tha (2.3.6 CI fix). Load se
         // pehle set, verify diagnostic me (silent-fail nahi).
         val profileOk = runCatching {
             if (androidx.webkit.WebViewFeature.isFeatureSupported(
                     androidx.webkit.WebViewFeature.MULTI_PROFILE)) {
                 val store = androidx.webkit.ProfileStore.getInstance()
-                store.getOrCreateProfile(
-                    com.jarvis.autonomous.browser
-                        .profile)
+                store.getOrCreateProfile(profile)
                 androidx.webkit.WebViewCompat.setProfile(
-                    created,
-                    com.jarvis.autonomous.browser
-                        .profile)
+                    created, profile)
                 androidx.webkit.WebViewCompat.getProfile(created)
-                    .name == com.jarvis.autonomous.browser
-                    .EkBrowser235.LOGIN_PROFILE
+                    .name == profile
             } else false
         }.getOrDefault(false)
         JarvisStateRepository.addDiagnostic(
@@ -3314,6 +3311,14 @@ private fun WebViewBrowserScreen(
     // 2.3.6 ek body-host: borrowed lane WebView yahi screen me
     var borrowedLaneWv by remember {
         mutableStateOf<android.webkit.WebView?>(null) }
+    val borrowedLaneState236 = rememberUpdatedState(borrowedLaneWv)
+    DisposableEffect(Unit) {
+        onDispose {
+            // Screen chhodo to lane container me wapas — orphan nahi
+            borrowedLaneState236.value?.let {
+                OwnLaneEngine.returnLaneView(it) }
+        }
+    }
     // Tab strip overlay in fullscreen, behind the tabs button.
     var showTabStripOverlay by remember { mutableStateOf(false) }
     // 1.28.0 (step 1): while the first tab is being created the

@@ -77,8 +77,15 @@ object LiveRecheck {
      * null when the point is on empty space — a tap into the
      * void is refused, never coerced onto the nearest element.
      */
-    fun pointInsideLiveElement(fresh: List<LiveElement>, x: Int, y: Int): LiveElement? =
-        fresh.firstOrNull { it.contains(x, y) }
+    fun pointInsideLiveElement(fresh: List<LiveElement>, x: Int, y: Int): LiveElement? {
+        // Parent-blank chhed band: sabse chhota non-blank label
+        // wala containing element (baccha "Pay" parent ke andar).
+        val inside = fresh.filter { it.contains(x, y) }
+        return inside.filter { it.label.isNotBlank() }
+            .minByOrNull { (it.right - it.left).toLong() * (it.bottom - it.top) }
+            ?: inside.minByOrNull {
+                (it.right - it.left).toLong() * (it.bottom - it.top) }
+    }
 
     /** True when the fresh tree's skeleton matches the sense-round tree (digits ignored). */
     fun sameScreen(

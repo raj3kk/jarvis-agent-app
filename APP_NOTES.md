@@ -2,6 +2,10 @@
 
 ## 2.3.6-PRO (vc186) — Partial pura: YouTube token, multi-touch, ek strip (2026-12-20)
 Delivered != phone-verified. Install OVER 2.3.5, kabhi uninstall nahi.
+- CI fix (PR137 pehla CI fail, 6 compile error): BrowserScreen
+  profile param asal lagta hai (aam tab login, hidden-backend
+  guest — pehle param ignore hokar guest bhi login banta tha);
+  LiveScreen message declare YouTube connect se pehle.
 - L1 YouTube: Authorization API on-device token (secret hardcode nahi,
   encrypted store, token/key log/show kabhi nahi), GCP setup card
   Hinglish kadam + SHA-1 copy + test button, liveChatId auto
@@ -26,7 +30,15 @@ Delivered != phone-verified. Install OVER 2.3.5, kabhi uninstall nahi.
   full-screen sach), popup parent host, cookie login jar, hidden-
   backend guest, JobEngine login profile, HUD mini guest+sach,
   Terminal login profile NAHI (suraksha-faisla). Partial: HUD mini
-  asal bitmap, automation-user takraav pura niyam, Projects preview.
+  asal bitmap, automation-user takraav pura niyam, Projects preview,
+  lane renderer-crash recovery, strip chip-row visual merge,
+  controls lane-route UI, profile-fail sach line UI. EkStrip policy
+  (rulesFor/navigateAllowed/controlAllowed) abhi test-only hai —
+  navigate/controls route wire partial, lane band na hona chip row
+  me close button na hone se hai. Broadcast taiyaar hota hai, LIVE
+  YouTube Studio se — transition caller partial, UI sach bolta hai.
+  MemoryMap FactRecord/citationLine + REFLEX_SACH caller partial,
+  strokesJson dead field (text hi asal hai).
 - L4 Muse: ApprovalGate consume-once + ApprovalCard asal host
   MainActivity root me (checker F1 fix: pending ho ya na ho,
   confirmed=true akela kabhi nahi — card banta hai, kaam rukta

@@ -21,7 +21,7 @@ class Cycle236Test {
             YouTubeOAuthPolicy.KADAM_A)
         assertFalse(YouTubeOAuthPolicy.KADAM_B.any {
             it.endsWith("auth/youtube") })
-        assertTrue(YouTubeOAuthPolicy.isValid(10_000L, 0L))
+        assertTrue(YouTubeOAuthPolicy.isValid(100_000L, 0L))
         assertFalse(YouTubeOAuthPolicy.isValid(1_000L, 5_000L))
         assertTrue(YouTubeOAuthPolicy.errorSach(401, "")
             .contains("dobara connect"))
@@ -99,6 +99,16 @@ class Cycle236Test {
             frameBadla = true))
         assertFalse(GameLoopPolicy.maySendFrame(
             1500, 1000, true, true, false, true))
+    }
+
+    @Test fun hitLabelParentBlankChildPay() {
+        // Parent blank bada, baccha Pay chhota — Pay hi mile
+        assertEquals("Pay", LiveHaathPolicy.hitLabel236(
+            listOf("" to 100_000L, "Pay" to 1_000L,
+                "Screen title" to 50_000L)))
+        assertEquals("", LiveHaathPolicy.hitLabel236(
+            listOf("" to 10L)))
+        assertTrue(LiveHaathPolicy.sensitiveLabel("Pay"))
     }
 
     @Test fun ekStripRules() {

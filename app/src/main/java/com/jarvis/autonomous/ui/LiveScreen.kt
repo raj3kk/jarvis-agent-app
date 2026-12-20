@@ -114,6 +114,7 @@ fun LiveScreen() {
     var igKeySaved by remember { mutableStateOf(LiveStreamKeyStore.hasFor(context, LiveDestination.INSTAGRAM)) }
 
     var showConfirm by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf<String?>(null) }
     // 2.3.6 L1 YouTube setup/broadcast state
     var ytMeta by remember { mutableStateOf(YouTubeTokenStore.meta(context)) }
     var ytBusy by remember { mutableStateOf(false) }
@@ -142,6 +143,7 @@ fun LiveScreen() {
         }
     }
     fun sha1Fingerprint(): String = runCatching {
+        if (android.os.Build.VERSION.SDK_INT < 28) return@runCatching ""
         val info = context.packageManager.getPackageInfo(
             context.packageName,
             android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES)
@@ -153,7 +155,6 @@ fun LiveScreen() {
     var showResumeConfirm by remember { mutableStateOf(false) }
     var replyTarget by remember { mutableStateOf<LiveChatMessage?>(null) }
     var replyText by remember { mutableStateOf("") }
-    var message by remember { mutableStateOf<String?>(null) }
 
     // Camera runtime permission (camera mode only).
     val cameraPermissionLauncher = rememberLauncherForActivityResult(
@@ -931,8 +932,9 @@ fun LiveScreen() {
             text = { Text(
                 "Title: $broadcastTitle\nPrivacy: $broadcastPrivacy\n" +
                 YouTubeOAuthPolicy.AI_DISCLOSURE + "\n" +
-                "Ye sirf broadcast taiyaar karega — LIVE tabhi hoga jab Go Live " +
-                "dialog + system consent dono haan hon. Preview nahi milega " +
+                "Ye sirf broadcast taiyaar karega — Go Live se ye broadcast LIVE nahi hoga; " +
+                "LIVE karna abhi YouTube Studio se hai (transition caller agla kadam). " +
+                "Go Live stream key se alag live bhejega. Preview nahi milega " +
                 "(monitor band hai), isiliye default Unlisted hai.") },
             confirmButton = {
                 TextButton(onClick = {
@@ -948,12 +950,13 @@ fun LiveScreen() {
                                 is YouTubeBroadcastClient.Result.Ok -> {
                                     when (val s = client.createStream(broadcastTitle)) {
                                         is YouTubeBroadcastClient.Result.Ok -> {
-                                            // streamName SECRET: seedha key store, UI/log kabhi nahi
-                                            LiveStreamKeyStore.putFor(context,
-                                                LiveDestination.YOUTUBE,
-                                                s.value.key.revealForStore())
                                             when (client.bind(b.value.broadcastId, s.value.streamId)) {
                                                 is YouTubeBroadcastClient.Result.Ok -> {
+                                                    // streamName SECRET: bind safal ke BAAD
+                                                    // hi key store (purani key pehle na ude)
+                                                    LiveStreamKeyStore.putFor(context,
+                                                        LiveDestination.YOUTUBE,
+                                                        s.value.key.revealForStore())
                                                     if (b.value.liveChatId.isNotBlank()) {
                                                         chatId = b.value.liveChatId
                                                         chatIdInput = b.value.liveChatId
@@ -968,7 +971,7 @@ fun LiveScreen() {
                                                         .putString("broadcast_id", b.value.broadcastId)
                                                         .putString("rtmps", s.value.rtmpsAddress)
                                                         .apply()
-                                                    "Broadcast taiyaar hai bhai — ab Go Live dabao."
+                                                    "Broadcast taiyaar hai bhai — LIVE YouTube Studio se karna hai; Go Live se ye broadcast LIVE nahi hoga."
                                                 }
                                                 else -> "Broadcast bana par bind fail — YouTube Studio me jaakar check/hata sakte ho (id: ${b.value.broadcastId})."
                                             }
