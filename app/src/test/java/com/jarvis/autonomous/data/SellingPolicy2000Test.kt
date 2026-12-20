@@ -28,6 +28,25 @@ class SellingPolicy2000Test {
     }
 
     @Test
+    fun paymentLine245TriStateSach() {
+        // 2.4.5 confirmation jad: hardcode false hata.
+        assertTrue(SellingPolicy2000.paymentLine245(true)
+            .contains("UTR"))
+        assertTrue(SellingPolicy2000.paymentLine245(false)
+            .contains("mat bhejo"))
+        val unknown = SellingPolicy2000.paymentLine245(null)
+        assertTrue(unknown.contains("confirm"))
+        assertFalse(unknown.contains("jald chalu hoga"))
+        // Priority support / email jawab vaada code se
+        // bada tha, dono hate.
+        val all = (SellingPolicy2000.PLANS.flatMap { it.lines } +
+            SellingPolicy2000.SUPPORT_LINES).joinToString(" ")
+        assertFalse(all.contains("Priority support"))
+        assertFalse(all.contains("jawab login wale email"))
+        assertTrue(all.contains("Mere ticket"))
+    }
+
+    @Test
     fun trialAndSignupLinesAreHonest() {
         val all = (SellingPolicy2000.TRIAL_LINES + SellingPolicy2000.SIGNUP_LINES).joinToString(" ")
         assertTrue(all.contains("card nahi"))

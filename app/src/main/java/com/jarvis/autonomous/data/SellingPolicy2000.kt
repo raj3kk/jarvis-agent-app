@@ -59,7 +59,7 @@ object SellingPolicy2000 {
             listOf(
                 "7,500 AI replies / mahina",
                 "10 device · saari $TOTAL_SKILLS skills",
-                "Priority support"
+                "Support hub ticket se, jawab wahi page par"
             )
         )
     )
@@ -89,11 +89,28 @@ object SellingPolicy2000 {
             "UPI payment jald chalu hoga — abhi paisa kahin mat bhejo. Tab tak Free plan aur 7-din Pro trial poora chalu hai."
         }
 
+    /**
+     * 2.4.5 confirmation jad: LicenceScreen vpaConfigured=false
+     * hardcode tha, hub par UPI chalu hote hue app "paisa mat
+     * bhejo" bolta tha. Ab tri-state: hub ready-state se sach,
+     * jawab na mile to unknown sach — jhoothi band line nahi,
+     * bina confirm paisa bhejne ko bhi nahi.
+     */
+    fun paymentLine245(vpaConfigured: Boolean?): String =
+        when (vpaConfigured) {
+            true -> paymentLine(true)
+            false -> paymentLine(false)
+            null -> "Payment ki haalat hub se abhi confirm " +
+                "nahi hui bhai — paisa bhejne se pehle hub " +
+                "dashboard par UPI/UTR rasta khud confirm " +
+                "karo. Free plan aur 7-din Pro trial chalu hai."
+        }
+
     val REFUND_LINE: String =
         "Refund: payment ke 7 din ke andar maango to UPI refund manual milta hai (admin approve karke bhejta hai). Duplicate payment poora wapas."
 
     val SUPPORT_LINES: List<String> = listOf(
-        "Madad chahiye to hub support page par ticket banao — jawab login wale email par milega. App ke andar Share se bheje sandesh ka jawab app me nahi aata (backend abhi nahi hai).",
+        "Madad chahiye to hub support page par ticket banao — jawab wahi page par 'Mere ticket' me milega, email par jawab ka vaada nahi hai. App ke andar Share se bheje sandesh ka jawab app me nahi aata (app-jod backend abhi nahi hai).",
         "Ticket me licence key, OTP, PIN ya password kabhi mat likho — Jarvis team ye kabhi nahi maangti.",
         "Plan khatam hone par $GRACE_DAYS din ka grace milta hai, phir plan Free par aa jata hai — data nahi udta."
     )

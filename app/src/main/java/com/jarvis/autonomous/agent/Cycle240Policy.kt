@@ -103,8 +103,8 @@ object Support240 {
             "Share tap se hoga bhai. Jawab app ke andar aane " +
             "wala backend abhi nahi hai — 48 ghante ka vaada " +
             "nahi. Jawab wala rasta hub support ticket hai: " +
-            "upar Support button se ticket banao, jawab login " +
-            "email par milega (partial sach yahi hai)."
+            "upar Support button se ticket banao, jawab wahi " +
+            "page par 'Mere ticket' me milega (partial sach yahi hai)."
 
     /** 2.4.5 B: Share chooser khul hi na paye to "save ho
      * gaya, Share dabao" jhooth tha — bheja nahi gaya,
@@ -113,8 +113,8 @@ object Support240 {
         if (saveHua)
             "Sandesh save ho gaya bhai, par Share khul nahi " +
                 "paya — bheja nahi gaya. Dobara dabao ya hub " +
-                "support ticket se bhejo; jawab login email " +
-                "par milega."
+                "support ticket se bhejo; jawab wahi page par " +
+                "'Mere ticket' me milega."
         else
             "Sandesh save bhi nahi hua aur Share bhi nahi " +
                 "khula bhai — bheja nahi gaya. Dobara koshish " +

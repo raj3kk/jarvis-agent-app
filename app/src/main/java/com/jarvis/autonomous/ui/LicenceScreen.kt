@@ -44,6 +44,7 @@ import com.jarvis.autonomous.BuildConfig
 import com.jarvis.autonomous.agent.Support238
 import com.jarvis.autonomous.agent.Support239
 import com.jarvis.autonomous.agent.Support240
+import com.jarvis.autonomous.data.GoogleClient
 import com.jarvis.autonomous.data.JarvisPreferences
 import com.jarvis.autonomous.data.LicenceKeyStore
 import com.jarvis.autonomous.data.PairingManager
@@ -340,7 +341,24 @@ fun LicenceScreen() {
                 SellingPolicy2000.TRIAL_LINES.forEach { line ->
                     Text(text = line, fontSize = 12.sp)
                 }
-                Text(text = SellingPolicy2000.paymentLine(vpaConfigured = false), fontSize = 12.sp)
+                // 2.4.5: payment haalat hub ready-state se
+                // sach, hardcode false nahi. Jawab na mile
+                // to unknown sach line (paymentLine245).
+                var vpaConfigured245 by remember {
+                    mutableStateOf<Boolean?>(null) }
+                LaunchedEffect(Unit) {
+                    val r = GoogleClient
+                        .billingReadyState(context)
+                    if (r is GoogleClient
+                            .BillingReadyResult.Ok) {
+                        vpaConfigured245 =
+                            r.ready.vpaConfigured
+                    }
+                }
+                Text(
+                    text = SellingPolicy2000
+                        .paymentLine245(vpaConfigured245),
+                    fontSize = 12.sp)
                 Text(text = SellingPolicy2000.REFUND_LINE, fontSize = 12.sp, color = JarvisTheme.Muted)
                 SellingPolicy2000.SUPPORT_LINES.forEach { line ->
                     Text(text = "• $line", fontSize = 12.sp, color = JarvisTheme.Muted)
