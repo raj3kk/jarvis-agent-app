@@ -232,6 +232,54 @@ class SubagentSystem1920Test {
     }
 
     @Test
+    fun teamParallelEkCancelBakiZindaSachStatus() = runBlocking {
+        // 2.3.4 L3: parallel asal (ek saath 2), ek worker
+        // cancel ho to baki na mare, har khatm par sach status.
+        val chalRahe = java.util.concurrent.atomic.AtomicInteger(0)
+        val maxSaath = java.util.concurrent.atomic.AtomicInteger(0)
+        val status = java.util.Collections.synchronizedList(
+            ArrayList<String>())
+        val exec = SubagentSystem.Executor { b, _, _, heartbeat ->
+            heartbeat()
+            if (b.role == SubagentSystem.Role.CHECKER) {
+                return@Executor SubagentSystem.RawResult("jaanch ho gayi",
+                    listOf(SubagentSystem.Evidence("verdict", "v1", "pass")))
+            }
+            val ab = chalRahe.incrementAndGet()
+            maxSaath.accumulateAndGet(ab) { a, c -> maxOf(a, c) }
+            try {
+                delay(200)
+                // train status = Browser worker; route-change
+                // fallback Research — dono cancel, sach FAILED bache.
+                if (b.role == SubagentSystem.Role.BROWSER ||
+                    b.role == SubagentSystem.Role.RESEARCH) {
+                    throw kotlinx.coroutines.CancellationException(
+                        "tab band ho gaya")
+                }
+                SubagentSystem.RawResult("${b.role.label} ho gaya",
+                    listOf(SubagentSystem.Evidence(
+                        b.role.evidenceKinds.first(), "r1", "saboot")))
+            } finally {
+                chalRahe.decrementAndGet()
+            }
+        }
+        val plan = SubagentSystem.plan(
+            "train status dekho aur caption likho reel ke liye", 5000L)
+        val results = SubagentSystem.runTeam(
+            plan, exec, idleMs = 5_000,
+            onProgress = { status += it })
+        assertEquals(2, maxSaath.get()) // asal parallel, naam ka nahi
+        val content = results.first {
+            it.role == SubagentSystem.Role.CONTENT }
+        assertEquals(SubagentSystem.Status.DONE, content.status)
+        val browser = results.first {
+            it.role == SubagentSystem.Role.BROWSER }
+        assertEquals(SubagentSystem.Status.FAILED, browser.status)
+        assertTrue(browser.summary.contains("ruk gaya"))
+        assertTrue(status.any { it.contains("(1/2)") || it.contains("(2/2)") })
+    }
+
+    @Test
     fun teamCommandPehchan() {
         assertTrue(SubagentSystem.isTeamCommand("subagent team: train status aur caption"))
         assertEquals("train status aur caption",

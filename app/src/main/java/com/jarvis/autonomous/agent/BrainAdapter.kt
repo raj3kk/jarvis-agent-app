@@ -140,7 +140,8 @@ class BrainAdapter(
         // progress) aane ke baad 20s khamoshi = atka attempt
         // cancel, autoLoop helper+retry dusre raaste se chalaye
         // (attempt timeout tak atka rehna band, audit B18).
-        // Bina-signal 60s (cold lane), media 60s — seema
+        // 2.3.4 L3: bina-signal bhi 20s (cold 60s gap band),
+        // 10s par ek sach status line, media 60s — seema
         // StuckRetry233 me sach ke saath. Watchdog sirf tab jab
         // attempt timeout seema se bada ho; kaam khatm = band
         // (idle fetch 0).
@@ -157,10 +158,24 @@ class BrainAdapter(
                 if (timeout > binaSignalLimit || stuckLimitOverrideMs != null) {
                     val watchdog = kotlinx.coroutines.CoroutineScope(
                         kotlinx.coroutines.Dispatchers.Default).launch {
+                        var binaSignalStatusBheja = false
                         while (!done.get()) {
                             delay(watchdogTickMs)
                             if (done.get()) break
                             val khamoshi = nowMs() - lastSignalMs.get()
+                            // 2.3.4 L3: pehla signal 10s tak na
+                            // aaye to sach status (signal ginna
+                            // nahi — cancel seema wahi rahegi).
+                            // Test override me skip.
+                            if (stuckLimitOverrideMs == null &&
+                                StuckRetry233.shouldBinaSignalStatus(
+                                    work, khamoshi, signalAaya.get(),
+                                    binaSignalStatusBheja)) {
+                                binaSignalStatusBheja = true
+                                runCatching { onProgress?.invoke(
+                                    StuckRetry233.binaSignalStatusLine(
+                                        khamoshi)) }
+                            }
                             val limit = stuckLimitOverrideMs
                                 ?: StuckRetry233.silenceLimitMs(
                                     work, signalAaya.get())

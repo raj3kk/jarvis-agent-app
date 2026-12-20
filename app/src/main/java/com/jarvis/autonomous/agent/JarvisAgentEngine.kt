@@ -675,9 +675,32 @@ class JarvisAgentEngine(
                         JarvisStateRepository.setHudSubagentLine("")
                     }) {
 
-                        is BrainOutcome.Success ->
-                            "OK: " + out.text.take(1500).ifBlank {
-                                "kaam pura ho gaya bhai" }
+                        is BrainOutcome.Success -> {
+                            var line = "OK: " +
+                                out.text.take(1500).ifBlank {
+                                    "kaam pura ho gaya bhai" }
+                            if (name == "generate_media") {
+                                // 2.3.4 L1: result local image
+                                // file ho to seedha HUD bitmap
+                                // (show_on_hud wala path); file
+                                // na ho to sach line, mock nahi.
+                                val local = com.jarvis.autonomous
+                                    .ui.overlay.HudLocalMedia234
+                                    .pickLocalImage(
+                                        out.files.flatMap {
+                                            listOf(it.localPath,
+                                                it.fileUri)
+                                        })
+                                if (local != null) {
+                                    JarvisStateRepository
+                                        .setMiniScreenUrl(local)
+                                }
+                                line += " " + com.jarvis.autonomous
+                                    .ui.overlay.HudLocalMedia234
+                                    .sachLine(local)
+                            }
+                            line
+                        }
                         is BrainOutcome.Failure -> "ERROR: " + out.line
                     }
                 }
@@ -14594,32 +14617,40 @@ class JarvisAgentEngine(
      * concurrently, each on its OWN background tab, sharing the
      * parent's remaining deadline. Returns one (done, result)
      * pair per sub-task, in fan_out order. A sub-task that cannot
-     * get a tab fails honestly (no tab slot is ever faked); a
-     * CancellationException (STOP) propagates and cancels the
-     * siblings — a stop stops the whole fan-out.
+     * get a tab fails honestly (no tab slot is ever faked).
+     * 2.3.4 L3 supervisor isolation: ek sub-task ka tab band/
+     * cancel ho to sirf wahi sach fail, baki zinda. Parent
+     * STOP (poora fan-out cancel) sab rokega.
      */
     private suspend fun runParallelBrowserTasks(
         parentTaskId: String,
         tasks: List<BrowserParallelPolicy.FanOutTask>,
         deadlineMs: Long
-    ): List<Pair<BrowserParallelPolicy.FanOutTask, Pair<Boolean, String>>> = coroutineScope {
+    ): List<Pair<BrowserParallelPolicy.FanOutTask, Pair<Boolean, String>>> =
+        kotlinx.coroutines.supervisorScope {
+        val parentJob = coroutineContext[Job]
         tasks.mapIndexed { i, task ->
             async {
                 val subTaskId = "$parentTaskId-fan$i"
-                val tab = JarvisBackgroundBrowser.acquireBackgroundTab(context, subTaskId, goal = task.goal)
-                if (tab == null) {
-                    return@async task to (false to "Background tab nahi mila — saare tab band hain.")
+                try {
+                    val tab = JarvisBackgroundBrowser.acquireBackgroundTab(context, subTaskId, goal = task.goal)
+                    if (tab == null) {
+                        return@async task to (false to "Background tab nahi mila — saare tab band hain.")
+                    }
+                    val outcome = runCatching {
+                        runAutonomousBrowserTaskInner(
+                            subTaskId, task.goal, task.url, tab.id,
+                            subTask = true, deadlineOverrideMs = deadlineMs
+                        )
+                    }.getOrElse { e ->
+                        if (e is CancellationException) throw e
+                        false to "Sub-task fail ho gaya: ${(e.message ?: "unknown").take(200)}"
+                    }
+                    task to outcome
+                } catch (ce: CancellationException) {
+                    if (parentJob?.isActive != true) throw ce
+                    task to (false to BrowserParallelPolicy.cancelledLine(task))
                 }
-                val outcome = runCatching {
-                    runAutonomousBrowserTaskInner(
-                        subTaskId, task.goal, task.url, tab.id,
-                        subTask = true, deadlineOverrideMs = deadlineMs
-                    )
-                }.getOrElse { e ->
-                    if (e is CancellationException) throw e
-                    false to "Sub-task fail ho gaya: ${(e.message ?: "unknown").take(200)}"
-                }
-                task to outcome
             }
         }.awaitAll()
     }
