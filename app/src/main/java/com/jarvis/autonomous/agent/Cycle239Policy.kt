@@ -170,8 +170,8 @@ object Support239 {
                 "Sandesh save ho gaya bhai — Share se bhejna tumhare haath hai. " +
                     "Jawab app ke andar aane wala backend abhi nahi hai, " +
                     "isliye 48 ghante ka vaada nahi. Jawab chahiye to hub " +
-                    "support page par ticket banao — jawab login email par " +
-                    "milega (partial sach yahi hai)."
+                    "support page par ticket banao — jawab wahi page par " +
+                    "'Mere ticket' me milega (partial sach yahi hai)."
             else ->
                 "Support sandesh yahin banta aur save hota hai bhai, " +
                     "bhejna tumhare Share tap se hoga. Jawab app ke andar " +
