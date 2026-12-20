@@ -338,9 +338,14 @@ class BrainAdapter(
         val budget = timeoutOverrideMs ?: BrainAuto.totalBudgetMs(work)
         val deadline = nowMs() + budget
         fun signinEkBaar() {
-            if (signinKhulaShared.compareAndSet(false, true)) {
-                runCatching { onLoginNeeded() }
+            // Round-7 race band: claim captcha-claim wale
+            // ek hi lock me — captcha pehle aaya to signin
+            // kabhi nahi, signin pehle claim hua to ek baar.
+            val kholo = synchronized(humanLoginLock) {
+                if (signinKhulaShared.get()) false
+                else { signinKhulaShared.set(true); true }
             }
+            if (kholo) runCatching { onLoginNeeded() }
         }
         var remaining = LoginGate238.bacheRaste(
             BrainAuto.plan(
