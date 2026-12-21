@@ -25,7 +25,15 @@ uninstall nahi. partial naam se, zero claim nahi.
   caller, nested popup depth cap 3, YouTube 55min/
   refresh-token sach, GCP kadam user ka.
 - Emulator job setup-gradle cache + logcat hamesha;
-  continue-on-error kayam, job conclusion alag tick.
+  checker fix: continue-on-error hata, fail gate me
+  dikhega. Checker fix aur: launch khaali fail-closed,
+  epoch marker playback/drain STOP par bhi, popup cap
+  parameter line, BrainAdapter screen haalat inject
+  (test foreground declare, peeche 5x pin), key-card
+  do-caller ginti pin. Baki partial naam se: caller-dead
+  vidhi comment-alive chhed, Swara 34 file, Engine
+  19316, wake-lock idle, Shizuku boot 25s/goAsync,
+  canvas-dialog keyword seema.
 - download hosting user faisla baki, bina haan public
   nahi. Phone proof naam se baki: key khana, key dala
   Gemini boli, Achernar, message=awaaz, STOP, checklist

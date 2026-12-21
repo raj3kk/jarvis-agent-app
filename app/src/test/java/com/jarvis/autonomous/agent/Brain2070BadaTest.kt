@@ -118,10 +118,23 @@ class Brain2070BadaTest {
         val seen = mutableListOf<String>()
         val out = BrainAdapter(SlowTransport(), { BrainLaneProvider.AUTO },
             { BrainMode.AUTO }, timeoutOverrideMs = 10_000,
-            statusTickMs = 150L)
+            statusTickMs = 150L, screenParHai = { true })
             .run(BrainWork.CHAT, "hi", onProgress = { seen.add(it) })
         assertTrue(out is BrainOutcome.Success)
         assertTrue("status ticks=${seen.size} $seen", seen.size >= 3)
+    }
+
+    // 2.4.6: peeche (screen band) antar 5 guna — wahi 650ms
+    // kaam me tick kam, battery sach pin. Default false hai,
+    // isliye haalat declare karna test ki zimmedari hai.
+    @Test fun peecheStatusTickKam() = runBlocking {
+        val seen = mutableListOf<String>()
+        val out = BrainAdapter(SlowTransport(), { BrainLaneProvider.AUTO },
+            { BrainMode.AUTO }, timeoutOverrideMs = 10_000,
+            statusTickMs = 150L, screenParHai = { false })
+            .run(BrainWork.CHAT, "hi-peeche", onProgress = { seen.add(it) })
+        assertTrue(out is BrainOutcome.Success)
+        assertTrue("peeche ticks=${seen.size} $seen", seen.size < 3)
     }
 
     private class AiModeFailTransport : BrainTransport {

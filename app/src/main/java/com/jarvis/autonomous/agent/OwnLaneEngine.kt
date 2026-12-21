@@ -48,8 +48,11 @@ internal object OwnLanePopup244 {
         "Popup nahi khula bhai — transport nahi mila " +
             "(jaanch-fail, popup band, child saaf kar diya)."
 
-    fun nestedLine(): String =
-        "ek saath 3 popup khule hain bhai — isse zyada " +
+    // 2.4.6 checker: cap parameter — line ka number caller
+    // ke cap se hi aaye, cap badle to line jhooth na bole.
+    const val POPUP_CAP246: Int = 3
+    fun capLine246(cap: Int): String =
+        "ek saath $cap popup khule hain bhai — isse zyada " +
             "popup nahi khulega, pehle wala popup band " +
             "karke phir try karo."
 
@@ -379,12 +382,14 @@ object OwnLaneEngine {
                     resultMsg: android.os.Message?
                 ): Boolean {
                     val parent = view
-                    if (popupKhule246.size >= 3) {
+                    if (popupKhule246.size >=
+                        OwnLanePopup244.POPUP_CAP246) {
                         lastLaneSach237 =
-                            OwnLanePopup244.nestedLine()
+                            OwnLanePopup244.capLine246(
+                                OwnLanePopup244.POPUP_CAP246)
                         JarvisStateRepository.addDiagnostic(
                             "brain", "OWN_LANE_POPUP_NESTED_ROKA",
-                            "popup cap 3 khule, sach line di")
+                            "popup cap ${OwnLanePopup244.POPUP_CAP246} khule, sach line di")
                         return false
                     }
                     if (parent == null) {

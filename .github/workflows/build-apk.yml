@@ -425,7 +425,8 @@ jobs:
   emulator-own-test:
     runs-on: ubuntu-latest
     timeout-minutes: 40
-    continue-on-error: true
+    # 2.4.6 checker: continue-on-error hata — emulator fail
+    # gate me dikhe, green ke peeche na chhupe.
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4

@@ -212,7 +212,9 @@ object GmailDriveActivity {
     fun canActivate(b: BillingReady?): Boolean =
         b != null && b.vpaConfigured &&
             b.activation.equals("ready", ignoreCase = true) &&
-            !b.launch.equals("GATED", ignoreCase = true)
+            // 2.4.6 checker: launch khaali/unknown = fail-closed,
+            // sirf spasht OPEN par khula (fail-open kinara band).
+            b.launch.equals("OPEN", ignoreCase = true)
 
     fun billingLines(b: BillingReady?): List<String> {
         if (b == null) {

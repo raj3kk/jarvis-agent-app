@@ -35,6 +35,9 @@ class Cycle246Test {
             ready(true, "gated", "GATED"))
         assertTrue(gated.contains("gated"))
         assertFalse(gated.contains("UTR submit"))
+        // launch khaali = fail-closed, UTR vaada nahi
+        assertFalse(SellingPolicy2000.paymentLine246(
+            ready(true, "ready", "")).contains("UTR submit"))
         assertTrue(SellingPolicy2000.paymentLine246(
             ready(false, "ready", "OPEN"))
             .contains("mat bhejo"))
@@ -94,8 +97,10 @@ class Cycle246Test {
     }
 
     @Test fun kinareSach() {
+        val pehle246 = AppDekh241.screenParHai
         AppDekh241.screenParHai = false
         assertFalse(AppDekh241.screenParHai)
+        AppDekh241.screenParHai = pehle246
         assertTrue(src("agent/Cycle241Policy.kt")
             .contains("screenParHai: Boolean = false"))
         assertTrue(IdleNaap246.deltaLine(
@@ -114,7 +119,7 @@ class Cycle246Test {
             .contains("onOpenKeyCard245"))
         // nested popup depth cap + wahi client
         val own = src("agent/OwnLaneEngine.kt")
-        assertTrue(own.contains("popupKhule246.size >= 3"))
+        assertTrue(own.contains("POPUP_CAP246"))
         assertTrue(own.contains(
             "child.webChromeClient = parent.webChromeClient"))
         // Swara bahar seedha call band

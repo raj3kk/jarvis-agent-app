@@ -585,13 +585,22 @@ class JarvisForegroundService : Service() {
                 // STOP_TASK bol-roka isi ginti par sach.
                 fallbackSpeakChalRaha.incrementAndGet()
                 try {
-                    runCatching { voiceManager.speakAndWait(text, priority) }.getOrElse { t ->
+                    val bola246 = runCatching { voiceManager.speakAndWait(text, priority) }.getOrElse { t ->
                         JarvisStateRepository.addDiagnostic(
                             "tts", "SPK_START",
                             "Speak failed at start: ${t.javaClass.simpleName}: ${t.message ?: ""}"
                         )
                         false
                     }
+                    // 2.4.6 checker: playback/drain ke beech STOP
+                    // aaya aur awaaz nahi gayi to marker — retry
+                    // STOP ke baad purani line na bole.
+                    if (!bola246 &&
+                        fgsSpeakEpoch != epochAtEntry) {
+                        speakStopDroppedAtMs246 =
+                            System.currentTimeMillis()
+                    }
+                    bola246
                 } finally {
                     fallbackSpeakChalRaha.decrementAndGet()
                     micManager.setSpeaking(false)
@@ -606,13 +615,19 @@ class JarvisForegroundService : Service() {
             } else {
                 fallbackSpeakChalRaha.incrementAndGet()
                 val result = try {
-                    runCatching { voiceManager.speakAndWait(text, priority) }.getOrElse { t ->
+                    val bola246 = runCatching { voiceManager.speakAndWait(text, priority) }.getOrElse { t ->
                         JarvisStateRepository.addDiagnostic(
                             "tts", "SPK_START",
                             "Speak failed at start: ${t.javaClass.simpleName}: ${t.message ?: ""}"
                         )
                         false
                     }
+                    if (!bola246 &&
+                        fgsSpeakEpoch != epochAtEntry) {
+                        speakStopDroppedAtMs246 =
+                            System.currentTimeMillis()
+                    }
+                    bola246
                 } finally {
                     fallbackSpeakChalRaha.decrementAndGet()
                 }

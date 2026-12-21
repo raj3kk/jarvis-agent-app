@@ -88,8 +88,13 @@ class Cycle244ATest {
     @Test fun ownLanePopupSachLine() {
         assertTrue(OwnLanePopup244.transportNullLine()
             .contains("transport"))
-        assertTrue(OwnLanePopup244.nestedLine()
-            .contains("nested"))
+        // 2.4.6: semantic pin — cap number, popup, ilaaj.
+        val capLine = OwnLanePopup244.capLine246(3)
+        assertTrue(capLine.contains("3"))
+        assertTrue(capLine.contains("popup"))
+        assertTrue(capLine.contains("band"))
+        assertTrue(OwnLanePopup244.capLine246(5)
+            .contains("5"))
         assertTrue(OwnLanePopup244.cmNullLine("lane")
             .contains("lane"))
         assertTrue(OwnLanePopup244.cmNullLine("popup")
