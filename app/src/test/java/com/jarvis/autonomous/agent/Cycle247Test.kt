@@ -19,12 +19,10 @@ class Cycle247Test {
     }
 
     @Test fun wakeLockShartWala() {
-        assertFalse(Cycle247Policy.wakeLockChahiye247(
-            liveActive = false, engineKaam = false,
-            micSunRaha = false))
-        assertTrue(Cycle247Policy.wakeLockChahiye247(
-            liveActive = false, engineKaam = false,
-            micSunRaha = true))
+        assertFalse(Cycle248Policy.wakeLockChahiye248(
+            false, false, false, false, false, false, 0L))
+        assertTrue(Cycle248Policy.wakeLockChahiye248(
+            false, false, true, false, false, false, 0L))
         assertEquals(
             Cycle247Policy.WakeKadam247.RELEASE,
             Cycle247Policy.wakeKadam247(held = true, kaam = false))
@@ -39,7 +37,7 @@ class Cycle247Test {
             Cycle247Policy.wakeKadam247(held = false, kaam = false))
         val svc = src("service/JarvisForegroundService.kt")
         assertTrue(svc.contains("wakeKadam247("))
-        assertTrue(svc.contains("wakeKaam247()"))
+        assertTrue(svc.contains("wakeKaam248()"))
     }
 
     @Test fun epochLineIdentityStopKram() {
@@ -98,19 +96,19 @@ class Cycle247Test {
         // "val pending = goAsync()" ek hi baar)
         assertEquals(1, boot.split("val pending = goAsync()")
             .size - 1)
-        assertTrue(boot.contains("bootEkGoAsync247("))
-        assertTrue(boot.contains("9_000L"))
+        assertTrue(boot.contains("bootEkGoAsync248("))
+        assertTrue(boot.contains("bootBachaMs248("))
         assertTrue(src("shizuku/ShizukuManager.kt")
             .contains("fun reapplyOnBoot247("))
     }
 
     @Test fun sellingErrAppJodYoutube() {
-        assertTrue(Cycle247Policy.sellingErrLine247(
+        assertTrue(Cycle248Policy.sellingErrLine248(
             "Hub se jawab nahi mila")
             .contains("Hub se jawab nahi mila"))
-        assertTrue(Cycle247Policy.sellingErrLine247(null)
+        assertTrue(Cycle248Policy.sellingErrLine248(null)
             .contains("wajah server se nahi mili"))
-        assertTrue(Cycle247Policy.sellingErrLine247("  ")
+        assertTrue(Cycle248Policy.sellingErrLine248("  ")
             .contains("paisa mat bhejo"))
         assertTrue(Cycle247Policy.appJodFaislaLine247()
             .contains("Mere ticket"))
@@ -119,7 +117,7 @@ class Cycle247Test {
         assertTrue(yt.contains("55 min"))
         assertTrue(yt.contains("Refresh token nahi"))
         val licence = src("ui/LicenceScreen.kt")
-        assertTrue(licence.contains("sellingErrLine247("))
+        assertTrue(licence.contains("sellingErrLine248("))
         assertTrue(licence.contains("BillingReadyResult.Err"))
         assertTrue(src("ui/LiveScreen.kt")
             .contains("youtubeSetupLine247()"))

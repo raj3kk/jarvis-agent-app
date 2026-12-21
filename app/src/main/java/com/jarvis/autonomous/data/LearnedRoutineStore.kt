@@ -309,23 +309,6 @@ class LearnedRoutineStore(context: Context) {
     fun findRoutine(phrase: String): LearnedRoutine? =
         findMatchedRoutine(phrase)?.takeIf { isSkillEnabled(it.id) }
 
-    /**
-     * 1.30.0 (S7) — the planner-callable fuzzy matcher: the best
-     * paraphrase match for [phrase] across the stored routines, or
-     * null. Applies the same disabled-skill gate as [findRoutine]:
-     * a matched routine whose manifest is disabled returns null.
-     * Pure matching lives in [RoutineFuzzyMatcher] (JVM-testable
-     * without a Context); this is the store-backed entry point.
-     */
-    fun findFuzzyRoutine(phrase: String): LearnedRoutine? =
-        fuzzyBest(phrase)?.takeIf { isSkillEnabled(it.id) }
-
-    private fun fuzzyBest(phrase: String): LearnedRoutine? {
-        val normalized = RoutineNormalization.normalize(phrase)
-        if (normalized.isBlank()) return null
-        return RoutineFuzzyMatcher.bestMatch(normalized, loadRoutines())
-    }
-
     private fun findMatchedRoutine(phrase: String): LearnedRoutine? {
         val normalized = RoutineNormalization.normalize(phrase)
         if (normalized.isBlank()) return null

@@ -274,62 +274,6 @@ object JarvisBrowserSetup {
     }
 
     /**
-     * Silent-deny chrome client for engine WebViews: camera/mic/
-     * geolocation prompts are denied without showing any system UI.
-     * A mid-automation permission prompt is a failure mode — browsing
-     * and file upload never need camera/mic access. JS dialogs are
-     * suppressed the same way (DSBridge's default dialog handling is
-     * modal and would block the engine; the shared WebView suppresses
-     * them too — no Activity dialog is ever attempted from an engine
-     * WebView).
-     */
-    fun silentDenyChromeClient(): WebChromeClient = object : WebChromeClient() {
-        override fun onPermissionRequest(request: PermissionRequest) {
-            handlePermissionDeny("camera/mic", request.origin?.toString())
-            request.deny()
-        }
-
-        override fun onGeolocationPermissionsShowPrompt(
-            origin: String,
-            callback: GeolocationPermissions.Callback
-        ) {
-            handlePermissionDeny("location", origin)
-            callback.invoke(origin, false, false)
-        }
-
-        override fun onJsAlert(
-            view: WebView?,
-            url: String?,
-            message: String?,
-            result: android.webkit.JsResult?
-        ): Boolean {
-            handleJsAlert(message, result)
-            return true
-        }
-
-        override fun onJsConfirm(
-            view: WebView?,
-            url: String?,
-            message: String?,
-            result: android.webkit.JsResult?
-        ): Boolean {
-            handleJsConfirm(message, result)
-            return true
-        }
-
-        override fun onJsPrompt(
-            view: WebView?,
-            url: String?,
-            message: String?,
-            defaultValue: String?,
-            result: android.webkit.JsPromptResult?
-        ): Boolean {
-            handleJsPrompt(message, result)
-            return true
-        }
-    }
-
-    /**
      * 1.50.0 (vc 115) — the headless engine WebView's chrome client:
      * the silent-deny behaviour above PLUS a file-chooser answer
      * for PRE-STAGED uploads only. When the page's `<input

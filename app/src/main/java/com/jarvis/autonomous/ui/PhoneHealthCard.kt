@@ -145,17 +145,31 @@ fun PhoneHealthCard(prefs: JarvisPreferences) {
                         "idle_naap_246",
                         android.content.Context.MODE_PRIVATE)
                     val nowMs = System.currentTimeMillis()
-                    val firstLevel = sp.getInt("level", -1)
-                    val firstMs = sp.getLong("samay", 0L)
+                    var firstLevel = sp.getInt("level", -1)
+                    var firstMs = sp.getLong("samay", 0L)
+                    // 2.4.8 stamp: charging haalat bhi likho —
+                    // charging window ko idle naap mat kaho.
+                    val charging248 = bm2?.isCharging == true
                     if (firstLevel < 0 || firstMs == 0L ||
                         nowMs - firstMs > 7L * 24 * 3600_000L) {
                         sp.edit().putInt("level", level2)
-                            .putLong("samay", nowMs).apply()
+                            .putLong("samay", nowMs)
+                            .putBoolean("charging", charging248)
+                            .apply()
+                        // reset-bug sudhaar: naya stamp wahi
+                        // vars me, delta purane se nahi chalega.
+                        firstLevel = level2
+                        firstMs = nowMs
                     }
                     com.jarvis.autonomous.agent.IdleNaap246
                         .deltaLine(
                             firstLevel, firstMs,
-                            level2, nowMs, thermal2)
+                            level2, nowMs, thermal2) +
+                        if (charging248 ||
+                            sp.getBoolean("charging", false))
+                            " (charging window — kul drain, " +
+                                "idle alag nahi naapa)"
+                        else " (idle naap phone par baki)" 
                 },
                 fontSize = 12.sp,
                 color = JarvisTheme.Muted

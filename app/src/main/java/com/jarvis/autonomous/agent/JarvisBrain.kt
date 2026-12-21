@@ -116,14 +116,6 @@ object JarvisBrain : BrainTransport {
     fun replyText(result: Map<String, Any?>): String =
         BrainRouting.parseResult(result).text
 
-    fun resultFiles(result: Map<String, Any?>): List<Map<String, Any?>> =
-        BrainRouting.parseResult(result).files.map {
-            mapOf<String, Any?>(
-                "kind" to it.kind, "file_name" to it.fileName,
-                "local_path" to it.localPath, "file_uri" to it.fileUri,
-                "mime" to it.mime, "size" to it.size)
-        }
-
     /**
      * 2.3.0: ek hi signin rasta — full-screen kaam wala browser,
      * user khud login, one tap teeno automatic. Purana popup
@@ -254,10 +246,6 @@ object JarvisBrain : BrainTransport {
         OwnLaneEngine.run(p, m, prompt, "file", files, cb)
     }
 
-    fun chatWithFilesSimple(
-        prompt: String, files: List<Pair<String, ByteArray>>, cb: BrainCallback
-    ) = chatWithFiles("auto", "auto", prompt, files, cb)
-
     override fun chatWithFilesGuest(
         prompt: String, files: List<Pair<String, ByteArray>>, cb: BrainCallback
     ) {
@@ -363,9 +351,6 @@ object JarvisBrain : BrainTransport {
         chatWork(BrainWork.EXECUTOR, "auto", "auto",
             "User command pura karo: $command", cb)
     }
-
-    fun commandSimple(command: String, cb: BrainCallback) =
-        command(command, false, cb)
 
     override fun control(
         action: String, params: Map<String, Any?>, cb: BrainCallback

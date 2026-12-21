@@ -89,8 +89,12 @@ class ActionExecutor(
         }
         // 2. Live re-check (§3.3) for the act kinds that touch the screen.
         if (d.action in setOf("TAP_NODE", "TAP_XY", "TYPE_TEXT", "LONG_PRESS_XY", "SWIPE", "MULTI_TAP", "JOYSTICK")) {
+            // 2.4.8: JOYSTICK point jaanch bhi — pehle sirf
+            // TAP/LONG/SWIPE void-check hota tha. MULTI_TAP
+            // points strokesJson me hain (x/y -1), uski jaanch
+            // dispatch fresh band me hai, yahan nahi.
             if (d.action == "TAP_XY" || d.action == "LONG_PRESS_XY" ||
-                d.action == "SWIPE") {
+                d.action == "SWIPE" || d.action == "JOYSTICK") {
                 val hit = LiveRecheck.pointInsideLiveElement(freshElements, d.x, d.y)
                 if (hit == null) {
                     // 2.3.5: game canvas par element nahi hota —

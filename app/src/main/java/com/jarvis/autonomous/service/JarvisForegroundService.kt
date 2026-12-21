@@ -273,20 +273,49 @@ class JarvisForegroundService : Service() {
     // release; kaam shuru ho to stall tick (60s) dobara
     // acquire karega. Bina-shart 4h+renewal idle battery
     // khata tha.
-    private fun wakeKaam247(): Boolean =
-        com.jarvis.autonomous.agent.Cycle247Policy
-            .wakeLockChahiye247(
-                liveActive = liveActive,
+    @Volatile private var lastWakeKaamAtMs: Long = 0L
+    private fun wakeKaam248(): Boolean {
+        val mic = ::micManager.isInitialized
+        val asal = com.jarvis.autonomous.agent.Cycle248Policy
+            .wakeLockChahiye248(
+                live = liveActive,
                 engineKaam = ::agentEngine.isInitialized &&
                     agentEngine.hasWorkToStop(),
-                micSunRaha = ::micManager.isInitialized &&
-                    micManager.isEnabled())
+                micLoop = mic && micManager.isEnabled(),
+                wakeWord = mic && micManager.isWakeActive(),
+                oneShot = mic && micManager.isOneShotActive(),
+                ttsBolRaha = (mic && micManager.isSpeaking) ||
+                    JarvisStateRepository.playbackState.value ==
+                    com.jarvis.autonomous.data.PlaybackState.SPEAKING,
+                graceBachaMs = 0L)
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (asal) lastWakeKaamAtMs = now
+        return asal || com.jarvis.autonomous.agent.Cycle248Policy
+            .graceBacha248(lastWakeKaamAtMs, now) > 0L
+    }
+    /** 2.4.8 idempotent refresh: kaam hai to acquire (ek hi
+     *  object, renewal ek chain), nahi to release. */
+    private fun refreshWakeLock248() {
+        runCatching {
+            val kaam = wakeKaam248()
+            val held = wakeLock?.isHeld == true
+            when {
+                kaam && !held -> acquirePartialWakeLock()
+                !kaam && held -> {
+                    wakeLockHandler.removeCallbacks(
+                        wakeLockRenewalRunnable)
+                    wakeLock?.release()
+                }
+                else -> Unit
+            }
+        }
+    }
     private val wakeLockRenewalRunnable: Runnable = Runnable {
         runCatching {
             when (com.jarvis.autonomous.agent.Cycle247Policy
                 .wakeKadam247(
                     held = wakeLock?.isHeld == true,
-                    kaam = wakeKaam247())) {
+                    kaam = wakeKaam248())) {
                 com.jarvis.autonomous.agent.Cycle247Policy
                     .WakeKadam247.RENEW -> {
                     wakeLock?.acquire(WAKE_LOCK_TIMEOUT_MS)
@@ -297,6 +326,9 @@ class JarvisForegroundService : Service() {
                 com.jarvis.autonomous.agent.Cycle247Policy
                     .WakeKadam247.RELEASE ->
                     wakeLock?.release()
+                com.jarvis.autonomous.agent.Cycle247Policy
+                    .WakeKadam247.ACQUIRE ->
+                    acquirePartialWakeLock()
                 else -> Unit
             }
         }
@@ -326,7 +358,7 @@ class JarvisForegroundService : Service() {
             when (com.jarvis.autonomous.agent.Cycle247Policy
                 .wakeKadam247(
                     held = wakeLock?.isHeld == true,
-                    kaam = wakeKaam247())) {
+                    kaam = wakeKaam248())) {
                 com.jarvis.autonomous.agent.Cycle247Policy
                     .WakeKadam247.ACQUIRE ->
                     acquirePartialWakeLock()
@@ -902,7 +934,9 @@ class JarvisForegroundService : Service() {
         // RECORD_AUDIO is absent (phone crash 23:13:31).
         startForegroundSafe(buildNotification("JARVIS Active — Listening in background"))
 
-        acquirePartialWakeLock()
+        // 2.4.8: onCreate bina-shart acquire HATA — us samay
+        // engine/mic bane hi nahi, signal hamesha "kaam nahi"
+        // hota. Asal acquire refreshWakeLock248 se kaam par.
 
         JarvisEventLog.init(this)
         // F24 (1.30.0): Store load on a background thread (see the
@@ -1038,6 +1072,8 @@ class JarvisForegroundService : Service() {
         // 1.36.16 (Audit 1 D4 / Audit 3 S3-6): start the proactive
         // stall check — every 60 s from now on.
         wakeLockHandler.postDelayed(stallCheckRunnable, STALL_CHECK_INTERVAL_MS)
+        // 2.4.8: init ant par wake faisla turant (60s late nahi).
+        refreshWakeLock248()
 
         // 1.68.0 (§7.3): MicArbiter — created BEFORE VoiceManager
         // (its lambdas reference the arbiter; they run later, so
@@ -2769,10 +2805,11 @@ class JarvisForegroundService : Service() {
     private fun acquirePartialWakeLock() {
         runCatching {
             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-            wakeLock = pm.newWakeLock(
+            // 2.4.8: ek hi WakeLock object reuse, purana leak nahi.
+            wakeLock = (wakeLock ?: pm.newWakeLock(
                 PowerManager.PARTIAL_WAKE_LOCK,
                 "JarvisAutonomous::BackgroundAgentWakeLock"
-            ).apply {
+            )).apply {
                 // A-M8: non-reference-counted + timed acquire,
                 // renewed by wakeLockRenewalRunnable before expiry
                 // (re-acquire extends the timeout) — the old fixed
@@ -2783,6 +2820,7 @@ class JarvisForegroundService : Service() {
                 setReferenceCounted(false)
                 acquire(WAKE_LOCK_TIMEOUT_MS)
             }
+            wakeLockHandler.removeCallbacks(wakeLockRenewalRunnable)
             wakeLockHandler.postDelayed(
                 wakeLockRenewalRunnable, WAKE_LOCK_RENEWAL_MS
             )
@@ -2980,6 +3018,8 @@ class JarvisForegroundService : Service() {
     }
 
     private fun refreshForegroundTypes() {
+        // 2.4.8: har mic transition par wake faisla bhi taaza.
+        refreshWakeLock248()
         // 1.4.10 (Step 5): change-only marker — refresh runs on
         // EVERY mic transition, so an every-call marker would
         // flood diagnostics. Only a changed type set is logged
@@ -3279,7 +3319,12 @@ class JarvisForegroundService : Service() {
 
         override fun onTurnComplete() {
             if (!apnaEvent()) return
-            flushLiveTranscript()
+            // 2.4.8: mic band se pehle audio flush + watcher band.
+        runCatching { liveSession?.sendAudioStreamEnd() }
+        if (::agentEngine.isInitialized) {
+            runCatching { agentEngine.stopLiveWatch248() }
+        }
+        flushLiveTranscript()
         }
     }
 
@@ -4303,6 +4348,9 @@ class JarvisForegroundService : Service() {
         runCatching {
             if (wakeLock?.isHeld == true) wakeLock?.release()
         }
+        // 2.4.8: destroy par Store flush (lossless) — saveNow
+        // ka asal caller, pehle public flush dead tha.
+        runCatching { JarvisStore.saveNow() }
         JarvisStateRepository.setForegroundRunning(false)
         // 1.4.13 G8 MINOR: reset playback state on destroy.
         // speakWrapped sets PREPARING before waiting on

@@ -97,18 +97,6 @@ object ShizukuAgentHands {
         return fileOut?.let { ShizukuAgentHandsPolicy.parseDumpXml(it) }
     }
 
-    /** The dump as the planner-readable tree, or null when unusable. */
-    suspend fun dumpUiTreeText(): String? {
-        val root = dumpUi() ?: return null
-        return ShizukuAgentHandsPolicy.formatTree(root)
-    }
-
-    /** How many nodes the dump holds (0 when unusable). */
-    suspend fun dumpUiNodeCount(): Int {
-        val root = dumpUi() ?: return 0
-        return ShizukuAgentHandsPolicy.flattenNodes(root).size
-    }
-
     /** Tap at raw screen pixels (the same space the Accessibility tap uses). */
     suspend fun tap(x: Int, y: Int): Boolean {
         val out = runCatching {
@@ -272,10 +260,4 @@ object ShizukuAgentHands {
         return HandsActResult(false, "$label -> success=false")
     }
 
-    /** The bounds of the first node matching [text], for tap-by-text. */
-    suspend fun boundsForText(text: String): Bounds? {
-        val root = dumpUi() ?: return null
-        val nodes = ShizukuAgentHandsPolicy.flattenNodes(root)
-        return ShizukuAgentHandsPolicy.findNodeByText(nodes, text)?.bounds
-    }
 }

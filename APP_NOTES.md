@@ -1,5 +1,57 @@
 # APP_NOTES — Jarvis
 
+## 2.4.8-PRO (vc198) — kami jad band, zero nahi (2026-12-21)
+Delivered != phone-verified. Install OVER 2.4.7, kabhi
+uninstall nahi. partial naam se, zero claim nahi.
+- Caller-dead fresh script: Tier-A 48->21, test-only
+  211->211 (defs 5932->5913). DELETE 21 + stopDropNote246
+  (+fuzzyBest orphan, wakeLockChahiye247,
+  runWithTimeout246 superseded). JOD asal caller 6:
+  restoreTabsFromStore, stopWatch, sendAudioStreamEnd,
+  saveNow, verifyWatchdogGrant, hasCheckpointedTask.
+  Baki Tier-A 21 naam se partial, tick nahi:
+  rememberDocument, removeListener,
+  removeProgressListener, captureMarkedForDisplay,
+  deleteCase, runNowMarker, reschedule,
+  applySetSchedulerJobId, revokeHudPermission,
+  clearPruneNotices, compressImageBytes,
+  consoleFixPrompt, deleteDownloadedModels,
+  uninstallSkill, recordProactivitySent,
+  addSentinelGrant, launchAppOnDisplay,
+  makePhoneCallWithReason, isInCallAudioMode,
+  deleteHistoryEntry, setCurrentWidth.
+- Swara S1 duplicate seed + S2 duplicate toggle-write
+  gaya, facade kayam; ginati 34 file/340->336 hit
+  (comment scrub/rename nahi).
+- jarvis-spike -> jarvis-probe. Engine 19315->19224:
+  E1 postChatLine 167 jodi asal ghata + E2 import 3,
+  naye caller/gesture jod jude, move ko ghata nahi gina.
+- Wake: onCreate bina-shart acquire hata, signal
+  mic-loop/wake/one-shot/TTS + 2min grace, renewal
+  ACQUIRE asal, ek WakeLock object. Idle naap stamp
+  charging + reset-bug sudhaar; phone idle naap baki.
+- N4: kul 8.5s deadline onReceive-start se, boot
+  exception asal naam (TIMEOUT/FAIL/RUKA alag, kaam
+  naam sahit), nested timeout hata. Atka worker der se
+  poora ho sakta hai — guarantee nahi, partial sach.
+- Joystick fresh fail-closed (snap-null ruk, beech-
+  point jaanch), dusra executor JOYSTICK point jaanch +
+  SWIPE/MULTI/JOYSTICK fresh band + gesture ek-baar
+  (retry band). Canvas keyword ek list
+  (Cycle248Policy), sensitive jaanch cap-120 se alag
+  poora ped + viewId. Canvas andar-dialog OCR bina
+  poora pakad nahi — seema sach kayam.
+- Selling Err cap 180 + control/newline saaf + test
+  pin; "paisa mat bhejo" kayam. Download purana
+  v2.0.4, hosting user faisla baki, bina haan public
+  nahi. YouTube GCP setup user ka, refresh token
+  nahi (~55min), phone proof 0 — naam se baki.
+  Password/OTP save nahi, captcha visible kayam.
+- Phone proof naam se baki: key khana, key dala
+  Gemini boli, Achernar, message=awaaz, STOP,
+  checklist, login + purani list, wake idle naap,
+  tabs restore, joystick fresh.
+
 ## 2.4.7-PRO (vc197) — kami jad band, zero nahi (2026-12-21)
 Delivered != phone-verified. Install OVER 2.4.6, kabhi
 uninstall nahi. partial naam se, zero claim nahi.

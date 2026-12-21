@@ -91,8 +91,6 @@ object TapCursorOverlay {
         ringView = null
     }
 
-    fun hideGhera(ctx: Context) { main.post { hideGheraInternal(ctx) } }
-
     /**
      * G2: annotation note ("ye wala button") target ke paas.
      * 5s me khud hate, user tap kare to turant hate. Sensitive

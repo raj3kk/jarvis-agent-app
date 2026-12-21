@@ -55,7 +55,7 @@ object TalkerDispatcher {
     )
 
     /** Agent-mode triggers — the SAME frozen trigger as
-     * JarvisAgentEngine.isAgentModeCommand (GitHub / Supabase / Vercel /
+     * frozen trigger (GitHub / Supabase / Vercel /
      * deploy / "agent mode"). Kept in sync by test, not by import: the
      * engine's trigger is private, so both lists must match. */
     private val AGENT_MODE_KEYWORDS = listOf(

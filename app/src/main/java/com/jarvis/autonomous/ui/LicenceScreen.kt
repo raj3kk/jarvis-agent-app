@@ -377,8 +377,8 @@ fun LicenceScreen() {
                 Text(
                     text = if (errWajah247 != null) {
                         com.jarvis.autonomous.agent
-                            .Cycle247Policy
-                            .sellingErrLine247(errWajah247)
+                            .Cycle248Policy
+                            .sellingErrLine248(errWajah247)
                     } else {
                         SellingPolicy2000
                             .paymentLine246(ready246)

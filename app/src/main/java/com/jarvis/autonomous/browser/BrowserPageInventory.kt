@@ -101,7 +101,7 @@ data class PageInventory(
     val buttons: List<InventoryButton> = emptyList(),
     val tables: List<PageTable> = emptyList(),
     val text: String = "",
-    /** Existing search-cards JSON (browseSearch) — "[]" otherwise. */
+    /** Existing search-cards JSON (search mode) — "[]" otherwise. */
     val searchResultsJson: String = "[]"
 ) {
     /**

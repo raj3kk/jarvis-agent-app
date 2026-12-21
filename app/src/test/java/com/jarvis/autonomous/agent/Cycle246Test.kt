@@ -65,19 +65,10 @@ class Cycle246Test {
     }
 
     @Test fun bootBlockingTimeoutAsal() {
-        val latch = CountDownLatch(1)
-        val t0 = System.currentTimeMillis()
-        val r = Boot245.runWithTimeout246(300L) {
-            latch.await(); "kabhi nahi"
-        }
-        val kul = System.currentTimeMillis() - t0
-        assertNull(r)
-        assertTrue("kul=${kul}ms", kul < 2_000L)
-        latch.countDown()
-        assertEquals("ok",
-            Boot245.runWithTimeout246(2_000L) { "ok" })
+        // 2.4.8: nested runWithTimeout hata, kul deadline
+        // onReceive-start se (Cycle248Test pin karta hai).
         assertTrue(src("service/BootCompletedReceiver.kt")
-            .contains("runWithTimeout246("))
+            .contains("bootBachaMs248("))
         assertTrue(Boot245.restoreSachLine(null)
             .contains("guarantee nahi"))
     }
@@ -89,8 +80,6 @@ class Cycle246Test {
         assertTrue(RootFix235.shouldRetrySpeak246(
             terminal = true, alreadyRetried = false,
             spoken = false, stopDropped = false))
-        assertTrue(RootFix235.stopDropNote246()
-            .contains("STOP"))
         assertFalse(src(
             "service/JarvisForegroundService.kt")
             .contains("lastSpeakIntentHash"))

@@ -526,9 +526,9 @@ class MainActivity : ComponentActivity() {
                 )
             }
             runOnUiThread {
-                // 1.4.5 (item 6): seed the Swara ON/OFF flow's single source
-                // (repository flow) from prefs at launch.
-                JarvisStateRepository.setSwaraEnabled(JarvisPreferences(this).swaraEnabled)
+                // 2.4.8 S1: Swara seed ek hi jagah (LaunchedEffect
+                // neeche) — dohari async seed toggle ko purani
+                // value se kuchal sakti thi.
                 // 1.15.0 memory-loss fix (F1): restore the saved chat history
                 // ONCE at process start, before any UI turn or persist can run.
                 // Same background-thread pattern as diagnostics; the
