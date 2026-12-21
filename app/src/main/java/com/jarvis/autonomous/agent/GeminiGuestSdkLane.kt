@@ -96,7 +96,6 @@ object GeminiGuestSdkLane {
         "GeminiBrainSDK v${runCatching { GeminiBrain.version() }.getOrDefault("?")} " +
             "guest lane — default model ${GeminiSdkPolicy.DEFAULT_MODEL}"
 
-            .map { GeminiSdkPolicy.modelLabel(it) }
 
     /** Section badle to purani baat dusre section me leak na ho. */
     fun onSection(sectionId: String) {

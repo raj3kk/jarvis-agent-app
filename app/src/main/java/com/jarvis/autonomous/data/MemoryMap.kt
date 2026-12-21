@@ -167,7 +167,6 @@ object MemoryMap {
         return citationLine(fact)
     }
 
-            .map { citationLine(it) }
 
     /** ContextKeeper ke purane plain facts: source/samajh record
      * nahi tha — provenance sach "purani yaad", jhoothi tareekh
