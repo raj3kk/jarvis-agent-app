@@ -142,8 +142,12 @@ class ActionExecutor(
             // SWIPE start+end hit-label fresh tree se (MULTI_TAP
             // points normalized hai, uska hit-label gate+dispatch
             // me asal size ke saath padha jata hai).
+            // Checker C-M2: beech interpolation sample
+            // (9 point), sirf start+end nahi.
             val hitLabels = if (d.action in setOf("JOYSTICK", "SWIPE")) {
-                listOf(d.x to d.y, d.endX to d.endY).mapNotNull { (px, py) ->
+                GesturePlanPolicy.segmentSample248(
+                    d.x, d.y, d.endX, d.endY
+                ).mapNotNull { (px, py) ->
                     LiveRecheck.pointInsideLiveElement(freshElements, px, py)?.label
                 }.joinToString(" ")
             } else ""

@@ -54,6 +54,15 @@ object Cycle248Policy {
         return saafCap248(raw, 160)
     }
 
+    /** Der-se-poora worker ka sach naam (generation stamp
+     *  diagnostic me jaata hai, taaki der wala kaam pehli
+     *  TIMEOUT line se alag pehchana jaye). */
+    fun bootDerSePooraNaam248(kaam: String): String =
+        "BOOT_248_DER_SE_POORA_$kaam"
+
+    fun bootDerHai248(shuruMs: Long, nowMs: Long): Boolean =
+        nowMs - shuruMs > BOOT_KUL_BUDGET_MS
+
     /** Selling Err detail cap: control/newline saaf, 180 akshar
      *  cap, kata ho to … sach se. "paisa mat bhejo" kayam. */
     fun sellingErrLine248(wajah: String?): String {
@@ -74,28 +83,59 @@ object Cycle248Policy {
             else c
         }.joinToString("")
             .replace(Regex("\\s+"), " ").trim()
+        // Checker D minor: kul lambai cap se zyada kabhi
+        // nahi (… sahit cap ke andar).
         return if (saaf.length <= cap) saaf
-        else saaf.take(cap).trimEnd() + "…"
+        else saaf.take((cap - 1).coerceAtLeast(0))
+            .trimEnd() + "…"
     }
 
     /** Joystick/gesture fresh fail-closed: snap null, package
      *  unknown/badla, naya sensitive, ya beech-point sensitive
      *  = band. Approval sirf wahi sensitive par chale jiska
      *  label pehle wala hi ho (naya dialog chhup nahi sakta). */
+    /** Sensitive pehchan (identity): hit-label + prompt
+     *  haalat dono. Checker C-M3: sirf label pehchan se
+     *  naya payment prompt (label wahi) chhup jata tha;
+     *  prompt haalat identity me hai, isliye pre label-
+     *  sensitive + fresh naya prompt = alag identity =
+     *  approval ke baad bhi band. Sensitive nahi to null. */
+    fun gestureIdentity248(
+        hitLabels: String?,
+        paymentPrompt: Boolean
+    ): String? {
+        if (!paymentPrompt &&
+            !sensitiveLabel248(hitLabels)) return null
+        val saaf = hitLabels.orEmpty().lowercase()
+            .replace(Regex("\\s+"), " ").trim()
+        return saaf + "|prompt=" +
+            if (paymentPrompt) "1" else "0"
+    }
+
     fun gestureBand248(
         prePackage: String?,
         freshPackage: String?,
         preSensitiveLabel: String?,
         freshSensitiveLabel: String?,
         beechSensitive: Boolean,
-        approvalMila: Boolean
+        approvalMila: Boolean,
+        preBeechLabel: String? = null,
+        freshBeechLabel: String? = null
     ): Boolean = when {
         prePackage.isNullOrBlank() || prePackage == "unknown" ->
             true
         freshPackage.isNullOrBlank() ||
             freshPackage == "unknown" -> true
         freshPackage != prePackage -> true
-        beechSensitive && !approvalMila -> true
+        // Checker C-M2/D: beech sensitive approval se
+        // chhup nahi sakta — sirf wahi beech identity
+        // chalegi jo approval se pehle path par thi.
+        // Beech identity diya hi nahi (purana caller) to
+        // pehchan andhi = fail-closed band.
+        freshBeechLabel != null && !approvalMila -> true
+        freshBeechLabel != null && approvalMila &&
+            freshBeechLabel != preBeechLabel -> true
+        beechSensitive && freshBeechLabel == null -> true
         freshSensitiveLabel != null && !approvalMila -> true
         freshSensitiveLabel != null && approvalMila &&
             freshSensitiveLabel != preSensitiveLabel -> true

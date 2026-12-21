@@ -39,6 +39,39 @@ object GesturePlanPolicy {
         return Stroke(listOf(cx to cy, ex to ey), 0L, holdMs.coerceIn(50, 3000))
     }
 
+    /** Checker C-M2: segment ke beech-point asal
+     *  interpolation sample (sirf endpoints nahi) — kul
+     *  9 point (har ~12.5%), endpoints sahit, dohra
+     *  point hata kar. Beech me sensitive button ke
+     *  upar se drag guzre to gate use dekhega. */
+    fun segmentSample248(
+        x1: Int, y1: Int, x2: Int, y2: Int
+    ): List<Pair<Int, Int>> {
+        val out = mutableListOf<Pair<Int, Int>>()
+        for (i in 0..8) {
+            val p = (x1 + (x2 - x1) * i / 8) to
+                (y1 + (y2 - y1) * i / 8)
+            if (out.lastOrNull() != p) out.add(p)
+        }
+        return out
+    }
+
+    /** Stroke ke har segment ka sample (multi-point
+     *  stroke me beech segment bhi jaancha jaye). */
+    fun strokeSample248(
+        points: List<Pair<Int, Int>>
+    ): List<Pair<Int, Int>> {
+        if (points.size < 2) return points
+        val out = mutableListOf<Pair<Int, Int>>()
+        for ((a, b) in points.zipWithNext()) {
+            for (p in segmentSample248(
+                a.first, a.second, b.first, b.second)) {
+                if (out.lastOrNull() != p) out.add(p)
+            }
+        }
+        return out
+    }
+
     /** Reactive joystick segment kram (pure hisaab): har segment
      * ka start pichhle end se exact, aakhri willContinue=false. */
     data class Segment(val from: Pair<Int, Int>, val to: Pair<Int, Int>,

@@ -365,6 +365,20 @@ class JarvisAgentEngine(
         targetNodeId: Int? = null,
         allowCoordinateRetry: Boolean = false,
         gestureEkBaar248: Boolean = false,
+        // Checker C-M1: asal approval flag dispatch se
+        // (gate ki confirmed-key), pre-prompt se bana
+        // hua kabhi nahi. Sample points px me (beech
+        // interpolation sahit), pre identity dispatch
+        // wale snapshot se (gate ke baad aaya sensitive
+        // fresh me naya identity ban kar band hoga).
+        gestureApproval248: Boolean = false,
+        gestureSamplePoints248: List<Pair<Int, Int>> =
+            emptyList(),
+        gestureBeechAlag248: Boolean = false,
+        gesturePreIdentity248: String? = null,
+        gesturePreBeechIdentity248: String? = null,
+        gestureIdentityDiya248: Boolean = false,
+        gesturePrePackage248: String? = null,
         run: suspend (Int?) -> Boolean
     ): ActionResult {
         if (acc == null) {
@@ -495,20 +509,68 @@ class JarvisAgentEngine(
                 val fresh248 = runCatching {
                     acc.captureScreenSnapshot()
                 }.getOrNull()
+                // Checker C-M1/M2/M3: endpoint + beech
+                // sample label identity (prompt haalat
+                // sahit), asal approval param se.
+                fun labels248(
+                    snap: com.jarvis.autonomous.service
+                        .ScreenSnapshot?,
+                    points: List<Pair<Int, Int>>
+                ) = points.joinToString(" ") { (px, py) ->
+                    ApprovalKind247.hitLabelAt236(
+                        snap, px, py)
+                }
+                val kinaraPoints248 =
+                    if (gestureSamplePoints248.isEmpty() ||
+                        !gestureBeechAlag248)
+                        gestureSamplePoints248
+                    else listOf(
+                        gestureSamplePoints248.first(),
+                        gestureSamplePoints248.last())
+                val beechPoints248 =
+                    if (gestureBeechAlag248 &&
+                        gestureSamplePoints248.size > 2)
+                        gestureSamplePoints248
+                            .drop(1).dropLast(1)
+                    else emptyList()
+                val preId248 = if (gestureIdentityDiya248)
+                    gesturePreIdentity248
+                else Cycle248Policy.gestureIdentity248(
+                    labels248(preSnapshot, kinaraPoints248),
+                    preSnapshot.hasSensitivePaymentPrompt)
+                val preBeechId248 =
+                    if (gestureIdentityDiya248)
+                        gesturePreBeechIdentity248
+                    else Cycle248Policy.gestureIdentity248(
+                        labels248(
+                            preSnapshot, beechPoints248),
+                        false)
+                val freshBeechId248 =
+                    Cycle248Policy.gestureIdentity248(
+                        labels248(fresh248, beechPoints248),
+                        false)
                 if (Cycle248Policy.gestureBand248(
-                        prePackage = preSnapshot.packageName,
+                        prePackage = if (gestureIdentityDiya248)
+                            gesturePrePackage248
+                        else preSnapshot.packageName,
                         freshPackage = fresh248?.packageName,
-                        preSensitiveLabel =
-                            if (preSnapshot
-                                    .hasSensitivePaymentPrompt)
-                                "sensitive-prompt" else null,
+                        preSensitiveLabel = preId248,
                         freshSensitiveLabel =
-                            if (fresh248
-                                    ?.hasSensitivePaymentPrompt == true)
-                                "sensitive-prompt" else null,
-                        beechSensitive = false,
-                        approvalMila = preSnapshot
-                            .hasSensitivePaymentPrompt)) {
+                            Cycle248Policy.gestureIdentity248(
+                                labels248(
+                                    fresh248,
+                                    kinaraPoints248),
+                                fresh248
+                                    ?.hasSensitivePaymentPrompt
+                                    == true),
+                        beechSensitive =
+                            freshBeechId248 != null,
+                        approvalMila = gestureApproval248,
+                        preBeechLabel = preBeechId248,
+                        freshBeechLabel = freshBeechId248) ||
+                    (preSnapshot.elements.isEmpty() &&
+                        fresh248?.elements
+                            ?.isNotEmpty() == true)) {
                     return ActionResult(
                         false,
                         "$label -> screen badal gayi/" +
@@ -907,13 +969,29 @@ class JarvisAgentEngine(
                             args.optInt("x2", -1), size.first)
                         val y2 = LiveHaathPolicy.toPx(
                             args.optInt("y2", -1), size.second)
-                        // 2.3.6 swipeSensitive236: start+end hit-label
+                        // Checker C-M2: beech interpolation
+                        // sample (9 point) — sirf kinare nahi.
+                        val swipeSample248 =
+                            GesturePlanPolicy.segmentSample248(
+                                x1, y1, x2, y2)
                         val swipeSnap = runCatching {
                             acc.captureScreenSnapshot() }.getOrNull()
                         fun hitAt(px: Int, py: Int) =
                             ApprovalKind247.hitLabelAt236(swipeSnap, px, py)
-                        val swipeSensitive236 = LiveHaathPolicy.sensitiveLabel(
-                            hitAt(x1, y1) + " " + hitAt(x2, y2)) ||
+                        fun swipeLabels248(
+                            snap: com.jarvis.autonomous
+                                .service.ScreenSnapshot?,
+                            points: List<Pair<Int, Int>>
+                        ) = points.joinToString(" ") { (px, py) ->
+                            ApprovalKind247.hitLabelAt236(
+                                snap, px, py)
+                        }
+                        val swipeBeech248 =
+                            swipeSample248.drop(1).dropLast(1)
+                        val swipeSensitive236 =
+                            LiveHaathPolicy.sensitiveLabel(
+                                swipeLabels248(
+                                    swipeSnap, swipeSample248)) ||
                             (swipeSnap?.hasSensitivePaymentPrompt == true)
                         if (listOf(x1, y1, x2, y2).any { it < 0 }) {
                             "ERROR: swipe coord 0-1000 ke bahar hai bhai."
@@ -932,56 +1010,64 @@ class JarvisAgentEngine(
                             if (args.optBoolean("game", false)) {
                                 gameMode235 = true
                             }
-                            // 2.4.7: swipe se turant pehle
-                            // fresh recheck — naya sensitive/
-                            // package badla = band.
+                            // Checker C-M3: label+prompt
+                            // identity, beech identity alag;
+                            // naya sensitive/prompt approval
+                            // ke baad bhi band.
                             val freshSwipe247 = runCatching {
                                 acc.captureScreenSnapshot()
                             }.getOrNull()
-                            val freshSwipeSensitive247 =
-                                freshSwipe247?.let {
-                                    it.hasSensitivePaymentPrompt ||
-                                    LiveHaathPolicy
-                                        .sensitiveLabel(
-                                            ApprovalKind247.hitLabelAt236(
-                                                it, x1, y1) +
-                                            " " +
-                                            ApprovalKind247.hitLabelAt236(
-                                                it, x2, y2))
-                                }
-                            val swipeBand247 = swipeSnap == null ||
-                                Cycle247Policy
-                                    .gestureFreshBand247(
-                                        freshPackage =
-                                            freshSwipe247
-                                                ?.packageName,
-                                        prePackage =
-                                            swipeSnap
-                                                ?.packageName
-                                                ?: "unknown",
-                                        // 2.4.8 mask hata: naya
-                                        // sensitive chhup nahi
-                                        // sakta; wahi pehle wala
-                                        // label approval se chale.
-                                        freshSensitive =
-                                            freshSwipeSensitive247
-                                                ?.let {
-                                                    it && !(swipeSensitive236 &&
-                                                        freshSwipe247?.let { fs ->
-                                                            ApprovalKind247.hitLabelAt236(fs, x1, y1) + " " +
-                                                                ApprovalKind247.hitLabelAt236(fs, x2, y2)
-                                                        } == hitAt(x1, y1) + " " + hitAt(x2, y2))
-                                                },
-                                        freshElementsEmpty =
-                                            freshSwipe247
-                                                ?.elements
-                                                ?.isEmpty()
-                                                ?: false,
-                                        canvasMode =
-                                            swipeSnap
-                                                ?.elements
-                                                ?.isEmpty()
-                                                ?: false)
+                            val freshBeechId248 =
+                                Cycle248Policy
+                                    .gestureIdentity248(
+                                        swipeLabels248(
+                                            freshSwipe247,
+                                            swipeBeech248),
+                                        false)
+                            val swipeBand247 =
+                                Cycle248Policy.gestureBand248(
+                                    prePackage =
+                                        swipeSnap?.packageName,
+                                    freshPackage =
+                                        freshSwipe247
+                                            ?.packageName,
+                                    preSensitiveLabel =
+                                        Cycle248Policy
+                                            .gestureIdentity248(
+                                                hitAt(x1, y1) +
+                                                    " " +
+                                                    hitAt(x2, y2),
+                                                swipeSnap
+                                                    ?.hasSensitivePaymentPrompt
+                                                    == true),
+                                    freshSensitiveLabel =
+                                        Cycle248Policy
+                                            .gestureIdentity248(
+                                                swipeLabels248(
+                                                    freshSwipe247,
+                                                    listOf(
+                                                        x1 to y1,
+                                                        x2 to y2)),
+                                                freshSwipe247
+                                                    ?.hasSensitivePaymentPrompt
+                                                    == true),
+                                    beechSensitive =
+                                        freshBeechId248 != null,
+                                    approvalMila =
+                                        approvalOk236,
+                                    preBeechLabel =
+                                        Cycle248Policy
+                                            .gestureIdentity248(
+                                                swipeLabels248(
+                                                    swipeSnap,
+                                                    swipeBeech248),
+                                                false),
+                                    freshBeechLabel =
+                                        freshBeechId248) ||
+                                (swipeSnap?.elements
+                                    ?.isEmpty() == true &&
+                                    freshSwipe247?.elements
+                                        ?.isNotEmpty() == true)
                             val ok = !swipeBand247 &&
                                 acc.swipeCoordinates(
                                 x1, y1, x2, y2,
@@ -1044,56 +1130,55 @@ class JarvisAgentEngine(
                             if (pxStrokes.any { it.first.any { p -> p.first < 0 || p.second < 0 } }) {
                                 "ERROR: multi-tap coord 0-1000 ke bahar hai bhai."
                             } else if (run {
-                                    // 2.4.7 multi fresh recheck
+                                    // Checker C-M3 multi:
+                                    // saare point label +
+                                    // prompt identity; naya
+                                    // sensitive approval ke
+                                    // baad bhi band (mask
+                                    // wala chhupna gaya).
                                     val fresh247 = runCatching {
                                         acc.captureScreenSnapshot()
                                     }.getOrNull()
-                                    val freshSens247 =
-                                        fresh247?.let { fs ->
-                                            fs.hasSensitivePaymentPrompt ||
-                                            strokes.any { st ->
-                                                val (nx, ny) =
-                                                    st.pointsNorm
-                                                        .first()
+                                    fun multiLabels248(
+                                        snap2: com.jarvis
+                                            .autonomous.service
+                                            .ScreenSnapshot?
+                                    ) = strokes.joinToString(
+                                        " ") { st ->
+                                        val (nx, ny) =
+                                            st.pointsNorm.first()
+                                        ApprovalKind247
+                                            .hitLabelAt236(
+                                                snap2,
                                                 LiveHaathPolicy
-                                                    .sensitiveLabel(
-                                                        ApprovalKind247.hitLabelAt236(
-                                                            fs,
-                                                            LiveHaathPolicy
-                                                                .toPx(nx, size.first),
-                                                            LiveHaathPolicy
-                                                                .toPx(ny, size.second)))
-                                            }
-                                        }
-                                    snap == null ||
-                                        Cycle247Policy
-                                            .gestureFreshBand247(
-                                                freshPackage =
-                                                    fresh247
-                                                        ?.packageName,
-                                                prePackage =
-                                                    snap
-                                                        ?.packageName
-                                                        ?: "unknown",
-                                                // 2.4.8 mask hata:
-                                                // approval sirf wahi
-                                                // sensitive par.
-                                                freshSensitive =
-                                                    freshSens247
-                                                        ?.let {
-                                                            it && !(sensitive &&
-                                                                approvalOk236)
-                                                        },
-                                                freshElementsEmpty =
-                                                    fresh247
-                                                        ?.elements
-                                                        ?.isEmpty()
-                                                        ?: false,
-                                                canvasMode =
-                                                    snap
-                                                        ?.elements
-                                                        ?.isEmpty()
-                                                        ?: false)
+                                                    .toPx(nx, size.first),
+                                                LiveHaathPolicy
+                                                    .toPx(ny, size.second))
+                                    }
+                                    Cycle248Policy
+                                        .gestureBand248(
+                                            prePackage =
+                                                snap?.packageName,
+                                            freshPackage =
+                                                fresh247
+                                                    ?.packageName,
+                                            preSensitiveLabel =
+                                                Cycle248Policy
+                                                    .gestureIdentity248(
+                                                        multiLabels248(snap),
+                                                        snap?.hasSensitivePaymentPrompt == true),
+                                            freshSensitiveLabel =
+                                                Cycle248Policy
+                                                    .gestureIdentity248(
+                                                        multiLabels248(fresh247),
+                                                        fresh247?.hasSensitivePaymentPrompt == true),
+                                            beechSensitive = false,
+                                            approvalMila =
+                                                approvalOk236) ||
+                                        (snap?.elements
+                                            ?.isEmpty() == true &&
+                                            fresh247?.elements
+                                                ?.isNotEmpty() == true)
                                 }) {
                                 "ERROR: screen badal gayi/" +
                                     "sensitive ho gayi bhai, " +
@@ -1126,7 +1211,26 @@ class JarvisAgentEngine(
                         stroke.pointsNorm.first().second) + " " +
                         hitNorm(stroke.pointsNorm.last().first,
                             stroke.pointsNorm.last().second)
-                    val sensitive = LiveHaathPolicy.sensitiveLabel(joyLabels) ||
+                    // Checker C-M2: beech interpolation
+                    // sample norm points par.
+                    val joySample248 =
+                        GesturePlanPolicy.strokeSample248(
+                            stroke.pointsNorm)
+                    val joyBeech248 =
+                        joySample248.drop(1).dropLast(1)
+                    fun joyLabelsAt248(
+                        snap2: com.jarvis.autonomous
+                            .service.ScreenSnapshot?,
+                        points: List<Pair<Int, Int>>
+                    ) = points.joinToString(" ") { (nx, ny) ->
+                        ApprovalKind247.hitLabelAt236(
+                            snap2,
+                            LiveHaathPolicy.toPx(nx, size.first),
+                            LiveHaathPolicy.toPx(ny, size.second))
+                    }
+                    val sensitive = LiveHaathPolicy
+                        .sensitiveLabel(
+                            joyLabelsAt248(snap, joySample248)) ||
                         (snap?.hasSensitivePaymentPrompt == true)
                     when (val v = GesturePlanPolicy.validate(
                         listOf(stroke), sensitive, approvalOk236)) {
@@ -1142,44 +1246,55 @@ class JarvisAgentEngine(
                             if (args.optBoolean("game", false)) gameMode235 = true
                             val (sx, sy) = stroke.pointsNorm.first()
                             val (ex, ey) = stroke.pointsNorm.last()
-                            // 2.4.8 joystick fresh fail-closed:
-                            // snap-null par ruk, beech-point
-                            // sensitive bhi jaanch, naya
-                            // sensitive approval ke baad bhi band.
+                            // Checker C-M2/M3 joystick
+                            // fresh: beech sample identity
+                            // + label/prompt identity;
+                            // naya sensitive approval ke
+                            // baad bhi band.
                             val freshJoy248 = runCatching {
                                 acc.captureScreenSnapshot()
                             }.getOrNull()
-                            fun freshHit248(nx: Int, ny: Int) =
-                                ApprovalKind247.hitLabelAt236(
-                                    freshJoy248,
-                                    LiveHaathPolicy.toPx(nx, size.first),
-                                    LiveHaathPolicy.toPx(ny, size.second))
-                            val freshJoyLabels248 =
-                                freshHit248(sx, sy) + " " +
-                                    freshHit248(ex, ey)
-                            val beechSens248 =
-                                stroke.pointsNorm.any { (nx, ny) ->
-                                    LiveHaathPolicy.sensitiveLabel(
-                                        freshHit248(nx, ny))
-                                }
+                            val freshJoyBeechId248 =
+                                Cycle248Policy
+                                    .gestureIdentity248(
+                                        joyLabelsAt248(
+                                            freshJoy248,
+                                            joyBeech248),
+                                        false)
                             val joyBand248 = Cycle248Policy
                                 .gestureBand248(
                                     prePackage = snap?.packageName,
                                     freshPackage =
                                         freshJoy248?.packageName,
                                     preSensitiveLabel =
-                                        if (sensitive) joyLabels
-                                        else null,
+                                        Cycle248Policy
+                                            .gestureIdentity248(
+                                                joyLabels,
+                                                snap?.hasSensitivePaymentPrompt == true),
                                     freshSensitiveLabel =
-                                        if (LiveHaathPolicy
-                                                .sensitiveLabel(
-                                                    freshJoyLabels248) ||
-                                            freshJoy248
-                                                ?.hasSensitivePaymentPrompt == true)
-                                            freshJoyLabels248
-                                        else null,
-                                    beechSensitive = beechSens248,
-                                    approvalMila = approvalOk236)
+                                        Cycle248Policy
+                                            .gestureIdentity248(
+                                                joyLabelsAt248(
+                                                    freshJoy248,
+                                                    listOf(
+                                                        sx to sy,
+                                                        ex to ey)),
+                                                freshJoy248?.hasSensitivePaymentPrompt == true),
+                                    beechSensitive =
+                                        freshJoyBeechId248 != null,
+                                    approvalMila = approvalOk236,
+                                    preBeechLabel =
+                                        Cycle248Policy
+                                            .gestureIdentity248(
+                                                joyLabelsAt248(
+                                                    snap, joyBeech248),
+                                                false),
+                                    freshBeechLabel =
+                                        freshJoyBeechId248) ||
+                                (snap?.elements
+                                    ?.isEmpty() == true &&
+                                    freshJoy248?.elements
+                                        ?.isNotEmpty() == true)
                             // F3: reactive joystick asal caller
                             // (hold->move segments->release).
                             val ok = !joyBand248 &&
@@ -16882,14 +16997,83 @@ class JarvisAgentEngine(
                     ActionResult(false,
                         "SWIPE -> Accessibility band hai bhai")
                 } else {
-                    tapActionWithVerify(acc,
-                        "SWIPE(${d.x},${d.y}->${d.endX},${d.endY})",
-                        null, gestureEkBaar248 = true) {
-                        acc.swipeCoordinates(
-                            d.x, d.y, d.endX, d.endY,
-                            LiveHaathPolicy.swipeDurationMs(
-                                if (d.waitMs in 80..2000) d.waitMs
-                                else 350))
+                    // Checker C-M1: SWIPE dispatch validate
+                    // (pehle tha hi nahi) — beech sample
+                    // sensitive + prompt, confirmed sirf
+                    // gate ki exact haan.
+                    val size248 = acc.displaySize(
+                        android.view.Display.DEFAULT_DISPLAY)
+                    val snap248 = runCatching {
+                        acc.captureScreenSnapshot() }.getOrNull()
+                    val sample248 =
+                        GesturePlanPolicy.segmentSample248(
+                            d.x, d.y, d.endX, d.endY)
+                    fun labels248(
+                        points: List<Pair<Int, Int>>
+                    ) = points.joinToString(" ") { (px, py) ->
+                        ApprovalKind247.hitLabelAt236(
+                            snap248, px, py)
+                    }
+                    val beech248 =
+                        sample248.drop(1).dropLast(1)
+                    val sensitive248 =
+                        LiveHaathPolicy.sensitiveLabel(
+                            labels248(sample248)) ||
+                        (snap248?.hasSensitivePaymentPrompt
+                            == true)
+                    fun norm248(v: Int, total: Int) =
+                        if (total > 0) v * 1000 / total else -1
+                    val stroke248 = GesturePlanPolicy.Stroke(
+                        sample248.map { (px, py) ->
+                            norm248(px, size248?.first ?: 0) to
+                                norm248(py, size248?.second ?: 0)
+                        }, 0L,
+                        if (d.waitMs in 80..2000)
+                            d.waitMs.toLong() else 350L)
+                    val verdict248 = GesturePlanPolicy
+                        .validate(
+                            listOf(stroke248), sensitive248,
+                            sensitiveKeyFor(d) in
+                                confirmedSensitiveKeys)
+                    if (size248 == null || snap248 == null ||
+                        verdict248 is
+                            GesturePlanPolicy.Verdict.Stop) {
+                        ActionResult(false, "SWIPE -> " +
+                            ((verdict248 as?
+                                GesturePlanPolicy.Verdict.Stop)
+                                ?.wajah
+                                ?: "screen size/snapshot nahi mila"))
+                    } else {
+                        tapActionWithVerify(acc,
+                            "SWIPE(${d.x},${d.y}->${d.endX},${d.endY})",
+                            null, gestureEkBaar248 = true,
+                            gestureApproval248 =
+                                sensitiveKeyFor(d) in
+                                    confirmedSensitiveKeys,
+                            gestureSamplePoints248 = sample248,
+                            gestureBeechAlag248 = true,
+                            gesturePreIdentity248 =
+                                Cycle248Policy
+                                    .gestureIdentity248(
+                                        labels248(listOf(
+                                            d.x to d.y,
+                                            d.endX to d.endY)),
+                                        snap248
+                                            .hasSensitivePaymentPrompt),
+                            gesturePreBeechIdentity248 =
+                                Cycle248Policy
+                                    .gestureIdentity248(
+                                        labels248(beech248),
+                                        false),
+                            gestureIdentityDiya248 = true,
+                            gesturePrePackage248 =
+                                snap248.packageName) {
+                            acc.swipeCoordinates(
+                                d.x, d.y, d.endX, d.endY,
+                                LiveHaathPolicy.swipeDurationMs(
+                                    if (d.waitMs in 80..2000) d.waitMs
+                                    else 350))
+                        }
                     }
                 }
             }
@@ -16914,13 +17098,21 @@ class JarvisAgentEngine(
                     // points wala key), hardcode kabhi nahi.
                     val snap236 = runCatching {
                         acc.captureScreenSnapshot() }.getOrNull()
-                    val multiSensitive236 = strokes.any { st ->
+                    val multiPoints248 = strokes.map { st ->
                         val (nx, ny) = st.pointsNorm.first()
-                        val px = LiveHaathPolicy.toPx(nx, size?.first ?: 0)
-                        val py = LiveHaathPolicy.toPx(ny, size?.second ?: 0)
-                        val hit = ApprovalKind247.hitLabelAt236(snap236, px, py)
-                        LiveHaathPolicy.sensitiveLabel(hit)
-                    } || (snap236?.hasSensitivePaymentPrompt == true)
+                        LiveHaathPolicy.toPx(nx, size?.first ?: 0) to
+                            LiveHaathPolicy.toPx(ny, size?.second ?: 0)
+                    }
+                    val multiLabels248 =
+                        multiPoints248.joinToString(" ") {
+                            (px, py) ->
+                            ApprovalKind247.hitLabelAt236(
+                                snap236, px, py)
+                        }
+                    val multiSensitive236 =
+                        LiveHaathPolicy.sensitiveLabel(
+                            multiLabels248) ||
+                        (snap236?.hasSensitivePaymentPrompt == true)
                     val verdict = GesturePlanPolicy.validate(
                         strokes, multiSensitive236,
                         sensitiveKeyFor(d) in confirmedSensitiveKeys)
@@ -16929,7 +17121,24 @@ class JarvisAgentEngine(
                             ((verdict as? GesturePlanPolicy.Verdict.Stop)?.wajah
                                 ?: "screen size nahi mila"))
                     } else {
-                        tapActionWithVerify(acc, "MULTI_TAP(${strokes.size})", null, gestureEkBaar248 = true) {
+                        tapActionWithVerify(acc,
+                            "MULTI_TAP(${strokes.size})", null,
+                            gestureEkBaar248 = true,
+                            gestureApproval248 =
+                                sensitiveKeyFor(d) in
+                                    confirmedSensitiveKeys,
+                            gestureSamplePoints248 =
+                                multiPoints248,
+                            gestureBeechAlag248 = false,
+                            gesturePreIdentity248 =
+                                Cycle248Policy
+                                    .gestureIdentity248(
+                                        multiLabels248,
+                                        snap236
+                                            .hasSensitivePaymentPrompt),
+                            gestureIdentityDiya248 = true,
+                            gesturePrePackage248 =
+                                snap236.packageName) {
                             acc.multiGesture(strokes.map { s ->
                                 Triple(s.pointsNorm.map { (nx, ny) ->
                                     LiveHaathPolicy.toPx(nx, size.first) to
@@ -16954,9 +17163,21 @@ class JarvisAgentEngine(
                         acc.captureScreenSnapshot() }.getOrNull()
                     fun hitPx(px: Int, py: Int) =
                         ApprovalKind247.hitLabelAt236(snap236, px, py)
+                    // Checker C-M2: beech interpolation
+                    // sample dispatch par bhi.
+                    val joySample248 =
+                        GesturePlanPolicy.segmentSample248(
+                            d.x, d.y, d.endX, d.endY)
+                    fun joyLabels248(
+                        points: List<Pair<Int, Int>>
+                    ) = points.joinToString(" ") { (px, py) ->
+                        hitPx(px, py)
+                    }
+                    val joyBeech248 =
+                        joySample248.drop(1).dropLast(1)
                     val joystickSensitive236 = LiveHaathPolicy
                         .sensitiveLabel(
-                            hitPx(d.x, d.y) + " " + hitPx(d.endX, d.endY)) ||
+                            joyLabels248(joySample248)) ||
                         (snap236?.hasSensitivePaymentPrompt == true)
                     fun norm(v: Int, total: Int) =
                         if (total > 0) v * 1000 / total else -1
@@ -16978,7 +17199,29 @@ class JarvisAgentEngine(
                     } else {
                         tapActionWithVerify(acc,
                             "JOYSTICK(${d.x},${d.y}->${d.endX},${d.endY})", null,
-                            gestureEkBaar248 = true) {
+                            gestureEkBaar248 = true,
+                            gestureApproval248 =
+                                sensitiveKeyFor(d) in
+                                    confirmedSensitiveKeys,
+                            gestureSamplePoints248 =
+                                joySample248,
+                            gestureBeechAlag248 = true,
+                            gesturePreIdentity248 =
+                                Cycle248Policy
+                                    .gestureIdentity248(
+                                        joyLabels248(listOf(
+                                            d.x to d.y,
+                                            d.endX to d.endY)),
+                                        snap236
+                                            .hasSensitivePaymentPrompt),
+                            gesturePreBeechIdentity248 =
+                                Cycle248Policy
+                                    .gestureIdentity248(
+                                        joyLabels248(joyBeech248),
+                                        false),
+                            gestureIdentityDiya248 = true,
+                            gesturePrePackage248 =
+                                snap236.packageName) {
                             // F3: reactive chain asal caller.
                             acc.joystickReactive236(d.x, d.y, d.endX, d.endY,
                                 stroke236.durationMs)

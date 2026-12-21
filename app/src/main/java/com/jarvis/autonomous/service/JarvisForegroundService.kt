@@ -310,6 +310,19 @@ class JarvisForegroundService : Service() {
             }
         }
     }
+    /** Checker B-W1 kaam-shuru darwaza: kaam shuru hote
+     *  hi stamp + turant refresh. 60s stall tick ke beech
+     *  shuru-khatm chhota kaam (TTS boli, chat command,
+     *  housekeeping) bhi lock+grace payega — pehle grace
+     *  stamp sirf tick-jaanch par lagta tha, beech wala
+     *  kaam miss ho jata tha. Idle par ye bulta hi nahi,
+     *  isliye idle-zero nahi tootta: stamp ke 2min grace
+     *  baad stall/renewal release kar deta hai. */
+    private fun kaamShuruWake248() {
+        lastWakeKaamAtMs =
+            android.os.SystemClock.elapsedRealtime()
+        refreshWakeLock248()
+    }
     private val wakeLockRenewalRunnable: Runnable = Runnable {
         runCatching {
             when (com.jarvis.autonomous.agent.Cycle247Policy
@@ -545,6 +558,9 @@ class JarvisForegroundService : Service() {
      * "ruk"/"bas" which still stop speech via the callback below.
      */
     private suspend fun speakWrapped(text: String, origin: String = "reply", priority: Boolean = false): Boolean {
+        // Checker B-W1: boli shuru = kaam shuru, turant
+        // lock (mutex queue me khadi boli bhi kaam hai).
+        kaamShuruWake248()
         // 1.4.3 SPEAKING->HOME shield + decisive speak window:
         // EVERY speak logs SPK_START then SPK_END (unconditional
         // — no throttle, so a first-step repro is decidable).
@@ -1072,8 +1088,10 @@ class JarvisForegroundService : Service() {
         // 1.36.16 (Audit 1 D4 / Audit 3 S3-6): start the proactive
         // stall check — every 60 s from now on.
         wakeLockHandler.postDelayed(stallCheckRunnable, STALL_CHECK_INTERVAL_MS)
-        // 2.4.8: init ant par wake faisla turant (60s late nahi).
-        refreshWakeLock248()
+        // Checker B-W1: yahan refresh "ant" nahi tha (mic/
+        // voice init se pehle, signal hamesha false) —
+        // asal ant wala refresh finishServiceInit ke
+        // aakhir me hai, mic init ke baad.
 
         // 1.68.0 (§7.3): MicArbiter — created BEFORE VoiceManager
         // (its lambdas reference the arbiter; they run later, so
@@ -1140,6 +1158,7 @@ class JarvisForegroundService : Service() {
                 // 1.4.18: wake-trigger match is fresh user
                 // direction — the next turn is never media-gated.
                 if (::micManager.isInitialized) micManager.markUserDirectedTurn()
+                kaamShuruWake248()
                 agentEngine.handleUserCommand(spokenCommand)
             },
             // A-H3 single-owner gate: the wake-word recognizer
@@ -1224,6 +1243,7 @@ class JarvisForegroundService : Service() {
                     pending.complete(text)
                     return
                 }
+                kaamShuruWake248()
                 agentEngine.handleUserCommand(text)
             }
 
@@ -1365,6 +1385,9 @@ class JarvisForegroundService : Service() {
                 }
             }
         })
+        // Checker B-W1: mic init ke turant baad wake
+        // faisla (mic signal ab asal padha ja sakta hai).
+        refreshWakeLock248()
         micManager.setStopSpeakingCallback { voiceManager.stopSpeaking("barge-in keyword") }
         // 1.4.18 (SCREEN/MEDIA GATING): directed-path bypasses,
         // evaluated live at transcript arrival — a pending
@@ -1723,6 +1746,9 @@ class JarvisForegroundService : Service() {
         // executor; this is one call, after the mic restore and
         // before setForegroundRunning). Silent when nothing is
         // resumable; never throws.
+        // Checker B-W1: housekeeping/resume chhota async
+        // kaam tick-beech miss na ho — stamp pehle.
+        kaamShuruWake248()
         agentEngine.resumePersistedPlanIfAny()
 
         JarvisStateRepository.setForegroundRunning(true)
@@ -1739,6 +1765,10 @@ class JarvisForegroundService : Service() {
         // a down helper is reported honestly on the Phone Control
         // tab; a foreground-only phone keeps working.
         reattachHelperIfPaired()
+        // Checker B-W1 asal ant: mic/voice/engine sab ban
+        // chuke, restore/resume ho chuka — ab refresh
+        // asal signal par turant acquire karega.
+        refreshWakeLock248()
         } catch (e: Exception) {
             handleServiceCreateFailure(e)
         }
@@ -2799,6 +2829,12 @@ class JarvisForegroundService : Service() {
                 }
             }
         }
+        // Checker B-W1: har command ke ant me wake faisla
+        // turant (chat/TTS/mic/live jo bhi shuru hua, uska
+        // signal ab padha jayega; 60s stall intezaar nahi).
+        // Sirf refresh, stamp nahi — STOP/idle command par
+        // bina kaam lock nahi lagega (idle-zero kayam).
+        refreshWakeLock248()
         return START_STICKY
     }
 
@@ -3319,12 +3355,11 @@ class JarvisForegroundService : Service() {
 
         override fun onTurnComplete() {
             if (!apnaEvent()) return
-            // 2.4.8: mic band se pehle audio flush + watcher band.
-        runCatching { liveSession?.sendAudioStreamEnd() }
-        if (::agentEngine.isInitialized) {
-            runCatching { agentEngine.stopLiveWatch248() }
-        }
-        flushLiveTranscript()
+            // Checker A-MAJOR1: turn poora hona Live band
+            // NAHI hai — watcher/audio-stream yahan band
+            // karne se dusre turn se screen-frame ruk jata
+            // tha. Dono asal band stopLiveInternal me hai.
+            flushLiveTranscript()
         }
     }
 
@@ -3830,6 +3865,13 @@ class JarvisForegroundService : Service() {
         flushLiveTranscript()
         liveToolJobs.values.forEach { it.cancel() }
         liveToolJobs.clear()
+        // Checker A-MAJOR1 asal jagah: Live band par,
+        // session stop se PEHLE audio flush + screen
+        // watcher band (har turn par nahi).
+        runCatching { liveSession?.sendAudioStreamEnd() }
+        if (::agentEngine.isInitialized) {
+            runCatching { agentEngine.stopLiveWatch248() }
+        }
         liveSession?.stop()
         liveSession = null
         currentLiveSession = null

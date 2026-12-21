@@ -18,6 +18,17 @@ class Cycle248Test {
         return f?.readText().orEmpty()
     }
 
+    private fun mainAll(): String {
+        val roots = listOf(
+            File("app/src/main/java/com/jarvis/autonomous"),
+            File("src/main/java/com/jarvis/autonomous"))
+        val root = roots.firstOrNull { it.exists() }
+            ?: return ""
+        return root.walkTopDown()
+            .filter { it.isFile && it.name.endsWith(".kt") }
+            .joinToString("\n") { it.readText() }
+    }
+
     private fun wake(
         live: Boolean = false, engine: Boolean = false,
         loop: Boolean = false, wake: Boolean = false,
@@ -50,6 +61,21 @@ class Cycle248Test {
         // sirf refresh/renewal/stall me (3 jagah)
         assertEquals(3,
             svc.split("acquirePartialWakeLock()").size - 2)
+        // Checker B-W1: kaam-shuru stamp+refresh asal
+        // darwaze — speakWrapped, mic turn, wake command,
+        // resume housekeeping (def + 4 caller).
+        assertTrue(svc.contains("fun kaamShuruWake248()"))
+        assertTrue(svc.split("kaamShuruWake248()").size - 1 >= 5)
+        val speakBody = svc.substring(
+            svc.indexOf("fun speakWrapped"),
+            svc.indexOf("fun speakWrapped") + 400)
+        assertTrue(speakBody.contains("kaamShuruWake248()"))
+        // onStartCommand ant refresh + finish ant refresh
+        assertTrue(svc.contains(
+            "har command ke ant me wake faisla"))
+        assertTrue(svc.contains("Checker B-W1 asal ant"))
+        assertTrue(svc.contains(
+            "mic init ke turant baad wake"))
     }
 
     @Test fun bootDeadlineNaam() {
@@ -75,6 +101,19 @@ class Cycle248Test {
         assertTrue(boot.contains("bootBachaMs248("))
         assertTrue(boot.contains("ExecutionException"))
         assertFalse(boot.contains("BOOT_247_TIMEOUT"))
+        // Checker B-N1: ghula 8000ms naam gaya, asal
+        // wajah, watchdog FAIL asal rasta (throw),
+        // der-se-poora generation naam, isDone jaanch.
+        assertFalse(boot.contains("8000"))
+        assertFalse(boot.contains("RESTORE_TIMEOUT_MS"))
+        assertTrue(boot.contains("throw e"))
+        assertTrue(boot.contains("f.isDone"))
+        assertTrue(boot.contains("bootDerSePooraNaam248("))
+        assertTrue(boot.contains("generation248"))
+        assertEquals("BOOT_248_DER_SE_POORA_WATCHDOG",
+            Cycle248Policy.bootDerSePooraNaam248("WATCHDOG"))
+        assertTrue(Cycle248Policy.bootDerHai248(0L, 9_000L))
+        assertFalse(Cycle248Policy.bootDerHai248(0L, 8_000L))
     }
 
     @Test fun sellingErrCap() {
@@ -84,7 +123,16 @@ class Cycle248Test {
         assertTrue(line.contains("…"))
         assertFalse(line.contains("\n"))
         assertFalse(line.contains("\u0001"))
-        // cap 180 + aas-paas ki line
+        // Checker D minor: cap exact — wajah hissa
+        // kul 180 (… sahit), line usse bandhi.
+        assertEquals(180,
+            Cycle248Policy.saafCap248(
+                "x".repeat(500), 180).length)
+        assertTrue(Cycle248Policy.saafCap248(
+            "x".repeat(500), 180).endsWith("…"))
+        assertEquals(160,
+            Cycle248Policy.saafCap248(
+                "y".repeat(500), 160).length)
         assertTrue(line.length < 320)
         assertTrue(Cycle248Policy.sellingErrLine248(null)
             .contains("wajah server se nahi mili"))
@@ -117,7 +165,83 @@ class Cycle248Test {
             approval = true))
         // beech-point sensitive band
         assertTrue(band(beech = true))
+        // Checker C-M2/D: beech naya sensitive approval
+        // ke baad bhi band; wahi beech identity chale;
+        // beech identity bina (andhi pehchan) band.
+        fun bandBeech(
+            preB: String?, freshB: String?,
+            approval: Boolean
+        ) = Cycle248Policy.gestureBand248(
+            "game", "game", null, null,
+            beechSensitive = freshB != null,
+            approvalMila = approval,
+            preBeechLabel = preB, freshBeechLabel = freshB)
+        assertTrue(bandBeech(null, "pay|prompt=0", true))
+        assertTrue(bandBeech(
+            "delete|prompt=0", "pay|prompt=0", true))
+        assertFalse(bandBeech(
+            "pay|prompt=0", "pay|prompt=0", true))
+        assertTrue(bandBeech(
+            "pay|prompt=0", "pay|prompt=0", false))
+        assertTrue(Cycle248Policy.gestureBand248(
+            "game", "game", null, null,
+            beechSensitive = true, approvalMila = true))
+        // Checker C-M3 identity: label wahi + naya
+        // prompt = alag identity = approval par band;
+        // prompt wahi + naya label bhi band; dono wahi
+        // + approval = chale; sensitive nahi = null.
+        val preLabel = Cycle248Policy.gestureIdentity248(
+            "Pay Now", false)
+        val freshPrompt = Cycle248Policy
+            .gestureIdentity248("Pay Now", true)
+        assertTrue(preLabel != freshPrompt)
+        assertTrue(band(
+            preL = preLabel, freshL = freshPrompt,
+            approval = true))
+        assertTrue(band(
+            preL = Cycle248Policy.gestureIdentity248(
+                "Pay Now", true),
+            freshL = Cycle248Policy.gestureIdentity248(
+                "Delete account", true),
+            approval = true))
+        assertFalse(band(
+            preL = freshPrompt, freshL = freshPrompt,
+            approval = true))
+        assertEquals(null, Cycle248Policy
+            .gestureIdentity248("Play Level", false))
+        // Multi identity: ek point naya sensitive =
+        // poori identity badli = approval par band.
+        assertTrue(band(
+            preL = Cycle248Policy.gestureIdentity248(
+                "Play Pay Now", false),
+            freshL = Cycle248Policy.gestureIdentity248(
+                "Play Delete account", false),
+            approval = true))
+        // Checker C-M2 sample: beech point asal
+        // interpolation, endpoints sahit, max 9.
+        val sample = GesturePlanPolicy.segmentSample248(
+            0, 0, 800, 400)
+        assertEquals(9, sample.size)
+        assertEquals(0 to 0, sample.first())
+        assertEquals(800 to 400, sample.last())
+        assertTrue(sample.contains(400 to 200))
+        assertEquals(1, GesturePlanPolicy
+            .segmentSample248(5, 5, 5, 5).size)
+        val strokeSample = GesturePlanPolicy
+            .strokeSample248(listOf(0 to 0, 800 to 0, 800 to 800))
+        assertTrue(strokeSample.contains(400 to 0))
+        assertTrue(strokeSample.contains(800 to 400))
         val engine = src("agent/JarvisAgentEngine.kt")
+        // Checker C-M1: fabricated approval gaya, asal
+        // param + SWIPE validate + sample caller.
+        assertFalse(engine.contains(
+            "approvalMila = preSnapshot"))
+        assertFalse(engine.contains("sensitive-prompt"))
+        assertTrue(engine.contains("gestureApproval248"))
+        assertTrue(engine.contains("gesturePrePackage248"))
+        assertTrue(engine.contains("segmentSample248("))
+        assertTrue(src("agent/ActionExecutor.kt")
+            .contains("segmentSample248("))
         assertTrue(engine.contains("gestureBand248("))
         assertTrue(engine.contains("joyBand248"))
         assertTrue(engine.contains("gestureEkBaar248 = true"))
@@ -151,10 +275,26 @@ class Cycle248Test {
 
     @Test fun callerDeadDeleteJodPin() {
         val engine = src("agent/JarvisAgentEngine.kt")
-        // DELETE naam main me 0 (kuch naam)
+        // Checker A/D minor: DELETE 25 naam poore main
+        // me word-grep 0 (sirf 2 naam/Engine nahi).
+        val allMain = mainAll()
+        assertTrue(allMain.isNotEmpty())
         for (naam in listOf(
-            "isAgentModeCommand", "stopDropNote246")) {
-            assertFalse(engine.contains(naam))
+            "isAgentModeCommand", "resultFiles",
+            "chatWithFilesSimple", "commandSimple",
+            "brainDecide", "brainFileChat", "brainCode",
+            "silentDenyChromeClient", "probeAndLog",
+            "updateCaptchaAssist", "findFuzzyRoutine",
+            "checkerVerdictTyped", "recordLatency",
+            "openUrlOrDeepLink", "hideGhera",
+            "writeStream", "dumpUiTreeText",
+            "dumpUiNodeCount", "boundsForText",
+            "captureTabVision", "browseSearch",
+            "stopDropNote246", "fuzzyBest",
+            "wakeLockChahiye247", "runWithTimeout246")) {
+            assertFalse(naam, Regex(
+                "\\b" + naam + "\\b")
+                .containsMatchIn(allMain))
         }
         assertFalse(src("browser/VirtualDisplayProbe.kt")
             .contains("jarvis-spike"))
@@ -167,6 +307,23 @@ class Cycle248Test {
         assertTrue(engine.contains("hasCheckpointedTask()"))
         val svc = src("service/JarvisForegroundService.kt")
         assertTrue(svc.contains("sendAudioStreamEnd()"))
+        // Checker A-MAJOR1 jagah-aware pin: dono call
+        // stopLiveInternal shareer me liveSession stop
+        // se PEHLE, onTurnComplete me bilkul nahi.
+        val turnBody = svc.substring(
+            svc.indexOf("override fun onTurnComplete() {"),
+            svc.indexOf("private fun flushLiveTranscript()"))
+        assertFalse(turnBody.contains("sendAudioStreamEnd()"))
+        assertFalse(turnBody.contains("stopLiveWatch248()"))
+        val stopBody = svc.substring(
+            svc.indexOf("private fun stopLiveInternal("),
+            svc.indexOf("private fun createLiveRecord()"))
+        assertTrue(stopBody.contains("sendAudioStreamEnd()"))
+        assertTrue(stopBody.contains("stopLiveWatch248()"))
+        assertTrue(stopBody.indexOf("sendAudioStreamEnd()") <
+            stopBody.indexOf("liveSession?.stop()"))
+        assertTrue(stopBody.indexOf("stopLiveWatch248()") <
+            stopBody.indexOf("liveSession?.stop()"))
         assertTrue(svc.contains("JarvisStore.saveNow()"))
         assertTrue(src("shell/WatchdogBootstrap.kt")
             .contains("verifyWatchdogGrant()"))
