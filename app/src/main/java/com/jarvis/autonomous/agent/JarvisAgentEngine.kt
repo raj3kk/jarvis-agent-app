@@ -2698,8 +2698,10 @@ class JarvisAgentEngine(
         } else if (d.action == "MULTI_TAP") {
             // F2: haan sirf inhi points ke liye, har multi-tap ke liye nahi.
             "MULTI_TAP:${ApprovalGate.hashOf("MULTI_TAP", d.text + d.strokesJson)}"
-        } else if (d.action == "JOYSTICK") {
-            "JOYSTICK:${d.x},${d.y}->${d.endX},${d.endY}"
+        } else if (d.action == "JOYSTICK" || d.action == "SWIPE") {
+            // 2.4.8 checker re-gate: haan sirf isi exact gesture ke liye;
+            // generic "SWIPE:" key dusre sensitive swipe par reuse hoti thi.
+            "${d.action}:${d.x},${d.y}->${d.endX},${d.endY}"
         } else if (d.action == "CAFE") {
             "CAFE:delete-person:${d.cafePerson}:${d.cafeArgs}"
         } else {

@@ -245,6 +245,12 @@ class Cycle248Test {
         assertTrue(engine.contains("gestureBand248("))
         assertTrue(engine.contains("joyBand248"))
         assertTrue(engine.contains("gestureEkBaar248 = true"))
+        // Re-gate M1: SWIPE haan exact coords se bandhi,
+        // generic "SWIPE:" key reuse nahi.
+        assertTrue(engine.contains(
+            "d.action == \"JOYSTICK\" || d.action == \"SWIPE\""))
+        assertTrue(engine.contains(
+            "\${d.action}:\${d.x},\${d.y}->\${d.endX},\${d.endY}"))
     }
 
     @Test fun sensitiveEkSach() {

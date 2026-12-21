@@ -1,0 +1,2327 @@
+{
+ "tierA": [
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/JarvisAgentEngine.kt",
+   "line": 6486,
+   "name": "rememberDocument",
+   "main_refs": 0,
+   "test_refs": 0,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/TalkerExecutorBus.kt",
+   "line": 59,
+   "name": "removeListener",
+   "main_refs": 0,
+   "test_refs": 0,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/TalkerExecutorBus.kt",
+   "line": 69,
+   "name": "removeProgressListener",
+   "main_refs": 0,
+   "test_refs": 0,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/browser/BrowserVision.kt",
+   "line": 346,
+   "name": "captureMarkedForDisplay",
+   "main_refs": 0,
+   "test_refs": 0,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/cafe/CafeCaseStore.kt",
+   "line": 98,
+   "name": "deleteCase",
+   "main_refs": 0,
+   "test_refs": 0,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/data/AutomationScheduler.kt",
+   "line": 121,
+   "name": "runNowMarker",
+   "main_refs": 0,
+   "test_refs": 0,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/data/AutomationScheduler.kt",
+   "line": 143,
+   "name": "reschedule",
+   "main_refs": 0,
+   "test_refs": 0,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/data/AutomationStore.kt",
+   "line": 542,
+   "name": "applySetSchedulerJobId",
+   "main_refs": 0,
+   "test_refs": 0,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/data/JarvisPreferences.kt",
+   "line": 736,
+   "name": "revokeHudPermission",
+   "main_refs": 0,
+   "test_refs": 0,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/data/LearnedRoutineStore.kt",
+   "line": 646,
+   "name": "clearPruneNotices",
+   "main_refs": 0,
+   "test_refs": 0,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/data/LitePeople.kt",
+   "line": 157,
+   "name": "compressImageBytes",
+   "main_refs": 0,
+   "test_refs": 0,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/data/ProjectBundle2100.kt",
+   "line": 178,
+   "name": "consoleFixPrompt",
+   "main_refs": 0,
+   "test_refs": 0,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/data/SemanticMemoryCoordinator.kt",
+   "line": 357,
+   "name": "deleteDownloadedModels",
+   "main_refs": 0,
+   "test_refs": 0,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/data/SkillsClient.kt",
+   "line": 605,
+   "name": "uninstallSkill",
+   "main_refs": 0,
+   "test_refs": 0,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/data/TriageTrust.kt",
+   "line": 878,
+   "name": "recordProactivitySent",
+   "main_refs": 0,
+   "test_refs": 0,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/data/TriageTrust.kt",
+   "line": 902,
+   "name": "addSentinelGrant",
+   "main_refs": 0,
+   "test_refs": 0,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/service/JarvisAccessibilityService.kt",
+   "line": 989,
+   "name": "launchAppOnDisplay",
+   "main_refs": 0,
+   "test_refs": 0,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/service/JarvisAccessibilityService.kt",
+   "line": 1060,
+   "name": "makePhoneCallWithReason",
+   "main_refs": 0,
+   "test_refs": 0,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/service/JarvisCallCompanionService.kt",
+   "line": 211,
+   "name": "isInCallAudioMode",
+   "main_refs": 0,
+   "test_refs": 0,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/ui/BrowserScreen.kt",
+   "line": 1059,
+   "name": "deleteHistoryEntry",
+   "main_refs": 0,
+   "test_refs": 0,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/ui/WhiteboardView.kt",
+   "line": 76,
+   "name": "setCurrentWidth",
+   "main_refs": 0,
+   "test_refs": 0,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  }
+ ],
+ "tierB": [
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/ActiveTask1910.kt",
+   "line": 52,
+   "name": "emailMasked",
+   "main_refs": 0,
+   "test_refs": 1,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/ActiveTask1910.kt",
+   "line": 335,
+   "name": "maySurfaceResume",
+   "main_refs": 0,
+   "test_refs": 3,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/AiModeSessionPolicy.kt",
+   "line": 281,
+   "name": "cacheLabel",
+   "main_refs": 0,
+   "test_refs": 2,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/AiModeSessionPolicy.kt",
+   "line": 370,
+   "name": "ambiguousFollowUpContext",
+   "main_refs": 0,
+   "test_refs": 1,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/ApprovalCard.kt",
+   "line": 167,
+   "name": "confirmedTrueKaafiHai",
+   "main_refs": 0,
+   "test_refs": 1,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/Brain211Policy.kt",
+   "line": 19,
+   "name": "signinProviders",
+   "main_refs": 0,
+   "test_refs": 2,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/Brain211Policy.kt",
+   "line": 23,
+   "name": "signinLaneKey",
+   "main_refs": 0,
+   "test_refs": 4,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/Brain211Policy.kt",
+   "line": 30,
+   "name": "warmLaneOnOpen",
+   "main_refs": 0,
+   "test_refs": 1,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/BrainAdapter.kt",
+   "line": 1002,
+   "name": "runParallel",
+   "main_refs": 0,
+   "test_refs": 5,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/BrainRouting.kt",
+   "line": 108,
+   "name": "sdkMode",
+   "main_refs": 0,
+   "test_refs": 4,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/BrainRouting.kt",
+   "line": 118,
+   "name": "preCheck",
+   "main_refs": 0,
+   "test_refs": 4,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/BrainRouting.kt",
+   "line": 272,
+   "name": "isSignInPage",
+   "main_refs": 0,
+   "test_refs": 3,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/BrainTestPolicy.kt",
+   "line": 34,
+   "name": "windowKhatm",
+   "main_refs": 0,
+   "test_refs": 2,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/BrainTestPolicy.kt",
+   "line": 65,
+   "name": "autoPlan",
+   "main_refs": 0,
+   "test_refs": 8,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/BrainTrainPolicy.kt",
+   "line": 61,
+   "name": "shouldAskLogin",
+   "main_refs": 0,
+   "test_refs": 4,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/BrainTrainPolicy.kt",
+   "line": 120,
+   "name": "userLineSafe",
+   "main_refs": 0,
+   "test_refs": 2,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/BrowserSearchAnswer.kt",
+   "line": 197,
+   "name": "fallbackResultFromText",
+   "main_refs": 0,
+   "test_refs": 2,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/BrowserSearchAnswer.kt",
+   "line": 225,
+   "name": "composeSearchAnswer",
+   "main_refs": 0,
+   "test_refs": 2,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/BrowserSearchAnswer.kt",
+   "line": 244,
+   "name": "composeSpokenSummary",
+   "main_refs": 0,
+   "test_refs": 2,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/ChatLoopGuard.kt",
+   "line": 80,
+   "name": "cardSetHash",
+   "main_refs": 0,
+   "test_refs": 2,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/ChatLoopGuard.kt",
+   "line": 84,
+   "name": "shouldPostCard",
+   "main_refs": 0,
+   "test_refs": 2,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/ContextCompressor.kt",
+   "line": 88,
+   "name": "recover",
+   "main_refs": 0,
+   "test_refs": 4,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/Cycle233Policy.kt",
+   "line": 191,
+   "name": "survivors",
+   "main_refs": 0,
+   "test_refs": 1,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/Cycle233Policy.kt",
+   "line": 248,
+   "name": "hubPingSachLine",
+   "main_refs": 0,
+   "test_refs": 2,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/EvidenceWriteBack1970.kt",
+   "line": 97,
+   "name": "claimAllowed",
+   "main_refs": 0,
+   "test_refs": 3,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/FixedRoutingPolicy.kt",
+   "line": 36,
+   "name": "searchAnswerProvider",
+   "main_refs": 0,
+   "test_refs": 1,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/FixedRoutingPolicy.kt",
+   "line": 38,
+   "name": "searchSachLine",
+   "main_refs": 0,
+   "test_refs": 1,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/FixedRoutingPolicy.kt",
+   "line": 44,
+   "name": "sdkAllowed",
+   "main_refs": 0,
+   "test_refs": 6,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/FixedRoutingPolicy.kt",
+   "line": 83,
+   "name": "completionSteps",
+   "main_refs": 0,
+   "test_refs": 1,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/FixedRoutingPolicy.kt",
+   "line": 97,
+   "name": "sawalZaruri",
+   "main_refs": 0,
+   "test_refs": 3,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/GeminiSdkPolicy.kt",
+   "line": 83,
+   "name": "fallbackKhud",
+   "main_refs": 0,
+   "test_refs": 2,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/IntentRouter1760.kt",
+   "line": 204,
+   "name": "guardAccuracy",
+   "main_refs": 0,
+   "test_refs": 2,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/IntentRouter1760.kt",
+   "line": 296,
+   "name": "shouldFallback",
+   "main_refs": 0,
+   "test_refs": 5,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/IntentRouter1760.kt",
+   "line": 349,
+   "name": "failureRate",
+   "main_refs": 0,
+   "test_refs": 1,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/IntentRouter1760.kt",
+   "line": 416,
+   "name": "rerouteInstruction",
+   "main_refs": 0,
+   "test_refs": 2,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/IntentRouter1760.kt",
+   "line": 475,
+   "name": "chatCard",
+   "main_refs": 0,
+   "test_refs": 1,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/IntentRouter1760.kt",
+   "line": 567,
+   "name": "replan",
+   "main_refs": 0,
+   "test_refs": 2,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/IntentRouter1760.kt",
+   "line": 581,
+   "name": "verifyDone",
+   "main_refs": 0,
+   "test_refs": 2,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/JarvisBrain.kt",
+   "line": 124,
+   "name": "login",
+   "main_refs": 0,
+   "test_refs": 13,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/LiveInfo2010.kt",
+   "line": 31,
+   "name": "isAboutRequest",
+   "main_refs": 0,
+   "test_refs": 5,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/LiveInfo2010.kt",
+   "line": 39,
+   "name": "filterLines",
+   "main_refs": 0,
+   "test_refs": 1,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/LiveRecheck.kt",
+   "line": 91,
+   "name": "sameScreen",
+   "main_refs": 0,
+   "test_refs": 4,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/MissFix231Policy.kt",
+   "line": 70,
+   "name": "liveDefaultAfterSessionStop",
+   "main_refs": 0,
+   "test_refs": 2,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/ModelRouter.kt",
+   "line": 132,
+   "name": "degradedModel",
+   "main_refs": 0,
+   "test_refs": 4,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/ModelRouter.kt",
+   "line": 136,
+   "name": "isStrongModel",
+   "main_refs": 0,
+   "test_refs": 7,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/ModelRouter.kt",
+   "line": 168,
+   "name": "providerSwitchHint",
+   "main_refs": 0,
+   "test_refs": 3,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/MusePattern235.kt",
+   "line": 41,
+   "name": "windowDecision",
+   "main_refs": 0,
+   "test_refs": 2,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/MusePattern235.kt",
+   "line": 114,
+   "name": "checkerTyped",
+   "main_refs": 0,
+   "test_refs": 2,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/MusePattern235.kt",
+   "line": 136,
+   "name": "deliveryLine",
+   "main_refs": 0,
+   "test_refs": 2,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/MusePattern235.kt",
+   "line": 164,
+   "name": "raastaBadal",
+   "main_refs": 0,
+   "test_refs": 1,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/NotificationTriage.kt",
+   "line": 44,
+   "name": "isWhitelisted",
+   "main_refs": 0,
+   "test_refs": 2,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/Outbox.kt",
+   "line": 100,
+   "name": "maySend",
+   "main_refs": 0,
+   "test_refs": 4,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/OwnBrainPolicy.kt",
+   "line": 50,
+   "name": "signinOrder",
+   "main_refs": 0,
+   "test_refs": 1,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/OwnBrainPolicy.kt",
+   "line": 57,
+   "name": "keyCreateAllowed",
+   "main_refs": 0,
+   "test_refs": 2,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/OwnBrainPolicy.kt",
+   "line": 59,
+   "name": "guestSachLine",
+   "main_refs": 0,
+   "test_refs": 1,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/PauseControl.kt",
+   "line": 38,
+   "name": "requestPause",
+   "main_refs": 0,
+   "test_refs": 5,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/PauseControl.kt",
+   "line": 44,
+   "name": "requestResume",
+   "main_refs": 0,
+   "test_refs": 3,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/PauseControl.kt",
+   "line": 50,
+   "name": "skipSchedule",
+   "main_refs": 0,
+   "test_refs": 4,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/PauseControl.kt",
+   "line": 54,
+   "name": "mayStart",
+   "main_refs": 0,
+   "test_refs": 2,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/PauseControl.kt",
+   "line": 57,
+   "name": "mustHalt",
+   "main_refs": 0,
+   "test_refs": 1,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/PerceptionCascade.kt",
+   "line": 63,
+   "name": "pickSource",
+   "main_refs": 0,
+   "test_refs": 5,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/PhonePacingPolicy.kt",
+   "line": 65,
+   "name": "mayRereadTree",
+   "main_refs": 0,
+   "test_refs": 3,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/PhoneReport2020Policy.kt",
+   "line": 187,
+   "name": "isDuplicateSpeakIntent",
+   "main_refs": 0,
+   "test_refs": 4,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/PhoneReport2020Policy.kt",
+   "line": 219,
+   "name": "isLiveInfoQuestion",
+   "main_refs": 0,
+   "test_refs": 2,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/PhoneSeats.kt",
+   "line": 86,
+   "name": "reclaimStale",
+   "main_refs": 0,
+   "test_refs": 2,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/Production1780.kt",
+   "line": 198,
+   "name": "inStage",
+   "main_refs": 0,
+   "test_refs": 2,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/Production1780.kt",
+   "line": 209,
+   "name": "nextStage",
+   "main_refs": 0,
+   "test_refs": 3,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/Production1780.kt",
+   "line": 265,
+   "name": "retryDecision",
+   "main_refs": 0,
+   "test_refs": 3,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/Production1780.kt",
+   "line": 318,
+   "name": "forPackage",
+   "main_refs": 0,
+   "test_refs": 1,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/ResourceScheduler.kt",
+   "line": 52,
+   "name": "takeClipboard",
+   "main_refs": 0,
+   "test_refs": 4,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/ResumeGate2010.kt",
+   "line": 18,
+   "name": "resumeAllowed",
+   "main_refs": 0,
+   "test_refs": 5,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/RiskGuard.kt",
+   "line": 167,
+   "name": "deleteNeedsConfirm",
+   "main_refs": 0,
+   "test_refs": 4,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/RootFix235.kt",
+   "line": 111,
+   "name": "isChromeOnly",
+   "main_refs": 0,
+   "test_refs": 1,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/RunInbox.kt",
+   "line": 57,
+   "name": "steer",
+   "main_refs": 0,
+   "test_refs": 2,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/RunInbox.kt",
+   "line": 107,
+   "name": "pendingLine",
+   "main_refs": 0,
+   "test_refs": 2,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/RunOrigin.kt",
+   "line": 82,
+   "name": "parseOrigin",
+   "main_refs": 0,
+   "test_refs": 2,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/RunOrigin.kt",
+   "line": 92,
+   "name": "parseAttendance",
+   "main_refs": 0,
+   "test_refs": 1,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/Samajh2040.kt",
+   "line": 81,
+   "name": "shouldResumeOn",
+   "main_refs": 0,
+   "test_refs": 6,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/Samajh2040.kt",
+   "line": 173,
+   "name": "neverRawSearch",
+   "main_refs": 0,
+   "test_refs": 1,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/Scrape1950.kt",
+   "line": 530,
+   "name": "toCsv",
+   "main_refs": 0,
+   "test_refs": 1,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/ScreenSettle.kt",
+   "line": 48,
+   "name": "looksSettled",
+   "main_refs": 0,
+   "test_refs": 3,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/ScreenSettle.kt",
+   "line": 81,
+   "name": "mayRestartSpeculation",
+   "main_refs": 0,
+   "test_refs": 3,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/SectionMemoryPolicy.kt",
+   "line": 39,
+   "name": "summaryInSection",
+   "main_refs": 0,
+   "test_refs": 4,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/SectionMemoryPolicy.kt",
+   "line": 43,
+   "name": "planInSection",
+   "main_refs": 0,
+   "test_refs": 3,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/SectionMemoryPolicy.kt",
+   "line": 65,
+   "name": "saveLineFor",
+   "main_refs": 0,
+   "test_refs": 2,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/SeeAskPolicy.kt",
+   "line": 129,
+   "name": "isVisionFailure",
+   "main_refs": 0,
+   "test_refs": 4,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/SigninVerifyPolicy.kt",
+   "line": 76,
+   "name": "isPartial",
+   "main_refs": 0,
+   "test_refs": 1,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/SigninVerifyPolicy.kt",
+   "line": 98,
+   "name": "clickPriority",
+   "main_refs": 0,
+   "test_refs": 2,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/SigninVerifyPolicy.kt",
+   "line": 142,
+   "name": "isSignInClickText",
+   "main_refs": 0,
+   "test_refs": 6,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/SkillAttribution.kt",
+   "line": 133,
+   "name": "skillForAction",
+   "main_refs": 0,
+   "test_refs": 68,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/SkillAttribution.kt",
+   "line": 186,
+   "name": "skillForTool",
+   "main_refs": 0,
+   "test_refs": 25,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/Survival1960.kt",
+   "line": 248,
+   "name": "stuckLevel",
+   "main_refs": 0,
+   "test_refs": 5,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/Survival1960.kt",
+   "line": 267,
+   "name": "resumePlan",
+   "main_refs": 0,
+   "test_refs": 1,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/TalkerDispatcher.kt",
+   "line": 162,
+   "name": "isStatusQuestion",
+   "main_refs": 0,
+   "test_refs": 4,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/TalkerDispatcher.kt",
+   "line": 220,
+   "name": "isExplainOnceTurn",
+   "main_refs": 0,
+   "test_refs": 4,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/TalkerExecutorBus.kt",
+   "line": 65,
+   "name": "addProgressListener",
+   "main_refs": 0,
+   "test_refs": 1,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/TalkerExecutorBus.kt",
+   "line": 219,
+   "name": "hasOutstandingFix",
+   "main_refs": 0,
+   "test_refs": 2,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/TalkerExecutorBus.kt",
+   "line": 234,
+   "name": "lastCompleted",
+   "main_refs": 0,
+   "test_refs": 2,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/TalkerProgressPolicy.kt",
+   "line": 40,
+   "name": "shouldPostToChat",
+   "main_refs": 0,
+   "test_refs": 4,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/TalkerProgressPolicy.kt",
+   "line": 93,
+   "name": "stallWarningLine",
+   "main_refs": 0,
+   "test_refs": 3,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/TalkerReplyPolicy.kt",
+   "line": 211,
+   "name": "progressChatLine",
+   "main_refs": 0,
+   "test_refs": 3,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/TalkerReplyPolicy.kt",
+   "line": 848,
+   "name": "speakableLine",
+   "main_refs": 0,
+   "test_refs": 2,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/TalkerReplyPolicy.kt",
+   "line": 1031,
+   "name": "isThinkingOrProcessLine",
+   "main_refs": 0,
+   "test_refs": 41,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/TaskBudget.kt",
+   "line": 228,
+   "name": "llmDefaultReached",
+   "main_refs": 0,
+   "test_refs": 2,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/TaskCheckpoint232.kt",
+   "line": 55,
+   "name": "shouldCancelAttempt",
+   "main_refs": 0,
+   "test_refs": 3,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/TaskJournal.kt",
+   "line": 276,
+   "name": "resumableForCard",
+   "main_refs": 0,
+   "test_refs": 2,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/TaskJournal.kt",
+   "line": 292,
+   "name": "canContinue",
+   "main_refs": 0,
+   "test_refs": 3,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/VoiceFixPolicy.kt",
+   "line": 123,
+   "name": "nextRoute",
+   "main_refs": 0,
+   "test_refs": 2,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/agent/WorkSupervisorPolicy.kt",
+   "line": 69,
+   "name": "accessAllowed",
+   "main_refs": 0,
+   "test_refs": 3,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/browser/BrowserModePolicy.kt",
+   "line": 30,
+   "name": "userAgentFor",
+   "main_refs": 0,
+   "test_refs": 2,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/browser/BrowserPacingPolicy.kt",
+   "line": 84,
+   "name": "paces",
+   "main_refs": 0,
+   "test_refs": 2,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/browser/BrowserPageInventory.kt",
+   "line": 391,
+   "name": "pickLink",
+   "main_refs": 0,
+   "test_refs": 5,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/browser/BrowserPageInventory.kt",
+   "line": 426,
+   "name": "matchFormFields",
+   "main_refs": 0,
+   "test_refs": 4,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/browser/CaptchaHudSurfacePolicy.kt",
+   "line": 94,
+   "name": "pillLine",
+   "main_refs": 0,
+   "test_refs": 1,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/browser/EkBrowser235.kt",
+   "line": 34,
+   "name": "laneTabName",
+   "main_refs": 0,
+   "test_refs": 2,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/browser/EkStrip236.kt",
+   "line": 213,
+   "name": "navigateAllowed",
+   "main_refs": 0,
+   "test_refs": 14,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/browser/EkStrip236.kt",
+   "line": 262,
+   "name": "controlAllowed",
+   "main_refs": 0,
+   "test_refs": 6,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/browser/GoogleNativeSignInPolicy.kt",
+   "line": 93,
+   "name": "isNativeEndpointMissing",
+   "main_refs": 0,
+   "test_refs": 4,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/browser/JarvisUploadBridge.kt",
+   "line": 33,
+   "name": "isArmed",
+   "main_refs": 0,
+   "test_refs": 2,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/browser/PopupPolicy2100.kt",
+   "line": 63,
+   "name": "modalChoice",
+   "main_refs": 0,
+   "test_refs": 2,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/browser/VirtualDisplayPolicy.kt",
+   "line": 82,
+   "name": "assess",
+   "main_refs": 0,
+   "test_refs": 7,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/cafe/CafeCentral1940.kt",
+   "line": 179,
+   "name": "matchLabel",
+   "main_refs": 0,
+   "test_refs": 3,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/cafe/CafeCentral1940.kt",
+   "line": 192,
+   "name": "llmSafePlan",
+   "main_refs": 0,
+   "test_refs": 2,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/cafe/CafeModels.kt",
+   "line": 226,
+   "name": "containsIdentifier",
+   "main_refs": 0,
+   "test_refs": 1,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/cafe/CafePassportLicence1990.kt",
+   "line": 159,
+   "name": "portalGuardLine",
+   "main_refs": 0,
+   "test_refs": 3,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/cafe/CafePolicies.kt",
+   "line": 149,
+   "name": "mayEnterDetails",
+   "main_refs": 0,
+   "test_refs": 3,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/cafe/CafePolicies.kt",
+   "line": 289,
+   "name": "llmSafeSummary",
+   "main_refs": 0,
+   "test_refs": 1,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/cafe/CafePolicies.kt",
+   "line": 299,
+   "name": "consistencyWarnings",
+   "main_refs": 0,
+   "test_refs": 2,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/data/AutomationStore.kt",
+   "line": 534,
+   "name": "applyDelete",
+   "main_refs": 0,
+   "test_refs": 1,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/data/AutomationStore.kt",
+   "line": 538,
+   "name": "applySetEnabled",
+   "main_refs": 0,
+   "test_refs": 2,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/data/AutomationStore.kt",
+   "line": 611,
+   "name": "applyRecordRun",
+   "main_refs": 0,
+   "test_refs": 5,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/data/BrowserTabs.kt",
+   "line": 390,
+   "name": "resumeCardLine",
+   "main_refs": 0,
+   "test_refs": 2,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/data/BrowserTabs.kt",
+   "line": 433,
+   "name": "spillAsQueued",
+   "main_refs": 0,
+   "test_refs": 1,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/data/CreatorMcp.kt",
+   "line": 94,
+   "name": "safeZoneOk",
+   "main_refs": 0,
+   "test_refs": 3,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/data/CreatorMcp.kt",
+   "line": 414,
+   "name": "ttsChunks",
+   "main_refs": 0,
+   "test_refs": 1,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/data/CreatorMcp.kt",
+   "line": 464,
+   "name": "handoffFor",
+   "main_refs": 0,
+   "test_refs": 3,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/data/DocContextPrompt.kt",
+   "line": 73,
+   "name": "talkerSystemPrompt",
+   "main_refs": 0,
+   "test_refs": 2,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/data/FieldStore.kt",
+   "line": 239,
+   "name": "deleteField",
+   "main_refs": 0,
+   "test_refs": 2,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/data/FilePower.kt",
+   "line": 123,
+   "name": "isTrashPath",
+   "main_refs": 0,
+   "test_refs": 2,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/data/FilePower.kt",
+   "line": 340,
+   "name": "listPackagesCommand",
+   "main_refs": 0,
+   "test_refs": 2,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/data/FilePower.kt",
+   "line": 365,
+   "name": "grepCommand",
+   "main_refs": 0,
+   "test_refs": 1,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/data/FilePower.kt",
+   "line": 439,
+   "name": "parsePmList",
+   "main_refs": 0,
+   "test_refs": 1,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/data/FilePower.kt",
+   "line": 450,
+   "name": "parsePackageVersion",
+   "main_refs": 0,
+   "test_refs": 3,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/data/GmailDriveActivity.kt",
+   "line": 42,
+   "name": "clampGmailResults",
+   "main_refs": 0,
+   "test_refs": 1,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/data/GmailDriveActivity.kt",
+   "line": 118,
+   "name": "activityCounts",
+   "main_refs": 0,
+   "test_refs": 1,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/data/InstalledSkills.kt",
+   "line": 165,
+   "name": "isUpdateAvailable",
+   "main_refs": 0,
+   "test_refs": 2,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/data/InstalledSkills.kt",
+   "line": 170,
+   "name": "latestVersionFor",
+   "main_refs": 0,
+   "test_refs": 1,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/data/LearnedRoutineStore.kt",
+   "line": 897,
+   "name": "selectPruneVictims",
+   "main_refs": 0,
+   "test_refs": 4,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/data/LitePeople.kt",
+   "line": 37,
+   "name": "apkWithinBudget",
+   "main_refs": 0,
+   "test_refs": 4,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/data/LitePeople.kt",
+   "line": 62,
+   "name": "backgroundDecision",
+   "main_refs": 0,
+   "test_refs": 5,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/data/LitePeople.kt",
+   "line": 213,
+   "name": "addGroupFact",
+   "main_refs": 0,
+   "test_refs": 2,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/data/LitePeople.kt",
+   "line": 259,
+   "name": "hubPayload",
+   "main_refs": 0,
+   "test_refs": 1,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/data/LitePeople.kt",
+   "line": 413,
+   "name": "spokenSummary",
+   "main_refs": 0,
+   "test_refs": 1,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/data/LocalScheduler.kt",
+   "line": 474,
+   "name": "jobsNeedingRearm",
+   "main_refs": 0,
+   "test_refs": 4,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/data/MemoryCapsPolicy.kt",
+   "line": 79,
+   "name": "formatCapLabel",
+   "main_refs": 0,
+   "test_refs": 3,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/data/MemoryMap.kt",
+   "line": 174,
+   "name": "provenanceLines",
+   "main_refs": 0,
+   "test_refs": 1,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/data/OssOcrCoordinator.kt",
+   "line": 156,
+   "name": "listAbRecords",
+   "main_refs": 0,
+   "test_refs": 1,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/data/SellingPolicy2000.kt",
+   "line": 140,
+   "name": "planStateLine",
+   "main_refs": 0,
+   "test_refs": 5,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/data/SellingPolicy2000.kt",
+   "line": 151,
+   "name": "looksLikeUtr",
+   "main_refs": 0,
+   "test_refs": 3,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/data/SemanticMemoryPolicy.kt",
+   "line": 139,
+   "name": "nextStateAfterDownload",
+   "main_refs": 0,
+   "test_refs": 5,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/data/SemanticMemoryPolicy.kt",
+   "line": 145,
+   "name": "canStartDownload",
+   "main_refs": 0,
+   "test_refs": 4,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/data/SemanticMemoryPolicy.kt",
+   "line": 189,
+   "name": "reciprocalRankFusion",
+   "main_refs": 0,
+   "test_refs": 6,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/data/ShareSurface.kt",
+   "line": 65,
+   "name": "verifyWebhook",
+   "main_refs": 0,
+   "test_refs": 4,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/data/ShareSurface.kt",
+   "line": 82,
+   "name": "parseWebhookPayload",
+   "main_refs": 0,
+   "test_refs": 5,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/data/ShareSurface.kt",
+   "line": 135,
+   "name": "parseEmailForward",
+   "main_refs": 0,
+   "test_refs": 2,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/data/ShareSurface.kt",
+   "line": 160,
+   "name": "decideOnError",
+   "main_refs": 0,
+   "test_refs": 5,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/data/ShareSurface.kt",
+   "line": 176,
+   "name": "resolveCallChain",
+   "main_refs": 0,
+   "test_refs": 3,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/data/ShareSurface.kt",
+   "line": 198,
+   "name": "runGate",
+   "main_refs": 0,
+   "test_refs": 4,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/data/ShareSurface.kt",
+   "line": 322,
+   "name": "revertTarget",
+   "main_refs": 0,
+   "test_refs": 2,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/data/ShareSurface.kt",
+   "line": 339,
+   "name": "aiFixPrompt",
+   "main_refs": 0,
+   "test_refs": 1,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/data/ShareSurface.kt",
+   "line": 350,
+   "name": "parseAiFixProposal",
+   "main_refs": 0,
+   "test_refs": 2,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/data/ShareSurface.kt",
+   "line": 444,
+   "name": "recordAppResult",
+   "main_refs": 0,
+   "test_refs": 2,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/data/ShareSurface.kt",
+   "line": 459,
+   "name": "handoverLine",
+   "main_refs": 0,
+   "test_refs": 1,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/data/ShellAutomation.kt",
+   "line": 32,
+   "name": "keyeventCommand",
+   "main_refs": 0,
+   "test_refs": 1,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/data/ShellAutomation.kt",
+   "line": 61,
+   "name": "screenRecordCommand",
+   "main_refs": 0,
+   "test_refs": 2,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/data/ShellAutomation.kt",
+   "line": 152,
+   "name": "grantPermissionCommand",
+   "main_refs": 0,
+   "test_refs": 1,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/data/ShellAutomation.kt",
+   "line": 155,
+   "name": "revokePermissionCommand",
+   "main_refs": 0,
+   "test_refs": 1,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/data/SkillsClient.kt",
+   "line": 263,
+   "name": "computeUpdateAvailable",
+   "main_refs": 0,
+   "test_refs": 3,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/data/SkillsClient.kt",
+   "line": 1003,
+   "name": "seedPlan",
+   "main_refs": 0,
+   "test_refs": 4,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/data/SpacesConnectors.kt",
+   "line": 405,
+   "name": "invokeDecision",
+   "main_refs": 0,
+   "test_refs": 7,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/data/TriageTrust.kt",
+   "line": 245,
+   "name": "toJsonString",
+   "main_refs": 0,
+   "test_refs": 1,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/data/TriageTrust.kt",
+   "line": 258,
+   "name": "aiStep",
+   "main_refs": 0,
+   "test_refs": 3,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/data/TriageTrust.kt",
+   "line": 508,
+   "name": "sentinelAllows",
+   "main_refs": 0,
+   "test_refs": 6,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/data/TriageTrust.kt",
+   "line": 551,
+   "name": "promptSafeLine",
+   "main_refs": 0,
+   "test_refs": 1,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/data/TriageTrust.kt",
+   "line": 555,
+   "name": "injectionPlan",
+   "main_refs": 0,
+   "test_refs": 1,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/data/TriageTrust.kt",
+   "line": 559,
+   "name": "scrubSecrets",
+   "main_refs": 0,
+   "test_refs": 1,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/data/TriageTrust.kt",
+   "line": 568,
+   "name": "assertNoSecret",
+   "main_refs": 0,
+   "test_refs": 2,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/data/VoiceResearch.kt",
+   "line": 82,
+   "name": "latencyPlan",
+   "main_refs": 0,
+   "test_refs": 2,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/data/VoiceResearch.kt",
+   "line": 299,
+   "name": "renderReport",
+   "main_refs": 0,
+   "test_refs": 2,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/data/VoiceResearch.kt",
+   "line": 422,
+   "name": "verifyLinkToken",
+   "main_refs": 0,
+   "test_refs": 4,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/live/LiveChatPolicy.kt",
+   "line": 149,
+   "name": "estimateListCostUnits",
+   "main_refs": 0,
+   "test_refs": 1,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/live/LivePrivacyPolicy.kt",
+   "line": 93,
+   "name": "humanLine",
+   "main_refs": 0,
+   "test_refs": 3,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/service/JarvisWhiteboardService.kt",
+   "line": 77,
+   "name": "toggle",
+   "main_refs": 0,
+   "test_refs": 4,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/service/WatchdogReapply.kt",
+   "line": 65,
+   "name": "mergeEnabledServices",
+   "main_refs": 0,
+   "test_refs": 7,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/shell/AdbClient.kt",
+   "line": 152,
+   "name": "generateKeypair",
+   "main_refs": 0,
+   "test_refs": 4,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/shell/AdbClient.kt",
+   "line": 173,
+   "name": "restoreKeypair",
+   "main_refs": 0,
+   "test_refs": 1,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/shizuku/ShizukuAgentHandsPolicy.kt",
+   "line": 88,
+   "name": "removeFileCommand",
+   "main_refs": 0,
+   "test_refs": 1,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/shizuku/ShizukuAgentHandsPolicy.kt",
+   "line": 269,
+   "name": "findClickableAt",
+   "main_refs": 0,
+   "test_refs": 2,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/shizuku/WatchdogGrantVerifyPolicy.kt",
+   "line": 42,
+   "name": "appopAllowed",
+   "main_refs": 0,
+   "test_refs": 4,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/skills/commonservices/ResultsJobsNearby1990.kt",
+   "line": 241,
+   "name": "isOfficialHost",
+   "main_refs": 0,
+   "test_refs": 3,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/skills/flow/FlowVideoPolicy.kt",
+   "line": 65,
+   "name": "validatePrompt",
+   "main_refs": 0,
+   "test_refs": 3,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/skills/flow/FlowVideoPolicy.kt",
+   "line": 69,
+   "name": "validateDurationSec",
+   "main_refs": 0,
+   "test_refs": 6,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/skills/smarthome/SmartHomePolicy.kt",
+   "line": 26,
+   "name": "isValidService",
+   "main_refs": 0,
+   "test_refs": 6,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/ui/AureonPalette.kt",
+   "line": 111,
+   "name": "contrastRatio",
+   "main_refs": 0,
+   "test_refs": 19,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/ui/UiContracts.kt",
+   "line": 518,
+   "name": "agentActions",
+   "main_refs": 0,
+   "test_refs": 16,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/ui/UiContracts.kt",
+   "line": 521,
+   "name": "tabIds",
+   "main_refs": 0,
+   "test_refs": 3,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/voice/GeminiLivePolicy.kt",
+   "line": 59,
+   "name": "toolsAllowed",
+   "main_refs": 0,
+   "test_refs": 1,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/voice/GeminiLivePolicy.kt",
+   "line": 73,
+   "name": "isCommandTool",
+   "main_refs": 0,
+   "test_refs": 1,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/voice/MicArbiter.kt",
+   "line": 86,
+   "name": "previousOwner",
+   "main_refs": 0,
+   "test_refs": 7,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/voice/OfflineSttPolicy.kt",
+   "line": 124,
+   "name": "isValidSha256",
+   "main_refs": 0,
+   "test_refs": 6,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  },
+  {
+   "file": "app/src/main/java/com/jarvis/autonomous/voice/TurnDetector.kt",
+   "line": 859,
+   "name": "hasHeld",
+   "main_refs": 0,
+   "test_refs": 4,
+   "same_file": 0,
+   "excluded": false,
+   "duplicate": false
+  }
+ ],
+ "dup": []
+}
