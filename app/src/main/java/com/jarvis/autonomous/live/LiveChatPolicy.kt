@@ -168,7 +168,4 @@ object LiveChatPolicy {
         id.isNotBlank() && id.none { it.isWhitespace() }
 
     /** Human quota line for the Live tab. */
-    fun quotaLine(hours: Double): String =
-        "Chat polling ~${estimateListCostUnits(hours)} units / ${hours.toInt()} ghante " +
-            "(10,000 units/day limit me)."
 }

@@ -57,6 +57,4 @@ object ResourceScheduler {
     }
 
     /** Release the clipboard lock (only the holder can release it). */
-    fun releaseClipboard(state: SchedulerState, runId: String): SchedulerState =
-        if (state.clipboardHolder == runId) state.copy(clipboardHolder = "") else state
 }

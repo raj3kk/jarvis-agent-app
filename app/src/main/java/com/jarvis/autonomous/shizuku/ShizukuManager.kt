@@ -2,7 +2,6 @@ package com.jarvis.autonomous.shizuku
 
 import android.Manifest
 import android.app.usage.UsageStatsManager
-import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.ServiceConnection
@@ -17,9 +16,7 @@ import com.jarvis.autonomous.service.JarvisAccessibilityService
 import com.jarvis.autonomous.service.JarvisNotificationService
 import com.jarvis.autonomous.shell.WatchdogBootstrap
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -30,7 +27,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
-import kotlinx.coroutines.withTimeoutOrNull
 import rikka.shizuku.Shizuku
 
 /**
@@ -77,7 +73,6 @@ object ShizukuManager {
     private const val PERMISSION_REQUEST_CODE = 0x5A1C
     private const val BIND_TIMEOUT_MS = 35_000L
     private const val EXEC_TIMEOUT_MS = 15_000
-    private const val BOOT_REAPPLY_TIMEOUT_MS = 25_000L
 
     private const val JARVIS_PACKAGE = BuildConfig.APPLICATION_ID
     private val ACCESSIBILITY_COMPONENT =
@@ -677,51 +672,33 @@ object ShizukuManager {
      * now; if the server is not running, do nothing — the settings
      * persist across reboots anyway, and the next app open shows the
      * real state. The [pendingResult] is always finished (capped at
-     * [BOOT_REAPPLY_TIMEOUT_MS]).
+     * 2.4.7: caller daemon deadline 9s, ek goAsync).
      *
      * 1.28.0 (Batch 8, §3.2.2): also records a BOOT_GUARD
      * diagnostic line — "ran" (with the step count) or "server
      * down" — so the next app open can show whether boot re-apply
      * ran or the server was down.
      */
-    fun reapplyOnBootAsync(
-        context: Context,
-        pendingResult: BroadcastReceiver.PendingResult
-    ) {
-        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-            var recorded = false
-            try {
-                withTimeoutOrNull(BOOT_REAPPLY_TIMEOUT_MS) {
-                    if (computeState() is ShizukuState.Ready) {
-                        val steps = applyProtections(context.applicationContext)
-                        val okCount = steps.count { it.ok }
-                        JarvisStateRepository.addDiagnostic(
-                            "shizuku", "BOOT_GUARD",
-                            "Boot guard ran: $okCount/${steps.size} protection steps OK " +
-                                "(Shizuku Ready tha)."
-                        )
-                    } else {
-                        JarvisStateRepository.addDiagnostic(
-                            "shizuku", "BOOT_GUARD",
-                            "Boot guard: Shizuku server down tha — kuch re-apply nahi hua " +
-                                "(settings reboot ke baad bhi rehte hain)."
-                        )
-                    }
-                    recorded = true
-                }
-                if (!recorded) {
-                    JarvisStateRepository.addDiagnostic(
-                        "shizuku", "BOOT_GUARD",
-                        "Boot guard: 25 s me poora nahi hua (timeout) — agle app open par card se check karo."
-                    )
-                }
-            } catch (e: Exception) {
-                // Silent by design: boot must never be blocked.
-            } finally {
-                runCatching { pendingResult.finish() }
+    /** 2.4.7 N4: blocking boot re-apply — caller daemon
+     * thread + Future.get(timeout) se bandhta hai, isliye
+     * withTimeoutOrNull ke bharose nahi (blocking binder
+     * call coroutine timeout se nahi rukta). Sach line
+     * wapas, safal daava sirf asal steps par. */
+    fun reapplyOnBoot247(context: Context): String =
+        kotlinx.coroutines.runBlocking {
+            if (computeState() is ShizukuState.Ready) {
+                val steps = applyProtections(
+                    context.applicationContext)
+                val okCount = steps.count { it.ok }
+                "Boot guard ran: $okCount/${steps.size} " +
+                    "protection steps OK (Shizuku Ready tha)."
+            } else {
+                "Boot guard: Shizuku server down tha — kuch " +
+                    "re-apply nahi hua (settings reboot ke " +
+                    "baad bhi rehte hain)."
             }
         }
-    }
+
 
     // ---- Read-first checks (1.28.0, Batch 8, §4.1) ----------------
     //

@@ -70,6 +70,4 @@ object WorkSupervisorPolicy {
         if (sensitive) confirmed else surface.isNotBlank()
 
     /** Extraordinary fast: halka kaam queue me nahi, turant. */
-    fun turantChale(work: BrainWork): Boolean =
-        !Brain211Policy.queueYogya(work)
 }

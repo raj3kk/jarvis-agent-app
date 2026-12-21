@@ -128,6 +128,11 @@ class JarvisForegroundService : Service() {
         @Volatile
         var speakStopDroppedAtMs246: Long = 0L
 
+        /** 2.4.7: STOP-drop marker ki line identity (text
+         * hash) — global timestamp akela doosri line rokta tha. */
+        @Volatile
+        var speakStopLineId247: String = ""
+
         fun liveSessionProvider(): GeminiLiveSession? =
             currentLiveSession
 
@@ -264,13 +269,35 @@ class JarvisForegroundService : Service() {
     private val wakeLockHandler = Handler(Looper.getMainLooper())
     // A-M8 wake-lock renewal: re-acquires before the timeout
     // expires, so the lock never silently lapses mid-session.
+    // 2.4.7: renewal shart-wala — idle par renew nahi,
+    // release; kaam shuru ho to stall tick (60s) dobara
+    // acquire karega. Bina-shart 4h+renewal idle battery
+    // khata tha.
+    private fun wakeKaam247(): Boolean =
+        com.jarvis.autonomous.agent.Cycle247Policy
+            .wakeLockChahiye247(
+                liveActive = liveActive,
+                engineKaam = ::agentEngine.isInitialized &&
+                    agentEngine.hasWorkToStop(),
+                micSunRaha = ::micManager.isInitialized &&
+                    micManager.isEnabled())
     private val wakeLockRenewalRunnable: Runnable = Runnable {
         runCatching {
-            if (wakeLock?.isHeld == true) {
-                wakeLock?.acquire(WAKE_LOCK_TIMEOUT_MS)
-                wakeLockHandler.postDelayed(
-                    wakeLockRenewalRunnable, WAKE_LOCK_RENEWAL_MS
-                )
+            when (com.jarvis.autonomous.agent.Cycle247Policy
+                .wakeKadam247(
+                    held = wakeLock?.isHeld == true,
+                    kaam = wakeKaam247())) {
+                com.jarvis.autonomous.agent.Cycle247Policy
+                    .WakeKadam247.RENEW -> {
+                    wakeLock?.acquire(WAKE_LOCK_TIMEOUT_MS)
+                    wakeLockHandler.postDelayed(
+                        wakeLockRenewalRunnable,
+                        WAKE_LOCK_RENEWAL_MS)
+                }
+                com.jarvis.autonomous.agent.Cycle247Policy
+                    .WakeKadam247.RELEASE ->
+                    wakeLock?.release()
+                else -> Unit
             }
         }
     }
@@ -292,6 +319,26 @@ class JarvisForegroundService : Service() {
         val kaamChalRaha = liveActive ||
             (::agentEngine.isInitialized &&
                 agentEngine.hasWorkToStop())
+        // 2.4.7 wake kadam har tick: kaam hai + lock nahi =
+        // acquire; idle + lock hai = release (renewal ka
+        // 3h intezaar nahi, idle turant chhute).
+        runCatching {
+            when (com.jarvis.autonomous.agent.Cycle247Policy
+                .wakeKadam247(
+                    held = wakeLock?.isHeld == true,
+                    kaam = wakeKaam247())) {
+                com.jarvis.autonomous.agent.Cycle247Policy
+                    .WakeKadam247.ACQUIRE ->
+                    acquirePartialWakeLock()
+                com.jarvis.autonomous.agent.Cycle247Policy
+                    .WakeKadam247.RELEASE -> {
+                    wakeLockHandler.removeCallbacks(
+                        wakeLockRenewalRunnable)
+                    wakeLock?.release()
+                }
+                else -> Unit
+            }
+        }
         if (::agentEngine.isInitialized &&
             com.jarvis.autonomous.agent.Battery240.pollChale(
                 kaamChalRaha = kaamChalRaha,
@@ -526,6 +573,8 @@ class JarvisForegroundService : Service() {
             if (fgsSpeakEpoch != epochAtEntry) {
                 speakStopDroppedAtMs246 =
                     System.currentTimeMillis()
+                speakStopLineId247 =
+                    text.hashCode().toString()
                 JarvisStateRepository.addDiagnostic(
                     "tts", "SPK_DROPPED",
                     "Speak dropped: stop arrived while waiting for the FGS speak mutex (origin=$origin)."

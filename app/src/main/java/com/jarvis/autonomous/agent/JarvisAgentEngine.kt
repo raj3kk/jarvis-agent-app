@@ -118,7 +118,6 @@ import com.jarvis.autonomous.data.ProjectBundle2100
 import com.jarvis.autonomous.data.ProjectStore
 import com.jarvis.autonomous.data.RoutineNormalization
 import com.jarvis.autonomous.data.SaveResult
-import com.jarvis.autonomous.data.SelfExtensionStore
 import com.jarvis.autonomous.skills.contacts.ContactsPolicy
 import com.jarvis.autonomous.skills.dataanalysis.CsvPolicy
 import com.jarvis.autonomous.skills.expense.ExpensePolicy
@@ -157,8 +156,8 @@ import com.jarvis.autonomous.skills.social.SocialPostPolicy
 import com.jarvis.autonomous.ui.overlay.HudPermissionPolicy
 import com.jarvis.autonomous.voice.BargeInDetector
 import com.jarvis.autonomous.voice.TurnDetector
-import com.jarvis.autonomous.ui.LICENCE_SERVER_URL
 import com.jarvis.autonomous.ui.LicencePrefs
+import com.jarvis.autonomous.ui.LICENCE_SERVER_URL
 import com.jarvis.autonomous.ui.browserTargetForInput
 import com.jarvis.autonomous.ui.normalizeBrowserUrl
 // 1.44.0 (Browser agent P1): Screen Map + task→skill + batched
@@ -471,16 +470,19 @@ class JarvisAgentEngine(
                 val f246 = runCatching {
                     acc.captureScreenSnapshot()
                 }.getOrNull()
-                if (f246 == null ||
-                    f246.hasSensitivePaymentPrompt ||
-                    f246.packageName !=
-                        preSnapshot.packageName ||
-                    f246.packageName == "unknown" ||
-                    f246.elements.isNotEmpty()) {
+                if (Cycle247Policy.gestureFreshBand247(
+                        freshPackage = f246?.packageName,
+                        prePackage = preSnapshot.packageName,
+                        freshSensitive =
+                            f246?.hasSensitivePaymentPrompt,
+                        freshElementsEmpty =
+                            f246?.elements?.isEmpty() ?: false,
+                        canvasMode = true)) {
                     return ActionResult(
                         false,
                         "$label -> screen badal gayi/sensitive " +
-                            "ho gayi — canvas tap nahi kiya.")
+                            "ho gayi — canvas tap nahi kiya. " +
+                            Cycle247Policy.canvasSeemaLine247())
                 }
             }
             val ok = runCatching {
@@ -592,14 +594,6 @@ class JarvisAgentEngine(
      * haal me yahi rasta; confirmed=true akela kabhi nahi chalta.
      * Screen tap approve safal ho tab host bandha kaam ek baar
      * approvalConsumedHash ke saath chalata hai. */
-    private fun hitLabelAt236(
-        snap: ScreenSnapshot?, px: Int, py: Int,
-    ): String = LiveHaathPolicy.hitLabel236(
-        snap?.elements.orEmpty()
-            .filter { px in it.bounds.left..it.bounds.right &&
-                py in it.bounds.top..it.bounds.bottom }
-            .map { (it.text.ifBlank { it.contentDesc }) to
-                it.bounds.width().toLong() * it.bounds.height() })
 
     private fun approvalCard236(
         name: String, argsJson: String, kind: ApprovalGate.Kind,
@@ -610,7 +604,7 @@ class JarvisAgentEngine(
             kisko = kisko.replace(Regex("\\d{4,}"), "****").take(90),
             kyaHoga = "Ye kaam screen tap ki haan ke baad ek hi baar hoga; " +
                 "voice/model haan akela kaafi nahi.",
-            amountText = amount236(argsJson, kisko),
+            amountText = ApprovalKind247.amount236(argsJson, kisko),
             tool = name, canonicalArgs = argsJson)
         ApprovalGate.registerWork(req.id) {
             executeLiveTool236(name, argsJson, req.actionHash)
@@ -633,32 +627,6 @@ class JarvisAgentEngine(
             "haan akela kabhi nahi chalega."
     }
 
-    private fun kindLabel236(labels: String, paymentPrompt: Boolean) =
-        if (paymentPrompt || Regex("\\b(pay|buy|payment|order|kharido|₹)\\b")
-                .containsMatchIn(labels.lowercase()) || "₹" in labels)
-            ApprovalGate.Kind.MONEY else ApprovalGate.Kind.DELETE
-
-    private fun amount236(argsJson: String, kisko: String): String? {
-        val src = "$argsJson $kisko"
-        return Regex("(?:₹|rs\\.?|rupaye?)\\s*([0-9][0-9,]{0,12})|" +
-            "([0-9][0-9,]{0,12})\\s*(?:₹|rupaye?)",
-            RegexOption.IGNORE_CASE).find(src)?.value?.take(24)
-    }
-
-    private fun kindForGoal236(goal: String): ApprovalGate.Kind {
-        val g = goal.lowercase()
-        return when {
-            Regex("\\b(paisa|payment|upi|pay|kharid|kharido|transfer|rupaye|buy|order)\\b").containsMatchIn(g) ->
-                ApprovalGate.Kind.MONEY
-            Regex("\\b(public|publish|post)\\b").containsMatchIn(g) ->
-                ApprovalGate.Kind.PUBLIC
-            Regex("\\b(delete|hatao|mitao)\\b").containsMatchIn(g) ->
-                ApprovalGate.Kind.DELETE
-            Regex("\\b(otp|password|pin|login)\\b").containsMatchIn(g) ->
-                ApprovalGate.Kind.LOGIN
-            else -> ApprovalGate.Kind.SEND
-        }
-    }
 
     private suspend fun executeLiveTool236(
         name: String, argsJson: String, approvalConsumedHash: String?,
@@ -793,7 +761,7 @@ class JarvisAgentEngine(
                         val snap = runCatching {
                             acc.captureScreenSnapshot()
                         }.getOrNull()
-                        val hitLabel = hitLabelAt236(snap, px, py)
+                        val hitLabel = ApprovalKind247.hitLabelAt236(snap, px, py)
                         val sensitive = LiveHaathPolicy
                             .sensitiveLabel("$label $hitLabel") ||
                             (snap?.hasSensitivePaymentPrompt == true)
@@ -827,7 +795,7 @@ class JarvisAgentEngine(
                                     acc.captureScreenSnapshot()
                                 }.getOrNull()
                                 val freshHit246 = fresh245?.let {
-                                    hitLabelAt236(it, px, py) }
+                                    ApprovalKind247.hitLabelAt236(it, px, py) }
                                 val freshSensitive246 =
                                     fresh245?.let {
                                         it.hasSensitivePaymentPrompt ||
@@ -906,7 +874,7 @@ class JarvisAgentEngine(
                         val swipeSnap = runCatching {
                             acc.captureScreenSnapshot() }.getOrNull()
                         fun hitAt(px: Int, py: Int) =
-                            hitLabelAt236(swipeSnap, px, py)
+                            ApprovalKind247.hitLabelAt236(swipeSnap, px, py)
                         val swipeSensitive236 = LiveHaathPolicy.sensitiveLabel(
                             hitAt(x1, y1) + " " + hitAt(x2, y2)) ||
                             (swipeSnap?.hasSensitivePaymentPrompt == true)
@@ -919,7 +887,7 @@ class JarvisAgentEngine(
                                 ApprovalGate.Faisla236.CARD_BANAO_ROKO) {
                             approvalCard236(
                                 name, argsJson,
-                                kindLabel236(hitAt(x1, y1) + " " + hitAt(x2, y2),
+                                ApprovalKind247.kindLabel236(hitAt(x1, y1) + " " + hitAt(x2, y2),
                                     swipeSnap?.hasSensitivePaymentPrompt == true),
                                 "Sensitive swipe confirm karo",
                                 hitAt(x1, y1) + " " + hitAt(x2, y2))
@@ -927,11 +895,60 @@ class JarvisAgentEngine(
                             if (args.optBoolean("game", false)) {
                                 gameMode235 = true
                             }
-                            val ok = acc.swipeCoordinates(
+                            // 2.4.7: swipe se turant pehle
+                            // fresh recheck — naya sensitive/
+                            // package badla = band.
+                            val freshSwipe247 = runCatching {
+                                acc.captureScreenSnapshot()
+                            }.getOrNull()
+                            val freshSwipeSensitive247 =
+                                freshSwipe247?.let {
+                                    it.hasSensitivePaymentPrompt ||
+                                    LiveHaathPolicy
+                                        .sensitiveLabel(
+                                            ApprovalKind247.hitLabelAt236(
+                                                it, x1, y1) +
+                                            " " +
+                                            ApprovalKind247.hitLabelAt236(
+                                                it, x2, y2))
+                                }
+                            val swipeBand247 = swipeSnap == null ||
+                                Cycle247Policy
+                                    .gestureFreshBand247(
+                                        freshPackage =
+                                            freshSwipe247
+                                                ?.packageName,
+                                        prePackage =
+                                            swipeSnap
+                                                ?.packageName
+                                                ?: "unknown",
+                                        freshSensitive =
+                                            freshSwipeSensitive247
+                                                ?.let {
+                                                    it &&
+                                                    !swipeSensitive236
+                                                },
+                                        freshElementsEmpty =
+                                            freshSwipe247
+                                                ?.elements
+                                                ?.isEmpty()
+                                                ?: false,
+                                        canvasMode =
+                                            swipeSnap
+                                                ?.elements
+                                                ?.isEmpty()
+                                                ?: false)
+                            val ok = !swipeBand247 &&
+                                acc.swipeCoordinates(
                                 x1, y1, x2, y2,
                                 LiveHaathPolicy.swipeDurationMs(
                                     args.optInt("duration_ms", 350)))
                             if (ok) "OK: swipe ho gaya bhai."
+                            else if (swipeBand247)
+                                "ERROR: screen badal gayi/" +
+                                    "sensitive ho gayi bhai, " +
+                                    "swipe nahi kiya — screen " +
+                                    "dekh kar dobara bolo."
                             else "ERROR: swipe nahi hua bhai."
                         }
                     }
@@ -958,7 +975,7 @@ class JarvisAgentEngine(
                         val (nx, ny) = s.pointsNorm.first()
                         val px = LiveHaathPolicy.toPx(nx, size.first)
                         val py = LiveHaathPolicy.toPx(ny, size.second)
-                        val hit = hitLabelAt236(snap, px, py)
+                        val hit = ApprovalKind247.hitLabelAt236(snap, px, py)
                         LiveHaathPolicy.sensitiveLabel(hit)
                     } || (snap?.hasSensitivePaymentPrompt == true)
                     when (val v = GesturePlanPolicy.validate(
@@ -967,7 +984,7 @@ class JarvisAgentEngine(
                             if (sensitive && !approvalOk236 &&
                                 v.wajah.startsWith("CONFIRM_NEEDED")) approvalCard236(
                                 name, argsJson,
-                                kindLabel236("pay",
+                                ApprovalKind247.kindLabel236("pay",
                                     snap?.hasSensitivePaymentPrompt == true),
                                 "Sensitive multi-tap confirm karo",
                                 "${strokes.size} jagah tap")
@@ -982,6 +999,59 @@ class JarvisAgentEngine(
                             }
                             if (pxStrokes.any { it.first.any { p -> p.first < 0 || p.second < 0 } }) {
                                 "ERROR: multi-tap coord 0-1000 ke bahar hai bhai."
+                            } else if (run {
+                                    // 2.4.7 multi fresh recheck
+                                    val fresh247 = runCatching {
+                                        acc.captureScreenSnapshot()
+                                    }.getOrNull()
+                                    val freshSens247 =
+                                        fresh247?.let { fs ->
+                                            fs.hasSensitivePaymentPrompt ||
+                                            strokes.any { st ->
+                                                val (nx, ny) =
+                                                    st.pointsNorm
+                                                        .first()
+                                                LiveHaathPolicy
+                                                    .sensitiveLabel(
+                                                        ApprovalKind247.hitLabelAt236(
+                                                            fs,
+                                                            LiveHaathPolicy
+                                                                .toPx(nx, size.first),
+                                                            LiveHaathPolicy
+                                                                .toPx(ny, size.second)))
+                                            }
+                                        }
+                                    snap == null ||
+                                        Cycle247Policy
+                                            .gestureFreshBand247(
+                                                freshPackage =
+                                                    fresh247
+                                                        ?.packageName,
+                                                prePackage =
+                                                    snap
+                                                        ?.packageName
+                                                        ?: "unknown",
+                                                freshSensitive =
+                                                    freshSens247
+                                                        ?.let {
+                                                            it &&
+                                                            !sensitive
+                                                        },
+                                                freshElementsEmpty =
+                                                    fresh247
+                                                        ?.elements
+                                                        ?.isEmpty()
+                                                        ?: false,
+                                                canvasMode =
+                                                    snap
+                                                        ?.elements
+                                                        ?.isEmpty()
+                                                        ?: false)
+                                }) {
+                                "ERROR: screen badal gayi/" +
+                                    "sensitive ho gayi bhai, " +
+                                    "multi-tap nahi kiya — " +
+                                    "screen dekh kar dobara bolo."
                             } else if (acc.multiGesture(pxStrokes)) {
                                 "OK: ${strokes.size} jagah ek saath tap lag gaya bhai."
                             } else "ERROR: multi-tap nahi laga bhai."
@@ -1003,7 +1073,7 @@ class JarvisAgentEngine(
                     fun hitNorm(nx: Int, ny: Int): String {
                         val px = LiveHaathPolicy.toPx(nx, size.first)
                         val py = LiveHaathPolicy.toPx(ny, size.second)
-                        return hitLabelAt236(snap, px, py)
+                        return ApprovalKind247.hitLabelAt236(snap, px, py)
                     }
                     val joyLabels = hitNorm(stroke.pointsNorm.first().first,
                         stroke.pointsNorm.first().second) + " " +
@@ -1017,7 +1087,7 @@ class JarvisAgentEngine(
                             if (sensitive && !approvalOk236 &&
                                 v.wajah.startsWith("CONFIRM_NEEDED")) approvalCard236(
                                 name, argsJson,
-                                kindLabel236(joyLabels,
+                                ApprovalKind247.kindLabel236(joyLabels,
                                     snap?.hasSensitivePaymentPrompt == true),
                                 "Sensitive joystick confirm karo", joyLabels)
                             else v.wajah
@@ -1152,7 +1222,7 @@ class JarvisAgentEngine(
                     // rukta hai. Screen tap approve ke baad host
                     // wahi kaam ek baar chalata hai.
                     approvalCard236(
-                        name, argsJson, kindForGoal236(goal),
+                        name, argsJson, ApprovalKind247.kindForGoal236(goal),
                         "Sensitive kaam confirm karo", goal)
                 } else if (name == "do_task" &&
                     LiveHaathPolicy.routeDoTask(goal) ==
@@ -2611,61 +2681,7 @@ class JarvisAgentEngine(
     // pattern as lastBuildWritten above.
     private var lastBrowserLoadOk: Boolean = false
 
-    private fun isOnline(): Boolean {
-        return try {
-            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-            val net = cm.activeNetwork ?: return false
-            val caps = cm.getNetworkCapabilities(net) ?: return false
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
-                caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ||
-                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
-        } catch (e: Exception) {
-            // A-M7: a connectivity-check throw must NEVER assume
-            // online — a failed check means "unknown", and the safe
-            // reading is offline (pause, warn, do not complete).
-            JarvisStateRepository.addLog("isOnline check failed (${e.message}) — treating as offline.")
-            false
-        }
-    }
-
     // ---- 1.4.1 safety helpers (A-C1 negation, B-M8 speak fallback) ----
-
-    private val NEGATION_TOKENS = setOf(
-        "nahi", "nahin", "nhi", "no", "never", "not", "mat", "mt",
-        "dont", "don't", "na", "kabhi"
-    )
-
-    /** Lowercase + punctuation-stripped tokens ("don't" -> "dont"). */
-    private fun replyTokens(reply: String): List<String> =
-        reply.lowercase().replace(Regex("[^a-z ]"), " ")
-            .split(" ").filter { it.isNotBlank() }
-
-    /** True when the reply contains ANY negation token. A negated
-     *  reply must NEVER confirm (A-C1) — checked before every
-     *  affirmative test in this file. */
-    private fun containsNegation(reply: String): Boolean =
-        replyTokens(reply).any { it in NEGATION_TOKENS }
-
-    private fun isDeclineReply(reply: String): Boolean {
-        val lower = reply.lowercase().trim()
-        if (containsNegation(reply)) return true
-        return lower in setOf(
-            "rehne do", "rehne de", "rehene do", "chhodo", "chhod do",
-            "cancel", "band karo", "ruk ja", "ruko", "bas kar"
-        )
-    }
-
-    /** Negation-aware yes: affirmative words AND no negation token.
-     *  "mat bhejo" contains "bhej" but is a NO, never a yes. */
-    private fun isYesReply(reply: String): Boolean {
-        if (reply.isBlank() || containsNegation(reply)) return false
-        val lower = reply.lowercase()
-        return lower.contains("haan") || lower.contains("yes") ||
-            lower.contains("chalao") || lower.contains("play") ||
-            lower.contains("bajao") || lower.contains("bhej") ||
-            lower.contains("send") || lower.contains("khol do") ||
-            lower.contains("dikhao") || lower.trim() == "ok"
-    }
 
     /** B-M8: speak, falling back to a VISIBLE chat prompt when TTS
      *  reports failure. Returns the spoken flag. Origin tags the
@@ -2779,13 +2795,25 @@ class JarvisAgentEngine(
         // before calling speak() must not get a duplicate line on
         // TTS failure — the failure re-post exists only for callers
         // that did NOT pre-post (greeting / askUserVoice paths).
+        // 2.4.7: marker line-identity — sirf yahi line STOP
+        // se drop hui ho tab note/retry-band, doosri line ka
+        // marker is line ko nahi rokega.
         val stopDropped246 = !spoken &&
-            com.jarvis.autonomous.service
-                .JarvisForegroundService
-                .speakStopDroppedAtMs246 >= speakStart246
+            Cycle247Policy.epochDrop247(
+                markerLineId = com.jarvis.autonomous.service
+                    .JarvisForegroundService
+                    .speakStopLineId247,
+                lineId = shaped.hashCode().toString(),
+                markerEpoch = com.jarvis.autonomous.service
+                    .JarvisForegroundService
+                    .speakStopDroppedAtMs246,
+                lineEpoch = speakStart246 - 1)
         if (stopDropped246 && shaped.isNotBlank()) {
             JarvisStateRepository.addChatMessage(
-                "Jarvis", RootFix235.stopDropNote246())
+                "Jarvis",
+                Cycle247Policy.stopNote247(
+                    lineChatMeHai = alreadyPostedToChat ||
+                        surface.chatText != null))
         }
         if (RootFix235.shouldRetrySpeak246(
                 terminal, speakRetried, spoken,
@@ -2926,35 +2954,6 @@ class JarvisAgentEngine(
         return onRequestUserVoiceReply()
     }
 
-    private fun isAffirmativeReply(lower: String): Boolean {
-        // A-C1: any negation token vetoes, even next to a yes-word
-        // ("haan nahi", "yes mat karo" are NOT approvals).
-        if (containsNegation(lower)) return false
-        // Deliberately narrow: a bare "khol" must NOT count, or a
-        // fresh command like "youtube kholo" would be misread as
-        // approval for a pending page. Only standalone yes-words
-        // and explicit "khol do / dikhao" answers approve.
-        // 1.33.0: "kro" / "karo" / "kar do" ARE approvals — a bare
-        // imperative with no object ("kro" = do it) cannot name a
-        // fresh command the way "youtube kholo" can, so it cannot
-        // be misread. The recording (2026-12-06) proves the old
-        // list dropped the user's "kro" to the search offer and
-        // the turn died silently.
-        val t = lower.trim()
-        return t == "haan" || t == "yes" || t == "ok" ||
-            t.startsWith("haan ") || t.startsWith("yes ") ||
-            t == "kro" || t == "karo" || t == "kar" ||
-            // 1.33.2 (J3): "karlo" (one word) is the same yes.
-            t == "karlo" ||
-            t.startsWith("kro ") || t.startsWith("karo ") ||
-            t == "chalo" || t.startsWith("chalo ") ||
-            t == "do it" ||
-            t.contains("kar do") || t.contains("kr do") ||
-            t.contains("kar lo") || t.contains("theek hai karo") ||
-            t.contains("search karo") ||
-            t.contains("khol do") || t.contains("dikhao")
-    }
-
     /**
      * 1.33.2 (J3): record the model's browser-search offer, if
      * [reply] makes one. The offer is the approval context for
@@ -2987,7 +2986,7 @@ class JarvisAgentEngine(
             return false
         }
         val lower = TurnDetector.transliterateDevanagariKeywords(goal.lowercase())
-        return isAffirmativeReply(lower) || isYesReply(lower)
+        return ReplyTokens247.isAffirmativeReply(lower) || ReplyTokens247.isYesReply(lower)
     }
 
     /**
@@ -3035,7 +3034,7 @@ class JarvisAgentEngine(
             if (BrowserSearchAnswer.isSearchApprovedByCommand(url, loopUserCommand)) {
                 return "user-approved search"
             }
-            if (isAffirmativeReply(loopUserCommand.lowercase().trim())) {
+            if (ReplyTokens247.isAffirmativeReply(loopUserCommand.lowercase().trim())) {
                 return "user-approved search (affirmative to offer)"
             }
         }
@@ -3461,7 +3460,7 @@ class JarvisAgentEngine(
         } finally {
             JarvisStateRepository.setNeedsOk(null)
         } ?: return GateOutcome.PAUSE_TASK to "question not spoken"
-        if (isAffirmativeReply(reply.lowercase()) || isYesReply(reply)) {
+        if (ReplyTokens247.isAffirmativeReply(reply.lowercase()) || ReplyTokens247.isYesReply(reply)) {
             confirmedSensitiveKeys.add(key)
             return GateOutcome.ALLOW to ""
         }
@@ -5125,7 +5124,7 @@ class JarvisAgentEngine(
         // The streamer (prose-only prompt) cannot produce an
         // action, so routing the affirmation there would promise
         // a search that never runs.
-        if (!isOnline() || mentionsScreen(goal) || isBrowserOfferAffirmation(goal)) {
+        if (!Cycle247Policy.isOnline247(context) || mentionsScreen(goal) || isBrowserOfferAffirmation(goal)) {
             launchLoopTurn(goal, docContext, recallHitCount)
         } else {
             launchStreamingChatTurn(goal, docContext, recallHitCount)
@@ -5865,7 +5864,7 @@ class JarvisAgentEngine(
         executeLearnedStep(step, JarvisAccessibilityService.instance)
     internal suspend fun planSpeak(text: String): Boolean = speak(text)
     internal suspend fun planAsk(prompt: String): String? = askUserVoice(prompt)
-    internal fun planIsOnline(): Boolean = isOnline()
+    internal fun planIsOnline(): Boolean = Cycle247Policy.isOnline247(context)
     internal suspend fun planExecuteDecision(d: AgentDecision): String =
         executeDecisionAction(d, JarvisAccessibilityService.instance).summary
     internal fun planLastBuildWritten(): Boolean = lastBuildWritten
@@ -5882,9 +5881,9 @@ class JarvisAgentEngine(
         answeredClarifications.clear()
         answeredClarifications.addAll(entries.takeLast(12))
     }
-    internal fun planIsDecline(reply: String): Boolean = isDeclineReply(reply)
+    internal fun planIsDecline(reply: String): Boolean = ReplyTokens247.isDeclineReply(reply)
     internal fun planIsYes(reply: String): Boolean =
-        isYesReply(reply) || isAffirmativeReply(reply.lowercase())
+        ReplyTokens247.isYesReply(reply) || ReplyTokens247.isAffirmativeReply(reply.lowercase())
     internal fun planMemoryIndex(): MemoryIndex = memoryIndex
 
     // ---- 1.30.0 (T-3/T-4): parked-question bridges (plan ↔ engine) ----
@@ -6012,7 +6011,7 @@ class JarvisAgentEngine(
             timeZone = TimeZone.getTimeZone("Asia/Kolkata")
         }.format(Date(System.currentTimeMillis()))
         parts.add("Aaj: $now (IST)")
-        parts.add("Internet: " + if (isOnline()) "online" else "OFFLINE")
+        parts.add("Internet: " + if (Cycle247Policy.isOnline247(context)) "online" else "OFFLINE")
         runCatching {
             val bm = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
             val pct = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1
@@ -6489,7 +6488,7 @@ class JarvisAgentEngine(
         goal: String,
         hits: List<com.jarvis.autonomous.data.DocumentHit>
     ): Boolean {
-        if (isOnline()) return false
+        if (Cycle247Policy.isOnline247(context)) return false
         val strong = hits.firstOrNull {
             DocumentSearch.isStrongHit(it.score, it.titleMatched)
         } ?: return false
@@ -6672,7 +6671,7 @@ class JarvisAgentEngine(
         }
         val display = if (CallDialer.isNumberLike(contact)) number else contact
         val reply = askUserVoice("$display ($number) ko call lagau?")
-        if (reply == null || (!isYesReply(reply) && !isAffirmativeReply(reply.lowercase()))) {
+        if (reply == null || (!ReplyTokens247.isYesReply(reply) && !ReplyTokens247.isAffirmativeReply(reply.lowercase()))) {
             speak("Theek hai, call nahi lagayi.")
             return
         }
@@ -6822,7 +6821,7 @@ class JarvisAgentEngine(
                         // hi jad tha (comedy par 5 baar sawaal).
                         // Negation guard routine entry par hai.
                         val reply = "haan"
-                        if (isYesReply(reply)) {
+                        if (ReplyTokens247.isYesReply(reply)) {
                             val ok = acc.tapNode(video.id)
                             if (!ok) {
                                 quickPathFallback(trimmed, "Tap nahi ho paya.")
@@ -6894,7 +6893,7 @@ class JarvisAgentEngine(
                         // A-C1: "mat bhejo" contains "bhej" but is a
                         // NO — isYesReply vetoes on any negation token.
                         val reply = askUserVoice("$contact ko ye message bhejna hai: $message. Bhej dun?")
-                        if (reply != null && isYesReply(reply)) {
+                        if (reply != null && ReplyTokens247.isYesReply(reply)) {
                             // 1.4.25-PRO Step 1C (1e): "Message bhej
                             // diya." stays — sendWhatsAppMessage only
                             // returns true when the Send button was
@@ -8316,7 +8315,7 @@ class JarvisAgentEngine(
             pendingBrainCommand = null
             // F1: paisa/public par voice/typed haan akela nahi —
             // ApprovalCard screen tap lazmi, tabhi command chalega.
-            val kind236 = kindForGoal236(pendingCmd)
+            val kind236 = ApprovalKind247.kindForGoal236(pendingCmd)
             if (kind236 == ApprovalGate.Kind.MONEY ||
                 kind236 == ApprovalGate.Kind.PUBLIC) {
                 val req = ApprovalGate.request(
@@ -9200,13 +9199,13 @@ class JarvisAgentEngine(
             JarvisStateRepository.clearHudPermission()
             val openExternal = pendingBrowserOpenExternal
             pendingBrowserOpenExternal = false
-            val negationOnly = replyTokens(lower).size <= 2 && containsNegation(lower)
+            val negationOnly = ReplyTokens247.replyTokens(lower).size <= 2 && ReplyTokens247.containsNegation(lower)
             if (negationOnly) {
                 pendingBrowserShowPage = false
                 scope.launch { speak("Theek hai, page nahi khola.") }
                 return
             }
-            if (isAffirmativeReply(lower)) {
+            if (ReplyTokens247.isAffirmativeReply(lower)) {
                 approvedBrowserUrls.add(pendingUrl)
                 val showPage = pendingBrowserShowPage
                 pendingBrowserShowPage = false
@@ -9389,7 +9388,7 @@ class JarvisAgentEngine(
                 )
             )
         }
-        if (!isOnline() && tryDocumentRecall(effectiveGoal, docHits)) return
+        if (!Cycle247Policy.isOnline247(context) && tryDocumentRecall(effectiveGoal, docHits)) return
 
         // 1.8.0 Talker/Executor: the Talker classifies every turn
         // BEFORE any LLM call, network, or phone action. The ack is
@@ -10050,7 +10049,7 @@ class JarvisAgentEngine(
                         ?: activeExecutorCommand
                     val busyGoal = running?.goal
                         ?: if (isTaskRunning()) JarvisStateRepository.currentGoal.value else null
-                    if (busyGoal != null && isOnline() && !isBrowserOfferAffirmation(effectiveGoal)) {
+                    if (busyGoal != null && Cycle247Policy.isOnline247(context) && !isBrowserOfferAffirmation(effectiveGoal)) {
                         // 1.36.12 (B1): a plain chat turn while a
                         // task runs gets a REAL answer on the side
                         // channel — the task keeps running, the user
@@ -10468,7 +10467,7 @@ class JarvisAgentEngine(
         setActiveTaskJob(scope.launch {
             val acc = JarvisAccessibilityService.instance
             for (step in routine.steps) {
-                if (!isOnline() && learnedRoutineStore.isNetworkDependent(step.action)) {
+                if (!Cycle247Policy.isOnline247(context) && learnedRoutineStore.isNetworkDependent(step.action)) {
                     speak("Internet nahi hai, isliye ye kaam yahin rok diya hai. Jo ho gaya wo upar dikh raha hai, baaki net aane par dobara bolo.")
                     clearTaskScopedState()
                     JarvisStateRepository.setAgentState(AgentRunState.IDLE, "Replay stopped offline")
@@ -10481,7 +10480,7 @@ class JarvisAgentEngine(
                     // entirely — it must NOT fall back to the LLM
                     // loop (only a step-mismatch may re-plan).
                     val reply = askUserVoice("Ye kaam sensitive hai (${step.action}). Kar dun?")
-                    if (reply == null || !isAffirmativeReply(reply.lowercase())) {
+                    if (reply == null || !ReplyTokens247.isAffirmativeReply(reply.lowercase())) {
                         JarvisStateRepository.addLog("Learned replay: sensitive kaam declined — aborting task")
                         speak("Theek hai, kaam rok diya.")
                         clearTaskScopedState()
@@ -11251,7 +11250,7 @@ class JarvisAgentEngine(
         // already returned before this loop. Speak a clear warning
         // and do local work only — never fake a cloud answer while
         // offline.
-        if (!isOnline()) {
+        if (!Cycle247Policy.isOnline247(context)) {
             postYouLineOnce(currentGoal)
             speak("Internet nahi hai — online kaam (AI planning, browsing, cloud actions) abhi nahi ho payega. Sirf phone ke andar wale kaam kar sakta hoon, jaise torch, volume, ya pehle se downloaded cheezein.")
             // 1.8.0: BLOCKED, chat-only — the warning above was spoken.
@@ -11447,7 +11446,7 @@ class JarvisAgentEngine(
                 // mid-task = pause (warn, do not complete, do not
                 // persist a routine), not a faked continuation.
                 // (1.20.0: no LOCAL-provider carve-out any more.)
-                if (!isOnline()) {
+                if (!Cycle247Policy.isOnline247(context)) {
                     // 1.75.0 (VOICE_FIX L5): offline = park +
                     // auto-resume. Speak once, wait for the
                     // network (bounded 10 min), continue the
@@ -11460,11 +11459,11 @@ class JarvisAgentEngine(
                         AgentRunState.WAITING_USER_REPLY, "Offline — net ka intezaar"
                     )
                     var waitedMs = 0L
-                    while (!isOnline() && waitedMs < 600_000L) {
+                    while (!Cycle247Policy.isOnline247(context) && waitedMs < 600_000L) {
                         delay(5_000L)
                         waitedMs += 5_000L
                     }
-                    if (isOnline()) {
+                    if (Cycle247Policy.isOnline247(context)) {
                         JarvisStateRepository.addChatMessage(
                             "Jarvis", "Net wapas aa gaya — kaam wahi se aage badha raha hoon."
                         )
@@ -14233,7 +14232,7 @@ class JarvisAgentEngine(
             "$host ka login vault me save kar dun? Agli baar main khud login kar lunga."
         )
         if (reply == null ||
-            !(isAffirmativeReply(reply.lowercase()) || isYesReply(reply))
+            !(ReplyTokens247.isAffirmativeReply(reply.lowercase()) || ReplyTokens247.isYesReply(reply))
         ) {
             val line = "Theek hai — $host ka login save nahi kiya."
             JarvisStateRepository.addChatMessage("Jarvis", line)
@@ -15353,7 +15352,7 @@ class JarvisAgentEngine(
             "Ye tareeka yaad rakh lun? Agli baar khud kar lunga."
         )
         if (reply == null ||
-            !(isAffirmativeReply(reply.lowercase()) || isYesReply(reply))
+            !(ReplyTokens247.isAffirmativeReply(reply.lowercase()) || ReplyTokens247.isYesReply(reply))
         ) {
             JarvisStateRepository.addDiagnostic(
                 "skills", "FLOW_LEARN_DECLINED", "user ne haan nahi bola"
@@ -15954,7 +15953,7 @@ class JarvisAgentEngine(
                 // skill. Consent semantics unchanged (SL-12).
                 val reply = askUserVoice("Ye kaam karun?")
                     ?: return ActionResult(false, "EXECUTE_SKILL('${skill.id}') -> question not spoken")
-                if (!isAffirmativeReply(reply.lowercase()) && !isYesReply(reply)) {
+                if (!ReplyTokens247.isAffirmativeReply(reply.lowercase()) && !ReplyTokens247.isYesReply(reply)) {
                     return ActionResult(false, "EXECUTE_SKILL('${skill.id}') -> user declined")
                 }
                 confirmedSensitiveKeys.add(key)
@@ -16351,7 +16350,7 @@ class JarvisAgentEngine(
             persistChat()
             return ActionResult(false, "ROUTINE(create) -> question not spoken")
         }
-        if (!isAffirmativeReply(reply.lowercase()) && !isYesReply(reply)) {
+        if (!ReplyTokens247.isAffirmativeReply(reply.lowercase()) && !ReplyTokens247.isYesReply(reply)) {
             val line = "Theek hai, routine nahi banayi."
             JarvisStateRepository.addChatMessage("Jarvis", line)
             persistChat()
@@ -16912,7 +16911,7 @@ class JarvisAgentEngine(
                         val (nx, ny) = st.pointsNorm.first()
                         val px = LiveHaathPolicy.toPx(nx, size?.first ?: 0)
                         val py = LiveHaathPolicy.toPx(ny, size?.second ?: 0)
-                        val hit = hitLabelAt236(snap236, px, py)
+                        val hit = ApprovalKind247.hitLabelAt236(snap236, px, py)
                         LiveHaathPolicy.sensitiveLabel(hit)
                     } || (snap236?.hasSensitivePaymentPrompt == true)
                     val verdict = GesturePlanPolicy.validate(
@@ -16947,7 +16946,7 @@ class JarvisAgentEngine(
                     val snap236 = runCatching {
                         acc.captureScreenSnapshot() }.getOrNull()
                     fun hitPx(px: Int, py: Int) =
-                        hitLabelAt236(snap236, px, py)
+                        ApprovalKind247.hitLabelAt236(snap236, px, py)
                     val joystickSensitive236 = LiveHaathPolicy
                         .sensitiveLabel(
                             hitPx(d.x, d.y) + " " + hitPx(d.endX, d.endY)) ||
@@ -19163,7 +19162,7 @@ class JarvisAgentEngine(
                                 "Ye khula hua tab band kar dun?"
                             )
                             if (reply != null &&
-                                (isAffirmativeReply(reply.lowercase()) || isYesReply(reply))
+                                (ReplyTokens247.isAffirmativeReply(reply.lowercase()) || ReplyTokens247.isYesReply(reply))
                             ) {
                                 JarvisBackgroundBrowser.closeTab(target.tabId)
                                 ActionResult(

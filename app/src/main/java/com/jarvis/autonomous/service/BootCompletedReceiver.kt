@@ -128,7 +128,9 @@ class BootCompletedReceiver : BroadcastReceiver() {
             // (the settings persist across reboots anyway). No UI, no
             // notification, never blocks boot — goAsync() is finished
             // by the manager within 25 s at most.
-            ShizukuManager.reapplyOnBootAsync(context, goAsync())
+            // 2.4.7 N4: ek hi goAsync — Shizuku + watchdog
+            // dono daemon worker par, pending ek baar finish.
+            bootEkGoAsync247(context)
             // 1.65.0 (Phone Control): boot gains three best-effort
             // steps, all on a background thread, all honest on
             // failure — (a) the watchdog re-apply: when the grant
@@ -144,8 +146,74 @@ class BootCompletedReceiver : BroadcastReceiver() {
             // stays foreground-only and says so); (c) the helper
             // restart attempt. None of these blocks boot, and none
             // of them claims success it did not verify.
-            reapplyWatchdogAndHelperOnBoot(context)
         }
+    }
+
+    /** 2.4.7 N4 ek goAsync sach: pehle do alag goAsync the
+     * (Shizuku 25s withTimeoutOrNull + watchdog 8s) — pehla
+     * broadcast khidki (~10s) se bahar ja sakta tha aur
+     * blocking call timeout se rukta bhi nahi tha. Ab ek
+     * pending, dono kaam daemon thread par, kul deadline
+     * 9s, finish ek hi baar finally me. Atka worker daemon
+     * hai — process nahi rokta, sach line me likha hai. */
+    private fun bootEkGoAsync247(context: Context) {
+        val pending = goAsync()
+        Thread {
+            val exec = java.util.concurrent.Executors
+                .newFixedThreadPool(2) { r ->
+                    Thread(r, "boot-247")
+                        .apply { isDaemon = true }
+                }
+            try {
+                val shizuku = exec.submit(
+                    java.util.concurrent.Callable {
+                        val line = ShizukuManager
+                            .reapplyOnBoot247(context)
+                        com.jarvis.autonomous.data
+                            .JarvisStateRepository
+                            .addDiagnostic(
+                                "shizuku", "BOOT_GUARD", line)
+                        true
+                    })
+                val watchdog = exec.submit(
+                    java.util.concurrent.Callable {
+                        reapplyWatchdogAndHelperOnBoot(context)
+                        true
+                    })
+                val deadline = System.currentTimeMillis() +
+                    9_000L
+                for (f in listOf(shizuku, watchdog)) {
+                    val bacha = deadline -
+                        System.currentTimeMillis()
+                    val ok = if (bacha <= 0) null else
+                        runCatching {
+                            f.get(bacha,
+                                java.util.concurrent
+                                    .TimeUnit.MILLISECONDS)
+                        }.getOrNull()
+                    if (ok == null) {
+                        com.jarvis.autonomous.data
+                            .JarvisStateRepository
+                            .addDiagnostic(
+                                "phone-control",
+                                "BOOT_247_TIMEOUT",
+                                "Boot kaam 9s khidki me poora " +
+                                    "nahi hua — peeche atki " +
+                                    "koshish rukne ki " +
+                                    "guarantee nahi " +
+                                    "(fail-closed sach).")
+                    }
+                }
+            } catch (e: Exception) {
+                com.jarvis.autonomous.data
+                    .JarvisStateRepository.addDiagnostic(
+                        "phone-control", "BOOT_247_FAIL",
+                        "Boot kaam fail: ${e.message}")
+            } finally {
+                exec.shutdownNow()
+                pending.finish()
+            }
+        }.start()
     }
 
     /**
@@ -155,8 +223,6 @@ class BootCompletedReceiver : BroadcastReceiver() {
      * its real result as a diagnostic.
      */
     private fun reapplyWatchdogAndHelperOnBoot(context: Context) {
-        val pending = goAsync()
-        Thread {
             try {
                 // 2.4.6 N4: poora (a)+(b) daemon worker par,
                 // boot thread sirf Future.get — blocking call
@@ -245,10 +311,7 @@ class BootCompletedReceiver : BroadcastReceiver() {
                     "phone-control", "BOOT_RESTORE_FAIL",
                     "Boot restore fail: ${e.message}"
                 )
-            } finally {
-                pending.finish()
             }
-        }.start()
     }
 
     /**
