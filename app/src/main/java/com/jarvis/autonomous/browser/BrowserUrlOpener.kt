@@ -9,7 +9,7 @@ import android.util.Log
  * 1.32.0 (BRW-2): the context-level URL opener.
  *
  * The exact ACTION_VIEW logic that used to live only in
- * [com.jarvis.autonomous.service.JarvisAccessibilityService.openUrlOrDeepLink]
+ * BrowserUrlOpener
  * (a pure intent — it never needed Accessibility, but every
  * caller reached it only through the service instance, so an
  * external open silently failed when the service was off).

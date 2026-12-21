@@ -129,7 +129,6 @@ class JarvisAccessibilityService : AccessibilityService() {
     @Volatile
     private var torchCallbackRegistered = false
 
-
     private val torchCallback = object : CameraManager.TorchCallback() {
         override fun onTorchModeChanged(cameraId: String, enabled: Boolean) {
             torchState = enabled
@@ -275,13 +274,18 @@ class JarvisAccessibilityService : AccessibilityService() {
 
         val rawElements = mutableListOf<ScreenElement>()
         var nextId = 1
+        // 2.4.8: sensitive jaanch cap-120 se ALAG — poora ped,
+        // viewId samet, invisible/zero-bounds baccha bhi jaancha
+        // jaye (element bane ya na bane). Ek hi shabd sach
+        // Cycle248Policy me hai (drift band).
+        var sensitiveHit248 = false
 
         fun traverse(node: AccessibilityNodeInfo?) {
-            if (node == null || !node.isVisibleToUser) return
-
+            if (node == null) return
+            val dikhRaha = node.isVisibleToUser
             val rect = Rect()
             node.getBoundsInScreen(rect)
-            if (rect.width() <= 0 || rect.height() <= 0) return
+            val boundsThik = rect.width() > 0 && rect.height() > 0
 
             val rawText = if (node.isPassword) {
                 "[REDACTED_PASSWORD]"
@@ -292,6 +296,17 @@ class JarvisAccessibilityService : AccessibilityService() {
             val viewId = node.viewIdResourceName?.substringAfterLast("/") ?: ""
             val cls = node.className?.toString()?.substringAfterLast(".") ?: "View"
 
+            if (!sensitiveHit248 &&
+                com.jarvis.autonomous.agent.Cycle248Policy
+                    .sensitiveLabel248("$rawText $desc $viewId")) {
+                sensitiveHit248 = true
+            }
+            if (!dikhRaha || !boundsThik) {
+                for (i in 0 until node.childCount) {
+                    traverse(node.getChild(i))
+                }
+                return
+            }
             val clickable = node.isClickable || node.isLongClickable
             val editable = node.isEditable
             val scrollable = node.isScrollable
@@ -326,12 +341,7 @@ class JarvisAccessibilityService : AccessibilityService() {
 
         for (r in roots) traverse(r)
 
-        val sensitiveKeywords = listOf(
-            "upi pin", "enter pin", "pay ₹", "send money", "confirm payment",
-            "proceed to pay", "delete account", "uninstall"
-        )
-        val combinedScreenText = rawElements.joinToString(" ") { "${it.text} ${it.contentDesc}" }.lowercase()
-        val hasSensitive = sensitiveKeywords.any { combinedScreenText.contains(it) }
+        val hasSensitive = sensitiveHit248
 
         val sb = StringBuilder()
         sb.appendLine("Active App Package: $pkg")
@@ -1221,25 +1231,6 @@ class JarvisAccessibilityService : AccessibilityService() {
      * blocked here, even if a caller bypassed the engine gate —
      * this function no longer opens deep links at all.
      */
-    /**
-     * 1.32.0 (BRW-2): a thin wrapper over [BrowserUrlOpener] —
-     * the ACTION_VIEW logic lives there now (context-level, so
-     * callers that need no Accessibility use it directly). A
-     * bare domain ("google.com") is still normalised to
-     * "https://google.com" first, as before.
-     */
-    fun openUrlOrDeepLink(rawUrl: String): Boolean {
-        val trimmed = rawUrl.trim()
-        val formatted = if (trimmed.contains("://")) trimmed else "https://$trimmed"
-        val scheme = formatted.substringBefore("://").lowercase()
-        if (scheme != "http" && scheme != "https") {
-            JarvisStateRepository.addLog("URL blocked: non-http(s) scheme '$scheme'")
-            return false
-        }
-        val ok = BrowserUrlOpener.openUrl(this, formatted)
-        if (ok) JarvisStateRepository.addLog("Opened URL/DeepLink: $formatted")
-        return ok
-    }
 
     /**
      * Launches YouTube directly into search results for the given query so Jarvis can play a song/video in 1 tap.

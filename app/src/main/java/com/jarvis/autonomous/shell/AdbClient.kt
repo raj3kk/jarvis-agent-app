@@ -223,11 +223,6 @@ object AdbClient {
             return reply
         }
 
-        /** Write a payload on the open stream. */
-        fun writeStream(data: ByteArray) {
-            sendMessage(AdbMessage(A_WRTE, localId, remoteId, data))
-        }
-
         /** Close the stream + the socket (best-effort, never throws). */
         fun close() {
             runCatching { sendMessage(AdbMessage(A_CLSE, localId, remoteId)) }

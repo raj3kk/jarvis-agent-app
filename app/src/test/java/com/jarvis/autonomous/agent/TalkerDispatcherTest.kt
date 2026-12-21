@@ -12,7 +12,7 @@ import org.junit.Test
  * Pure JVM tests: the dispatcher has zero Android imports.
  *
  * The agent-mode keyword list MUST stay in sync with
- * JarvisAgentEngine.isAgentModeCommand (frozen trigger: GitHub /
+ * the frozen trigger (GitHub /
  * Supabase / Vercel / deploy / "agent mode") — these tests pin it.
  */
 class TalkerDispatcherTest {

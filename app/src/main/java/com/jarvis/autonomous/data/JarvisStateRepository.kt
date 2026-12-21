@@ -463,7 +463,6 @@ object JarvisStateRepository {
      * never be misread as a Swara stage.
      */
 
-
     fun setSwaraLatched(value: Boolean) {
         _swaraLatched.value = value
     }
@@ -703,10 +702,6 @@ object JarvisStateRepository {
 
     fun setCaptchaAssist(state: CaptchaAssistState?) {
         _captchaAssist.value = state
-    }
-
-    fun updateCaptchaAssist(transform: (CaptchaAssistState) -> CaptchaAssistState) {
-        _captchaAssist.value?.let { _captchaAssist.value = transform(it) }
     }
 
     // 1.44.0 (Browser agent P1 — captcha HUD surfacing): the

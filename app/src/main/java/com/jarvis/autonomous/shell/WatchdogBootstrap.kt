@@ -167,7 +167,12 @@ object WatchdogBootstrap {
                 reason = "helper aur Shizuku dono se grant nahi hua (${shizukuResult.detail}) — Shizuku app kholo aur Start dabao, phir 'Grant karo' dobara dabao"
             )
         }
-        val verified = verifyGrant(context, verifyOutput)
+        // 2.4.8: Shizuku read-back bhi asal jaanch me —
+        // verifyWatchdogGrant pehle dead tha, grant daava
+        // bina us jaanch ke hota tha.
+        val verified = verifyGrant(context, verifyOutput) &&
+            runCatching { ShizukuManager.verifyWatchdogGrant().granted }
+                .getOrDefault(false)
         if (verified) {
             JarvisStateRepository.addDiagnostic(
                 "phone-control", "WATCHDOG_GRANT",

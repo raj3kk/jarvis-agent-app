@@ -26,7 +26,7 @@ import java.util.concurrent.TimeUnit
  * in D1 (google_tokens) and calls Google. No token value is ever
  * logged or returned to the UI — status carries email + scopes only.
  * No new Android permission: INTERNET already declared; the consent
- * URL opens in the browser via ACTION_VIEW / openUrlOrDeepLink
+ * URL opens in the browser via ACTION_VIEW / BrowserUrlOpener
  * (existing pattern, no WebView).
  */
 object GoogleClient {

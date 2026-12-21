@@ -1,5 +1,78 @@
 # APP_NOTES — Jarvis
 
+## 2.4.8-PRO (vc198) — kami jad band, zero nahi (2026-12-21)
+Delivered != phone-verified. Install OVER 2.4.7, kabhi
+uninstall nahi. partial naam se, zero claim nahi.
+- Caller-dead fresh script: Tier-A 48->21, test-only
+  211->211 (defs 5932->5913, checker-fix ke baad
+  5925 — naye asal def jude, Tier-A/test-only wahi). DELETE 21 + stopDropNote246
+  (+fuzzyBest orphan, wakeLockChahiye247,
+  runWithTimeout246 superseded). JOD asal caller 6:
+  restoreTabsFromStore, stopWatch, sendAudioStreamEnd,
+  saveNow, verifyWatchdogGrant, hasCheckpointedTask.
+  Baki Tier-A 21 naam se partial, tick nahi:
+  rememberDocument, removeListener,
+  removeProgressListener, captureMarkedForDisplay,
+  deleteCase, runNowMarker, reschedule,
+  applySetSchedulerJobId, revokeHudPermission,
+  clearPruneNotices, compressImageBytes,
+  consoleFixPrompt, deleteDownloadedModels,
+  uninstallSkill, recordProactivitySent,
+  addSentinelGrant, launchAppOnDisplay,
+  makePhoneCallWithReason, isInCallAudioMode,
+  deleteHistoryEntry, setCurrentWidth.
+- Swara S1 duplicate seed + S2 duplicate toggle-write
+  gaya, facade kayam; ginati 34 file/340->336 hit
+  (comment scrub/rename nahi).
+- jarvis-spike -> jarvis-probe (main me 0). Engine
+  19315->19224 (checker-fix baad 19455, gesture
+  identity/sample jod):
+  E1 postChatLine 167 jodi asal ghata + E2 import 3,
+  naye caller/gesture jod jude, move ko ghata nahi gina.
+- Wake: onCreate bina-shart acquire hata, signal
+  live/engine/mic-loop/wake/one-shot/TTS + 2min grace,
+  renewal ACQUIRE asal, ek WakeLock object. Checker
+  B-W1 fix: kaam-shuru stamp+refresh (boli/mic-turn/
+  wake-command/resume), mic-init ke baad + finish ant
+  + onStartCommand ant refresh — turant acquire,
+  60s stall intezaar nahi; idle par stamp nahi,
+  idle-zero kayam. Idle naap stamp charging +
+  reset-bug sudhaar; phone idle naap baki.
+- N4: kul 8.5s deadline onReceive-start se, boot
+  exception asal naam (TIMEOUT/FAIL/RUKA alag, kaam
+  naam sahit), nested timeout hata. Checker B-N1
+  fix: ghula purana timeout naam gaya (asal wajah),
+  watchdog FAIL asal rasta, der-se-poora worker
+  BOOT_248_DER_SE_POORA_* + generation stamp, bacha
+  khatm par poora worker isDone se asal natija.
+  Atka worker der se poora ho sakta hai — guarantee
+  nahi, sync kaam deadline se rukta nahi, partial.
+- Joystick fresh fail-closed (snap-null ruk, beech
+  interpolation sample 9-point), dusra executor
+  JOYSTICK point jaanch + SWIPE validate joda +
+  SWIPE/MULTI/JOYSTICK fresh band asal approval param
+  se (pre-prompt approval nahi) + label/prompt
+  identity (naya sensitive/prompt approval ke baad
+  bhi band, beech naya sensitive bhi) + gesture
+  ek-baar (retry band). Checker A fix: stopWatch/
+  sendAudioStreamEnd turn par nahi, Live band
+  (stopLiveInternal, session stop se pehle). Canvas
+  keyword ek list
+  (Cycle248Policy), sensitive jaanch cap-120 se alag
+  poora ped + viewId. Canvas andar-dialog OCR bina
+  poora pakad nahi — seema sach kayam.
+- Selling Err cap exact 180 (… sahit) + control/
+  newline saaf + exact test pin; "paisa mat bhejo"
+  kayam. Caller-dead DELETE 25 naam poora-main pin. Download purana
+  v2.0.4, hosting user faisla baki, bina haan public
+  nahi. YouTube GCP setup user ka, refresh token
+  nahi (~55min), phone proof 0 — naam se baki.
+  Password/OTP save nahi, captcha visible kayam.
+- Phone proof naam se baki: key khana, key dala
+  Gemini boli, Achernar, message=awaaz, STOP,
+  checklist, login + purani list, wake idle naap,
+  tabs restore, joystick fresh.
+
 ## 2.4.7-PRO (vc197) — kami jad band, zero nahi (2026-12-21)
 Delivered != phone-verified. Install OVER 2.4.6, kabhi
 uninstall nahi. partial naam se, zero claim nahi.

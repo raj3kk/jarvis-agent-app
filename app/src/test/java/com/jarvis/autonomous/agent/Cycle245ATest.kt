@@ -80,9 +80,13 @@ class Cycle245ATest {
     // 4. Boot timeout broadcast khidki (10s) ke andar,
     // timeout line fail-closed (safal daava nahi).
     @Test fun bootTimeoutFailClosed() {
-        assertTrue(Boot245.RESTORE_TIMEOUT_MS in 1..9_999L)
-        val line = Boot245.restoreSachLine(null)
-        assertTrue(line.contains("timeout"))
+        // Checker B-N1: nested 8s timeout gaya, ghula
+        // "timeout/fail (8000ms)" naam jhooth tha — ab
+        // asal wajah ke saath sach line.
+        val line = Boot245.restoreSachLine(
+            null, "IllegalStateException: boom")
+        assertFalse(line.contains("8000"))
+        assertTrue(line.contains("IllegalStateException"))
         assertTrue(line.contains("fail-closed"))
         assertEquals("ok-result",
             Boot245.restoreSachLine("ok-result"))

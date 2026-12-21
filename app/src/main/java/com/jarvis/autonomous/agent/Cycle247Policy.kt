@@ -3,14 +3,6 @@ package com.jarvis.autonomous.agent
 /** 2.4.7 pure faisla — har tick ka asal caller service/engine me. */
 object Cycle247Policy {
 
-    /** Wake-lock sirf asal kaam par: idle = release, renewal band.
-     * Mic sun raha ho to kaam hai (wake-word bina lock marega). */
-    fun wakeLockChahiye247(
-        liveActive: Boolean,
-        engineKaam: Boolean,
-        micSunRaha: Boolean
-    ): Boolean = liveActive || engineKaam || micSunRaha
-
     /** Renewal kinara: lock held par kaam band = renew NAHI,
      * release karo; kaam hai tabhi renew. */
     enum class WakeKadam247 { RENEW, RELEASE, ACQUIRE, KUCH_NAHI }
@@ -71,20 +63,6 @@ object Cycle247Policy {
             "pakad hota hai, isliye har tap/swipe se turant " +
             "pehle fresh jaanch hoti hai aur shaq par gesture " +
             "ruk jata hai."
-
-    /** Selling Err wajah: Err aaye to wajah naam se, "confirm
-     * karo" ghuma-phira nahi. Wajah khaali = unknown sach. */
-    fun sellingErrLine247(wajah: String?): String {
-        val w = wajah?.trim().orEmpty()
-        return if (w.isEmpty()) {
-            "Payment haalat abhi confirm nahi ho payi bhai " +
-                "(wajah server se nahi mili) — paisa mat bhejo, " +
-                "thodi der me dobara dekho."
-        } else {
-            "Payment haalat confirm nahi ho payi bhai: $w — " +
-                "paisa mat bhejo, thodi der me dobara dekho."
-        }
-    }
 
     /** App-jod ticket faisla (CEO): backend banne tak app ke
      * andar jawab ka vaada band; hub ticket hi asal rasta,

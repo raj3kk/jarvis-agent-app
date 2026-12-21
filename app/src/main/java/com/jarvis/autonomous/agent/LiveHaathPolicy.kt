@@ -151,14 +151,8 @@ object LiveHaathPolicy {
             .minByOrNull { it.second }?.first.orEmpty()
 
     /** Paisa/delete/send wala label — confirm bina tap kabhi nahi. */
-    fun sensitiveLabel(label: String): Boolean {
-        val t = label.lowercase()
-        return listOf(
-            "buy", "pay", "₹", "rs.", "delete", "uninstall",
-            "send money", "payment", "purchase", "kharido",
-            "paisa bhejo", "confirm payment", "place order"
-        ).any { it in t }
-    }
+    fun sensitiveLabel(label: String): Boolean =
+        Cycle248Policy.sensitiveLabel248(label)
 
     /** Screen saar Live ko — element label + normalized jagah. */
     fun screenSaar(

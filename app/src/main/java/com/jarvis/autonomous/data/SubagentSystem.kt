@@ -336,7 +336,6 @@ object SubagentSystem {
         .replace(Regex("(?i)\\b(otp|pin|cvv|password)\\s*[:=]?\\s*\\S+"), "$1 ****")
         .replace(Regex("\\b\\d{6}\\b(?=.*\\botp\\b)", RegexOption.IGNORE_CASE), "******")
 
-
     /**
      * 2.1.2 Checker asal tool (7/12 gap): deterministic
      * verdict — LLM bina. Inputs worker linein hain
@@ -381,19 +380,6 @@ object SubagentSystem {
                 weak.joinToString(", ") +
                 " — saboot/status pura nahi, done nahi mana."
         }
-    }
-
-    /**
-     * 2.3.5 checker typed saboot: string line ki jagah typed
-     * (test/file/status/screen) — khaali par pass kabhi nahi.
-     */
-    fun checkerVerdictTyped(
-        saboot: List<com.jarvis.autonomous.agent
-            .MusePattern235.TypedSaboot>
-    ): Pair<Boolean, String> {
-        val v = com.jarvis.autonomous.agent.MusePattern235
-            .checkerTyped(saboot)
-        return v.pass to v.wajah
     }
 
     // ---------- Context/Memory Keeper (blackboard, deterministic) ----------

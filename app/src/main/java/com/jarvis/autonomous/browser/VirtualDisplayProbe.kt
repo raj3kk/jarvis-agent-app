@@ -6,7 +6,6 @@ import android.hardware.display.DisplayManager
 import android.media.ImageReader
 import android.os.Build
 import android.util.Log
-import com.jarvis.autonomous.data.JarvisStateRepository
 
 /**
  * 1.50.0-PRO (vc 115) — Browser agent P2: virtual-display SPIKE
@@ -31,9 +30,6 @@ import com.jarvis.autonomous.data.JarvisStateRepository
  * Wiring: the `probe_virtual_display` JarvisJobEngine step runs
  * the probe (result in `extracted`, so the probe is runnable on
  * the phone through the normal job path with no UI change).
- * [probeAndLog] runs the probe and posts the report as a
- * diagnostic, so the next release's Phone Health trigger has one
- * call to make.
  */
 class VirtualDisplayProbe(private val ctx: Context) {
 
@@ -56,7 +52,7 @@ class VirtualDisplayProbe(private val ctx: Context) {
                 ?: return Report(false, -1, 0, 0, "DisplayManager unavailable")
             reader = ImageReader.newInstance(720, 1280, PixelFormat.RGBA_8888, 2)
             display = dm.createVirtualDisplay(
-                "jarvis-spike",
+                "jarvis-probe",
                 720, 1280, 240,
                 reader.surface,
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC or
@@ -71,16 +67,6 @@ class VirtualDisplayProbe(private val ctx: Context) {
             runCatching { display?.release() }
             runCatching { reader?.close() }
         }
-    }
-
-    /** Run the probe and post the report as a diagnostic (Memory & Logs). */
-    fun probeAndLog(): Report {
-        val report = probe()
-        JarvisStateRepository.addDiagnostic(
-            "browser", "VIRTUAL_DISPLAY_SPIKE",
-            "Virtual display spike: created=${report.created} displayId=${report.displayId} — ${report.reason}"
-        )
-        return report
     }
 
     /**

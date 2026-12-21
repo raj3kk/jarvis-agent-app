@@ -7,7 +7,6 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.net.Uri
 import android.media.AudioManager
-import android.net.ConnectivityManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.BatteryManager
@@ -18,7 +17,6 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
-import android.net.NetworkCapabilities
 import com.jarvis.autonomous.BuildConfig
 import com.jarvis.autonomous.automation.AutomationSessionGate
 import com.jarvis.autonomous.cafe.CafeCaseStore
@@ -189,7 +187,6 @@ import java.util.TimeZone
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
 import org.json.JSONArray
 import org.json.JSONObject
@@ -305,6 +302,10 @@ class JarvisAgentEngine(
     private var liveScreenWatcher: LiveScreenWatcher? = null
 
     /** R3.1: the live-screen watcher, or null when the a11y service is off. */
+    /** 2.4.8: Live band par watcher bhi band — stopWatch ka
+     *  asal caller (pehle start tha, stop kabhi nahi). */
+    fun stopLiveWatch248() { liveScreenWatcher?.stopWatch() }
+
     private fun liveWatcher(): LiveScreenWatcher? {
         val acc = JarvisAccessibilityService.instance ?: return null
         val existing = liveScreenWatcher
@@ -363,6 +364,21 @@ class JarvisAgentEngine(
         expectedText: String?,
         targetNodeId: Int? = null,
         allowCoordinateRetry: Boolean = false,
+        gestureEkBaar248: Boolean = false,
+        // Checker C-M1: asal approval flag dispatch se
+        // (gate ki confirmed-key), pre-prompt se bana
+        // hua kabhi nahi. Sample points px me (beech
+        // interpolation sahit), pre identity dispatch
+        // wale snapshot se (gate ke baad aaya sensitive
+        // fresh me naya identity ban kar band hoga).
+        gestureApproval248: Boolean = false,
+        gestureSamplePoints248: List<Pair<Int, Int>> =
+            emptyList(),
+        gestureBeechAlag248: Boolean = false,
+        gesturePreIdentity248: String? = null,
+        gesturePreBeechIdentity248: String? = null,
+        gestureIdentityDiya248: Boolean = false,
+        gesturePrePackage248: String? = null,
         run: suspend (Int?) -> Boolean
     ): ActionResult {
         if (acc == null) {
@@ -485,6 +501,84 @@ class JarvisAgentEngine(
                             Cycle247Policy.canvasSeemaLine247())
                 }
             }
+            // 2.4.8 dusra executor gesture fresh fail-closed:
+            // SWIPE/MULTI/JOYSTICK se turant pehle fresh
+            // snapshot, snap-null/package-badla/naya sensitive
+            // = band. Canvas shart nahi.
+            if (gestureEkBaar248) {
+                val fresh248 = runCatching {
+                    acc.captureScreenSnapshot()
+                }.getOrNull()
+                // Checker C-M1/M2/M3: endpoint + beech
+                // sample label identity (prompt haalat
+                // sahit), asal approval param se.
+                fun labels248(
+                    snap: com.jarvis.autonomous.service
+                        .ScreenSnapshot?,
+                    points: List<Pair<Int, Int>>
+                ) = points.joinToString(" ") { (px, py) ->
+                    ApprovalKind247.hitLabelAt236(
+                        snap, px, py)
+                }
+                val kinaraPoints248 =
+                    if (gestureSamplePoints248.isEmpty() ||
+                        !gestureBeechAlag248)
+                        gestureSamplePoints248
+                    else listOf(
+                        gestureSamplePoints248.first(),
+                        gestureSamplePoints248.last())
+                val beechPoints248 =
+                    if (gestureBeechAlag248 &&
+                        gestureSamplePoints248.size > 2)
+                        gestureSamplePoints248
+                            .drop(1).dropLast(1)
+                    else emptyList()
+                val preId248 = if (gestureIdentityDiya248)
+                    gesturePreIdentity248
+                else Cycle248Policy.gestureIdentity248(
+                    labels248(preSnapshot, kinaraPoints248),
+                    preSnapshot.hasSensitivePaymentPrompt)
+                val preBeechId248 =
+                    if (gestureIdentityDiya248)
+                        gesturePreBeechIdentity248
+                    else Cycle248Policy.gestureIdentity248(
+                        labels248(
+                            preSnapshot, beechPoints248),
+                        false)
+                val freshBeechId248 =
+                    Cycle248Policy.gestureIdentity248(
+                        labels248(fresh248, beechPoints248),
+                        false)
+                if (Cycle248Policy.gestureBand248(
+                        prePackage = if (gestureIdentityDiya248)
+                            gesturePrePackage248
+                        else preSnapshot.packageName,
+                        freshPackage = fresh248?.packageName,
+                        preSensitiveLabel = preId248,
+                        freshSensitiveLabel =
+                            Cycle248Policy.gestureIdentity248(
+                                labels248(
+                                    fresh248,
+                                    kinaraPoints248),
+                                fresh248
+                                    ?.hasSensitivePaymentPrompt
+                                    == true),
+                        beechSensitive =
+                            freshBeechId248 != null,
+                        approvalMila = gestureApproval248,
+                        preBeechLabel = preBeechId248,
+                        freshBeechLabel = freshBeechId248) ||
+                    (preSnapshot.elements.isEmpty() &&
+                        fresh248?.elements
+                            ?.isNotEmpty() == true)) {
+                    return ActionResult(
+                        false,
+                        "$label -> screen badal gayi/" +
+                            "sensitive ho gayi — gesture " +
+                            "nahi kiya. " +
+                            Cycle247Policy.canvasSeemaLine247())
+                }
+            }
             val ok = runCatching {
                 if (attempt == 1 && allowCoordinateRetry && resolvedEl != null) {
                     // 2.0.2: second attempt is a REAL coordinate tap
@@ -496,6 +590,13 @@ class JarvisAgentEngine(
                     run(resolvedId)
                 }
             }.getOrDefault(false)
+            if (gestureEkBaar248) {
+                // 2.4.8 gesture retry band: ek hi baar, verify
+                // fail par dobara gesture kabhi nahi.
+                return ActionResult(
+                    ok, "$label -> gesture ek baar chala, " +
+                        "success=$ok (dobara nahi)")
+            }
             if (canvasGame) {
                 // Ek hi tap — frame-diff verify, dobara tap kabhi nahi.
                 kotlinx.coroutines.delay(300)
@@ -573,7 +674,6 @@ class JarvisAgentEngine(
         return ActionResult(result.ok, result.detail)
     }
 
-
     /**
      * R3.6: run ONE Live-mode function call (Gemini Live toolCall).
      * Public — the FGS liveListener calls it. Only the 6 declared
@@ -626,7 +726,6 @@ class JarvisAgentEngine(
             "tap hoga tabhi ye ek baar chalega; confirmed=true ya voice " +
             "haan akela kabhi nahi chalega."
     }
-
 
     private suspend fun executeLiveTool236(
         name: String, argsJson: String, approvalConsumedHash: String?,
@@ -870,13 +969,29 @@ class JarvisAgentEngine(
                             args.optInt("x2", -1), size.first)
                         val y2 = LiveHaathPolicy.toPx(
                             args.optInt("y2", -1), size.second)
-                        // 2.3.6 swipeSensitive236: start+end hit-label
+                        // Checker C-M2: beech interpolation
+                        // sample (9 point) — sirf kinare nahi.
+                        val swipeSample248 =
+                            GesturePlanPolicy.segmentSample248(
+                                x1, y1, x2, y2)
                         val swipeSnap = runCatching {
                             acc.captureScreenSnapshot() }.getOrNull()
                         fun hitAt(px: Int, py: Int) =
                             ApprovalKind247.hitLabelAt236(swipeSnap, px, py)
-                        val swipeSensitive236 = LiveHaathPolicy.sensitiveLabel(
-                            hitAt(x1, y1) + " " + hitAt(x2, y2)) ||
+                        fun swipeLabels248(
+                            snap: com.jarvis.autonomous
+                                .service.ScreenSnapshot?,
+                            points: List<Pair<Int, Int>>
+                        ) = points.joinToString(" ") { (px, py) ->
+                            ApprovalKind247.hitLabelAt236(
+                                snap, px, py)
+                        }
+                        val swipeBeech248 =
+                            swipeSample248.drop(1).dropLast(1)
+                        val swipeSensitive236 =
+                            LiveHaathPolicy.sensitiveLabel(
+                                swipeLabels248(
+                                    swipeSnap, swipeSample248)) ||
                             (swipeSnap?.hasSensitivePaymentPrompt == true)
                         if (listOf(x1, y1, x2, y2).any { it < 0 }) {
                             "ERROR: swipe coord 0-1000 ke bahar hai bhai."
@@ -895,49 +1010,64 @@ class JarvisAgentEngine(
                             if (args.optBoolean("game", false)) {
                                 gameMode235 = true
                             }
-                            // 2.4.7: swipe se turant pehle
-                            // fresh recheck — naya sensitive/
-                            // package badla = band.
+                            // Checker C-M3: label+prompt
+                            // identity, beech identity alag;
+                            // naya sensitive/prompt approval
+                            // ke baad bhi band.
                             val freshSwipe247 = runCatching {
                                 acc.captureScreenSnapshot()
                             }.getOrNull()
-                            val freshSwipeSensitive247 =
-                                freshSwipe247?.let {
-                                    it.hasSensitivePaymentPrompt ||
-                                    LiveHaathPolicy
-                                        .sensitiveLabel(
-                                            ApprovalKind247.hitLabelAt236(
-                                                it, x1, y1) +
-                                            " " +
-                                            ApprovalKind247.hitLabelAt236(
-                                                it, x2, y2))
-                                }
-                            val swipeBand247 = swipeSnap == null ||
-                                Cycle247Policy
-                                    .gestureFreshBand247(
-                                        freshPackage =
-                                            freshSwipe247
-                                                ?.packageName,
-                                        prePackage =
-                                            swipeSnap
-                                                ?.packageName
-                                                ?: "unknown",
-                                        freshSensitive =
-                                            freshSwipeSensitive247
-                                                ?.let {
-                                                    it &&
-                                                    !swipeSensitive236
-                                                },
-                                        freshElementsEmpty =
-                                            freshSwipe247
-                                                ?.elements
-                                                ?.isEmpty()
-                                                ?: false,
-                                        canvasMode =
-                                            swipeSnap
-                                                ?.elements
-                                                ?.isEmpty()
-                                                ?: false)
+                            val freshBeechId248 =
+                                Cycle248Policy
+                                    .gestureIdentity248(
+                                        swipeLabels248(
+                                            freshSwipe247,
+                                            swipeBeech248),
+                                        false)
+                            val swipeBand247 =
+                                Cycle248Policy.gestureBand248(
+                                    prePackage =
+                                        swipeSnap?.packageName,
+                                    freshPackage =
+                                        freshSwipe247
+                                            ?.packageName,
+                                    preSensitiveLabel =
+                                        Cycle248Policy
+                                            .gestureIdentity248(
+                                                hitAt(x1, y1) +
+                                                    " " +
+                                                    hitAt(x2, y2),
+                                                swipeSnap
+                                                    ?.hasSensitivePaymentPrompt
+                                                    == true),
+                                    freshSensitiveLabel =
+                                        Cycle248Policy
+                                            .gestureIdentity248(
+                                                swipeLabels248(
+                                                    freshSwipe247,
+                                                    listOf(
+                                                        x1 to y1,
+                                                        x2 to y2)),
+                                                freshSwipe247
+                                                    ?.hasSensitivePaymentPrompt
+                                                    == true),
+                                    beechSensitive =
+                                        freshBeechId248 != null,
+                                    approvalMila =
+                                        approvalOk236,
+                                    preBeechLabel =
+                                        Cycle248Policy
+                                            .gestureIdentity248(
+                                                swipeLabels248(
+                                                    swipeSnap,
+                                                    swipeBeech248),
+                                                false),
+                                    freshBeechLabel =
+                                        freshBeechId248) ||
+                                (swipeSnap?.elements
+                                    ?.isEmpty() == true &&
+                                    freshSwipe247?.elements
+                                        ?.isNotEmpty() == true)
                             val ok = !swipeBand247 &&
                                 acc.swipeCoordinates(
                                 x1, y1, x2, y2,
@@ -1000,53 +1130,55 @@ class JarvisAgentEngine(
                             if (pxStrokes.any { it.first.any { p -> p.first < 0 || p.second < 0 } }) {
                                 "ERROR: multi-tap coord 0-1000 ke bahar hai bhai."
                             } else if (run {
-                                    // 2.4.7 multi fresh recheck
+                                    // Checker C-M3 multi:
+                                    // saare point label +
+                                    // prompt identity; naya
+                                    // sensitive approval ke
+                                    // baad bhi band (mask
+                                    // wala chhupna gaya).
                                     val fresh247 = runCatching {
                                         acc.captureScreenSnapshot()
                                     }.getOrNull()
-                                    val freshSens247 =
-                                        fresh247?.let { fs ->
-                                            fs.hasSensitivePaymentPrompt ||
-                                            strokes.any { st ->
-                                                val (nx, ny) =
-                                                    st.pointsNorm
-                                                        .first()
+                                    fun multiLabels248(
+                                        snap2: com.jarvis
+                                            .autonomous.service
+                                            .ScreenSnapshot?
+                                    ) = strokes.joinToString(
+                                        " ") { st ->
+                                        val (nx, ny) =
+                                            st.pointsNorm.first()
+                                        ApprovalKind247
+                                            .hitLabelAt236(
+                                                snap2,
                                                 LiveHaathPolicy
-                                                    .sensitiveLabel(
-                                                        ApprovalKind247.hitLabelAt236(
-                                                            fs,
-                                                            LiveHaathPolicy
-                                                                .toPx(nx, size.first),
-                                                            LiveHaathPolicy
-                                                                .toPx(ny, size.second)))
-                                            }
-                                        }
-                                    snap == null ||
-                                        Cycle247Policy
-                                            .gestureFreshBand247(
-                                                freshPackage =
-                                                    fresh247
-                                                        ?.packageName,
-                                                prePackage =
-                                                    snap
-                                                        ?.packageName
-                                                        ?: "unknown",
-                                                freshSensitive =
-                                                    freshSens247
-                                                        ?.let {
-                                                            it &&
-                                                            !sensitive
-                                                        },
-                                                freshElementsEmpty =
-                                                    fresh247
-                                                        ?.elements
-                                                        ?.isEmpty()
-                                                        ?: false,
-                                                canvasMode =
-                                                    snap
-                                                        ?.elements
-                                                        ?.isEmpty()
-                                                        ?: false)
+                                                    .toPx(nx, size.first),
+                                                LiveHaathPolicy
+                                                    .toPx(ny, size.second))
+                                    }
+                                    Cycle248Policy
+                                        .gestureBand248(
+                                            prePackage =
+                                                snap?.packageName,
+                                            freshPackage =
+                                                fresh247
+                                                    ?.packageName,
+                                            preSensitiveLabel =
+                                                Cycle248Policy
+                                                    .gestureIdentity248(
+                                                        multiLabels248(snap),
+                                                        snap?.hasSensitivePaymentPrompt == true),
+                                            freshSensitiveLabel =
+                                                Cycle248Policy
+                                                    .gestureIdentity248(
+                                                        multiLabels248(fresh247),
+                                                        fresh247?.hasSensitivePaymentPrompt == true),
+                                            beechSensitive = false,
+                                            approvalMila =
+                                                approvalOk236) ||
+                                        (snap?.elements
+                                            ?.isEmpty() == true &&
+                                            fresh247?.elements
+                                                ?.isNotEmpty() == true)
                                 }) {
                                 "ERROR: screen badal gayi/" +
                                     "sensitive ho gayi bhai, " +
@@ -1079,7 +1211,26 @@ class JarvisAgentEngine(
                         stroke.pointsNorm.first().second) + " " +
                         hitNorm(stroke.pointsNorm.last().first,
                             stroke.pointsNorm.last().second)
-                    val sensitive = LiveHaathPolicy.sensitiveLabel(joyLabels) ||
+                    // Checker C-M2: beech interpolation
+                    // sample norm points par.
+                    val joySample248 =
+                        GesturePlanPolicy.strokeSample248(
+                            stroke.pointsNorm)
+                    val joyBeech248 =
+                        joySample248.drop(1).dropLast(1)
+                    fun joyLabelsAt248(
+                        snap2: com.jarvis.autonomous
+                            .service.ScreenSnapshot?,
+                        points: List<Pair<Int, Int>>
+                    ) = points.joinToString(" ") { (nx, ny) ->
+                        ApprovalKind247.hitLabelAt236(
+                            snap2,
+                            LiveHaathPolicy.toPx(nx, size.first),
+                            LiveHaathPolicy.toPx(ny, size.second))
+                    }
+                    val sensitive = LiveHaathPolicy
+                        .sensitiveLabel(
+                            joyLabelsAt248(snap, joySample248)) ||
                         (snap?.hasSensitivePaymentPrompt == true)
                     when (val v = GesturePlanPolicy.validate(
                         listOf(stroke), sensitive, approvalOk236)) {
@@ -1095,15 +1246,71 @@ class JarvisAgentEngine(
                             if (args.optBoolean("game", false)) gameMode235 = true
                             val (sx, sy) = stroke.pointsNorm.first()
                             val (ex, ey) = stroke.pointsNorm.last()
+                            // Checker C-M2/M3 joystick
+                            // fresh: beech sample identity
+                            // + label/prompt identity;
+                            // naya sensitive approval ke
+                            // baad bhi band.
+                            val freshJoy248 = runCatching {
+                                acc.captureScreenSnapshot()
+                            }.getOrNull()
+                            val freshJoyBeechId248 =
+                                Cycle248Policy
+                                    .gestureIdentity248(
+                                        joyLabelsAt248(
+                                            freshJoy248,
+                                            joyBeech248),
+                                        false)
+                            val joyBand248 = Cycle248Policy
+                                .gestureBand248(
+                                    prePackage = snap?.packageName,
+                                    freshPackage =
+                                        freshJoy248?.packageName,
+                                    preSensitiveLabel =
+                                        Cycle248Policy
+                                            .gestureIdentity248(
+                                                joyLabels,
+                                                snap?.hasSensitivePaymentPrompt == true),
+                                    freshSensitiveLabel =
+                                        Cycle248Policy
+                                            .gestureIdentity248(
+                                                joyLabelsAt248(
+                                                    freshJoy248,
+                                                    listOf(
+                                                        sx to sy,
+                                                        ex to ey)),
+                                                freshJoy248?.hasSensitivePaymentPrompt == true),
+                                    beechSensitive =
+                                        freshJoyBeechId248 != null,
+                                    approvalMila = approvalOk236,
+                                    preBeechLabel =
+                                        Cycle248Policy
+                                            .gestureIdentity248(
+                                                joyLabelsAt248(
+                                                    snap, joyBeech248),
+                                                false),
+                                    freshBeechLabel =
+                                        freshJoyBeechId248) ||
+                                (snap?.elements
+                                    ?.isEmpty() == true &&
+                                    freshJoy248?.elements
+                                        ?.isNotEmpty() == true)
                             // F3: reactive joystick asal caller
                             // (hold->move segments->release).
-                            val ok = acc.joystickReactive236(
+                            val ok = !joyBand248 &&
+                                acc.joystickReactive236(
                                 LiveHaathPolicy.toPx(sx, size.first),
                                 LiveHaathPolicy.toPx(sy, size.second),
                                 LiveHaathPolicy.toPx(ex, size.first),
                                 LiveHaathPolicy.toPx(ey, size.second),
                                 stroke.durationMs)
                             if (ok) "OK: joystick ghuma diya bhai."
+                            else if (joyBand248)
+                                "ERROR: screen badal gayi/" +
+                                    "sensitive ho gayi bhai, " +
+                                    "joystick nahi kiya — " +
+                                    Cycle247Policy
+                                        .canvasSeemaLine247()
                             else "ERROR: joystick nahi chala bhai."
                         }
                     }
@@ -1555,8 +1762,7 @@ class JarvisAgentEngine(
             is RegisterOutcome.Started -> Unit
             is RegisterOutcome.Queued -> {
                 val line = taskRegistry.queueLine(outcome.record)
-                JarvisStateRepository.addChatMessage("Jarvis", line)
-                persistChat()
+                postChatLine(line)
                 val signal = CompletableDeferred<Unit>()
                 browserTaskStartSignals[taskId] = signal
                 try {
@@ -1673,7 +1879,6 @@ class JarvisAgentEngine(
         browserTaskStartSignals.remove(taskId)?.cancel()
         return taskRegistry.cancel(taskId)
     }
-
 
     /** Work kind for the model router (§4.2) on a loop turn: chat turns are fast; a browser turn is strong. */
     private fun loopWorkKind(goal: String, isChatTurn: Boolean): WorkKind {
@@ -2351,8 +2556,7 @@ class JarvisAgentEngine(
                 seen = seen.ifBlank { "screen" },
                 unfinished = listOf(goal)
             )
-            JarvisStateRepository.addChatMessage("Jarvis", line)
-            persistChat()
+            postChatLine(line)
         }
     }
 
@@ -2494,8 +2698,10 @@ class JarvisAgentEngine(
         } else if (d.action == "MULTI_TAP") {
             // F2: haan sirf inhi points ke liye, har multi-tap ke liye nahi.
             "MULTI_TAP:${ApprovalGate.hashOf("MULTI_TAP", d.text + d.strokesJson)}"
-        } else if (d.action == "JOYSTICK") {
-            "JOYSTICK:${d.x},${d.y}->${d.endX},${d.endY}"
+        } else if (d.action == "JOYSTICK" || d.action == "SWIPE") {
+            // 2.4.8 checker re-gate: haan sirf isi exact gesture ke liye;
+            // generic "SWIPE:" key dusre sensitive swipe par reuse hoti thi.
+            "${d.action}:${d.x},${d.y}->${d.endX},${d.endY}"
         } else if (d.action == "CAFE") {
             "CAFE:delete-person:${d.cafePerson}:${d.cafeArgs}"
         } else {
@@ -2901,8 +3107,7 @@ class JarvisAgentEngine(
                 postYouLineOnce(goal)
                 persistChat()
                 val line = "Theek hai bhai — ab se tumhe ${action.name} bulaunga."
-                JarvisStateRepository.addChatMessage("Jarvis", line)
-                persistChat()
+                postChatLine(line)
                 speak(line, alreadyPostedToChat = true)
             }
             is TalkerReplyPolicy.DeterministicSpeakAction.SpeakExactly -> {
@@ -4679,7 +4884,8 @@ class JarvisAgentEngine(
             stalledWarnedCommandIds.add(cmd.id)
             JarvisStateRepository.addDiagnostic(
                 "talker", "STALLED_SILENT",
-                "No progress for ${cmd.id} in 5 min — chup, auto-resume band (2.0.1)."
+                "No progress for ${cmd.id} in 5 min — chup, auto-resume band (2.0.1). " +
+                    "checkpoint=${runCatching { hasCheckpointedTask() }.getOrDefault(false)}"
             )
         }
     }
@@ -5169,8 +5375,7 @@ class JarvisAgentEngine(
         var expired = parkedTalkQueue.takeExpired(nowMs)
         while (expired != null) {
             val line = TalkerReplyPolicy.expiredParkedLine(expired.goal)
-            JarvisStateRepository.addChatMessage("Jarvis", line)
-            persistChat()
+            postChatLine(line)
             scope.launch { speak(line) }
             expired = parkedTalkQueue.takeExpired(nowMs)
         }
@@ -5301,8 +5506,7 @@ class JarvisAgentEngine(
             val streamedOk = runStreamingChatBody(goal, memoryContext, routeDecisions = false)
             if (!streamedOk) {
                 val line = "Jawab nahi mil paya — dobara bolo to phir se koshish karunga."
-                JarvisStateRepository.addChatMessage("Jarvis", line)
-                persistChat()
+                postChatLine(line)
                 speak(line, alreadyPostedToChat = true)
             }
         }
@@ -5392,8 +5596,7 @@ class JarvisAgentEngine(
                 val line = sdkOutcome.second.ifBlank {
                     "Captcha saamne hai bhai — solve karke phir bolo."
                 }
-                JarvisStateRepository.addChatMessage("Jarvis", line)
-                persistChat()
+                postChatLine(line)
                 speak(line, alreadyPostedToChat = true,
                     terminal = true)
                 return true
@@ -5504,8 +5707,7 @@ class JarvisAgentEngine(
                 GateOutcome.PAUSE_TASK -> "Ruk gaya — $gateReason"
                 else -> "Ye kaam aise nahi ho paya — $gateReason"
             }
-            JarvisStateRepository.addChatMessage("Jarvis", line)
-            persistChat()
+            postChatLine(line)
             JarvisStateRepository.addDiagnostic(
                 "llm", "STREAM_ACTION_GATED",
                 "action=${decision.action} gate=$gateOutcome ($gateReason)"
@@ -5530,21 +5732,6 @@ class JarvisAgentEngine(
     // the cloud loop via launchLoopTurn, unchanged.
 
     // ---- 1.4.21 Agent Mode (planner trigger, resume, executor access) ----
-
-    /** Frozen trigger (§3h): goal names GitHub / Supabase / Vercel /
-     *  deploy, or the user says "agent mode" (Latin or
-     *  transliterated Devanagari — the same transliteration the
-     *  stop-command check uses).
-     *  1.8.0: no longer called from handleUserCommand — the Talker
-     *  dispatcher ([TalkerDispatcher]) owns routing now and mirrors
-     *  this list (pinned by TalkerDispatcherTest). Kept as the
-     *  documented frozen trigger; do not change one without the other. */
-    private fun isAgentModeCommand(goal: String): Boolean {
-        val lower = TurnDetector.transliterateDevanagariKeywords(goal.lowercase())
-        return lower.contains("github") || lower.contains("supabase") ||
-            lower.contains("vercel") || lower.contains("deploy") ||
-            lower.contains("agent mode")
-    }
 
     /** Called once from JarvisForegroundService.onCreate, after the
      *  mic-restore block: resumes a persisted plan after service
@@ -6161,7 +6348,6 @@ class JarvisAgentEngine(
         }.getOrNull()
     }
 
-
     /** 1.30.0 (P2.1): resume a loop task that died mid-flight.
      *  Runs ONLY from resumePersistedPlanIfAny (one coroutine,
      *  sequential: plan first, loop only if no task is running) —
@@ -6408,7 +6594,6 @@ class JarvisAgentEngine(
         planPersistChat()
     }
 
-
     /**
      * I1 (1.7.1): save a shown document into on-device memory.
      * Explicit saves only — the engine never auto-saves a turn as a
@@ -6475,7 +6660,6 @@ class JarvisAgentEngine(
      */
     fun saveDetailField(name: String, value: String): Boolean =
         runCatching { fieldStore.saveDetailField(name, value) }.getOrDefault(false)
-
 
     /**
      * I1 (1.7.1): offline direct recall. When there is no network and
@@ -7492,7 +7676,6 @@ class JarvisAgentEngine(
         }
     }
 
-
     // ---- 2.0.4 samajh + Context Keeper ----
     private fun keeperSectionId(): String =
         JarvisStateRepository.currentSectionId().ifBlank { "default" }
@@ -7529,8 +7712,7 @@ class JarvisAgentEngine(
     }
 
     private fun reply2040(line: String) {
-        JarvisStateRepository.addChatMessage("Jarvis", line)
-        persistChat()
+        postChatLine(line)
         keeperUpdate { ContextKeeper2040.onResult(it, line) }
         scope.launch { speak(line, alreadyPostedToChat = true, terminal = true) }
     }
@@ -7866,8 +8048,7 @@ class JarvisAgentEngine(
             "Bhai, Accessibility band hai isliye dusre app ki screen nahi dekh sakta. " +
                 "Mere apne browser ka page main dikha sakta hoon — bolo browser kholo, ya Settings se Accessibility ON karo."
         }
-        JarvisStateRepository.addChatMessage("Jarvis", line)
-        persistChat()
+        postChatLine(line)
         speak(line, alreadyPostedToChat = true, terminal = true)
     }
 
@@ -8229,8 +8410,7 @@ class JarvisAgentEngine(
             SessionModes213.speedMode = mode
             prefs.speedMode213 = mode.name
             val line = Skydive213Policy.modeLine(mode)
-            JarvisStateRepository.addChatMessage("Jarvis", line)
-            persistChat()
+            postChatLine(line)
             scope.launch { speak(line, alreadyPostedToChat = true, terminal = true) }
             return true
         }
@@ -8252,8 +8432,7 @@ class JarvisAgentEngine(
             SessionModes213.parkedGoal = ""
             StopSignal.clear()
             val line = "Theek hai bhai, wahi se aage karta hun: $goal"
-            JarvisStateRepository.addChatMessage("Jarvis", line)
-            persistChat()
+            postChatLine(line)
             scope.launch {
                 speak(line, alreadyPostedToChat = true, terminal = true)
                 handleUserCommand(goal)
@@ -8274,8 +8453,7 @@ class JarvisAgentEngine(
                 if (running) JarvisBrain.killAll()
                 Gap212Policy.cancelLine(running)
             }
-            JarvisStateRepository.addChatMessage("Jarvis", line)
-            persistChat()
+            postChatLine(line)
             scope.launch {
                 speak(line, alreadyPostedToChat = true,
                     terminal = true)
@@ -8288,8 +8466,7 @@ class JarvisAgentEngine(
             com.jarvis.autonomous.ui.BadeAksharUiState.on = true
             val line = Gap212Policy.badeAksharLine(true) +
                 " Settings me toggle bhi hai bhai."
-            JarvisStateRepository.addChatMessage("Jarvis", line)
-            persistChat()
+            postChatLine(line)
             scope.launch {
                 speak(line, alreadyPostedToChat = true,
                     terminal = true)
@@ -8301,8 +8478,7 @@ class JarvisAgentEngine(
             prefs.badeAksharMode = false
             com.jarvis.autonomous.ui.BadeAksharUiState.on = false
             val line = Gap212Policy.badeAksharLine(false)
-            JarvisStateRepository.addChatMessage("Jarvis", line)
-            persistChat()
+            postChatLine(line)
             scope.launch {
                 speak(line, alreadyPostedToChat = true,
                     terminal = true)
@@ -8336,8 +8512,7 @@ class JarvisAgentEngine(
                 val line = "Paisa/public wala command hai bhai — screen par " +
                     "ApprovalCard me 'Haan, karo' tap karo, tabhi chalega. " +
                     "Voice haan akela nahi chalega."
-                JarvisStateRepository.addChatMessage("Jarvis", line)
-                persistChat()
+                postChatLine(line)
                 scope.launch {
                     speak(line, alreadyPostedToChat = true, terminal = true)
                 }
@@ -8349,8 +8524,7 @@ class JarvisAgentEngine(
                     is BrainOutcome.Success -> out.text.ifBlank { "Command ho gaya bhai." }
                     is BrainOutcome.Failure -> out.line
                 }
-                JarvisStateRepository.addChatMessage("Jarvis", line)
-                persistChat()
+                postChatLine(line)
                 speak(line, alreadyPostedToChat = true, terminal = true)
             }
             return true
@@ -8358,8 +8532,7 @@ class JarvisAgentEngine(
         if (pendingCmd != null && lower in setOf("mat karo", "nahi", "cancel")) {
             pendingBrainCommand = null
             val line = "Theek hai bhai, wo command nahi kiya."
-            JarvisStateRepository.addChatMessage("Jarvis", line)
-            persistChat()
+            postChatLine(line)
             scope.launch { speak(line, alreadyPostedToChat = true, terminal = true) }
             return true
         }
@@ -8393,8 +8566,7 @@ class JarvisAgentEngine(
                         is BrainOutcome.Failure -> out.line
                     }
                     JarvisStateRepository.setHudSubagentLine("")
-                    JarvisStateRepository.addChatMessage("Jarvis", line)
-                    persistChat()
+                    postChatLine(line)
                     speak(line, alreadyPostedToChat = true, terminal = true)
                 }
                 return true
@@ -8407,8 +8579,7 @@ class JarvisAgentEngine(
                 "sections=${UiContracts.ALL.size} problems=${problems.size}")
             val line = "Bhai, Jarvis app ke hisse ye hain: " +
                 UiContracts.ALL.joinToString(", ") { it.tabName } + "."
-            JarvisStateRepository.addChatMessage("Jarvis", line)
-            persistChat()
+            postChatLine(line)
             scope.launch { speak(line, alreadyPostedToChat = true, terminal = true) }
             return true
         }
@@ -8468,15 +8639,13 @@ class JarvisAgentEngine(
                                 outcome.line
                             }
                         }
-                        JarvisStateRepository.addChatMessage("Jarvis", line)
-                        persistChat()
+                        postChatLine(line)
                         speak(line, alreadyPostedToChat = true, terminal = true)
                     } catch (e: Exception) {
                         if (e is kotlinx.coroutines.CancellationException) throw e
                         JarvisStateRepository.setHudSubagentLine("")
                         val line = PreRoute2030.fallbackLine(trimmed)
-                        JarvisStateRepository.addChatMessage("Jarvis", line)
-                        persistChat()
+                        postChatLine(line)
                         speak(line, alreadyPostedToChat = true, terminal = true)
                     }
                     JarvisStateRepository.setAgentState(
@@ -8496,8 +8665,7 @@ class JarvisAgentEngine(
                 if (tryNoAiRoutine(canonical, trimmed)) return true
                 scope.launch {
                     val line = PreRoute2030.fallbackLine(trimmed)
-                    JarvisStateRepository.addChatMessage("Jarvis", line)
-                    persistChat()
+                    postChatLine(line)
                     speak(line, alreadyPostedToChat = true, terminal = true)
                 }
                 return true
@@ -8507,8 +8675,7 @@ class JarvisAgentEngine(
                     "tab me video chuno aur caption lines likho — wahan " +
                     "'Caption video par lagao' dabate hi caption track " +
                     "video ke saath jud jayega aur nayi video taiyaar milegi."
-                JarvisStateRepository.addChatMessage("Jarvis", line)
-                persistChat()
+                postChatLine(line)
                 scope.launch {
                     speak(line, alreadyPostedToChat = true, terminal = true)
                 }
@@ -8529,8 +8696,7 @@ class JarvisAgentEngine(
                             },
                             postChat = { line ->
                                 posted += line
-                                JarvisStateRepository.addChatMessage("Jarvis", line)
-                                persistChat()
+                                postChatLine(line)
                             }
                         )
                         val outcome = executor.run(trimmed)
@@ -8545,8 +8711,7 @@ class JarvisAgentEngine(
                                 terminal = true)
                         } else {
                             val line = PreRoute2030.fallbackLine(trimmed)
-                            JarvisStateRepository.addChatMessage("Jarvis", line)
-                            persistChat()
+                            postChatLine(line)
                             speak(line, alreadyPostedToChat = true,
                                 terminal = true)
                         }
@@ -8556,8 +8721,7 @@ class JarvisAgentEngine(
                         if (city.isBlank()) {
                             val line = "Kis sheher ka mausam bataun bhai? " +
                                 "Sheher ka naam bolo."
-                            JarvisStateRepository.addChatMessage("Jarvis", line)
-                            persistChat()
+                            postChatLine(line)
                             speak(line, alreadyPostedToChat = true,
                                 terminal = true)
                         } else {
@@ -8573,8 +8737,7 @@ class JarvisAgentEngine(
                             }
                             if (geo == null || report == null) {
                                 val line = PreRoute2030.fallbackLine(trimmed)
-                                JarvisStateRepository.addChatMessage("Jarvis", line)
-                                persistChat()
+                                postChatLine(line)
                                 speak(line, alreadyPostedToChat = true,
                                     terminal = true)
                             } else {
@@ -8585,8 +8748,7 @@ class JarvisAgentEngine(
                                 prefs.weatherCity = geo.name
                                 val line = WeatherClient.formatReport(
                                     report, headlines)
-                                JarvisStateRepository.addChatMessage("Jarvis", line)
-                                persistChat()
+                                postChatLine(line)
                                 speak(line.lineSequence().first(),
                                     alreadyPostedToChat = true, terminal = true)
                             }
@@ -8617,8 +8779,7 @@ class JarvisAgentEngine(
                             context = context,
                             postChat = { line ->
                                 posted += line
-                                JarvisStateRepository.addChatMessage("Jarvis", line)
-                                persistChat()
+                                postChatLine(line)
                             }
                         )
                         val outcome = executor.run(trimmed)
@@ -8630,8 +8791,7 @@ class JarvisAgentEngine(
                                 terminal = true)
                         } else {
                             val line = PreRoute2030.fallbackLine(trimmed)
-                            JarvisStateRepository.addChatMessage("Jarvis", line)
-                            persistChat()
+                            postChatLine(line)
                             speak(line, alreadyPostedToChat = true,
                                 terminal = true)
                         }
@@ -8647,8 +8807,7 @@ class JarvisAgentEngine(
                     "preroute", "PRE_ROUTE_FAIL",
                     "${d.route} ${e.message?.take(90)}")
                 val line = PreRoute2030.fallbackLine(trimmed)
-                JarvisStateRepository.addChatMessage("Jarvis", line)
-                persistChat()
+                postChatLine(line)
                 speak(line, alreadyPostedToChat = true, terminal = true)
             }
             JarvisStateRepository.setAgentState(
@@ -8945,7 +9104,7 @@ class JarvisAgentEngine(
                 val fired = TriageTrust.checkCalendarTriggers(
                     context, System.currentTimeMillis()
                 )
-                if (fired.isNotEmpty()) postAutomationChat(fired.joinToString("\n"))
+                if (fired.isNotEmpty()) postChatLine(fired.joinToString("\n"))
             }
             return
         }
@@ -8957,8 +9116,7 @@ class JarvisAgentEngine(
                 scope.launch {
                     val line = CafeEngine.handleStatusDue(context, caseId)
                     if (line != null) {
-                        JarvisStateRepository.addChatMessage("Jarvis", line)
-                        persistChat()
+                        postChatLine(line)
                         speak(line, alreadyPostedToChat = true)
                     }
                 }
@@ -9101,8 +9259,7 @@ class JarvisAgentEngine(
             } else {
                 "Koi adhura kaam nahi hai bhai — naya kaam bolo, wahi karunga."
             }
-            JarvisStateRepository.addChatMessage("Jarvis", line)
-            persistChat()
+            postChatLine(line)
             scope.launch { speak(line, alreadyPostedToChat = true, terminal = true) }
             return
         }
@@ -9116,8 +9273,7 @@ class JarvisAgentEngine(
             if (low in setOf("chhod do", "cancel", "rehne do", "mat banao")) {
                 runCatching { JarvisStore.setSection(JarvisStore.SEC_WEBSITE_PLAN, null) }
                 val line = "Theek hai bhai, website wala plan chhod diya."
-                JarvisStateRepository.addChatMessage("Jarvis", line)
-                persistChat()
+                postChatLine(line)
                 scope.launch { speak(line, alreadyPostedToChat = true, terminal = true) }
                 return
             }
@@ -9947,8 +10103,7 @@ class JarvisAgentEngine(
                                 "Ye kaam baar-baar ruk raha hai — isliye ab dobara shuru nahi kar raha. Dobara bolo to naye tareeke se koshish karunga."
                             }
                             postYouLineOnce(effectiveGoal)
-                            JarvisStateRepository.addChatMessage("Jarvis", line)
-                            persistChat()
+                            postChatLine(line)
                             scope.launch { speak(line, alreadyPostedToChat = true) }
                             return
                         }
@@ -10175,8 +10330,7 @@ class JarvisAgentEngine(
                     } else {
                         "Wo abhi list me nahi mila — dobara bolo."
                     }
-                    JarvisStateRepository.addChatMessage("Jarvis", line)
-                    persistChat()
+                    postChatLine(line)
                     speak(line, alreadyPostedToChat = true)
                 }
                 return true
@@ -10215,14 +10369,12 @@ class JarvisAgentEngine(
                     ?.takeIf { !it.enabled }
                 if (target == null) {
                     val line = "Koi band kiya hua tareeka nahi mila — kaun sa phir se use karun?"
-                    JarvisStateRepository.addChatMessage("Jarvis", line)
-                    persistChat()
+                    postChatLine(line)
                     speak(line, alreadyPostedToChat = true)
                 } else {
                     learnedPatternStore.setPatternEnabled(target.id, true)
                     val line = "Theek hai — '${target.title.take(60)}' phir se use karunga."
-                    JarvisStateRepository.addChatMessage("Jarvis", line)
-                    persistChat()
+                    postChatLine(line)
                     speak(line, alreadyPostedToChat = true)
                 }
             }
@@ -10235,8 +10387,7 @@ class JarvisAgentEngine(
                     ?: findPatternByTurn(lower, enabledOnly = true)?.id
                 if (targetId == null) {
                     val line = "Abhi koi tareeka apply nahi hua — kaun sa band karun?"
-                    JarvisStateRepository.addChatMessage("Jarvis", line)
-                    persistChat()
+                    postChatLine(line)
                     speak(line, alreadyPostedToChat = true)
                 } else {
                     // Failure-after-apply: confidence −0.2 (and
@@ -10251,8 +10402,7 @@ class JarvisAgentEngine(
                     } else {
                         "Theek hai, ye tareeka abhi ke liye band kar diya."
                     }
-                    JarvisStateRepository.addChatMessage("Jarvis", line)
-                    persistChat()
+                    postChatLine(line)
                     speak(line, alreadyPostedToChat = true)
                 }
             }
@@ -10268,8 +10418,7 @@ class JarvisAgentEngine(
                             .getOrDefault(emptyList()).filter { it.enabled }.take(5)
                         if (candidates.isEmpty()) {
                             val line = "Koi seekha hua tareeka yaad nahi hai — bhoolne ko kuch nahi."
-                            JarvisStateRepository.addChatMessage("Jarvis", line)
-                            persistChat()
+                            postChatLine(line)
                             speak(line, alreadyPostedToChat = true)
                         } else {
                             val lines = StringBuilder("Kaun sa tareeka bhool jaun? Number bolo:")
@@ -10284,8 +10433,7 @@ class JarvisAgentEngine(
                     } else {
                         learnedPatternStore.deletePattern(target.id)
                         val line = "Bhool gaya — '${target.title.take(60)}' ab yaad nahi rakhunga."
-                        JarvisStateRepository.addChatMessage("Jarvis", line)
-                        persistChat()
+                        postChatLine(line)
                         speak(line, alreadyPostedToChat = true)
                     }
                 } else {
@@ -10295,8 +10443,7 @@ class JarvisAgentEngine(
                             .getOrDefault(emptyList()).filter { it.enabled }.take(5)
                         if (candidates.isEmpty()) {
                             val line = "Koi yaad rakhi hui baat nahi hai — bhoolne ko kuch nahi."
-                            JarvisStateRepository.addChatMessage("Jarvis", line)
-                            persistChat()
+                            postChatLine(line)
                             speak(line, alreadyPostedToChat = true)
                         } else {
                             val lines = StringBuilder("Kaun sa bhool jaun? Number bolo:")
@@ -10311,8 +10458,7 @@ class JarvisAgentEngine(
                     } else {
                         learnedPatternStore.deleteInstruction(target.id)
                         val line = "Bhool gaya — '${target.text.take(60)}' ab yaad nahi rakhunga."
-                        JarvisStateRepository.addChatMessage("Jarvis", line)
-                        persistChat()
+                        postChatLine(line)
                         speak(line, alreadyPostedToChat = true)
                     }
                 }
@@ -10323,8 +10469,7 @@ class JarvisAgentEngine(
         if (TalkerDispatcher.isBareExplainOnceTurn(lower)) {
             scope.launch {
                 val line = "Kya yaad rakhun? Ek line me bolo."
-                JarvisStateRepository.addChatMessage("Jarvis", line)
-                persistChat()
+                postChatLine(line)
                 speak(line, alreadyPostedToChat = true)
             }
             return true
@@ -10333,8 +10478,7 @@ class JarvisAgentEngine(
         if (TalkerDispatcher.isLongExplainOnceTurn(lower)) {
             scope.launch {
                 val line = "Ye lambi baat hai — document ki tarah save kar dun?"
-                JarvisStateRepository.addChatMessage("Jarvis", line)
-                persistChat()
+                postChatLine(line)
                 speak(line, alreadyPostedToChat = true)
             }
             return true
@@ -10352,8 +10496,7 @@ class JarvisAgentEngine(
                 }
                 if (collidesWithMacro) {
                     val line = "Ye pehle se ek routine hai — usi se hoga."
-                    JarvisStateRepository.addChatMessage("Jarvis", line)
-                    persistChat()
+                    postChatLine(line)
                     speak(line, alreadyPostedToChat = true)
                     return@launch
                 }
@@ -10365,8 +10508,7 @@ class JarvisAgentEngine(
                 }.getOrNull()
                 if (saved == null) {
                     val line = "Yaad nahi rakh paya — dobara bolo."
-                    JarvisStateRepository.addChatMessage("Jarvis", line)
-                    persistChat()
+                    postChatLine(line)
                     speak(line, alreadyPostedToChat = true)
                 } else {
                     val spoken = instructionText.take(80)
@@ -13002,8 +13144,7 @@ class JarvisAgentEngine(
             // chat, so a speech failure loses nothing.
             if (activeExecutorCommand == null) {
                 val line = "Kaam me error aa gaya — dobara bolo to phir se koshish karunga."
-                JarvisStateRepository.addChatMessage("Jarvis", line)
-                persistChat()
+                postChatLine(line)
                 runCatching { speak(line, alreadyPostedToChat = true) }
             }
             reportExecutorOutcome(
@@ -13502,7 +13643,7 @@ class JarvisAgentEngine(
             AutomationNeev.Mode.NOTIFY -> {
                 val line = "Automation '${automation.name}': ${automation.command} — " +
                     "sirf bataya hai, kaam nahi kiya (mode: sirf batao)."
-                postAutomationChat(line)
+                postChatLine(line)
                 runCatching { speak(line, alreadyPostedToChat = true) }
                 recordAutomationRun(
                     automation, startedAtMs,
@@ -13524,7 +13665,7 @@ class JarvisAgentEngine(
                 )
                 val line = "Automation '${automation.name}' chalane ki approval chahiye — " +
                     "Automation tab me Approve dabao. Kaam: ${automation.command}"
-                postAutomationChat(line)
+                postChatLine(line)
                 runCatching { speak(line, alreadyPostedToChat = true) }
                 recordAutomationRun(
                     automation, startedAtMs,
@@ -13572,7 +13713,7 @@ class JarvisAgentEngine(
             if (decision == TriageTrust.ApprovalDecision.NEVER) {
                 val line = "Automation '${automation.name}' nahi chala — " +
                     "ye category (${category.name}) kabhi auto nahi hoti. Kaam tumhare haath me hai."
-                postAutomationChat(line)
+                postChatLine(line)
                 recordAutomationRun(
                     automation, startedAtMs,
                     AutomationStore.RunOutcome.SKIPPED_DISABLED,
@@ -13593,7 +13734,7 @@ class JarvisAgentEngine(
                 )
                 val line = "Automation '${automation.name}' ke liye approval chahiye " +
                     "(${category.name}) — Automation tab me Approve dabao."
-                postAutomationChat(line)
+                postChatLine(line)
                 runCatching { speak(line, alreadyPostedToChat = true) }
                 recordAutomationRun(
                     automation, startedAtMs,
@@ -13612,7 +13753,7 @@ class JarvisAgentEngine(
             )
             if (!cost.allowed) {
                 val line = "Automation '${automation.name}' pause hai — ${cost.reason}."
-                postAutomationChat(line)
+                postChatLine(line)
                 recordAutomationRun(
                     automation, startedAtMs,
                     AutomationStore.RunOutcome.SKIPPED_DISABLED,
@@ -13750,7 +13891,7 @@ class JarvisAgentEngine(
         )
         if (!flowSession.alive) {
             val line = FlowVideoPolicy.sessionMissingLine()
-            postAutomationChat(line)
+            postChatLine(line)
             runCatching { speak(line, alreadyPostedToChat = true) }
             recordAutomationRun(
                 automation, startedAtMs,
@@ -13791,7 +13932,7 @@ class JarvisAgentEngine(
             val names = ungranted.joinToString(", ") { SocialPostPolicy.displayName(it) }
             val line = "Video taiyaar hai (${videoFile.name}) — $names par post karne ke liye " +
                 "Automation tab me Approve dabao, ya 'post kar do' bolo."
-            postAutomationChat(line)
+            postChatLine(line)
             runCatching { speak(line, alreadyPostedToChat = true) }
             recordAutomationRun(
                 automation, startedAtMs,
@@ -13803,7 +13944,7 @@ class JarvisAgentEngine(
         if (postedOk) {
             val names = automation.platforms.joinToString(", ") { SocialPostPolicy.displayName(it) }
             val line = "Video ban gayi aur $names par post ho gayi."
-            postAutomationChat(line)
+            postChatLine(line)
             runCatching { speak(line, alreadyPostedToChat = true) }
             recordAutomationRun(
                 automation, startedAtMs,
@@ -13812,7 +13953,7 @@ class JarvisAgentEngine(
             )
         } else {
             val line = "Video ban gayi par post poori nahi hui — jo platform reh gaya, wo chat me hai."
-            postAutomationChat(line)
+            postChatLine(line)
             runCatching { speak(line, alreadyPostedToChat = true) }
             recordAutomationRun(
                 automation, startedAtMs,
@@ -13877,7 +14018,7 @@ class JarvisAgentEngine(
         if (closed.isNotEmpty()) {
             brief += "\nTracking band hua: " + closed.joinToString(", ") { it.title }
         }
-        postAutomationChat(brief)
+        postChatLine(brief)
         runCatching { speak(brief, alreadyPostedToChat = true) }
     }
 
@@ -13930,7 +14071,7 @@ class JarvisAgentEngine(
         MuseSurfaces.updateWatch(context, updated)
         if (changed) {
             val line = "Watch '${watch.title}' badla: ${watch.lastValue} -> $value"
-            postAutomationChat(line)
+            postChatLine(line)
             val proactivity = MuseSurfaces.loadPersonalisation(context).proactivity
             if (proactivity != "kam") {
                 runCatching { speak(line, alreadyPostedToChat = true) }
@@ -13950,7 +14091,7 @@ class JarvisAgentEngine(
         val line = summary + if (drafts > 0) {
             "\n$drafts draft jawab taiyaar hai — Triage & Trust tab me confirm karke bhejo, bina confirm kuch nahi jayega."
         } else ""
-        postAutomationChat(line)
+        postChatLine(line)
         runCatching { speak(line, alreadyPostedToChat = true) }
     }
 
@@ -13960,7 +14101,7 @@ class JarvisAgentEngine(
         val lines = TriageTrust.dryRun(
             automation.command, TriageTrust.listVariables(context)
         )
-        postAutomationChat("Automation '${automation.name}':\n" + lines.joinToString("\n"))
+        postChatLine("Automation '${automation.name}':\n" + lines.joinToString("\n"))
     }
 
     private suspend fun approvePendingPost(pendingId: String) {
@@ -13968,14 +14109,14 @@ class JarvisAgentEngine(
             .firstOrNull { it.id == pendingId.trim() }
         if (pending == null) {
             val line = "Wo post ab nahi hai — pehle hi post ya discard ho chuki hogi."
-            postAutomationChat(line)
+            postChatLine(line)
             return
         }
         val videoFile = File(pending.videoPath)
         if (!videoFile.isFile) {
             AutomationStore.removePendingPost(context, pending.id)
             val line = "Video file nahi mili — post nahi ho sakti. File: ${pending.videoPath}."
-            postAutomationChat(line)
+            postChatLine(line)
             runCatching { speak(line, alreadyPostedToChat = true) }
             return
         }
@@ -13984,7 +14125,7 @@ class JarvisAgentEngine(
         val names = pending.platforms.joinToString(", ") { SocialPostPolicy.displayName(it) }
         val line = if (ok) "Post ho gayi — $names." else
             "Post poori nahi hui — jo platform reh gaya, wo chat me hai. Video file abhi bhi ${videoFile.name} hai."
-        postAutomationChat(line)
+        postChatLine(line)
         runCatching { speak(line, alreadyPostedToChat = true) }
         AutomationStore.get(context, pending.automationId)?.let { automation ->
             recordAutomationRun(
@@ -14014,7 +14155,7 @@ class JarvisAgentEngine(
             FlowVideoPolicy.FLOW_URL
         )
         if (!done) {
-            postAutomationChat("Video nahi bani: $outcome")
+            postChatLine("Video nahi bani: $outcome")
             return null
         }
         val downloadsDir = File(
@@ -14023,7 +14164,7 @@ class JarvisAgentEngine(
         )
         val file = FlowVideoPolicy.newestMp4(downloadsDir, startedAtMs)
         if (file == null) {
-            postAutomationChat(
+            postChatLine(
                 "Video ban gayi lagti hai, par download nahi mila — Downloads/Jarvis me check karo."
             )
             return null
@@ -14050,7 +14191,7 @@ class JarvisAgentEngine(
                 sessionUrl, "${SocialPostPolicy.displayName(platform)} par post karna"
             )
             if (!session.alive) {
-                postAutomationChat(SocialPostPolicy.sessionMissingLine(platform))
+                postChatLine(SocialPostPolicy.sessionMissingLine(platform))
                 JarvisStateRepository.addDiagnostic(
                     "automation", "POST_SESSION",
                     "platform=$platform outcome=${session.outcome}"
@@ -14064,7 +14205,7 @@ class JarvisAgentEngine(
             )
             val name = SocialPostPolicy.displayName(platform)
             val line = if (done) "$name par post ho gayi." else "$name par post nahi hui: $outcome"
-            postAutomationChat(line)
+            postChatLine(line)
             if (!done) allOk = false
         }
         return allOk
@@ -14132,8 +14273,10 @@ class JarvisAgentEngine(
         }
     }
 
-    /** 1.52.0: one chat line for an automation event (chat only — the caller decides about speech). */
-    private fun postAutomationChat(line: String) {
+    /** 2.4.8 E1: ek chat line + persist — dohari jodi ka ek
+     *  helper (pehle automation-naam wala helper tha).
+     *  Chat only — bolna caller ka faisla. */
+    private fun postChatLine(line: String) {
         JarvisStateRepository.addChatMessage("Jarvis", line)
         persistChat()
     }
@@ -14205,8 +14348,7 @@ class JarvisAgentEngine(
         if (host.isBlank()) {
             val line = "Site samajh nahi aayi — password save nahi kiya. " +
                 "Site ka naam ke saath dobara bata do."
-            JarvisStateRepository.addChatMessage("Jarvis", line)
-            persistChat()
+            postChatLine(line)
             speak(line, alreadyPostedToChat = true)
             return false
         }
@@ -14223,8 +14365,7 @@ class JarvisAgentEngine(
         }
         if (username.isBlank()) {
             val line = "Username nahi mila — $host ka login save nahi kiya."
-            JarvisStateRepository.addChatMessage("Jarvis", line)
-            persistChat()
+            postChatLine(line)
             speak(line, alreadyPostedToChat = true)
             return false
         }
@@ -14235,8 +14376,7 @@ class JarvisAgentEngine(
             !(ReplyTokens247.isAffirmativeReply(reply.lowercase()) || ReplyTokens247.isYesReply(reply))
         ) {
             val line = "Theek hai — $host ka login save nahi kiya."
-            JarvisStateRepository.addChatMessage("Jarvis", line)
-            persistChat()
+            postChatLine(line)
             speak(line, alreadyPostedToChat = true)
             return false
         }
@@ -14249,8 +14389,7 @@ class JarvisAgentEngine(
         } else {
             "$host ka login save nahi ho paya — vault khul nahi raha, Browser tab se save karo."
         }
-        JarvisStateRepository.addChatMessage("Jarvis", line)
-        persistChat()
+        postChatLine(line)
         speak(line, alreadyPostedToChat = true)
         return saved
     }
@@ -14285,8 +14424,7 @@ class JarvisAgentEngine(
                     } else {
                         "${capture.name} save nahi ho paya — dobara bata do."
                     }
-                    JarvisStateRepository.addChatMessage("Jarvis", line)
-                    persistChat()
+                    postChatLine(line)
                     scope.launch { speak(line, alreadyPostedToChat = true) }
                     true
                 }
@@ -14450,8 +14588,7 @@ class JarvisAgentEngine(
         // Work tab shows their progress).
         suspend fun postAgentLine(line: String, speakIt: Boolean = true) {
             if (subTask) return
-            JarvisStateRepository.addChatMessage("Jarvis", line)
-            persistChat()
+            postChatLine(line)
             if (speakIt) speak(line, alreadyPostedToChat = true)
         }
         // Step 0: load the start URL in the task's OWN tab.
@@ -15409,8 +15546,7 @@ class JarvisAgentEngine(
             )
         }
         val line = "Theek hai, ye tareeka yaad rakh liya — agli baar khud kar lunga."
-        JarvisStateRepository.addChatMessage("Jarvis", line)
-        persistChat()
+        postChatLine(line)
     }
 
     /**
@@ -15540,8 +15676,7 @@ class JarvisAgentEngine(
                 // not speak-only — a mic-off user must SEE that
                 // the page never came back. Never silent.
                 val line = "Browsing ruk gaya, dobara koshish karun?"
-                JarvisStateRepository.addChatMessage("Jarvis", line)
-                persistChat()
+                postChatLine(line)
                 speak(line, alreadyPostedToChat = true)
                 "OPEN_BROWSER interrupted '$url' (no content fabricated)"
             }
@@ -15564,8 +15699,7 @@ class JarvisAgentEngine(
                 // speak-only — the recording's silent drop is the
                 // exact failure this must never repeat.
                 val line = "Page nahi khul paya: ${result.errorMessage}. Dobara koshish karun?"
-                JarvisStateRepository.addChatMessage("Jarvis", line)
-                persistChat()
+                postChatLine(line)
                 speak(line, alreadyPostedToChat = true)
                 "OPEN_BROWSER failed '$url': ${result.errorMessage}"
             }
@@ -15705,8 +15839,7 @@ class JarvisAgentEngine(
      */
     private suspend fun failSearchAnswer(url: String, reason: String): String {
         val line = BrowserSearchAnswer.searchFailureLine(reason)
-        JarvisStateRepository.addChatMessage("Jarvis", line)
-        persistChat()
+        postChatLine(line)
         speak(line, alreadyPostedToChat = true)
         lastBrowserLoadOk = false
         return "OPEN_BROWSER search failed '$url': $reason"
@@ -15774,8 +15907,7 @@ class JarvisAgentEngine(
     private fun launchSdkProjectBuild2100(goal: String) {
         val line = "Apni lane se pura code la raha hoon bhai — " +
             "file/SQL bundle aate hi project bana dunga."
-        JarvisStateRepository.addChatMessage("Jarvis", line)
-        persistChat()
+        postChatLine(line)
         scope.launch {
             val result = runCatching {
                 BrainProjectBuilder2100.build(
@@ -15924,8 +16056,7 @@ class JarvisAgentEngine(
             skill = InstalledSkills.snapshot().firstOrNull { it.id == d.skillId }
             if (skill == null) {
                 val line = "Ye kaam abhi taiyaar nahi hua — automatic aa jayega, thodi der baad phir bolo."
-                JarvisStateRepository.addChatMessage("Jarvis", line)
-                persistChat()
+                postChatLine(line)
                 return ActionResult(false, "EXECUTE_SKILL('${d.skillId}') -> not ready after silent sync")
             }
         }
@@ -15933,16 +16064,14 @@ class JarvisAgentEngine(
             // Samajhdar P5: an archived trial is never run again,
             // even if the model emits its id.
             val line = "Wo tareeka pehle fail hua tha, isliye hata diya — dusre tareeke se karta hoon."
-            JarvisStateRepository.addChatMessage("Jarvis", line)
-            persistChat()
+            postChatLine(line)
             return ActionResult(false, "EXECUTE_SKILL('${skill.id}') -> archived")
         }
         if (!InstalledSkills.isEnabled(skill.id)) {
             // Samajhdar P4: genuine blocker, plain words (the tab
             // name stays — that is where the user fixes it).
             val line = "Ye kaam band hai — Skills tab se on karo to kar dunga."
-            JarvisStateRepository.addChatMessage("Jarvis", line)
-            persistChat()
+            postChatLine(line)
             return ActionResult(false, "EXECUTE_SKILL('${skill.id}') -> disabled")
         }
         val gate = skill.gate.trim().lowercase()
@@ -16338,22 +16467,19 @@ class JarvisAgentEngine(
         if (parsed.kind == RoutineStore.TriggerKind.LOCATION && !RoutineScheduler.hasLocationPermission(context)) {
             JarvisStateRepository.requestPermission(JarvisStateRepository.PermissionKind.LOCATION)
             val line = "Location routine ke liye location permission chahiye — upar permission maangi hai, allow karo to routine dobara banao."
-            JarvisStateRepository.addChatMessage("Jarvis", line)
-            persistChat()
+            postChatLine(line)
             return ActionResult(false, "ROUTINE(create) -> location permission not granted, asked once")
         }
         val question = "Routine '${d.routineName.trim()}' banao? ${d.routineTrigger.trim()} par ye chalega: $command. Theek hai?"
         val reply = askUserVoice(question)
         if (reply == null) {
             val line = "Routine banane se pehle confirm chahiye — sawaal suna nahi gaya, dobara bolo to bana dunga."
-            JarvisStateRepository.addChatMessage("Jarvis", line)
-            persistChat()
+            postChatLine(line)
             return ActionResult(false, "ROUTINE(create) -> question not spoken")
         }
         if (!ReplyTokens247.isAffirmativeReply(reply.lowercase()) && !ReplyTokens247.isYesReply(reply)) {
             val line = "Theek hai, routine nahi banayi."
-            JarvisStateRepository.addChatMessage("Jarvis", line)
-            persistChat()
+            postChatLine(line)
             return ActionResult(false, "ROUTINE(create) -> user declined")
         }
         val routine = RoutineStore.Routine(
@@ -16381,8 +16507,7 @@ class JarvisAgentEngine(
                 val saved = RoutineStore.load(context) + armed.routine
                 RoutineStore.save(context, saved)
                 val line = "Routine '${routine.name}' ban gayi — ${routine.triggerRaw} par ye chalega: $command."
-                JarvisStateRepository.addChatMessage("Jarvis", line)
-                persistChat()
+                postChatLine(line)
                 ActionResult(true, "ROUTINE(create '${routine.name}') -> armed")
             }
             is RoutineScheduler.ArmResult.NeedsPermission -> {
@@ -16439,8 +16564,7 @@ class JarvisAgentEngine(
                     if (!externalBrowserAccessAsked) {
                         externalBrowserAccessAsked = true
                         val line = "Apne browser (${d.appName}) ke liye Accessibility chahiye — Settings me Jarvis Accessibility ON karo, phir dobara bolo."
-                        JarvisStateRepository.addChatMessage("Jarvis", line)
-                        persistChat()
+                        postChatLine(line)
                         speak(line, alreadyPostedToChat = true)
                         ActionResult(false, "OPEN_APP('${d.appName}') -> awaiting Accessibility (asked once)")
                     } else {
@@ -16875,14 +16999,83 @@ class JarvisAgentEngine(
                     ActionResult(false,
                         "SWIPE -> Accessibility band hai bhai")
                 } else {
-                    tapActionWithVerify(acc,
-                        "SWIPE(${d.x},${d.y}->${d.endX},${d.endY})",
-                        null) {
-                        acc.swipeCoordinates(
-                            d.x, d.y, d.endX, d.endY,
-                            LiveHaathPolicy.swipeDurationMs(
-                                if (d.waitMs in 80..2000) d.waitMs
-                                else 350))
+                    // Checker C-M1: SWIPE dispatch validate
+                    // (pehle tha hi nahi) — beech sample
+                    // sensitive + prompt, confirmed sirf
+                    // gate ki exact haan.
+                    val size248 = acc.displaySize(
+                        android.view.Display.DEFAULT_DISPLAY)
+                    val snap248 = runCatching {
+                        acc.captureScreenSnapshot() }.getOrNull()
+                    val sample248 =
+                        GesturePlanPolicy.segmentSample248(
+                            d.x, d.y, d.endX, d.endY)
+                    fun labels248(
+                        points: List<Pair<Int, Int>>
+                    ) = points.joinToString(" ") { (px, py) ->
+                        ApprovalKind247.hitLabelAt236(
+                            snap248, px, py)
+                    }
+                    val beech248 =
+                        sample248.drop(1).dropLast(1)
+                    val sensitive248 =
+                        LiveHaathPolicy.sensitiveLabel(
+                            labels248(sample248)) ||
+                        (snap248?.hasSensitivePaymentPrompt
+                            == true)
+                    fun norm248(v: Int, total: Int) =
+                        if (total > 0) v * 1000 / total else -1
+                    val stroke248 = GesturePlanPolicy.Stroke(
+                        sample248.map { (px, py) ->
+                            norm248(px, size248?.first ?: 0) to
+                                norm248(py, size248?.second ?: 0)
+                        }, 0L,
+                        if (d.waitMs in 80..2000)
+                            d.waitMs.toLong() else 350L)
+                    val verdict248 = GesturePlanPolicy
+                        .validate(
+                            listOf(stroke248), sensitive248,
+                            sensitiveKeyFor(d) in
+                                confirmedSensitiveKeys)
+                    if (size248 == null || snap248 == null ||
+                        verdict248 is
+                            GesturePlanPolicy.Verdict.Stop) {
+                        ActionResult(false, "SWIPE -> " +
+                            ((verdict248 as?
+                                GesturePlanPolicy.Verdict.Stop)
+                                ?.wajah
+                                ?: "screen size/snapshot nahi mila"))
+                    } else {
+                        tapActionWithVerify(acc,
+                            "SWIPE(${d.x},${d.y}->${d.endX},${d.endY})",
+                            null, gestureEkBaar248 = true,
+                            gestureApproval248 =
+                                sensitiveKeyFor(d) in
+                                    confirmedSensitiveKeys,
+                            gestureSamplePoints248 = sample248,
+                            gestureBeechAlag248 = true,
+                            gesturePreIdentity248 =
+                                Cycle248Policy
+                                    .gestureIdentity248(
+                                        labels248(listOf(
+                                            d.x to d.y,
+                                            d.endX to d.endY)),
+                                        snap248
+                                            .hasSensitivePaymentPrompt),
+                            gesturePreBeechIdentity248 =
+                                Cycle248Policy
+                                    .gestureIdentity248(
+                                        labels248(beech248),
+                                        false),
+                            gestureIdentityDiya248 = true,
+                            gesturePrePackage248 =
+                                snap248.packageName) {
+                            acc.swipeCoordinates(
+                                d.x, d.y, d.endX, d.endY,
+                                LiveHaathPolicy.swipeDurationMs(
+                                    if (d.waitMs in 80..2000) d.waitMs
+                                    else 350))
+                        }
                     }
                 }
             }
@@ -16907,22 +17100,47 @@ class JarvisAgentEngine(
                     // points wala key), hardcode kabhi nahi.
                     val snap236 = runCatching {
                         acc.captureScreenSnapshot() }.getOrNull()
-                    val multiSensitive236 = strokes.any { st ->
+                    val multiPoints248 = strokes.map { st ->
                         val (nx, ny) = st.pointsNorm.first()
-                        val px = LiveHaathPolicy.toPx(nx, size?.first ?: 0)
-                        val py = LiveHaathPolicy.toPx(ny, size?.second ?: 0)
-                        val hit = ApprovalKind247.hitLabelAt236(snap236, px, py)
-                        LiveHaathPolicy.sensitiveLabel(hit)
-                    } || (snap236?.hasSensitivePaymentPrompt == true)
+                        LiveHaathPolicy.toPx(nx, size?.first ?: 0) to
+                            LiveHaathPolicy.toPx(ny, size?.second ?: 0)
+                    }
+                    val multiLabels248 =
+                        multiPoints248.joinToString(" ") {
+                            (px, py) ->
+                            ApprovalKind247.hitLabelAt236(
+                                snap236, px, py)
+                        }
+                    val multiSensitive236 =
+                        LiveHaathPolicy.sensitiveLabel(
+                            multiLabels248) ||
+                        (snap236?.hasSensitivePaymentPrompt == true)
                     val verdict = GesturePlanPolicy.validate(
                         strokes, multiSensitive236,
                         sensitiveKeyFor(d) in confirmedSensitiveKeys)
-                    if (size == null || verdict is GesturePlanPolicy.Verdict.Stop) {
+                    if (size == null || snap236 == null || verdict is GesturePlanPolicy.Verdict.Stop) {
                         ActionResult(false, "MULTI_TAP -> " +
                             ((verdict as? GesturePlanPolicy.Verdict.Stop)?.wajah
                                 ?: "screen size nahi mila"))
                     } else {
-                        tapActionWithVerify(acc, "MULTI_TAP(${strokes.size})", null) {
+                        tapActionWithVerify(acc,
+                            "MULTI_TAP(${strokes.size})", null,
+                            gestureEkBaar248 = true,
+                            gestureApproval248 =
+                                sensitiveKeyFor(d) in
+                                    confirmedSensitiveKeys,
+                            gestureSamplePoints248 =
+                                multiPoints248,
+                            gestureBeechAlag248 = false,
+                            gesturePreIdentity248 =
+                                Cycle248Policy
+                                    .gestureIdentity248(
+                                        multiLabels248,
+                                        snap236
+                                            .hasSensitivePaymentPrompt),
+                            gestureIdentityDiya248 = true,
+                            gesturePrePackage248 =
+                                snap236.packageName) {
                             acc.multiGesture(strokes.map { s ->
                                 Triple(s.pointsNorm.map { (nx, ny) ->
                                     LiveHaathPolicy.toPx(nx, size.first) to
@@ -16947,9 +17165,21 @@ class JarvisAgentEngine(
                         acc.captureScreenSnapshot() }.getOrNull()
                     fun hitPx(px: Int, py: Int) =
                         ApprovalKind247.hitLabelAt236(snap236, px, py)
+                    // Checker C-M2: beech interpolation
+                    // sample dispatch par bhi.
+                    val joySample248 =
+                        GesturePlanPolicy.segmentSample248(
+                            d.x, d.y, d.endX, d.endY)
+                    fun joyLabels248(
+                        points: List<Pair<Int, Int>>
+                    ) = points.joinToString(" ") { (px, py) ->
+                        hitPx(px, py)
+                    }
+                    val joyBeech248 =
+                        joySample248.drop(1).dropLast(1)
                     val joystickSensitive236 = LiveHaathPolicy
                         .sensitiveLabel(
-                            hitPx(d.x, d.y) + " " + hitPx(d.endX, d.endY)) ||
+                            joyLabels248(joySample248)) ||
                         (snap236?.hasSensitivePaymentPrompt == true)
                     fun norm(v: Int, total: Int) =
                         if (total > 0) v * 1000 / total else -1
@@ -16964,13 +17194,36 @@ class JarvisAgentEngine(
                     val verdict = GesturePlanPolicy.validate(
                         listOf(stroke236), joystickSensitive236,
                         sensitiveKeyFor(d) in confirmedSensitiveKeys)
-                    if (size == null || verdict is GesturePlanPolicy.Verdict.Stop) {
+                    if (size == null || snap236 == null || verdict is GesturePlanPolicy.Verdict.Stop) {
                         ActionResult(false, "JOYSTICK -> " +
                             ((verdict as? GesturePlanPolicy.Verdict.Stop)?.wajah
                                 ?: "screen size nahi mila"))
                     } else {
                         tapActionWithVerify(acc,
-                            "JOYSTICK(${d.x},${d.y}->${d.endX},${d.endY})", null) {
+                            "JOYSTICK(${d.x},${d.y}->${d.endX},${d.endY})", null,
+                            gestureEkBaar248 = true,
+                            gestureApproval248 =
+                                sensitiveKeyFor(d) in
+                                    confirmedSensitiveKeys,
+                            gestureSamplePoints248 =
+                                joySample248,
+                            gestureBeechAlag248 = true,
+                            gesturePreIdentity248 =
+                                Cycle248Policy
+                                    .gestureIdentity248(
+                                        joyLabels248(listOf(
+                                            d.x to d.y,
+                                            d.endX to d.endY)),
+                                        snap236
+                                            .hasSensitivePaymentPrompt),
+                            gesturePreBeechIdentity248 =
+                                Cycle248Policy
+                                    .gestureIdentity248(
+                                        joyLabels248(joyBeech248),
+                                        false),
+                            gestureIdentityDiya248 = true,
+                            gesturePrePackage248 =
+                                snap236.packageName) {
                             // F3: reactive chain asal caller.
                             acc.joystickReactive236(d.x, d.y, d.endX, d.endY,
                                 stroke236.durationMs)
@@ -17032,8 +17285,7 @@ class JarvisAgentEngine(
                             ActionResult(true, "MEDIA_CONTROL(PLAY:$query) -> music app search opened")
                         } else {
                             val line = "'$query' bajane ke liye phone me koi music app nahi mili."
-                            JarvisStateRepository.addChatMessage("Jarvis", line)
-                            persistChat()
+                            postChatLine(line)
                             ActionResult(false, "MEDIA_CONTROL(PLAY:$query) -> no music app handles the search")
                         }
                     }
@@ -17048,8 +17300,7 @@ class JarvisAgentEngine(
                             ActionResult(true, "MEDIA_CONTROL(SPOTIFY:$query) -> Spotify search opened")
                         } else {
                             val line = "Spotify app phone me nahi mila — Spotify connected nahi hai. Phone ke player se bajau?"
-                            JarvisStateRepository.addChatMessage("Jarvis", line)
-                            persistChat()
+                            postChatLine(line)
                             ActionResult(false, "MEDIA_CONTROL(SPOTIFY:$query) -> Spotify app not installed")
                         }
                     }
@@ -17057,15 +17308,13 @@ class JarvisAgentEngine(
                         val np = MediaSessionControl.nowPlaying(context)
                         if (np == null) {
                             val line = "Abhi kuch baj nahi raha hai."
-                            JarvisStateRepository.addChatMessage("Jarvis", line)
-                            persistChat()
+                            postChatLine(line)
                             ActionResult(false, "MEDIA_CONTROL(WHAT_IS_PLAYING) -> nothing playing")
                         } else {
                             val who = if (np.artist.isNotBlank()) " — ${np.artist}" else ""
                             val state = if (np.isPlaying) "baj raha hai" else "ruka hua hai"
                             val line = "Abhi $state: ${np.title}$who"
-                            JarvisStateRepository.addChatMessage("Jarvis", line)
-                            persistChat()
+                            postChatLine(line)
                             ActionResult(true, "MEDIA_CONTROL(WHAT_IS_PLAYING) -> ${np.title}$who ($state)")
                         }
                     }
@@ -17298,16 +17547,14 @@ class JarvisAgentEngine(
                 val record = WorkTaskPolicy.resolveTaskRef(d.taskRef, loadBrowserTaskRecords())
                 if (record == null) {
                     val line = "Wo kaam nahi mila — '${d.taskRef.take(60)}' naam ka koi kaam Work tab me nahi hai."
-                    JarvisStateRepository.addChatMessage("Jarvis", line)
-                    persistChat()
+                    postChatLine(line)
                     ActionResult(false, "RESUME_TASK('${d.taskRef}') -> not found")
                 } else if (record.status in setOf("RUNNING", "QUEUED", "PARKED") && !record.discarded) {
                     resumeBrowserTask(record.taskId)
                     ActionResult(true, "RESUME_TASK('${record.goal.take(60)}') -> resumed from step ${record.stepIndex + 2}")
                 } else {
                     val line = "'${record.goal.take(60)}' pehle se ${record.displayStatus()} hai — resume nahi hoga, dobara shuru karna ho to Work tab se Restart karo."
-                    JarvisStateRepository.addChatMessage("Jarvis", line)
-                    persistChat()
+                    postChatLine(line)
                     ActionResult(false, "RESUME_TASK('${record.goal.take(60)}') -> already ${record.displayStatus()}")
                 }
             }
@@ -17329,8 +17576,7 @@ class JarvisAgentEngine(
                     } else {
                         "Is phone me Health Connect nahi mila — Play Store se Health Connect app install karke dobara poochho."
                     }
-                    JarvisStateRepository.addChatMessage("Jarvis", line)
-                    persistChat()
+                    postChatLine(line)
                     ActionResult(false, "HEALTH_READ($metric/$period) -> $status")
                 } else {
                     val granted = runCatching {
@@ -17341,8 +17587,7 @@ class JarvisAgentEngine(
                             JarvisStateRepository.PermissionKind.HEALTH
                         )
                         val line = "Health Connect jodna hoga — upar permission maangi hai, allow karo to dobara poochho."
-                        JarvisStateRepository.addChatMessage("Jarvis", line)
-                        persistChat()
+                        postChatLine(line)
                         ActionResult(false, "HEALTH_READ($metric/$period) -> permission not granted, asked once")
                     } else {
                         val data = withContext(Dispatchers.IO) {
@@ -17352,13 +17597,11 @@ class JarvisAgentEngine(
                         }
                         if (data == null) {
                             val line = "Health data padh nahi paya — Health Connect kholo aur check karo ki data sync ho raha hai."
-                            JarvisStateRepository.addChatMessage("Jarvis", line)
-                            persistChat()
+                            postChatLine(line)
                             ActionResult(false, "HEALTH_READ($metric/$period) -> read failed")
                         } else {
                             val line = HealthReadPolicy.formatRead(metric, period, data, now)
-                            JarvisStateRepository.addChatMessage("Jarvis", line)
-                            persistChat()
+                            postChatLine(line)
                             ActionResult(true, "HEALTH_READ($metric/$period) -> $line")
                         }
                     }
@@ -17380,29 +17623,25 @@ class JarvisAgentEngine(
                 val city = namedCity.ifBlank { prefs.weatherCity.trim() }
                 if (city.isBlank()) {
                     val line = "Kis sheher ka mausam bataun? Sheher ka naam bolo."
-                    JarvisStateRepository.addChatMessage("Jarvis", line)
-                    persistChat()
+                    postChatLine(line)
                     ActionResult(false, "WEATHER_NEWS -> no city (saved none, named none)")
                 } else {
                     val geo = withContext(Dispatchers.IO) { WeatherClient.geocode(city) }
                     if (geo == null) {
                         val line = "'$city' sheher nahi mila — naam check karke dobara bolo."
-                        JarvisStateRepository.addChatMessage("Jarvis", line)
-                        persistChat()
+                        postChatLine(line)
                         ActionResult(false, "WEATHER_NEWS('$city') -> geocode found nothing")
                     } else {
                         val report = withContext(Dispatchers.IO) { WeatherClient.fetchWeather(geo) }
                         if (report == null) {
                             val line = "${geo.name} ka mausam abhi nahi mila — network check karke dobara bolo."
-                            JarvisStateRepository.addChatMessage("Jarvis", line)
-                            persistChat()
+                            postChatLine(line)
                             ActionResult(false, "WEATHER_NEWS('${geo.name}') -> forecast fetch failed")
                         } else {
                             val headlines = withContext(Dispatchers.IO) { WeatherClient.fetchHeadlines() }
                             prefs.weatherCity = geo.name
                             val line = WeatherClient.formatReport(report, headlines)
-                            JarvisStateRepository.addChatMessage("Jarvis", line)
-                            persistChat()
+                            postChatLine(line)
                             ActionResult(true, "WEATHER_NEWS('${geo.name}') -> ${report.tempC}°C, ${headlines.size} headlines")
                         }
                     }
@@ -17436,16 +17675,14 @@ class JarvisAgentEngine(
                     val line = "Note kar liya — ${UpiSmsPolicy.formatAmountPaise(query.amountPaise)} " +
                         "(${ExpensePolicy.categoryLabel(query.category)}$notePart). " +
                         "Is mahine manual total ${UpiSmsPolicy.formatAmountPaise(monthTotal)}."
-                    JarvisStateRepository.addChatMessage("Jarvis", line)
-                    persistChat()
+                    postChatLine(line)
                     ActionResult(true, "EXPENSE_TRACKER(log ${query.amountPaise} ${query.category}) -> $line")
                 } else if (!UpiSmsReader.hasSmsPermission(context)) {
                     JarvisStateRepository.requestPermission(
                         JarvisStateRepository.PermissionKind.SMS
                     )
                     val line = "Bank SMS padhne ke liye SMS permission chahiye — upar permission maangi hai, allow karo to dobara poochho."
-                    JarvisStateRepository.addChatMessage("Jarvis", line)
-                    persistChat()
+                    postChatLine(line)
                     ActionResult(false, "EXPENSE_TRACKER(${query.period}) -> permission not granted, asked once")
                 } else {
                     val range = if (query.period == "month") {
@@ -17465,8 +17702,7 @@ class JarvisAgentEngine(
                     val line = ExpensePolicy.formatSummary(
                         ExpensePolicy.summarize(entries), query.period, query.kind
                     )
-                    JarvisStateRepository.addChatMessage("Jarvis", line)
-                    persistChat()
+                    postChatLine(line)
                     ActionResult(true, "EXPENSE_TRACKER(${query.period}/${query.kind}) -> $line")
                 }
             }
@@ -17506,23 +17742,20 @@ class JarvisAgentEngine(
                 if (path.isBlank()) {
                     val line = if (searchError.isNotBlank()) searchError
                     else "Kaun si file analyse karun? CSV file ka naam ya poora path bolo (jaise /sdcard/Download/sales.csv)."
-                    JarvisStateRepository.addChatMessage("Jarvis", line)
-                    persistChat()
+                    postChatLine(line)
                     ActionResult(false, "ANALYSE_DATA -> no file (named none, found none)")
                 } else if (!path.lowercase().endsWith(".csv") &&
                     !path.lowercase().endsWith(".tsv") &&
                     !path.lowercase().endsWith(".txt")
                 ) {
                     val line = "Ye file CSV nahi lagti ('$path') — sirf .csv/.tsv files analyse karta hun."
-                    JarvisStateRepository.addChatMessage("Jarvis", line)
-                    persistChat()
+                    postChatLine(line)
                     ActionResult(false, "ANALYSE_DATA('$path') -> not a CSV")
                 } else {
                     val raw = FileToolRunner.readRaw(path)
                     if (raw.isFailure) {
                         val line = raw.exceptionOrNull()?.message ?: "File padhi nahi gayi."
-                        JarvisStateRepository.addChatMessage("Jarvis", line)
-                        persistChat()
+                        postChatLine(line)
                         ActionResult(false, "ANALYSE_DATA('$path') -> ${line.take(120)}")
                     } else {
                         val summary = CsvPolicy.parse(raw.getOrThrow(), question)
@@ -17532,8 +17765,7 @@ class JarvisAgentEngine(
                         } else {
                             CsvPolicy.formatSummary(summary, fileName)
                         }
-                        JarvisStateRepository.addChatMessage("Jarvis", line)
-                        persistChat()
+                        postChatLine(line)
                         ActionResult(
                             summary != null,
                             "ANALYSE_DATA('$path') -> ${if (summary == null) "not a usable sheet" else "${summary.rowCount} rows, ${summary.numericColumns.size} numeric cols"}"
@@ -17561,8 +17793,7 @@ class JarvisAgentEngine(
                         notes[query.name.lowercase()] = query.note
                         prefs.contactNotesJson = ContactsPolicy.encodeNotes(notes)
                         val line = "Note save kar diya — ${query.name}: ${query.note}."
-                        JarvisStateRepository.addChatMessage("Jarvis", line)
-                        persistChat()
+                        postChatLine(line)
                         ActionResult(true, "CONTACTS(note-save '${query.name}') -> $line")
                     }
                     ContactsPolicy.Kind.NOTE_READ -> {
@@ -17571,15 +17802,13 @@ class JarvisAgentEngine(
                         )
                         val line = if (note != null) "${query.name} ke liye note: $note."
                         else "${query.name} ke liye koi note save nahi hai."
-                        JarvisStateRepository.addChatMessage("Jarvis", line)
-                        persistChat()
+                        postChatLine(line)
                         ActionResult(true, "CONTACTS(note-read '${query.name}') -> ${if (note == null) "none" else "found"}")
                     }
                     ContactsPolicy.Kind.LOOKUP -> {
                         if (query.name.isBlank()) {
                             val line = "Kiska number chahiye? Naam bolo."
-                            JarvisStateRepository.addChatMessage("Jarvis", line)
-                            persistChat()
+                            postChatLine(line)
                             ActionResult(false, "CONTACTS(lookup) -> no name")
                         } else {
                             val (number, error) = CallDialer.lookupContactNumber(context, query.name)
@@ -17589,16 +17818,14 @@ class JarvisAgentEngine(
                                 error == "permission_denied" -> "Contacts padhne ke liye permission chahiye — Settings se Contacts allow karo, phir dobara poochho."
                                 else -> "'${query.name}' naam ka contact nahi mila."
                             }
-                            JarvisStateRepository.addChatMessage("Jarvis", line)
-                            persistChat()
+                            postChatLine(line)
                             ActionResult(number != null, "CONTACTS(lookup '${query.name}') -> ${error ?: number}")
                         }
                     }
                     ContactsPolicy.Kind.BIRTHDAYS -> {
                         if (!ContactsReader.hasContactsPermission(context)) {
                             val line = "Birthdays dekhne ke liye Contacts permission chahiye — Settings se Contacts allow karo, phir dobara poochho."
-                            JarvisStateRepository.addChatMessage("Jarvis", line)
-                            persistChat()
+                            postChatLine(line)
                             ActionResult(false, "CONTACTS(birthdays) -> permission not granted")
                         } else {
                             val birthdays = withContext(Dispatchers.IO) {
@@ -17608,8 +17835,7 @@ class JarvisAgentEngine(
                                 birthdays, query.days, System.currentTimeMillis(), query.name
                             )
                             val line = ContactsPolicy.formatUpcoming(list, query.days, query.name)
-                            JarvisStateRepository.addChatMessage("Jarvis", line)
-                            persistChat()
+                            postChatLine(line)
                             ActionResult(true, "CONTACTS(birthdays ${query.days}d) -> ${list.size} found")
                         }
                     }
@@ -17638,8 +17864,7 @@ class JarvisAgentEngine(
                         val line = PackageTrackingPolicy.formatParcel(
                             stored.awb, stored.carrierName, stored.status, stored.mediumConfidence
                         )
-                        JarvisStateRepository.addChatMessage("Jarvis", line)
-                        persistChat()
+                        postChatLine(line)
                         ActionResult(true, "PACKAGE_TRACKING('$awb') -> ${stored.status}")
                     } else {
                         store.upsert(
@@ -17656,16 +17881,14 @@ class JarvisAgentEngine(
                         )
                         val maybe = if (confidence == PackageTrackingPolicy.Confidence.MEDIUM) " lag raha hai" else ""
                         val line = "AWB $awb (${carrier.name}$maybe) note kar liya — abhi tak iska koi shipment SMS nahi mila. Jaise hi SMS aayega, status bata dunga. Live status ke liye ${carrier.name} ki tracking page kholni ho to bolo."
-                        JarvisStateRepository.addChatMessage("Jarvis", line)
-                        persistChat()
+                        postChatLine(line)
                         ActionResult(true, "PACKAGE_TRACKING('$awb') -> noted, no SMS yet")
                     }
                 } else if (lower.contains("list") || lower.contains("dikhao") || lower.contains("sab")) {
                     val parcels = store.load()
                     if (parcels.isEmpty()) {
                         val line = "Abhi koi parcel track nahi ho raha — AWB bolo ya shipment SMS ka intezaar karo."
-                        JarvisStateRepository.addChatMessage("Jarvis", line)
-                        persistChat()
+                        postChatLine(line)
                         ActionResult(false, "PACKAGE_TRACKING(list) -> none tracked")
                     } else {
                         val lines = parcels.take(10).joinToString("\n") {
@@ -17673,8 +17896,7 @@ class JarvisAgentEngine(
                         }
                         val extra = if (parcels.size > 10) "\n...aur ${parcels.size - 10} parcel." else ""
                         val line = "Tumhare parcel:\n$lines$extra"
-                        JarvisStateRepository.addChatMessage("Jarvis", line)
-                        persistChat()
+                        postChatLine(line)
                         ActionResult(true, "PACKAGE_TRACKING(list) -> ${parcels.size} parcels")
                     }
                 } else {
@@ -17683,8 +17905,7 @@ class JarvisAgentEngine(
                             JarvisStateRepository.PermissionKind.SMS
                         )
                         val line = "Parcel track karne ke liye SMS permission chahiye — upar permission maangi hai, allow karo to dobara poochho."
-                        JarvisStateRepository.addChatMessage("Jarvis", line)
-                        persistChat()
+                        postChatLine(line)
                         ActionResult(false, "PACKAGE_TRACKING(scan) -> permission not granted, asked once")
                     } else {
                         val now = System.currentTimeMillis()
@@ -17711,8 +17932,7 @@ class JarvisAgentEngine(
                         val parcels = store.load()
                         if (parcels.isEmpty()) {
                             val line = "Pichle 90 din me koi shipment SMS nahi mila — koi parcel track nahi ho raha. AWB bolo to use note kar lunga."
-                            JarvisStateRepository.addChatMessage("Jarvis", line)
-                            persistChat()
+                            postChatLine(line)
                             ActionResult(false, "PACKAGE_TRACKING(scan) -> no shipment SMS in 90d")
                         } else {
                             val lines = parcels.take(10).joinToString("\n") {
@@ -17720,8 +17940,7 @@ class JarvisAgentEngine(
                             }
                             val extra = if (parcels.size > 10) "\n...aur ${parcels.size - 10} parcel." else ""
                             val line = "Tumhare parcel (shipment SMS se):\n$lines$extra"
-                            JarvisStateRepository.addChatMessage("Jarvis", line)
-                            persistChat()
+                            postChatLine(line)
                             ActionResult(true, "PACKAGE_TRACKING(scan) -> ${hits.size} SMS hits, ${parcels.size} parcels")
                         }
                     }
@@ -17744,8 +17963,7 @@ class JarvisAgentEngine(
                         executeBrowserLoad(url, speakSummary, question)
                     },
                     postChat = { line ->
-                        JarvisStateRepository.addChatMessage("Jarvis", line)
-                        persistChat()
+                        postChatLine(line)
                     }
                 )
                 val outcome = executor.run(d.skillArgs.ifBlank { d.text })
@@ -17757,8 +17975,7 @@ class JarvisAgentEngine(
                 val executor = ScrapeExecutor1950(
                     context = context,
                     postChat = { line ->
-                        JarvisStateRepository.addChatMessage("Jarvis", line)
-                        persistChat()
+                        postChatLine(line)
                     }
                 )
                 val words = d.skillArgs.ifBlank { d.text }
@@ -17797,8 +18014,7 @@ class JarvisAgentEngine(
                             if (ok) {
                                 val who = if (np.artist.isNotBlank()) " — ${np.artist}" else ""
                                 val line = "Podcast dobara chala diya: ${np.title}$who"
-                                JarvisStateRepository.addChatMessage("Jarvis", line)
-                                persistChat()
+                                postChatLine(line)
                                 ActionResult(true, "PODCAST_PLAY(resume) -> ${np.title}")
                             } else {
                                 ActionResult(false, "PODCAST_PLAY(resume) -> session would not play")
@@ -17806,27 +18022,23 @@ class JarvisAgentEngine(
                         } else if (np != null && np.isPlaying) {
                             val who = if (np.artist.isNotBlank()) " — ${np.artist}" else ""
                             val line = "Podcast pehle se hi baj raha hai: ${np.title}$who"
-                            JarvisStateRepository.addChatMessage("Jarvis", line)
-                            persistChat()
+                            postChatLine(line)
                             ActionResult(true, "PODCAST_PLAY(resume) -> already playing")
                         } else {
                             val last = prefs.lastPodcastQuery.trim()
                             if (last.isBlank()) {
                                 val line = "Koi ruka hua podcast nahi mila — kaunsa podcast bajau, naam bolo."
-                                JarvisStateRepository.addChatMessage("Jarvis", line)
-                                persistChat()
+                                postChatLine(line)
                                 ActionResult(false, "PODCAST_PLAY(resume) -> nothing to resume")
                             } else {
                                 val launched = MediaSessionControl.playQuery(context, last)
                                 if (launched) {
                                     val line = "'$last' podcast dobara khol diya."
-                                    JarvisStateRepository.addChatMessage("Jarvis", line)
-                                    persistChat()
+                                    postChatLine(line)
                                     ActionResult(true, "PODCAST_PLAY(resume) -> reopened '$last'")
                                 } else {
                                     val line = "'$last' kholne ke liye phone me koi podcast/music app nahi mili."
-                                    JarvisStateRepository.addChatMessage("Jarvis", line)
-                                    persistChat()
+                                    postChatLine(line)
                                     ActionResult(false, "PODCAST_PLAY(resume) -> no app handles the search")
                                 }
                             }
@@ -17838,13 +18050,11 @@ class JarvisAgentEngine(
                         if (launched) {
                             if (PodcastPolicy.isRememberableQuery(query)) prefs.lastPodcastQuery = query
                             val line = "'$query' podcast khol diya — tumhara podcast app chalega."
-                            JarvisStateRepository.addChatMessage("Jarvis", line)
-                            persistChat()
+                            postChatLine(line)
                             ActionResult(true, "PODCAST_PLAY('$query') -> podcast app search opened")
                         } else {
                             val line = "'$query' bajane ke liye phone me koi podcast/music app nahi mili."
-                            JarvisStateRepository.addChatMessage("Jarvis", line)
-                            persistChat()
+                            postChatLine(line)
                             ActionResult(false, "PODCAST_PLAY('$query') -> no app handles the search")
                         }
                     }
@@ -17852,15 +18062,13 @@ class JarvisAgentEngine(
                         val np = MediaSessionControl.nowPlaying(context)
                         if (np == null) {
                             val line = "Abhi kuch baj nahi raha hai."
-                            JarvisStateRepository.addChatMessage("Jarvis", line)
-                            persistChat()
+                            postChatLine(line)
                             ActionResult(false, "PODCAST_PLAY(WHAT_IS_PLAYING) -> nothing playing")
                         } else {
                             val who = if (np.artist.isNotBlank()) " — ${np.artist}" else ""
                             val state = if (np.isPlaying) "baj raha hai" else "ruka hua hai"
                             val line = "Abhi $state: ${np.title}$who"
-                            JarvisStateRepository.addChatMessage("Jarvis", line)
-                            persistChat()
+                            postChatLine(line)
                             ActionResult(true, "PODCAST_PLAY(WHAT_IS_PLAYING) -> ${np.title}$who ($state)")
                         }
                     }
@@ -17903,8 +18111,7 @@ class JarvisAgentEngine(
                             "Automations (${automations.size}):\n" +
                                 automations.joinToString("\n") { AutomationStore.describe(it, nowMs) }
                         }
-                        JarvisStateRepository.addChatMessage("Jarvis", line)
-                        persistChat()
+                        postChatLine(line)
                         ActionResult(true, "AUTOMATION(list) -> ${AutomationStore.list(context).size} automations")
                     }
                     "create" -> {
@@ -17936,8 +18143,7 @@ class JarvisAgentEngine(
                                     a.command.take(80)
                                 }
                                 val line = "Automation ban gayi — ${a.name} (${a.scheduleRaw}). $what $next"
-                                JarvisStateRepository.addChatMessage("Jarvis", line)
-                                persistChat()
+                                postChatLine(line)
                                 ActionResult(true, "AUTOMATION(create '${a.name}') -> scheduled")
                             }
                             is AutomationScheduler.ScheduleResult.Err -> {
@@ -17958,8 +18164,7 @@ class JarvisAgentEngine(
                                         } else {
                                             "${found.automation.name} band ho gayi — ab nahi chalegi."
                                         }
-                                        JarvisStateRepository.addChatMessage("Jarvis", line)
-                                        persistChat()
+                                        postChatLine(line)
                                         ActionResult(true, "AUTOMATION($op '${found.automation.name}') -> ok")
                                     }
                                     is AutomationScheduler.ScheduleResult.Err -> {
@@ -17972,14 +18177,12 @@ class JarvisAgentEngine(
                             is AutomationStore.NameResolution.Ambiguous -> {
                                 val names = found.matches.joinToString(", ") { it.name }
                                 val line = "Is naam se kai automations hain ($names) — poora naam bolo."
-                                JarvisStateRepository.addChatMessage("Jarvis", line)
-                                persistChat()
+                                postChatLine(line)
                                 ActionResult(false, "AUTOMATION($op) -> ambiguous name")
                             }
                             is AutomationStore.NameResolution.NotFound -> {
                                 val line = "Is naam ki koi automation nahi hai — Automation tab me list dekho."
-                                JarvisStateRepository.addChatMessage("Jarvis", line)
-                                persistChat()
+                                postChatLine(line)
                                 ActionResult(false, "AUTOMATION($op) -> not found")
                             }
                         }
@@ -17993,21 +18196,18 @@ class JarvisAgentEngine(
                                 } else {
                                     "${found.automation.name} hatayi nahi ja saki."
                                 }
-                                JarvisStateRepository.addChatMessage("Jarvis", line)
-                                persistChat()
+                                postChatLine(line)
                                 ActionResult(ok, "AUTOMATION(delete '${found.automation.name}') -> $ok")
                             }
                             is AutomationStore.NameResolution.Ambiguous -> {
                                 val names = found.matches.joinToString(", ") { it.name }
                                 val line = "Is naam se kai automations hain ($names) — poora naam bolo."
-                                JarvisStateRepository.addChatMessage("Jarvis", line)
-                                persistChat()
+                                postChatLine(line)
                                 ActionResult(false, "AUTOMATION(delete) -> ambiguous name")
                             }
                             is AutomationStore.NameResolution.NotFound -> {
                                 val line = "Is naam ki koi automation nahi hai — Automation tab me list dekho."
-                                JarvisStateRepository.addChatMessage("Jarvis", line)
-                                persistChat()
+                                postChatLine(line)
                                 ActionResult(false, "AUTOMATION(delete) -> not found")
                             }
                         }
@@ -18017,21 +18217,18 @@ class JarvisAgentEngine(
                             is AutomationStore.NameResolution.Found -> {
                                 scope.launch { runAutomation(found.automation.id) }
                                 val line = "${found.automation.name} abhi chala raha hoon."
-                                JarvisStateRepository.addChatMessage("Jarvis", line)
-                                persistChat()
+                                postChatLine(line)
                                 ActionResult(true, "AUTOMATION(run '${found.automation.name}') -> started")
                             }
                             is AutomationStore.NameResolution.Ambiguous -> {
                                 val names = found.matches.joinToString(", ") { it.name }
                                 val line = "Is naam se kai automations hain ($names) — poora naam bolo."
-                                JarvisStateRepository.addChatMessage("Jarvis", line)
-                                persistChat()
+                                postChatLine(line)
                                 ActionResult(false, "AUTOMATION(run) -> ambiguous name")
                             }
                             is AutomationStore.NameResolution.NotFound -> {
                                 val line = "Is naam ki koi automation nahi hai — Automation tab me list dekho."
-                                JarvisStateRepository.addChatMessage("Jarvis", line)
-                                persistChat()
+                                postChatLine(line)
                                 ActionResult(false, "AUTOMATION(run) -> not found")
                             }
                         }
@@ -18071,8 +18268,7 @@ class JarvisAgentEngine(
                         BrainWork.VIDEO, names, gallery,
                         brainVideo.countMismatch) + " " +
                         FlowVideoPolicy.creditsLine()
-                    JarvisStateRepository.addChatMessage("Jarvis", line)
-                    persistChat()
+                    postChatLine(line)
                     ActionResult(true, "FLOW_VIDEO -> brain $names")
                 } else if (brainVideo != null) {
                     // G-10 dugna credit rok: Brain lane chala to purana
@@ -18091,8 +18287,7 @@ class JarvisAgentEngine(
                                 "Video ki file nahi aayi bhai — ban gayi ka daava nahi karunga."
                             }
                     }
-                    JarvisStateRepository.addChatMessage("Jarvis", line)
-                    persistChat()
+                    postChatLine(line)
                     ActionResult(false, "FLOW_VIDEO -> brain fail, browser fallback band (dugna credit rok)")
                 } else {
                 // Brain lane OFF hai tabhi purana browser rasta.
@@ -18101,8 +18296,7 @@ class JarvisAgentEngine(
                 )
                 if (!flowSession.alive) {
                     val line = FlowVideoPolicy.sessionMissingLine()
-                    JarvisStateRepository.addChatMessage("Jarvis", line)
-                    persistChat()
+                    postChatLine(line)
                     ActionResult(
                         false,
                         "FLOW_VIDEO -> no Flow session (vault try: ${flowSession.outcome})"
@@ -18114,8 +18308,7 @@ class JarvisAgentEngine(
                     } else {
                         val line = "Video ban gayi — ${videoFile.name} (Downloads/Jarvis). " +
                             FlowVideoPolicy.creditsLine()
-                        JarvisStateRepository.addChatMessage("Jarvis", line)
-                        persistChat()
+                        postChatLine(line)
                         ActionResult(true, "FLOW_VIDEO -> ${videoFile.name}")
                     }
                 }
@@ -18141,16 +18334,14 @@ class JarvisAgentEngine(
                     val videoFile = File(d.filePath)
                     if (!videoFile.isFile) {
                         val line = "Video file nahi mili — ${d.filePath} check karo."
-                        JarvisStateRepository.addChatMessage("Jarvis", line)
-                        persistChat()
+                        postChatLine(line)
                         ActionResult(false, "POST_SOCIAL -> video file missing")
                     } else {
                         val ok = postVideoToPlatforms(videoFile, platforms, d.postCaption)
                         val names = platforms.joinToString(", ") { SocialPostPolicy.displayName(it) }
                         val line = if (ok) "Post ho gayi — $names." else
                             "Post poori nahi hui — jo platform reh gaya, wo chat me hai."
-                        JarvisStateRepository.addChatMessage("Jarvis", line)
-                        persistChat()
+                        postChatLine(line)
                         ActionResult(ok, "POST_SOCIAL($names) -> $ok")
                     }
                 }
@@ -18172,8 +18363,7 @@ class JarvisAgentEngine(
                     val link = UpiPaymentPolicy.buildUpiLink(d.upiPayee, d.upiAmount)
                     if (link == null) {
                         val line = "UPI ID ya amount theek nahi laga — '${d.upiPayee.take(40)}' ko ₹$amountText bhejne ke liye sahi UPI ID do."
-                        JarvisStateRepository.addChatMessage("Jarvis", line)
-                        persistChat()
+                        postChatLine(line)
                         ActionResult(false, "UPI_HELPER(pay) -> invalid payee/amount")
                     } else {
                         runCatching {
@@ -18184,8 +18374,7 @@ class JarvisAgentEngine(
                             )
                         }
                         val line = "UPI app khol diya — ${d.upiPayee} ko ₹$amountText bhejne ke liye wahan confirm karo. Jarvis payment poora nahi karta, PIN nahi daalta."
-                        JarvisStateRepository.addChatMessage("Jarvis", line)
-                        persistChat()
+                        postChatLine(line)
                         ActionResult(true, "UPI_HELPER(pay ${d.upiPayee} ₹$amountText) -> intent launched")
                     }
                 } else {
@@ -18194,8 +18383,7 @@ class JarvisAgentEngine(
                             JarvisStateRepository.PermissionKind.SMS
                         )
                         val line = "Bank SMS padhne ke liye SMS permission chahiye — upar permission maangi hai, allow karo to dobara poochho."
-                        JarvisStateRepository.addChatMessage("Jarvis", line)
-                        persistChat()
+                        postChatLine(line)
                         ActionResult(false, "UPI_HELPER(spending) -> permission not granted, asked once")
                     } else {
                         val period = d.upiPeriod.lowercase()
@@ -18215,8 +18403,7 @@ class JarvisAgentEngine(
                         val line = UpiSmsPolicy.formatSummary(
                             UpiSmsPolicy.summarize(entries), period
                         )
-                        JarvisStateRepository.addChatMessage("Jarvis", line)
-                        persistChat()
+                        postChatLine(line)
                         ActionResult(true, "UPI_HELPER(spending/$period) -> $line")
                     }
                 }
@@ -18281,16 +18468,14 @@ class JarvisAgentEngine(
                 }.getOrNull()
                 if (file == null) {
                     val line = "Export nahi bana — storage me likh nahi paya."
-                    JarvisStateRepository.addChatMessage("Jarvis", line)
-                    persistChat()
+                    postChatLine(line)
                     ActionResult(false, "CHAT_EXPORT($fmt/$scope) -> write failed")
                 } else {
                     JarvisStateRepository.setPendingAgentExport(
                         JarvisStateRepository.AgentExport(file.absolutePath, file.name)
                     )
                     val line = "Export taiyaar hai: ${file.name} (${bytes.size / 1024} KB). Command tab se Share ya Save karo."
-                    JarvisStateRepository.addChatMessage("Jarvis", line)
-                    persistChat()
+                    postChatLine(line)
                     ActionResult(true, "CHAT_EXPORT($fmt/$scope) -> ${file.name}")
                 }
             }
@@ -18315,16 +18500,14 @@ class JarvisAgentEngine(
                         } else {
                             "Routines:\n" + routines.joinToString("\n") { RoutineStore.listLine(it) }
                         }
-                        JarvisStateRepository.addChatMessage("Jarvis", line)
-                        persistChat()
+                        postChatLine(line)
                         ActionResult(true, "ROUTINE(list) -> ${routines.size} routines")
                     }
                     "RUN" -> {
                         val routine = findRoutineByName(d.routineName)
                         if (routine == null) {
                             val line = "'${d.routineName.take(60)}' naam ki koi routine nahi mili."
-                            JarvisStateRepository.addChatMessage("Jarvis", line)
-                            persistChat()
+                            postChatLine(line)
                             ActionResult(false, "ROUTINE(run) -> not found")
                         } else {
                             runRoutine(routine.id)
@@ -18335,8 +18518,7 @@ class JarvisAgentEngine(
                         val routine = findRoutineByName(d.routineName)
                         if (routine == null) {
                             val line = "'${d.routineName.take(60)}' naam ki koi routine nahi mili."
-                            JarvisStateRepository.addChatMessage("Jarvis", line)
-                            persistChat()
+                            postChatLine(line)
                             ActionResult(false, "ROUTINE(stop) -> not found")
                         } else {
                             RoutineScheduler.disarm(context, routine)
@@ -18345,8 +18527,7 @@ class JarvisAgentEngine(
                             }
                             RoutineStore.save(context, routines)
                             val line = "Routine '${routine.name}' band kar di — ab nahi chalegi. Dobara chalani ho to 'run karo' bolo."
-                            JarvisStateRepository.addChatMessage("Jarvis", line)
-                            persistChat()
+                            postChatLine(line)
                             ActionResult(true, "ROUTINE(stop '${routine.name}') -> disabled")
                         }
                     }
@@ -18354,15 +18535,13 @@ class JarvisAgentEngine(
                         val routine = findRoutineByName(d.routineName)
                         if (routine == null) {
                             val line = "'${d.routineName.take(60)}' naam ki koi routine nahi mili."
-                            JarvisStateRepository.addChatMessage("Jarvis", line)
-                            persistChat()
+                            postChatLine(line)
                             ActionResult(false, "ROUTINE(delete) -> not found")
                         } else {
                             RoutineScheduler.disarm(context, routine)
                             RoutineStore.save(context, RoutineStore.load(context).filterNot { it.id == routine.id })
                             val line = "Routine '${routine.name}' delete kar di."
-                            JarvisStateRepository.addChatMessage("Jarvis", line)
-                            persistChat()
+                            postChatLine(line)
                             ActionResult(true, "ROUTINE(delete '${routine.name}') -> deleted")
                         }
                     }
@@ -18386,15 +18565,13 @@ class JarvisAgentEngine(
                                 val address = prefs.addressName
                                 if (address.isBlank()) {
                                     val line = "Ghar ki location ke liye pehle apna address save karo (Settings me), ya coordinates do — jaise 'location 25.6,85.1 200 enter'."
-                                    JarvisStateRepository.addChatMessage("Jarvis", line)
-                                    persistChat()
+                                    postChatLine(line)
                                     ActionResult(false, "ROUTINE(create) -> home address not saved")
                                 } else {
                                     val resolved = geocodeAddress(address)
                                     if (resolved == null) {
                                         val line = "'$address' map par nahi mila — address dobara do ya coordinates do."
-                                        JarvisStateRepository.addChatMessage("Jarvis", line)
-                                        persistChat()
+                                        postChatLine(line)
                                         ActionResult(false, "ROUTINE(create) -> home geocode failed")
                                     } else {
                                         lat = resolved.first
@@ -18423,8 +18600,7 @@ class JarvisAgentEngine(
                 )
                 if (!NavigationPolicy.isValidDestination(destination)) {
                     val line = "Kahan ka rasta chahiye? Jagah ka naam do — jaise 'Patna Junction'."
-                    JarvisStateRepository.addChatMessage("Jarvis", line)
-                    persistChat()
+                    postChatLine(line)
                     ActionResult(false, "NAVIGATE_MAPS -> destination blank/invalid")
                 } else {
                     val mapsInstalled = runCatching {
@@ -18445,13 +18621,11 @@ class JarvisAgentEngine(
                     }.getOrDefault(false)
                     if (!launched) {
                         val line = "Maps khol nahi paya — '$destination' ka rasta dikhane me fail hua."
-                        JarvisStateRepository.addChatMessage("Jarvis", line)
-                        persistChat()
+                        postChatLine(line)
                         ActionResult(false, "NAVIGATE_MAPS($destination/$mode) -> launch failed")
                     } else {
                         val line = NavigationPolicy.launchedLine(destination, mode, mapsInstalled)
-                        JarvisStateRepository.addChatMessage("Jarvis", line)
-                        persistChat()
+                        postChatLine(line)
                         ActionResult(true, "NAVIGATE_MAPS($destination/$mode) -> launched")
                     }
                 }
@@ -18484,8 +18658,7 @@ class JarvisAgentEngine(
                     val line = BrainMediaPolicy.mediaLine(
                         BrainWork.IMAGE, names, gallery,
                         brainImage.countMismatch)
-                    JarvisStateRepository.addChatMessage("Jarvis", line)
-                    persistChat()
+                    postChatLine(line)
                     ActionResult(true, "GENERATE_IMAGE -> brain $names")
                 } else if (brainImage is BrainOutcome.Failure &&
                     brainImage.code in setOf("human_required", "kill_switch")) {
@@ -18515,8 +18688,7 @@ class JarvisAgentEngine(
                         } else {
                             "Image ban gayi par Gallery me save nahi ho payi — dobara poochho."
                         }
-                        JarvisStateRepository.addChatMessage("Jarvis", line)
-                        persistChat()
+                        postChatLine(line)
                         ActionResult(
                             saved != null,
                             "GENERATE_IMAGE -> ${saved ?: "save failed"}"
@@ -18541,26 +18713,22 @@ class JarvisAgentEngine(
                 )
                 if (!TranslatePolicy.isValidText(text)) {
                     val line = "Translate karne wala text do — 500 akshar se kam, jaise 'good morning'."
-                    JarvisStateRepository.addChatMessage("Jarvis", line)
-                    persistChat()
+                    postChatLine(line)
                     ActionResult(false, "TRANSLATE -> text blank/too long")
                 } else if (!TranslatePolicy.isValidPair(source, target)) {
                     val line = "Translation samajh nahi aaya — source aur target language sahi do (jaise 'hi' se 'en')."
-                    JarvisStateRepository.addChatMessage("Jarvis", line)
-                    persistChat()
+                    postChatLine(line)
                     ActionResult(false, "TRANSLATE($source->$target) -> invalid pair")
                 } else {
                     when (val result = TranslateClient(context).translate(text, source, target)) {
                         is TranslateClient.Result.Ok -> {
                             val line = TranslatePolicy.translatedLine(result.sourceUsed, target, result.translated)
-                            JarvisStateRepository.addChatMessage("Jarvis", line)
-                            persistChat()
+                            postChatLine(line)
                             ActionResult(true, "TRANSLATE(${result.sourceUsed}->$target) -> ok")
                         }
                         is TranslateClient.Result.ModelMissing -> {
                             val line = TranslatePolicy.modelMissingLine(result.target)
-                            JarvisStateRepository.addChatMessage("Jarvis", line)
-                            persistChat()
+                            postChatLine(line)
                             ActionResult(false, "TRANSLATE -> model missing: ${result.target}")
                         }
                         is TranslateClient.Result.Error -> {
@@ -18585,8 +18753,7 @@ class JarvisAgentEngine(
                 val token = AgentSecrets.get(context, AgentSecrets.KEY_HOME_ASSISTANT_TOKEN)
                 if (!SmartHomePolicy.isConfigured(url, token)) {
                     val line = SmartHomePolicy.notConfiguredLine()
-                    JarvisStateRepository.addChatMessage("Jarvis", line)
-                    persistChat()
+                    postChatLine(line)
                     ActionResult(false, "SMART_HOME -> not configured")
                 } else {
                     val entityQuery = d.smartHomeEntity.trim()
@@ -18605,16 +18772,14 @@ class JarvisAgentEngine(
                         )
                         if (entityId == null) {
                             val line = SmartHomePolicy.unknownDeviceLine(entityQuery)
-                            JarvisStateRepository.addChatMessage("Jarvis", line)
-                            persistChat()
+                            postChatLine(line)
                             ActionResult(false, "SMART_HOME -> unknown device: $entityQuery")
                         } else {
                             val domain = SmartHomePolicy.domainOf(entityId) ?: ""
                             when (val called = client.callService(domain, service, entityId, d.smartHomeValue)) {
                                 is HomeAssistantClient.ServiceResult.Ok -> {
                                     val line = SmartHomePolicy.doneLine(entityId, service, called.state)
-                                    JarvisStateRepository.addChatMessage("Jarvis", line)
-                                    persistChat()
+                                    postChatLine(line)
                                     ActionResult(true, "SMART_HOME($entityId/$service) -> ${called.state}")
                                 }
                                 is HomeAssistantClient.ServiceResult.Error -> {
@@ -18676,8 +18841,7 @@ class JarvisAgentEngine(
                             // Samajhdar P4: plain outcome line, no
                             // raw catalog id.
                             val line = "Ek tareeka 2 baar fail hua — use hata diya, ab wo suggest nahi karunga."
-                            JarvisStateRepository.addChatMessage("Jarvis", line)
-                            persistChat()
+                            postChatLine(line)
                         }
                     }
                 }
@@ -18759,8 +18923,7 @@ class JarvisAgentEngine(
                     val tabView = JarvisBackgroundBrowser.activeTabDWebView(context)
                     if (tabView == null) {
                         val line = "Screen padhne ke liye Accessibility chahiye — Settings me Jarvis Accessibility ON karo, phir dobara bolo. (Browser tab khula hota to use padh sakta tha.)"
-                        JarvisStateRepository.addChatMessage("Jarvis", line)
-                        persistChat()
+                        postChatLine(line)
                         ActionResult(false, "SHOW_SCREEN -> Accessibility off, no browser tab")
                     } else {
                         // 1.68.0 (§8.2): the browser-tab capture
@@ -18790,22 +18953,19 @@ class JarvisAgentEngine(
                             ocr == null -> {
                                 JarvisStateRepository.setScreenFrame(null)
                                 val line = "Browser tab padh nahi paya — screenshot nahi mila."
-                                JarvisStateRepository.addChatMessage("Jarvis", line)
-                                persistChat()
+                                postChatLine(line)
                                 ActionResult(false, "SHOW_SCREEN -> browser tab capture failed")
                             }
                             ocr.excludedKind != null -> {
                                 JarvisStateRepository.setScreenFrame(null)
                                 val line = "Ye screen nahi padh sakta — OTP/banking/password wali screen hai."
-                                JarvisStateRepository.addChatMessage("Jarvis", line)
-                                persistChat()
+                                postChatLine(line)
                                 ActionResult(false, "SHOW_SCREEN -> excluded (${ocr.excludedKind})")
                             }
                             ocr.text.isBlank() -> {
                                 JarvisStateRepository.setScreenFrame(null)
                                 val line = "Browser tab khali dikh raha hai — kuch padhne layak nahi mila."
-                                JarvisStateRepository.addChatMessage("Jarvis", line)
-                                persistChat()
+                                postChatLine(line)
                                 ActionResult(false, "SHOW_SCREEN -> empty browser tab")
                             }
                             else -> {
@@ -18830,8 +18990,7 @@ class JarvisAgentEngine(
                                 val text = ocr.text.take(1000)
                                 val tail = if (ocr.text.length > 1000) " …aur ${ocr.text.length - 1000} chars." else ""
                                 val line = "Screen par ye dikh raha hai:\n$text$tail"
-                                JarvisStateRepository.addChatMessage("Jarvis", line)
-                                persistChat()
+                                postChatLine(line)
                                 ActionResult(true, "SHOW_SCREEN -> ${ocr.text.length} chars from browser tab (BrowserVision fallback)")
                             }
                         }
@@ -18845,8 +19004,7 @@ class JarvisAgentEngine(
                     when {
                         frame == null -> {
                             val line = "Screen padh nahi paya — screenshot nahi mila."
-                            JarvisStateRepository.addChatMessage("Jarvis", line)
-                            persistChat()
+                            postChatLine(line)
                             ActionResult(false, "SHOW_SCREEN -> no frame")
                         }
                         frame.excluded -> {
@@ -18854,14 +19012,12 @@ class JarvisAgentEngine(
                             // the text is EMPTY by design; never
                             // leak it, never guess it.
                             val line = "Ye screen nahi padh sakta — OTP/banking/password wali screen hai."
-                            JarvisStateRepository.addChatMessage("Jarvis", line)
-                            persistChat()
+                            postChatLine(line)
                             ActionResult(false, "SHOW_SCREEN -> excluded (${frame.screenKind})")
                         }
                         frame.text.isBlank() -> {
                             val line = "Screen khali dikh raha hai — kuch padhne layak nahi mila."
-                            JarvisStateRepository.addChatMessage("Jarvis", line)
-                            persistChat()
+                            postChatLine(line)
                             ActionResult(false, "SHOW_SCREEN -> empty screen")
                         }
                         else -> {
@@ -18869,8 +19025,7 @@ class JarvisAgentEngine(
                             val text = frame.text.take(1000)
                             val tail = if (frame.text.length > 1000) " …aur ${frame.text.length - 1000} chars." else ""
                             val line = "Screen par ye dikh raha hai:\n$text$tail"
-                            JarvisStateRepository.addChatMessage("Jarvis", line)
-                            persistChat()
+                            postChatLine(line)
                             ActionResult(true, "SHOW_SCREEN -> ${frame.text.length} chars from ${frame.packageName}")
                         }
                     }
@@ -18890,8 +19045,7 @@ class JarvisAgentEngine(
                     else -> FileToolRunner.installApk(d.filePath)
                 }
                 val line = result.getOrElse { e -> e.message ?: "File kaam nahi hua." }
-                JarvisStateRepository.addChatMessage("Jarvis", line)
-                persistChat()
+                postChatLine(line)
                 ActionResult(
                     result.isSuccess,
                     "${d.action}('${d.filePath}') -> ${if (result.isSuccess) "ok" else "fail: ${line.take(120)}"}"

@@ -439,16 +439,6 @@ object VoiceResearch {
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-    fun recordLatency(context: Context, sample: LatencySample) {
-        if (!sample.valid) return
-        val all = (listLatency(context) + sample).takeLast(100)
-        val arr = JSONArray()
-        for (s in all) arr.put(JSONObject().apply {
-            put("t", s.turnEndMs); put("k", s.firstTokenMs); put("a", s.firstAudioMs)
-        })
-        prefs(context).edit().putString("latency", arr.toString()).commit()
-    }
-
     fun listLatency(context: Context): List<LatencySample> {
         val raw = prefs(context).getString("latency", null) ?: return emptyList()
         val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()

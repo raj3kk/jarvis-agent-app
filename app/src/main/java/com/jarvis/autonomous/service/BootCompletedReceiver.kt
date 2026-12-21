@@ -19,45 +19,22 @@ import com.jarvis.autonomous.shizuku.ShizukuManager
  * daava kabhi nahi.
  */
 internal object Boot245 {
-    const val RESTORE_TIMEOUT_MS: Long = 8_000L
+    /** Checker B-N1: nested 8s timeout hat chuka hai,
+     *  isliye ghula timeout/fail wala jhooth naam
+     *  gaya. Jawab na mile to asal wajah (exception
+     *  naam) ke saath sach line; timeout ka naam sirf
+     *  bahar wala kul-deadline BOOT_248_TIMEOUT deta hai. */
+    fun restoreSachLine(
+        result: String?,
+        wajah: String? = null
+    ): String =
+        result ?: ("Boot wireless restore jawab nahi " +
+            "mila (exception/fail: " +
+            (wajah?.takeIf { it.isNotBlank() }
+                ?: "wajah nahi mili") +
+            ") — safal daava nahi; peeche atki koshish " +
+            "rukne ki guarantee nahi (fail-closed sach).")
 
-    fun restoreSachLine(result: String?): String =
-        result ?: ("Boot wireless restore timeout/fail " +
-            "(${RESTORE_TIMEOUT_MS}ms) — jawab nahi mila, " +
-            "safal daava nahi; peeche atki koshish rukne " +
-            "ki guarantee nahi (fail-closed sach).")
-
-    /** 2.4.6 N4 jad: blocking socket/binder call ko
-     * withTimeoutOrNull nahi rok sakta. Kaam alag daemon
-     * thread par, boot thread sirf Future.get(timeout) —
-     * pending.finish() hamesha khidki ke andar. Worker
-     * atka reh sakta hai (daemon, process nahi rokta);
-     * sach line me ye likha hai, jhootha "band" nahi. */
-    fun <T> runWithTimeout246(
-        timeoutMs: Long,
-        block: () -> T
-    ): T? {
-        val exec = java.util.concurrent.Executors
-            .newSingleThreadExecutor { r ->
-                Thread(r, "boot-restore-246")
-                    .apply { isDaemon = true }
-            }
-        return try {
-            exec.submit(
-                java.util.concurrent.Callable { block() }
-            ).get(
-                timeoutMs,
-                java.util.concurrent.TimeUnit.MILLISECONDS
-            )
-        } catch (e: InterruptedException) {
-            Thread.currentThread().interrupt()
-            null
-        } catch (e: Exception) {
-            null
-        } finally {
-            exec.shutdownNow()
-        }
-    }
 }
 
 class BootCompletedReceiver : BroadcastReceiver() {
@@ -76,6 +53,9 @@ class BootCompletedReceiver : BroadcastReceiver() {
      * change here, only the documented degradation path.
      */
     override fun onReceive(context: Context, intent: Intent?) {
+        // 2.4.8 N4: kul deadline yahi se — sync kaam bhi
+        // budget me gina jayega, bg thread me ghadi dobara nahi.
+        val shuruMs248 = android.os.SystemClock.elapsedRealtime()
         val action = intent?.action ?: return
         // 1.28.5 (NS-5): MY_PACKAGE_REPLACED — Android kills the app
         // on every APK update, so the service is dead the moment the
@@ -130,7 +110,7 @@ class BootCompletedReceiver : BroadcastReceiver() {
             // by the manager within 25 s at most.
             // 2.4.7 N4: ek hi goAsync — Shizuku + watchdog
             // dono daemon worker par, pending ek baar finish.
-            bootEkGoAsync247(context)
+            bootEkGoAsync248(context, shuruMs248)
             // 1.65.0 (Phone Control): boot gains three best-effort
             // steps, all on a background thread, all honest on
             // failure — (a) the watchdog re-apply: when the grant
@@ -156,15 +136,21 @@ class BootCompletedReceiver : BroadcastReceiver() {
      * pending, dono kaam daemon thread par, kul deadline
      * 9s, finish ek hi baar finally me. Atka worker daemon
      * hai — process nahi rokta, sach line me likha hai. */
-    private fun bootEkGoAsync247(context: Context) {
+    private fun bootEkGoAsync248(context: Context, shuruMs: Long) {
         val pending = goAsync()
         Thread {
             val exec = java.util.concurrent.Executors
                 .newFixedThreadPool(2) { r ->
-                    Thread(r, "boot-247")
+                    Thread(r, "boot-248")
                         .apply { isDaemon = true }
                 }
             try {
+                // Checker B-N1 generation stamp: is boot
+                // ki pehchan shuruMs hai; der-se-poora
+                // worker apni line me yahi gen likhega,
+                // taaki TIMEOUT ke baad chupke hua kaam
+                // pehchana jaye (takraav sach dikhe).
+                val generation248 = shuruMs
                 val shizuku = exec.submit(
                     java.util.concurrent.Callable {
                         val line = ShizukuManager
@@ -173,42 +159,113 @@ class BootCompletedReceiver : BroadcastReceiver() {
                             .JarvisStateRepository
                             .addDiagnostic(
                                 "shizuku", "BOOT_GUARD", line)
+                        if (com.jarvis.autonomous.agent
+                                .Cycle248Policy.bootDerHai248(
+                                    shuruMs,
+                                    android.os.SystemClock
+                                        .elapsedRealtime())) {
+                            com.jarvis.autonomous.data
+                                .JarvisStateRepository
+                                .addDiagnostic(
+                                    "shizuku",
+                                    com.jarvis.autonomous
+                                        .agent.Cycle248Policy
+                                        .bootDerSePooraNaam248(
+                                            "SHIZUKU"),
+                                    "Boot SHIZUKU kaam kul " +
+                                        "8.5s khidki ke baad " +
+                                        "der se poora hua " +
+                                        "(gen=$generation248) " +
+                                        "— pehli TIMEOUT line " +
+                                        "ke baad ye side-" +
+                                        "effect laga hai.")
+                        }
                         true
                     })
                 val watchdog = exec.submit(
                     java.util.concurrent.Callable {
-                        reapplyWatchdogAndHelperOnBoot(context)
+                        reapplyWatchdogAndHelperOnBoot(
+                            context, shuruMs)
                         true
                     })
-                val deadline = System.currentTimeMillis() +
-                    9_000L
-                for (f in listOf(shizuku, watchdog)) {
-                    val bacha = deadline -
-                        System.currentTimeMillis()
-                    val ok = if (bacha <= 0) null else
-                        runCatching {
+                for ((kaamNaam, f) in listOf(
+                    "SHIZUKU" to shizuku,
+                    "WATCHDOG" to watchdog)) {
+                    val bacha = com.jarvis.autonomous.agent
+                        .Cycle248Policy.bootBachaMs248(
+                            shuruMs,
+                            android.os.SystemClock
+                                .elapsedRealtime())
+                    val natija = try {
+                        // Checker B-N1: bacha khatm par bhi
+                        // poora ho chuka worker TIMEOUT nahi
+                        // payega — isDone pehle, asal natija
+                        // (OK/FAIL) wahi se.
+                        if (f.isDone) {
+                            f.get()
+                            com.jarvis.autonomous.agent
+                                .Cycle248Policy.BootNatija248
+                                .OK to null
+                        } else if (bacha <= 0L) {
+                            com.jarvis.autonomous.agent
+                                .Cycle248Policy.BootNatija248
+                                .TIMEOUT to null
+                        } else {
                             f.get(bacha,
                                 java.util.concurrent
                                     .TimeUnit.MILLISECONDS)
-                        }.getOrNull()
-                    if (ok == null) {
+                            com.jarvis.autonomous.agent
+                                .Cycle248Policy.BootNatija248
+                                .OK to null
+                        }
+                    } catch (e: java.util.concurrent
+                        .TimeoutException) {
+                        com.jarvis.autonomous.agent
+                            .Cycle248Policy.BootNatija248
+                            .TIMEOUT to e
+                    } catch (e: java.util.concurrent
+                        .ExecutionException) {
+                        com.jarvis.autonomous.agent
+                            .Cycle248Policy.BootNatija248
+                            .FAIL to (e.cause ?: e)
+                    } catch (e: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        com.jarvis.autonomous.agent
+                            .Cycle248Policy.BootNatija248
+                            .RUKA to e
+                    }
+                    if (natija.first != com.jarvis.autonomous
+                            .agent.Cycle248Policy
+                            .BootNatija248.OK) {
                         com.jarvis.autonomous.data
                             .JarvisStateRepository
                             .addDiagnostic(
                                 "phone-control",
-                                "BOOT_247_TIMEOUT",
-                                "Boot kaam 9s khidki me poora " +
-                                    "nahi hua — peeche atki " +
-                                    "koshish rukne ki " +
-                                    "guarantee nahi " +
-                                    "(fail-closed sach).")
+                                com.jarvis.autonomous.agent
+                                    .Cycle248Policy
+                                    .bootDiagnosticNaam248(
+                                        natija.first, kaamNaam),
+                                "Boot $kaamNaam kaam kul " +
+                                    "8.5s khidki (onReceive " +
+                                    "se, gen=$generation248) " +
+                                    "me poora nahi: " +
+                                    com.jarvis.autonomous
+                                        .agent.Cycle248Policy
+                                        .bootWajah248(
+                                            natija.second) +
+                                    " — atka worker der se " +
+                                    "poora ho sakta hai, " +
+                                    "rukne ki guarantee nahi " +
+                                    "(partial sach).")
                     }
                 }
             } catch (e: Exception) {
                 com.jarvis.autonomous.data
                     .JarvisStateRepository.addDiagnostic(
-                        "phone-control", "BOOT_247_FAIL",
-                        "Boot kaam fail: ${e.message}")
+                        "phone-control", "BOOT_248_FAIL_SETUP",
+                        "Boot kaam fail: " +
+                            com.jarvis.autonomous.agent
+                                .Cycle248Policy.bootWajah248(e))
             } finally {
                 exec.shutdownNow()
                 pending.finish()
@@ -222,14 +279,20 @@ class BootCompletedReceiver : BroadcastReceiver() {
      * must return fast); every step is best-effort and reports
      * its real result as a diagnostic.
      */
-    private fun reapplyWatchdogAndHelperOnBoot(context: Context) {
-            try {
+    private fun reapplyWatchdogAndHelperOnBoot(
+        context: Context, shuruMs248: Long
+    ) {
+            // Checker B-N1: exception yahan nigla nahi
+            // jayega — Callable se bahar jayega taaki
+            // BOOT_248_FAIL_WATCHDOG asal naam aaye
+            // (pehle ye naam dead tha, har exception
+            // "timeout/fail" ghula naam pata tha).
+            val bootNatija248 = runCatching {
                 // 2.4.6 N4: poora (a)+(b) daemon worker par,
                 // boot thread sirf Future.get — blocking call
                 // atke tab bhi pending.finish() khidki me.
-                val bootDone246 = Boot245.runWithTimeout246(
-                    Boot245.RESTORE_TIMEOUT_MS
-                ) {
+                // 2.4.8: nested 8s timeout hata — ek hi kul
+                // deadline bahar wale pool par hai.
                 val prefs = JarvisPreferences(context)
                 val phoneState = com.jarvis.autonomous.data.PhoneControlStore.load(context)
                 // (a) Watchdog re-apply — only when the grant is
@@ -298,19 +361,37 @@ class BootCompletedReceiver : BroadcastReceiver() {
                     )
                 }
                 true
-                }
-                if (bootDone246 == null) {
-                    com.jarvis.autonomous.data
-                        .JarvisStateRepository.addDiagnostic(
+            }
+            val der248 = com.jarvis.autonomous.agent
+                .Cycle248Policy.bootDerHai248(
+                    shuruMs248,
+                    android.os.SystemClock.elapsedRealtime())
+            if (der248) {
+                com.jarvis.autonomous.data
+                    .JarvisStateRepository.addDiagnostic(
+                        "phone-control",
+                        com.jarvis.autonomous.agent
+                            .Cycle248Policy
+                            .bootDerSePooraNaam248("WATCHDOG"),
+                        "Boot WATCHDOG kaam kul 8.5s " +
+                            "khidki ke baad der se " +
+                            (if (bootNatija248.isSuccess)
+                                "poora hua" else "fail hua") +
+                            " (gen=$shuruMs248) — pehli " +
+                            "TIMEOUT line ke baad ye " +
+                            "side-effect laga hai.")
+            }
+            bootNatija248.getOrElse { e ->
+                com.jarvis.autonomous.data
+                    .JarvisStateRepository.addDiagnostic(
                         "phone-control", "BOOT_RESTORE",
                         "Boot wireless restore: " +
-                            Boot245.restoreSachLine(null))
-                }
-            } catch (e: Exception) {
-                com.jarvis.autonomous.data.JarvisStateRepository.addDiagnostic(
-                    "phone-control", "BOOT_RESTORE_FAIL",
-                    "Boot restore fail: ${e.message}"
-                )
+                            Boot245.restoreSachLine(
+                                null,
+                                com.jarvis.autonomous.agent
+                                    .Cycle248Policy
+                                    .bootWajah248(e)))
+                throw e
             }
     }
 

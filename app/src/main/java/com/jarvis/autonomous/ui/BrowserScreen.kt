@@ -191,7 +191,6 @@ import kotlinx.coroutines.withTimeoutOrNull
 // Shared WebView engine (background mode + foreground screen share it)
 // ---------------------------------------------------------------------------
 
-
 /**
  * Retained, headless-capable browser engine.
  *
@@ -214,7 +213,6 @@ import kotlinx.coroutines.withTimeoutOrNull
  * the user watches Jarvis work live in the Browser tab.
  */
 object JarvisBackgroundBrowser {
-
 
     // -- R3.4: browser tabs (max 5) -------------------------------------
     // Each tab owns its own DWebView (a WebView subclass — the
@@ -1191,22 +1189,6 @@ object JarvisBackgroundBrowser {
     }
 
     /**
-     * 1.36.13 (vc 95) — VISION: a base64 JPEG of the tab's current
-     * page for the agent's sense round (the agent SEES the page —
-     * no Accessibility). The capture lays a background tab out to
-     * the vision viewport first (it has no size until then) and
-     * returns null when the tab never rendered — the driver falls
-     * back to text-only. In-memory only: the frame is never written
-     * to disk, never to the Store, never synced, never in chat,
-     * never spoken. Best-effort by design — callers never fail a
-     * sense round on it.
-     */
-    suspend fun captureTabVision(tabId: String): String? {
-        val tab = tabs.firstOrNull { it.id == tabId } ?: return null
-        return runCatching { BrowserVision.capture(tab.webView) }.getOrNull()
-    }
-
-    /**
      * 1.41.0 (vc 106) — SoM: the tab's interactable elements,
      * numbered (BrowserVision.SOM_JS). Returns an empty list when
      * the tab is gone or the inventory cannot be read — the sense
@@ -1289,7 +1271,6 @@ object JarvisBackgroundBrowser {
     // Captcha kabhi khud solve nahi hoga (opt-in bhi nahi) —
     // visible card/HUD me user khud solve karega, session
     // yaad rahega. Neeche sirf detection + human card hai.
-
 
     /**
      * 2.1.2: challenge mila — auto-solve kabhi nahi. Human
@@ -1446,7 +1427,6 @@ object JarvisBackgroundBrowser {
             JarvisStateRepository.setCaptchaAssist(current.copy(status = CaptchaStatus.ABORTED))
         }
     }
-
 
     /** Foreground tab registers its callbacks; tab dispose clears them. */
     fun setForegroundCallbacks(callbacks: ForegroundCallbacks?) {
@@ -1731,7 +1711,6 @@ object JarvisBackgroundBrowser {
         pendingScrollRestores.clear()
     }
 
-
     /**
      * Returns the URL of a browse that was still pending when the
      * process died, and clears the marker (single report — it must not
@@ -1898,21 +1877,6 @@ object JarvisBackgroundBrowser {
     }
     }
 
-    /**
-     * 1.33.0 — background search: same mutex / timeout / captcha
-     * handling as [browse], but the extraction pulls search-result
-     * cards (title/url/snippet) instead of only page text. The
-     * result's [BrowserPageResult.searchResultsJson] carries the
-     * raw JSON array; the engine ranks it and composes the answer.
-     */
-    suspend fun browseSearch(
-        context: Context,
-        rawUrl: String,
-        timeoutMs: Long = 30_000L,
-        // 1.34.0 (multitask §1.1): the task's own background tab (null = active tab, old path).
-        tabId: String? = null
-    ): BrowserPageResult = browse(context, rawUrl, timeoutMs, searchMode = true, tabId = tabId)
-
     private suspend fun loadAndExtract(url: String, context: Context, searchMode: Boolean = false, tab: BrowserTab? = null): BrowserPageResult {
         val webView = tab?.webView ?: obtainWebView(context)
         val tabId = tab?.id ?: tabs.firstOrNull { it.webView == webView }?.id ?: ""
@@ -1935,7 +1899,6 @@ object JarvisBackgroundBrowser {
         }
         return deferred.await()
     }
-
 
     private fun startExtraction(webView: WebView, pending: PendingExtraction) {
         if (!pending.extractionStarted.compareAndSet(false, true)) return
@@ -2074,7 +2037,6 @@ object JarvisBackgroundBrowser {
             }
         }
     }
-
 
     // -- The single shared client (foreground + background dispatch) -----
 
@@ -4154,6 +4116,10 @@ private fun WebViewBrowserScreen(
     // do. A failure is surfaced in the chrome (step 2), never a
     // white area with no message.
     LaunchedEffect(createAttempt) {
+        // 2.4.8: restart par saved tabs wapas — restore caller
+        // pehle tha hi nahi, tabs persist hokar bhi gayab the.
+        // Idempotent: tabs pehle se hon to no-op.
+        runCatching { JarvisBackgroundBrowser.restoreTabsFromStore(context) }
         if (JarvisBackgroundBrowser.listTabs().isNotEmpty()) {
             browserPreparing = false
             browserCreateFailed = false

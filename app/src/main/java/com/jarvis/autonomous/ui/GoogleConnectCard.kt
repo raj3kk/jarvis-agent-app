@@ -68,7 +68,7 @@ import kotlinx.coroutines.launch
  * No tokens on the phone (the hub holds them encrypted in D1), no
  * client secret anywhere in the app, no WebView, no new Android
  * permission — the browser opens via the existing
- * openUrlOrDeepLink (ACTION_VIEW fallback when the accessibility
+ * BrowserUrlOpener (ACTION_VIEW fallback when the accessibility
  * service is not running). The hub must have GOOGLE_OAUTH_CLIENT_ID
  * + GOOGLE_OAUTH_CLIENT_SECRET set, otherwise status reports
  * "configure nahi hai" honestly instead of a fake Connect.

@@ -169,6 +169,4 @@ object RootFix235 {
         shouldRetrySpeak(terminal, alreadyRetried, spoken) &&
             !stopDropped
 
-    fun stopDropNote246(): String =
-        "STOP se ye line boli nahi gayi bhai, chat me hai."
 }

@@ -146,7 +146,18 @@ object GameLoopRunner237 {
             return false
         }
         val snap = runCatching { acc.captureScreenSnapshot() }.getOrNull()
-        if (sensitiveHai(snap, pointsPx)) {
+        // Checker C-M2: swipe/joystick beech sample bhi
+        // sensitive jaanch me (sirf endpoints nahi).
+        val sensitivePoints248 =
+            if (pointsPx.size == 2 &&
+                (action is GameLoopPolicy.GameAction.Swipe ||
+                    action is
+                        GameLoopPolicy.GameAction.Joystick))
+                GesturePlanPolicy.segmentSample248(
+                    pointsPx[0].first, pointsPx[0].second,
+                    pointsPx[1].first, pointsPx[1].second)
+            else pointsPx
+        if (sensitiveHai(snap, sensitivePoints248)) {
             sensitiveRuke++
             onLine("Paisa/sensitive jagah dikhi bhai — game tap " +
                 "nahi lagaya ($sensitiveRuke/3).")

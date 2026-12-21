@@ -1064,18 +1064,13 @@ fun AiBrainSettingsScreen(
                 prefs.autoAnnounceNotifications = autoAnnounceNotifs
                 prefs.confirmSensitiveActions = confirmSensitive
                 prefs.speakIntermediateSteps = speakIntermediate
-                prefs.swaraEnabled = swaraOn
+                // 2.4.8 S2: Swara Switch turant likhta hai;
+                // Save par dohra likhna hata (stale kuchal kinara).
                 // 2.3.1: stale toggle Save par wapas na likhe —
                 // sirf chhua gaya toggle hi default badle.
                 if (liveTouched) prefs.liveModeEnabled = liveOn
                 prefs.stepDelayMs = stepDelay.toLong()
                 onSettingsUpdated()
-                // 1.4.5 (item 6): the OFF card reads this flow —
-                // Save must publish it, or the card stays stale.
-                JarvisStateRepository.setSwaraEnabled(swaraOn)
-                // 1.4.12: Swara toggle-on reopens the latch
-                // (no-op when not latched or when OFF).
-                if (swaraOn) com.jarvis.autonomous.voice.AwaazTap240.latchSaaf("swara-toggle-on")
                 // 1.4.17: Live action ONLY when the toggle was
                 // actually touched in this composition — a stale
                 // remember value (e.g. Live stopped via the

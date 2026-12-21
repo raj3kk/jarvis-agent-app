@@ -793,10 +793,6 @@ class LlmClient(private val prefs: JarvisPreferences) {
 
     private fun brainAdapter(): BrainAdapter = JarvisBrain.adapter(prefs)
 
-    /** Guide S7 decide sahi API — automation faisla, human_se_pucho sach. */
-    suspend fun brainDecide(trigger: String, context: String): BrainOutcome =
-        brainAdapter().decide(trigger, context)
-
     private fun brainDiag(work: BrainWork, outcome: BrainOutcome) {
         runCatching {
             JarvisStateRepository.addDiagnostic(
@@ -2153,55 +2149,6 @@ class LlmClient(private val prefs: JarvisPreferences) {
     }
 
     /**
-     * 2.0.5: file sawal Brain lane se — guest me AI Mode guest
-     * (chatWithFilesGuest), login me chuna provider login.
-     * Fail par saaf Hinglish line, kabhi chup nahi.
-     */
-    suspend fun brainFileChat(
-        prompt: String,
-        files: List<Pair<String, ByteArray>>
-    ): String {
-        // 2.0.6 Auto: file ke saare raste khud; phir bhi fail aur
-        // key ho to BYOK fallback (text file ka content seedha),
-        // warna ek saaf line — kabhi chup nahi.
-        if (brainLane(BrainWork.FILE) == BrainLane.BRAIN) {
-            val outcome = brainAdapter().fileChat(prompt, files)
-            brainDiag(BrainWork.FILE, outcome)
-            if (outcome is BrainOutcome.Success && outcome.text.isNotBlank()) {
-                return outcome.text
-            }
-            if (prefs.apiKey.isBlank()) {
-                return (outcome as? BrainOutcome.Failure)?.line
-                    ?: "File ka jawab nahi aaya bhai — dobara poochho."
-            }
-        }
-        if (prefs.apiKey.isBlank()) {
-            return "File padhne ke liye Brain ON karo ya AI Brain me apni " +
-                "API key daal do bhai, phir dobara poochho."
-        }
-        val fileText = files.joinToString("\n\n") { (name, bytes) ->
-            val text = runCatching { String(bytes, Charsets.UTF_8) }.getOrDefault("")
-            val printable = text.count { it == '\n' || it == '\t' || !it.isISOControl() }
-            if (text.isNotBlank() && printable * 10 >= text.length * 9) {
-                "File: $name\n" + text.take(12_000)
-            } else {
-                "File: $name (binary file, text nahi padha ja saka)"
-            }
-        }
-        return runCatching {
-            researchCandidates(
-                prompt + "\n\n" + fileText, BrainWork.DETAILS, skipBrain = true
-            )
-        }.getOrElse {
-            "File ka jawab nahi aa paya bhai — dobara poochho."
-        }
-    }
-
-    /** 2.0.5: code likhna Brain lane se, fail par BYOK research fallback. */
-    suspend fun brainCode(prompt: String): String =
-        researchCandidates(prompt, BrainWork.CODE)
-
-    /**
      * 1.45.0 (M2) — LLM field extraction: free-form (name, value)
      * details the regex extractor missed, from document text. Called
      * only when the regex found nothing for a doc (TrainedIngestion /
@@ -2233,7 +2180,6 @@ class LlmClient(private val prefs: JarvisPreferences) {
             ?: return emptyList()
         return FieldExtractor.parseLlmFieldsJson(raw, sourceDocId)
     }
-
 
     /**
      * 1.76.0 (vc141 point 1) — Gemini structured intent router.
