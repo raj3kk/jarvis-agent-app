@@ -6,7 +6,7 @@ uninstall nahi. partial naam se, zero claim nahi.
 - Caller-dead vidhi pakki (tools/caller_dead_247.py):
   comment/string strip, ${} template caller asal, exclusion
   list script me, delete-naam list alag. Sach ginati
-  Tier-A 50 / test-only 212 (purani vidhi 230 jhooth thi —
+  Tier-A 48 / test-only 211 (purani vidhi 230 jhooth thi —
   string-template caller andha tha). Delete asal 4 naam:
   releaseClipboard, turantChale, quotaLine,
   reapplyOnBootAsync (+25s const). Baki 50 naam se partial.
@@ -26,7 +26,10 @@ uninstall nahi. partial naam se, zero claim nahi.
   pehle STOP phir chat. Engine 19316->19315 asal ghata
   move-only (ReplyTokens247/ApprovalKind247/isOnline247),
   MainActivity 3648->3593 header import chhant 55.
-  Swara facade kayam, file/hit ginati partial naam se.
+  Swara facade kayam, ginati 34 file/340 hit wahi —
+  asal kam nahi hua, partial naam se (code-hit target
+  agla cycle). Dusra executor SWIPE/MULTI/JOYSTICK path
+  fresh recheck partial naam se.
 - CI floor PREV_VC 183->196 sach gate.
 - download hosting user faisla baki, bina haan public
   nahi. Phone proof naam se baki: key khana, key dala

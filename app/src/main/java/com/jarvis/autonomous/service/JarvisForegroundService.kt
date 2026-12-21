@@ -648,6 +648,8 @@ class JarvisForegroundService : Service() {
                         fgsSpeakEpoch != epochAtEntry) {
                         speakStopDroppedAtMs246 =
                             System.currentTimeMillis()
+                        speakStopLineId247 =
+                            text.hashCode().toString()
                     }
                     bola246
                 } finally {
@@ -675,6 +677,8 @@ class JarvisForegroundService : Service() {
                         fgsSpeakEpoch != epochAtEntry) {
                         speakStopDroppedAtMs246 =
                             System.currentTimeMillis()
+                        speakStopLineId247 =
+                            text.hashCode().toString()
                     }
                     bola246
                 } finally {

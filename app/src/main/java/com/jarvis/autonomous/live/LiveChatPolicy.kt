@@ -167,5 +167,4 @@ object LiveChatPolicy {
     fun isValidChatId(id: String): Boolean =
         id.isNotBlank() && id.none { it.isWhitespace() }
 
-    /** Human quota line for the Live tab. */
 }

@@ -56,5 +56,4 @@ object ResourceScheduler {
         return state to false
     }
 
-    /** Release the clipboard lock (only the holder can release it). */
 }

@@ -32,7 +32,6 @@ EXCLUDE_NAMES = {
     "toString","hashCode","equals","copy","component1","component2",
     "component3","component4","component5","readResolve","writeReplace",
 }
-EXCLUDE_PREFIXES = ("get","set","is")  # property accessor shor — alag ginna
 EXCLUDE_ANNOTATIONS = ("@Composable","@JavascriptInterface","@Override",
                        "@OnClick","@Subscribe","@Keep")
 
@@ -41,7 +40,12 @@ def strip_kotlin(src):
     while i<n:
         if src.startswith('"""',i):
             j=src.find('"""',i+3); j=n if j<0 else j+3
-            out.append(' '*(j-i)); i=j
+            inner=src[i+3:max(i+3,j-3)]
+            kept=[]
+            for m in __import__('re').finditer(
+                    r'\$\{([^}]*)\}|\$([A-Za-z_]\w*)', inner):
+                kept.append(m.group(1) or m.group(2))
+            out.append(' '.join(kept).ljust(j-i)); i=j
         elif src.startswith('//',i):
             j=src.find('\n',i); j=n if j<0 else j
             out.append(' '*(j-i)); i=j
@@ -59,6 +63,12 @@ def strip_kotlin(src):
             while j<n:
                 if src[j]=='\\':
                     buf.append('  '); j+=2; continue
+                if q=='"' and src[j]=='$' and j+1<n and (src[j+1].isalpha() or src[j+1]=='_'):
+                    k=j+1
+                    while k<n and (src[k].isalnum() or src[k]=='_'):
+                        k+=1
+                    buf.append(' '+src[j+1:k]+' ')
+                    j=k; continue
                 if q=='"' and src.startswith('${',j):
                     depth=1; k=j+2
                     while k<n and depth:
