@@ -36,8 +36,6 @@ object NavigationPolicy {
     fun isValidDestination(destination: String): Boolean =
         destination.isNotBlank() && destination.trim().length <= 200
 
-    /** True when the mode is one of [MODES]. */
-    fun isValidMode(mode: String): Boolean = mode.trim().lowercase() in MODES
 
     private fun encode(value: String): String =
         URLEncoder.encode(value.trim(), Charsets.UTF_8.name()).replace("+", "%20")
@@ -57,9 +55,6 @@ object NavigationPolicy {
         "https://www.google.com/maps/dir/?api=1&destination=${encode(destination)}" +
             "&travelmode=${normalizeMode(mode)}"
 
-    /** The Maps search URL (no route — used when the destination is vague). */
-    fun googleMapsSearchUrl(destination: String): String =
-        "https://www.google.com/maps/search/?api=1&query=${encode(destination)}"
 
     /**
      * The OpenStreetMap fallback URL (browser): the directions

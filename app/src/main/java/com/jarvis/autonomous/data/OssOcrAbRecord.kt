@@ -30,8 +30,6 @@ data class OssOcrAbRecord(
     val imageLabel: String,
     val results: List<OssOcrAbEngineResult>
 ) {
-    fun mlKitText(): String =
-        results.firstOrNull { it.engine == OcrEngineKind.MLKIT }?.text.orEmpty()
 
     /** Human-readable card text (also what the COPY button copies). */
     fun formatForDisplay(): String {

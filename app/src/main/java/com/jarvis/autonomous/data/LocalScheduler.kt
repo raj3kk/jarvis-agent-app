@@ -289,9 +289,6 @@ object LocalScheduler {
         return true
     }
 
-    /** True when this exact firing was already claimed. */
-    fun hasFired(context: Context, jobId: String, triggerAtMs: Long): Boolean =
-        loadFiredKeys(context).containsKey(fireKeyFor(jobId.trim(), triggerAtMs))
 
     /**
      * Hub-vs-local double-fire guard (other half): the engine

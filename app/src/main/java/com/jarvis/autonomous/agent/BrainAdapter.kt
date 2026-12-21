@@ -115,6 +115,11 @@ class BrainAdapter(
     // (battery), stuck pehchan me adhiktam 5s extra
     // deri — partial naam se. Behaviour wahi.
     private val statusTickMs: Long = 1_000L,
+    // 2.4.6 checker: screen haalat injectable — default asal
+    // AppDekh241 (false = peeche, 5x antar battery sach);
+    // test foreground haalat declare kare, global leak nahi.
+    private val screenParHai: () -> Boolean =
+        { AppDekh241.screenParHai },
     private val sleeper: suspend (Long) -> Unit = { delay(it) },
     // 2.0.8 Brain Test: chosen provider/mode har attempt par live
     // dikhe (jod 06:48). Aam chat me null — switching chhupi rehti hai.
@@ -739,7 +744,7 @@ class BrainAdapter(
                         onProgress(WorkSupervisorPolicy.statusLine(
                             work, now - start, stuck, step))
                     }
-                    delay(if (AppDekh241.screenParHai)
+                    delay(if (screenParHai())
                         statusTickMs else statusTickMs * 5)
                 }
             }

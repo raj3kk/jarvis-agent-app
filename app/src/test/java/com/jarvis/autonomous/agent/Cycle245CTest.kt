@@ -217,11 +217,16 @@ class Cycle245CTest {
     @Test fun keyCardOriginWiringPin() {
         val main = main("ui/MainActivity.kt")
         // Settings button asal caller, origin set hota hai.
-        assertTrue(main.contains("onOpenKeyCard245 = {"))
-        assertTrue(main.contains(
-            "KeyCardOrigin245\n                            .originAfterOpen(selectedTab)"))
-        assertTrue(main.contains(
-            "TextButton(onClick = onOpenKeyCard245)"))
+        // 2.4.6: do caller (Settings + Home) — ginti pin,
+        // ek chupke gire to pakda jaye. Button apni file me.
+        assertEquals(2, main.split("onOpenKeyCard245 = {")
+            .size - 1)
+        assertEquals(2, main.split(
+            ".originAfterOpen(selectedTab)").size - 1)
+        assertTrue(main("ui/AiBrainSettingsScreen.kt")
+            .contains("TextButton(onClick = onOpenKeyCard245)"))
+        assertTrue(main("ui/JarvisHomeScreen.kt")
+            .contains("TextButton(onClick = onOpenKeyCard245)"))
         // Command par wapas button + Back origin pehle.
         assertTrue(main.contains(
             "KeyCardOrigin245.wapasLine(keyCardOrigin245)"))

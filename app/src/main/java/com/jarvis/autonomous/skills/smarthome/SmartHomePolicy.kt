@@ -29,8 +29,6 @@ object SmartHomePolicy {
     /** Normalise a service name (lowercase, trim). */
     fun normalizeService(service: String): String = service.trim().lowercase()
 
-    /** True when the entity string is usable: a valid entity id, or a non-blank friendly name to resolve. */
-    fun isValidEntity(entity: String): Boolean = entity.isNotBlank() && entity.trim().length <= 120
 
     /** True when the string is a well-formed Home Assistant entity id ("light.living_room"). */
     fun isEntityId(entity: String): Boolean = ENTITY_ID_REGEX.matches(entity.trim().lowercase())

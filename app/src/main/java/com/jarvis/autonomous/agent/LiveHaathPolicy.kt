@@ -117,22 +117,30 @@ object LiveHaathPolicy {
             freshPackage != snapshotPackage ||
             freshElementsEmpty != snapshotElementsEmpty
 
-    /** Canvas tap ka pura faisla: race + canvasTapAllowed. */
-    fun canvasTapFaisla245(
+    /** 2.4.6 canvas race jad: fresh sensitive asal jaanch.
+     * freshSensitive null (jaanch nahi hui) ya true = band;
+     * package unknown = band. Confirmed approval caller
+     * freshSensitive=false karke deta hai sirf tab jab
+     * ApprovalGate ne ijazat di ho. */
+    fun canvasTapFaisla246(
         gameMode: Boolean,
         elementsEmpty: Boolean,
         inBounds: Boolean,
-        sensitive: Boolean,
         snapshotPackage: String,
         freshPackage: String?,
-        freshElementsEmpty: Boolean?
+        freshElementsEmpty: Boolean?,
+        freshSensitive: Boolean?
     ): Boolean =
-        !snapshotBadla245(
-            snapshotPackage, elementsEmpty,
-            freshPackage, freshElementsEmpty
-        ) && canvasTapAllowed(
-            gameMode, elementsEmpty, inBounds, sensitive
-        )
+        freshSensitive == false &&
+            snapshotPackage != "unknown" &&
+            freshPackage != "unknown" &&
+            !snapshotBadla245(
+                snapshotPackage, elementsEmpty,
+                freshPackage, freshElementsEmpty
+            ) && canvasTapAllowed(
+                gameMode, elementsEmpty, inBounds,
+                sensitive = false
+            )
 
     /** Point ke neeche ke label me sabse chhota non-blank:
      * parent container blank ho aur baccha "Pay" ho to wahi

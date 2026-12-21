@@ -54,7 +54,6 @@ object PackageTrackingPolicy {
 
     private val BY_ID: Map<String, CarrierInfo> = CARRIERS.associateBy { it.id }
 
-    fun carrierById(id: String): CarrierInfo? = BY_ID[id]
 
     /** India Post / UPU S10: 2 letters + 9 digits + 2 letters (e.g. EE123456789IN). */
     private val S10_REGEX = Regex("\\b[A-Z]{2}[0-9]{9}[A-Z]{2}\\b")

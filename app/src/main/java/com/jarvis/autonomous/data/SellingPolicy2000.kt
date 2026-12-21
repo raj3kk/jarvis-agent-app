@@ -106,6 +106,19 @@ object SellingPolicy2000 {
                 "karo. Free plan aur 7-din Pro trial chalu hai."
         }
 
+    /** 2.4.6: poora gate (VPA+activation+launch), sirf VPA nahi.
+     * VPA set par gated ho to UTR line jhooth hoti — sach gated line. */
+    fun paymentLine246(
+        b: GmailDriveActivity.BillingReady?
+    ): String = when {
+        b == null -> paymentLine245(null)
+        GmailDriveActivity.canActivate(b) -> paymentLine(true)
+        !b.vpaConfigured -> paymentLine(false)
+        else -> "UPI set hai par payment abhi gated hai bhai — " +
+            "paisa mat bhejo, dashboard par haalat dekho. " +
+            "Free plan aur 7-din Pro trial chalu hai."
+    }
+
     val REFUND_LINE: String =
         "Refund: payment ke 7 din ke andar maango to UPI refund manual milta hai (admin approve karke bhejta hai). Duplicate payment poora wapas."
 

@@ -167,11 +167,6 @@ object MemoryMap {
         return citationLine(fact)
     }
 
-    /** Section ke facts citation ke saath (Memory screen hook). */
-    fun citationLines(sectionId: String = ""): List<String> =
-        loadFacts()
-            .filter { sectionId.isBlank() || it.sectionId == sectionId }
-            .map { citationLine(it) }
 
     /** ContextKeeper ke purane plain facts: source/samajh record
      * nahi tha — provenance sach "purani yaad", jhoothi tareekh

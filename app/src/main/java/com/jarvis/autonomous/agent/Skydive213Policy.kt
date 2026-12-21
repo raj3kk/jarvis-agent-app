@@ -136,7 +136,6 @@ object Skydive213Policy {
 
     fun mayPersistChat(noStore: Boolean): Boolean = !noStore
     fun maySendOcrToHub(noStore: Boolean): Boolean = !noStore
-    fun mayWriteLogText(noStore: Boolean): Boolean = !noStore
 
     fun noStoreOnLine(): String =
         "No-store mode on — is session me chat save nahi hogi, screen ka text hub nahi jayega, " +

@@ -978,9 +978,6 @@ object SkillsClient {
         return if (full) skills else skills.filter { it.tier.trim().lowercase() == "free" }
     }
 
-    /** True when the tier seeds everything (pro/business) — no cap concern. */
-    fun isFullTier(planTier: String): Boolean =
-        planTier.trim().lowercase() in setOf("pro", "business")
 
     /**
      * One paced seed run's plan (pure, JVM test seam).

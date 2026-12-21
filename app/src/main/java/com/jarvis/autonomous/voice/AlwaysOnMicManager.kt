@@ -1528,8 +1528,6 @@ class AlwaysOnMicManager(
         return sessionActive || sessionStarting || (reconnecting && reconnectRunnable != null)
     }
 
-    /** True while the loop is paused for a Live session. */
-    fun isLivePaused(): Boolean = livePaused
 
     /**
      * 1.4.17 Live handoff — snapshot of the loop state the

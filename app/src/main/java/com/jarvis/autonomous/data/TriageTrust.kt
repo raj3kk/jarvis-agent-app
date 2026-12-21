@@ -874,8 +874,6 @@ object TriageTrust {
             .commit()
     }
 
-    fun proactivitySentToday(context: Context, dayStartMs: Long): Int =
-        prefs(context).getInt("pro_sent_$dayStartMs", 0)
 
     fun recordProactivitySent(context: Context, dayStartMs: Long) {
         val key = "pro_sent_$dayStartMs"

@@ -37,9 +37,9 @@ class Cycle245ATest {
     // fresh jaanch fail = purane snapshot par tap band.
     @Test fun snapshotRaceTapBand() {
         fun faisla(freshPkg: String?, freshEmpty: Boolean?) =
-            LiveHaathPolicy.canvasTapFaisla245(
+            LiveHaathPolicy.canvasTapFaisla246(
                 gameMode = true, elementsEmpty = true,
-                inBounds = true, sensitive = false,
+                inBounds = true, freshSensitive = false,
                 snapshotPackage = "com.game",
                 freshPackage = freshPkg,
                 freshElementsEmpty = freshEmpty)

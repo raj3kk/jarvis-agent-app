@@ -201,9 +201,6 @@ object JarvisCookieLogin {
     fun hasSessionCookies(url: String, vararg names: String): Boolean =
         hasSessionCookiesFor(EkStrip236.LOGIN_PROFILE, url, *names)
 
-    /** Login-state boolean for a URL (same contract). */
-    fun loginState(url: String, vararg names: String): Boolean =
-        hasSessionCookies(url, *names)
 
     /**
      * 1.36.2 (F5e) — how many cookies [profile]'s jar holds for

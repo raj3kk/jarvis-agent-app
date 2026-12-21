@@ -464,6 +464,25 @@ class JarvisAgentEngine(
                         label, resolvedEl.centerX, resolvedEl.centerY)
                 }
             }
+            // 2.4.6: canvas tap se turant pehle fresh sensitive
+            // recheck — 250ms frame capture me payment dialog
+            // aaya ho to tap band (fail-closed).
+            if (canvasGame) {
+                val f246 = runCatching {
+                    acc.captureScreenSnapshot()
+                }.getOrNull()
+                if (f246 == null ||
+                    f246.hasSensitivePaymentPrompt ||
+                    f246.packageName !=
+                        preSnapshot.packageName ||
+                    f246.packageName == "unknown" ||
+                    f246.elements.isNotEmpty()) {
+                    return ActionResult(
+                        false,
+                        "$label -> screen badal gayi/sensitive " +
+                            "ho gayi — canvas tap nahi kiya.")
+                }
+            }
             val ok = runCatching {
                 if (attempt == 1 && allowCoordinateRetry && resolvedEl != null) {
                     // 2.0.2: second attempt is a REAL coordinate tap
@@ -552,25 +571,6 @@ class JarvisAgentEngine(
         return ActionResult(result.ok, result.detail)
     }
 
-    /**
-     * R3.2 verify: true when the node-tree hash changed since
-     * [preHash], or when [expectedText] (TYPE_TEXT) now appears in
-     * the node tree or the live OCR text. An excluded (sensitive)
-     * OCR frame never verifies a type — the node tree decides alone.
-     */
-    private suspend fun verifyScreenChanged(
-        acc: JarvisAccessibilityService?,
-        preHash: Int,
-        expectedText: String?
-    ): Boolean {
-        val post = acc?.captureScreenSnapshot() ?: return false
-        if (post.formattedTree.hashCode() != preHash) return true
-        val expected = expectedText?.takeIf { it.isNotBlank() } ?: return false
-        if (post.formattedTree.contains(expected, ignoreCase = true)) return true
-        val frame = liveWatcher()?.readScreen() ?: return false
-        if (frame.excluded) return false
-        return frame.text.contains(expected, ignoreCase = true)
-    }
 
     /**
      * R3.6: run ONE Live-mode function call (Gemini Live toolCall).
@@ -817,23 +817,59 @@ class JarvisAgentEngine(
                                 if (args.optBoolean("game", false)) {
                                     gameMode235 = true
                                 }
-                                // 2.4.5 A4+N3 snapshot race: tap se
-                                // turant pehle fresh snapshot, screen
-                                // badli ho to purane par tap nahi.
-                                // Sensitive approval upar ho chuka,
-                                // isliye yahan sensitive=false.
+                                // 2.4.6 canvas race jad: fresh
+                                // snapshot par sensitive ASAL
+                                // jaanch (hardcode false hata).
+                                // Approval sirf tab maana jab
+                                // ApprovalGate ijazat de; fresh
+                                // sensitive bina ijazat = band.
                                 val fresh245 = runCatching {
                                     acc.captureScreenSnapshot()
                                 }.getOrNull()
+                                val freshHit246 = fresh245?.let {
+                                    hitLabelAt236(it, px, py) }
+                                val freshSensitive246 =
+                                    fresh245?.let {
+                                        it.hasSensitivePaymentPrompt ||
+                                        LiveHaathPolicy
+                                            .sensitiveLabel(
+                                                label + " " +
+                                                freshHit246)
+                                    }
+                                // Checker M1: approval sirf
+                                // WAHI sensitive ke liye jo
+                                // card me tha; fresh me naya
+                                // dialog/label = band.
+                                val wahiSensitive246 =
+                                    fresh245 != null &&
+                                    fresh245
+                                        .hasSensitivePaymentPrompt ==
+                                        snap?.hasSensitivePaymentPrompt &&
+                                    freshHit246 == hitLabel
+                                val confirmedOk246 =
+                                    ApprovalGate.faisla236(
+                                        true,
+                                        args.optBoolean(
+                                            "confirmed", false),
+                                        approvalConsumedHash,
+                                        ApprovalGate.hashOf(
+                                            name, argsJson)) !=
+                                    ApprovalGate.Faisla236
+                                        .CARD_BANAO_ROKO
                                 val tapAllowed245 = snap != null &&
-                                    LiveHaathPolicy.canvasTapFaisla245(
+                                    LiveHaathPolicy.canvasTapFaisla246(
                                         gameMode = gameMode235,
                                         elementsEmpty = snap.elements.isEmpty(),
                                         inBounds = true,
-                                        sensitive = false,
                                         snapshotPackage = snap.packageName,
                                         freshPackage = fresh245?.packageName,
-                                        freshElementsEmpty = fresh245?.elements?.isEmpty()
+                                        freshElementsEmpty = fresh245?.elements?.isEmpty(),
+                                        freshSensitive =
+                                            if (confirmedOk246 &&
+                                                sensitive &&
+                                                wahiSensitive246)
+                                                false
+                                            else freshSensitive246
                                     )
                                 val ok = tapAllowed245 &&
                                     acc.tapCoordinates(px, py)
@@ -1568,8 +1604,6 @@ class JarvisAgentEngine(
         return taskRegistry.cancel(taskId)
     }
 
-    /** The running browser tasks (for per-task progress lines, so three tasks' lines never blur). */
-    internal fun runningBrowserTasks(): List<TaskRecord> = taskRegistry.runningTasks()
 
     /** Work kind for the model router (§4.2) on a loop turn: chat turns are fast; a browser turn is strong. */
     private fun loopWorkKind(goal: String, isChatTurn: Boolean): WorkKind {
@@ -2721,6 +2755,7 @@ class JarvisAgentEngine(
         // the chat line keeps the original words.
         val shaped = runCatching { SpeechTextShaper.shape(speakable) }
             .getOrDefault(speakable)
+        val speakStart246 = System.currentTimeMillis()
         val spoken = if (shaped.isBlank()) {
             false
         } else if ((priority || terminal) && onSpeakPriority != null) {
@@ -2744,8 +2779,17 @@ class JarvisAgentEngine(
         // before calling speak() must not get a duplicate line on
         // TTS failure — the failure re-post exists only for callers
         // that did NOT pre-post (greeting / askUserVoice paths).
-        if (RootFix235.shouldRetrySpeak(
-                terminal, speakRetried, spoken) &&
+        val stopDropped246 = !spoken &&
+            com.jarvis.autonomous.service
+                .JarvisForegroundService
+                .speakStopDroppedAtMs246 >= speakStart246
+        if (stopDropped246 && shaped.isNotBlank()) {
+            JarvisStateRepository.addChatMessage(
+                "Jarvis", RootFix235.stopDropNote246())
+        }
+        if (RootFix235.shouldRetrySpeak246(
+                terminal, speakRetried, spoken,
+                stopDropped246) &&
             shaped.isNotBlank()) {
             // 2.3.5: message dikha, awaaz nahi — taaza koshish
             // ek baar, phir hi sach note (loop nahi).
@@ -2765,7 +2809,8 @@ class JarvisAgentEngine(
                 alreadyPostedToChat, surface.chatText, sanitized
             )?.let { JarvisStateRepository.addChatMessage("Jarvis", it) }
             // Addendum point 7: bolna fail ho to visible note.
-            if (terminal && shaped.isNotBlank()) {
+            if (terminal && shaped.isNotBlank() &&
+                !stopDropped246) {
                 JarvisStateRepository.addChatMessage(
                     "Jarvis", "Awaaz me nahi bol paya — jawab upar chat me hai."
                 )
@@ -5841,7 +5886,6 @@ class JarvisAgentEngine(
     internal fun planIsYes(reply: String): Boolean =
         isYesReply(reply) || isAffirmativeReply(reply.lowercase())
     internal fun planMemoryIndex(): MemoryIndex = memoryIndex
-    internal fun planDocumentMemory(): DocumentMemoryStore = documentMemory
 
     // ---- 1.30.0 (T-3/T-4): parked-question bridges (plan ↔ engine) ----
 
@@ -6118,21 +6162,6 @@ class JarvisAgentEngine(
         }.getOrNull()
     }
 
-    /** The line the user sees when a loop task died mid-flight and
-     *  cannot be resumed (no record, or a task is already running).
-     *  This is the same line the FGS used to post from its own
-     *  SEC_LOOP_TASK death-line block — that block is deleted in
-     *  1.30.0 and the resume function owns the line now. */
-    private fun postLoopDeathLine(goal: String) {
-        val line = if (goal.isBlank()) {
-            "Pichla kaam beech me ruk gaya tha — dobara bolo to phir se kar dunga."
-        } else {
-            "Pichla kaam — ${goal.take(200)} — beech me ruk gaya tha, dobara bolo to phir se kar dunga."
-        }
-        JarvisStateRepository.addChatMessage("Jarvis", line)
-        planPersistChat()
-        JarvisStateRepository.addDiagnostic("loop", "LOOP_TASK_DIED", "goal=${goal.take(80)}")
-    }
 
     /** 1.30.0 (P2.1): resume a loop task that died mid-flight.
      *  Runs ONLY from resumePersistedPlanIfAny (one coroutine,
@@ -6380,9 +6409,6 @@ class JarvisAgentEngine(
         planPersistChat()
     }
 
-    /** R2.4: the Trained tab caches hub pulls into the same pattern
-     *  store the engine reads (never a second instance). */
-    internal fun planLearnedPatternStore(): LearnedPatternStore = learnedPatternStore
 
     /**
      * I1 (1.7.1): save a shown document into on-device memory.
@@ -6451,9 +6477,6 @@ class JarvisAgentEngine(
     fun saveDetailField(name: String, value: String): Boolean =
         runCatching { fieldStore.saveDetailField(name, value) }.getOrDefault(false)
 
-    /** 1.45.0 (M2): deterministic lookup by form label / field name. */
-    fun lookupField(match: String): String? =
-        runCatching { fieldStore.lookup(match)?.value }.getOrNull()
 
     /**
      * I1 (1.7.1): offline direct recall. When there is no network and

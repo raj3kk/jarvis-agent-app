@@ -345,7 +345,6 @@ object PairingManager {
         context.getSharedPreferences(FLAGS_FILE, Context.MODE_PRIVATE)
             .edit().remove(KEY_KEYSTORE_SKIP).apply()
 
-    fun keyStoreKind(context: Context): KeyStoreKind = ensureKeyPair(context).second
 
     private fun keystoreKeyPair(): KeyPair {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }

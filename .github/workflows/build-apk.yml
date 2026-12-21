@@ -425,7 +425,8 @@ jobs:
   emulator-own-test:
     runs-on: ubuntu-latest
     timeout-minutes: 40
-    continue-on-error: true
+    # 2.4.6 checker: continue-on-error hata — emulator fail
+    # gate me dikhe, green ke peeche na chhupe.
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
@@ -434,6 +435,10 @@ jobs:
         with:
           java-version: "17"
           distribution: "temurin"
+      # 2.4.6 emulator jad: setup-gradle na hone se har baar
+      # cold download, Maven Central 429, test chala hi nahi.
+      - name: Set up Gradle (dependency cache)
+        uses: gradle/actions/setup-gradle@v3
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -450,9 +455,12 @@ jobs:
           disable-animations: true
           script: |
             start=$(date +%s)
+            set +e
             ./gradlew connectedDebugAndroidTest -Pjarvis.abi=x86_64 -Pandroid.testInstrumentationRunnerArguments.class=com.jarvis.autonomous.agent.StartupLaunch2090Test,com.jarvis.autonomous.agent.JarvisBrainEmulatorTest
-            echo "EMULATOR_OWN_TEST kul samay: $(( $(date +%s) - start ))s"
+            code=$?
+            echo "EMULATOR_OWN_TEST kul samay: $(( $(date +%s) - start ))s exit=$code"
             adb logcat -d | grep -E 'OWN_TEST|STARTUP_TEST' || true
+            exit $code
       - name: Upload emulator test reports
         if: always()
         uses: actions/upload-artifact@v4

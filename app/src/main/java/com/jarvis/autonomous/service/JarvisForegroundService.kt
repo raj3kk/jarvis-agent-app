@@ -73,7 +73,6 @@ import com.jarvis.autonomous.voice.MicArbiter
 import com.jarvis.autonomous.voice.MicArbiterHolder
 import com.jarvis.autonomous.voice.MicControl
 import com.jarvis.autonomous.voice.MicOwner
-import com.jarvis.autonomous.voice.SwaraTtsClient
 import com.jarvis.autonomous.voice.VoiceManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -123,6 +122,11 @@ class JarvisForegroundService : Service() {
         @Volatile
         var currentLiveSession: GeminiLiveSession? = null
             private set
+
+        /** 2.4.6: aakhri STOP-drop ka samay — Engine retry
+         * isse jaanchta hai, STOP ke baad purani line nahi. */
+        @Volatile
+        var speakStopDroppedAtMs246: Long = 0L
 
         fun liveSessionProvider(): GeminiLiveSession? =
             currentLiveSession
@@ -238,7 +242,6 @@ class JarvisForegroundService : Service() {
         @Volatile var wakeUserStartedThisProcess: Boolean = false
         // 2.0.2: duplicate speak-intent guard (launch bounce).
         @Volatile var lastSpeakIntentAction: String? = null
-        @Volatile var lastSpeakIntentHash: Int = 0
         // 2.4.5: pura text bhi — hash takraav par alag line
         // duplicate keh ke drop na ho (Bounce245).
         @Volatile var lastSpeakIntentText: String? = null
@@ -521,6 +524,8 @@ class JarvisForegroundService : Service() {
             // instead of speaking after the stop. SPK_END below
             // still logs (ok=false), so the drop is visible.
             if (fgsSpeakEpoch != epochAtEntry) {
+                speakStopDroppedAtMs246 =
+                    System.currentTimeMillis()
                 JarvisStateRepository.addDiagnostic(
                     "tts", "SPK_DROPPED",
                     "Speak dropped: stop arrived while waiting for the FGS speak mutex (origin=$origin)."
@@ -580,13 +585,22 @@ class JarvisForegroundService : Service() {
                 // STOP_TASK bol-roka isi ginti par sach.
                 fallbackSpeakChalRaha.incrementAndGet()
                 try {
-                    runCatching { voiceManager.speakAndWait(text, priority) }.getOrElse { t ->
+                    val bola246 = runCatching { voiceManager.speakAndWait(text, priority) }.getOrElse { t ->
                         JarvisStateRepository.addDiagnostic(
                             "tts", "SPK_START",
                             "Speak failed at start: ${t.javaClass.simpleName}: ${t.message ?: ""}"
                         )
                         false
                     }
+                    // 2.4.6 checker: playback/drain ke beech STOP
+                    // aaya aur awaaz nahi gayi to marker — retry
+                    // STOP ke baad purani line na bole.
+                    if (!bola246 &&
+                        fgsSpeakEpoch != epochAtEntry) {
+                        speakStopDroppedAtMs246 =
+                            System.currentTimeMillis()
+                    }
+                    bola246
                 } finally {
                     fallbackSpeakChalRaha.decrementAndGet()
                     micManager.setSpeaking(false)
@@ -601,13 +615,19 @@ class JarvisForegroundService : Service() {
             } else {
                 fallbackSpeakChalRaha.incrementAndGet()
                 val result = try {
-                    runCatching { voiceManager.speakAndWait(text, priority) }.getOrElse { t ->
+                    val bola246 = runCatching { voiceManager.speakAndWait(text, priority) }.getOrElse { t ->
                         JarvisStateRepository.addDiagnostic(
                             "tts", "SPK_START",
                             "Speak failed at start: ${t.javaClass.simpleName}: ${t.message ?: ""}"
                         )
                         false
                     }
+                    if (!bola246 &&
+                        fgsSpeakEpoch != epochAtEntry) {
+                        speakStopDroppedAtMs246 =
+                            System.currentTimeMillis()
+                    }
+                    bola246
                 } finally {
                     fallbackSpeakChalRaha.decrementAndGet()
                 }
@@ -624,7 +644,7 @@ class JarvisForegroundService : Service() {
             // 2.0.2: cause rides the line — ok=false ms=654 alone
             // was undecidable in the phone report.
             "Speak finished: ok=$ok, ms=${System.currentTimeMillis() - startMs}, " +
-                "swaraFailure=${com.jarvis.autonomous.voice.SwaraTtsClient.lastFailure}, " +
+                "swaraFailure=${com.jarvis.autonomous.voice.AwaazTap240.fallbackFailure()}, " +
                 "fallbackStage=${com.jarvis.autonomous.voice.SystemTtsFallbackSpeaker.lastFailureStage}, " +
                 "fallbackStarted=${com.jarvis.autonomous.voice.SystemTtsFallbackSpeaker.lastUtteranceStarted}."
         )
@@ -1893,7 +1913,6 @@ class JarvisForegroundService : Service() {
                 return START_STICKY
             }
             lastSpeakIntentAction = intent?.action
-            lastSpeakIntentHash = speakIntentText.hashCode()
             lastSpeakIntentText = speakIntentText
             lastSpeakIntentAtMs = nowMs
         }

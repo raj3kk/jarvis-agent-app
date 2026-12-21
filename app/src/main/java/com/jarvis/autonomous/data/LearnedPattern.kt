@@ -282,7 +282,6 @@ data class LearnedPatternMeta(
         }
     }
 
-    fun toPatternStepsHint(): String = title
 }
 
 /** Index metadata for one instruction. */

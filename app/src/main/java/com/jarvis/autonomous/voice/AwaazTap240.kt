@@ -40,6 +40,22 @@ object AwaazTap240 {
         context: android.content.Context, text: String,
     ): Boolean = SwaraTtsClient.speak(context, text)
 
+    /** 2.4.6 Swara simatna: voice/ ke bahar seedha client
+     * call band — latch/reconnect/cleanup/failure yahi se.
+     * Reason string waise ke waise, vyavhaar nahi badla. */
+    fun latchSaaf(reason: String) =
+        SwaraTtsClient.clearLatch(reason)
+
+    fun fallbackReconnect() {
+        SwaraTtsClient.resetConnection()
+        SwaraTtsClient.clearLatch("settings-reset")
+    }
+
+    fun puranaModelSaaf(context: android.content.Context) =
+        SwaraTtsClient.cleanupLegacyModelDir(context)
+
+    fun fallbackFailure(): String? = SwaraTtsClient.lastFailure
+
     /** Sirf apna lagaya tap hat-ta hai (owner match). */
     fun hatao(tap: Tap, owner: Any?) {
         when (tap) {

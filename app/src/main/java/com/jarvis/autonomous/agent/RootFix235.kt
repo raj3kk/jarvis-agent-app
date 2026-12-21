@@ -156,4 +156,19 @@ object RootFix235 {
         alreadyRetried: Boolean,
         spoken: Boolean
     ): Boolean = terminal && !alreadyRetried && !spoken
+
+    /** 2.4.6 epoch-drain jad: STOP se drop hui line retry
+     * kabhi nahi — retry naya epoch pakad kar STOP ke baad
+     * purani line bol deti thi. Drop = sach note, retry band. */
+    fun shouldRetrySpeak246(
+        terminal: Boolean,
+        alreadyRetried: Boolean,
+        spoken: Boolean,
+        stopDropped: Boolean
+    ): Boolean =
+        shouldRetrySpeak(terminal, alreadyRetried, spoken) &&
+            !stopDropped
+
+    fun stopDropNote246(): String =
+        "STOP se ye line boli nahi gayi bhai, chat me hai."
 }

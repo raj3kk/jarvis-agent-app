@@ -22,9 +22,11 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -44,6 +46,7 @@ import com.jarvis.autonomous.BuildConfig
 import com.jarvis.autonomous.agent.Support238
 import com.jarvis.autonomous.agent.Support239
 import com.jarvis.autonomous.agent.Support240
+import com.jarvis.autonomous.data.GmailDriveActivity
 import com.jarvis.autonomous.data.GoogleClient
 import com.jarvis.autonomous.data.JarvisPreferences
 import com.jarvis.autonomous.data.LicenceKeyStore
@@ -344,21 +347,30 @@ fun LicenceScreen() {
                 // 2.4.5: payment haalat hub ready-state se
                 // sach, hardcode false nahi. Jawab na mile
                 // to unknown sach line (paymentLine245).
-                var vpaConfigured245 by remember {
-                    mutableStateOf<Boolean?>(null) }
-                LaunchedEffect(Unit) {
+                // 2.4.6: poora ready-state (gate teeno), retry ke
+                // saath — unpaired/network fail par unknown sach,
+                // dobara check ka rasta.
+                var ready246 by remember {
+                    mutableStateOf<GmailDriveActivity
+                        .BillingReady?>(null) }
+                var retry246 by remember {
+                    mutableIntStateOf(0) }
+                LaunchedEffect(retry246) {
+                    if (retry246 > 0) ready246 = null
                     val r = GoogleClient
                         .billingReadyState(context)
                     if (r is GoogleClient
                             .BillingReadyResult.Ok) {
-                        vpaConfigured245 =
-                            r.ready.vpaConfigured
+                        ready246 = r.ready
                     }
                 }
                 Text(
                     text = SellingPolicy2000
-                        .paymentLine245(vpaConfigured245),
+                        .paymentLine246(ready246),
                     fontSize = 12.sp)
+                TextButton(onClick = { retry246++ }) {
+                    Text("Payment haalat dobara check karo")
+                }
                 Text(text = SellingPolicy2000.REFUND_LINE, fontSize = 12.sp, color = JarvisTheme.Muted)
                 SellingPolicy2000.SUPPORT_LINES.forEach { line ->
                     Text(text = "• $line", fontSize = 12.sp, color = JarvisTheme.Muted)
@@ -379,7 +391,7 @@ fun LicenceScreen() {
                                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                             )
                         }
-                    }) { Text("Support") }
+                    }) { Text("Hub ticket — jawab wahi milega") }
                 }
                 // 2.3.8 L3: support app ke andar — samasya yahin
                 // likho, save yahin, bhejna share tap se. Jawab

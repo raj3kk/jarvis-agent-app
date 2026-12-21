@@ -133,9 +133,6 @@ object AutomationScheduler {
         return ScheduleResult.Ok(automation)
     }
 
-    /** The marker command for [automation] (what runNow sends to the engine). */
-    fun runMarkerFor(automation: AutomationStore.Automation): String =
-        AutomationStore.AUTOMATION_RUN_MARKER + automation.id
 
     /**
      * 1.65.0: re-schedule an automation (new schedule words).

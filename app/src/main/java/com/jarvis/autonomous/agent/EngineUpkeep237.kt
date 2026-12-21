@@ -48,9 +48,6 @@ object EngineUpkeep237 {
 
     fun lastUpkeepMs(): Long = upkeepSection().optLong("lastMs", 0L)
 
-    /** Aakhri upkeep report line (UI/engine hook ke liye). */
-    fun lastReportLine(): String? =
-        upkeepSection().optString("report", "").takeIf { it.isNotBlank() }
 
     /**
      * Asal runner: due ho tabhi chale, har task asal store par,

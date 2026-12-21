@@ -75,9 +75,4 @@ object BrowserLoginCapture {
         if (_pendingOfferHost.value == h) _pendingOfferHost.value = null
     }
 
-    /** Test/support hook: was this host already offered this session? */
-    fun wasOffered(host: String): Boolean {
-        val h = CredentialVaultPolicy.normalizeHost(host) ?: return false
-        return synchronized(offeredThisSession) { h in offeredThisSession }
-    }
 }

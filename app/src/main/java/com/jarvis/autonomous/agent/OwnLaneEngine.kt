@@ -48,10 +48,13 @@ internal object OwnLanePopup244 {
         "Popup nahi khula bhai — transport nahi mila " +
             "(jaanch-fail, popup band, child saaf kar diya)."
 
-    fun nestedLine(): String =
-        "nested popup band hai bhai — popup ke andar dusra " +
-            "popup nahi khulega (partial sach), pehle wala " +
-            "popup band karke phir try karo."
+    // 2.4.6 checker: cap parameter — line ka number caller
+    // ke cap se hi aaye, cap badle to line jhooth na bole.
+    const val POPUP_CAP246: Int = 3
+    fun capLine246(cap: Int): String =
+        "ek saath $cap popup khule hain bhai — isse zyada " +
+            "popup nahi khulega, pehle wala popup band " +
+            "karke phir try karo."
 
     fun cmNullLine(kahan: String): String =
         "$kahan cookie jar nahi mila bhai — cookie setting " +
@@ -353,6 +356,10 @@ object OwnLaneEngine {
             }
             cm?.setAcceptCookie(true)
             cm?.setAcceptThirdPartyCookies(wv, true)
+            // 2.4.6 nested popup: child ko wahi chrome client,
+            // depth cap 3 — popup ke andar popup asal khulega,
+            // cap par sach line. Profile jaanch har depth par.
+            val popupKhule246 = mutableSetOf<WebView>()
             wv.webChromeClient = object : WebChromeClient() {
                 override fun onShowFileChooser(
                     view: WebView?, callback: android.webkit.ValueCallback<Array<Uri>>?,
@@ -375,6 +382,16 @@ object OwnLaneEngine {
                     resultMsg: android.os.Message?
                 ): Boolean {
                     val parent = view
+                    if (popupKhule246.size >=
+                        OwnLanePopup244.POPUP_CAP246) {
+                        lastLaneSach237 =
+                            OwnLanePopup244.capLine246(
+                                OwnLanePopup244.POPUP_CAP246)
+                        JarvisStateRepository.addDiagnostic(
+                            "brain", "OWN_LANE_POPUP_NESTED_ROKA",
+                            "popup cap ${OwnLanePopup244.POPUP_CAP246} khule, sach line di")
+                        return false
+                    }
                     if (parent == null) {
                         lastLaneSach237 =
                             OwnLanePopup244.transportNullLine()
@@ -537,32 +554,7 @@ object OwnLaneEngine {
                             childCm?.flush()
                         }
                     }
-                    child.webChromeClient = object : WebChromeClient() {
-                        // 2.4.4 P14: nested popup pehle chup fail
-                        // tha (onCreateWindow hi nahi tha) — ab
-                        // band + sach line, jhootha khula nahi.
-                        override fun onCreateWindow(
-                            view: WebView?, isDialog: Boolean,
-                            isUserGesture: Boolean,
-                            resultMsg: android.os.Message?
-                        ): Boolean {
-                            lastLaneSach237 =
-                                OwnLanePopup244.nestedLine()
-                            JarvisStateRepository.addDiagnostic(
-                                "brain", "OWN_LANE_POPUP_NESTED_ROKA",
-                                "nested popup roka, sach line di")
-                            return false
-                        }
-                        override fun onCloseWindow(window: WebView?) {
-                            (window?.parent as? ViewGroup)?.removeView(window)
-                            runCatching { window?.destroy() }
-                            flushCookies()
-                            JarvisStateRepository.addDiagnostic(
-                                "brain", "SIGNIN_POPUP_BAND",
-                                "popup band, parent lane saamne")
-                            showLane(laneKeyOf(parent))
-                        }
-                    }
+                    child.webChromeClient = parent.webChromeClient
                     // 2.3.6: popup parent ke maujooda parent me
                     // (borrowed lane ho to strip body me dikhega)
                     val hostParent = (parent.parent as? ViewGroup)
@@ -573,7 +565,26 @@ object OwnLaneEngine {
                     // (2.4.4 P14) — yahan null leak nahi.
                     transport.webView = child
                     resultMsg.sendToTarget()
+                    popupKhule246.add(child)
                     return true
+                }
+                override fun onCloseWindow(window: WebView?) {
+                    // Checker M2: main lane window.close()
+                    // par lane destroy kabhi nahi — sirf
+                    // asal popup child band hoga.
+                    if (window == null ||
+                        window !in popupKhule246) return
+                    popupKhule246.remove(window)
+                    (window.parent as? ViewGroup)
+                        ?.removeView(window)
+                    runCatching { window.destroy() }
+                    flushCookies()
+                    JarvisStateRepository.addDiagnostic(
+                        "brain", "SIGNIN_POPUP_BAND",
+                        "popup band bache=${popupKhule246.size}")
+                    if (popupKhule246.isEmpty()) {
+                        showLane(key)
+                    }
                 }
             }
             wv.webViewClient = object : WebViewClient() {
@@ -740,7 +751,6 @@ object OwnLaneEngine {
         if (key.isNotBlank()) showLane(key)
     }
 
-    fun borrowedLaneKey(): String? = borrowedKey
 
     fun showProviderLane(provider: String, mode: String = "login") =
         showLane(OwnBrainPolicy.laneKey(provider, mode))
