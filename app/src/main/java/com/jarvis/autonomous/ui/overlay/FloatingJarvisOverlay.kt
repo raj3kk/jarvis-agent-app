@@ -553,11 +553,7 @@ class FloatingJarvisOverlay(
         }
     }
 
-    /** True when the overlay window is currently added. */
-    fun isShown(): Boolean = rootView != null
 
-    /** True when the HUD is currently in its square (expanded) shape. */
-    fun isPanelOpen(): Boolean = currentShape == HudShapePolicy.Shape.SQUARE
 
     /** Expand to the square (auto-show path — the service calls this
      *  when Jarvis needs the user's attention). */

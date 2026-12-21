@@ -148,7 +148,6 @@ object ShellAutomation {
     fun launchAppCommand(pkg: String): String =
         "monkey -p $pkg -c android.intent.category.LAUNCHER 1"
 
-    fun appInfoCommand(pkg: String): String = "pm dump $pkg"
 
     fun grantPermissionCommand(pkg: String, permission: String): String =
         "pm grant $pkg $permission"
@@ -156,8 +155,6 @@ object ShellAutomation {
     fun revokePermissionCommand(pkg: String, permission: String): String =
         "pm revoke $pkg $permission"
 
-    fun appOpCommand(pkg: String, op: String, allow: Boolean): String =
-        "cmd appops set $pkg $op ${if (allow) "allow" else "deny"}"
 
     // ---- Settings toggles (§1d A14, A20–A23) ----
 

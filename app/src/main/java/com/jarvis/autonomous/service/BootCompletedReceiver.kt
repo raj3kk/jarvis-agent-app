@@ -22,9 +22,42 @@ internal object Boot245 {
     const val RESTORE_TIMEOUT_MS: Long = 8_000L
 
     fun restoreSachLine(result: String?): String =
-        result ?: ("Boot wireless restore timeout " +
-            "(${RESTORE_TIMEOUT_MS}ms) — band kiya bhai, " +
-            "safal daava nahi (fail-closed partial sach).")
+        result ?: ("Boot wireless restore timeout/fail " +
+            "(${RESTORE_TIMEOUT_MS}ms) — jawab nahi mila, " +
+            "safal daava nahi; peeche atki koshish rukne " +
+            "ki guarantee nahi (fail-closed sach).")
+
+    /** 2.4.6 N4 jad: blocking socket/binder call ko
+     * withTimeoutOrNull nahi rok sakta. Kaam alag daemon
+     * thread par, boot thread sirf Future.get(timeout) —
+     * pending.finish() hamesha khidki ke andar. Worker
+     * atka reh sakta hai (daemon, process nahi rokta);
+     * sach line me ye likha hai, jhootha "band" nahi. */
+    fun <T> runWithTimeout246(
+        timeoutMs: Long,
+        block: () -> T
+    ): T? {
+        val exec = java.util.concurrent.Executors
+            .newSingleThreadExecutor { r ->
+                Thread(r, "boot-restore-246")
+                    .apply { isDaemon = true }
+            }
+        return try {
+            exec.submit(
+                java.util.concurrent.Callable { block() }
+            ).get(
+                timeoutMs,
+                java.util.concurrent.TimeUnit.MILLISECONDS
+            )
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            null
+        } catch (e: Exception) {
+            null
+        } finally {
+            exec.shutdownNow()
+        }
+    }
 }
 
 class BootCompletedReceiver : BroadcastReceiver() {
@@ -125,6 +158,12 @@ class BootCompletedReceiver : BroadcastReceiver() {
         val pending = goAsync()
         Thread {
             try {
+                // 2.4.6 N4: poora (a)+(b) daemon worker par,
+                // boot thread sirf Future.get — blocking call
+                // atke tab bhi pending.finish() khidki me.
+                val bootDone246 = Boot245.runWithTimeout246(
+                    Boot245.RESTORE_TIMEOUT_MS
+                ) {
                 val prefs = JarvisPreferences(context)
                 val phoneState = com.jarvis.autonomous.data.PhoneControlStore.load(context)
                 // (a) Watchdog re-apply — only when the grant is
@@ -156,9 +195,6 @@ class BootCompletedReceiver : BroadcastReceiver() {
                     // andar fail-closed band, pending.finish()
                     // finally me pakka.
                     val result = kotlinx.coroutines.runBlocking {
-                        kotlinx.coroutines.withTimeoutOrNull(
-                            Boot245.RESTORE_TIMEOUT_MS
-                        ) {
                         com.jarvis.autonomous.shell.WirelessDebugRestore.attempt(
                             context = context,
                             paired = true,
@@ -187,7 +223,6 @@ class BootCompletedReceiver : BroadcastReceiver() {
                                 }
                             }
                         )
-                        }
                     }
                     com.jarvis.autonomous.data.JarvisStateRepository.addDiagnostic(
                         "phone-control", "BOOT_RESTORE",
@@ -195,6 +230,15 @@ class BootCompletedReceiver : BroadcastReceiver() {
                             Boot245.restoreSachLine(
                                 result?.toString())
                     )
+                }
+                true
+                }
+                if (bootDone246 == null) {
+                    com.jarvis.autonomous.data
+                        .JarvisStateRepository.addDiagnostic(
+                        "phone-control", "BOOT_RESTORE",
+                        "Boot wireless restore: " +
+                            Boot245.restoreSachLine(null))
                 }
             } catch (e: Exception) {
                 com.jarvis.autonomous.data.JarvisStateRepository.addDiagnostic(

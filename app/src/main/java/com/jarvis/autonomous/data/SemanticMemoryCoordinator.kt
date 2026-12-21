@@ -365,8 +365,6 @@ class SemanticMemoryCoordinator(
         return ok
     }
 
-    /** Number of stored vectors (0 when the store is not open). */
-    fun vectorCount(): Int = storeRef?.count() ?: 0
 
     // ---- Backfill skip-set (persisted) ----
 

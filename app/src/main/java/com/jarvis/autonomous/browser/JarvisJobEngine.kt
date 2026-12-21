@@ -66,7 +66,10 @@ internal object JobCaptcha244 {
         if(q('[data-sitekey]'))return 'unknown';return 'none';})()
     """.trimIndent()
 
-    /** Marker soochi puri hai ya nahi (test/probe saboot). */
+    /** Marker soochi puri hai ya nahi. 2.4.6 sach seema:
+     * ye edit-guard hai, runtime jaanch nahi — JS const hai,
+     * caller hamesha true dega; asal jaanch test me hai.
+     * Caller-dead ghata ka daava isse nahi banta. */
     fun markersThik(js: String): Boolean =
         listOf("'turnstile'", "'recaptcha'", "'hcaptcha'",
             "'geetest'", "'slider'", "'text'", "'unknown'",

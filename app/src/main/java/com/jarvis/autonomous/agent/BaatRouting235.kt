@@ -92,9 +92,4 @@ object BaatRouting235 {
         return Route.BAAT_SDK
     }
 
-    /** Baat par browser search band — sach line diagnostic ke liye. */
-    fun baatSachLine(): String =
-        "Baat ka jawab SDK se aayega bhai, browser search " +
-            "nahi khulega — browser sirf image/video/live " +
-            "research/asal kaam ke liye hai."
 }

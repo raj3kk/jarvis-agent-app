@@ -84,14 +84,6 @@ object EkStrip236 {
             else -> Entry.TaskTab(tabId)
         }
 
-    /** Strip order: user tab pehle, phir login lane, guest aakhir. */
-    fun stripOrder(userTabs: List<Entry.UserTab>): List<Entry> =
-        userTabs + listOf(
-            Entry.LaneTab("gemini", "login"),
-            Entry.LaneTab("flow", "login"),
-            Entry.LaneTab("chatgpt", "login"),
-            Entry.LaneTab("aimode", "guest"),
-        )
 
     /** Ek chip-row ka ek chip — UI isi model ko render kare,
      * apni alag list na banaye (chip-row merge yahi hai). */

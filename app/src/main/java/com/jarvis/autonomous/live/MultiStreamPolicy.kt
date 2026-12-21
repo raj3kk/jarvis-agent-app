@@ -56,11 +56,6 @@ object MultiStreamPolicy {
         LiveDestination.INSTAGRAM -> "Instagram"
     }
 
-    /** Human aspect line for the Live tab. */
-    fun aspectLabel(dest: LiveDestination): String = when (dest) {
-        LiveDestination.INSTAGRAM -> "9:16 vertical (720×1280)"
-        else -> "16:9 (720p/1080p)"
-    }
 
     /** Builds the RTMP(S) endpoint for [dest]. The result
      *  CONTAINS the stream key — never log, print or speak it.

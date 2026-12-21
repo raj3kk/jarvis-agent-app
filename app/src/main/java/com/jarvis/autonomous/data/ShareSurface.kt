@@ -87,10 +87,6 @@ object ShareSurface {
         return WebhookEvent(raw, obj.optString("source", "webhook").take(40), nowMs)
     }
 
-    fun renderWebhookCommand(config: WebhookConfig, event: WebhookEvent): String =
-        if (config.commandTemplate.contains("{{command}}"))
-            config.commandTemplate.replace("{{command}}", event.command)
-        else event.command
 
     data class SharedItem(
         val id: String,
@@ -498,8 +494,6 @@ object ShareSurface {
         return violations
     }
 
-    fun artifactShareText(artifact: LibraryArtifact): String =
-        "${artifact.title}\n\n${artifact.body.take(4000)}"
 
     // ---------- C8: native widgets (approval deterministic) ----------
 

@@ -150,8 +150,6 @@ class JarvisCallCompanionService : InCallService() {
             callSession?.startEchoTest()
         }
 
-        /** 1.64.0: true while a clean-tap session is live. */
-        fun hasCallAudioSession(): Boolean = callSession != null
 
         /**
          * 1.26.0 (§6): the mic loop pauses while a Jarvis-handled
@@ -380,8 +378,6 @@ class JarvisCallCompanionService : InCallService() {
             return true
         }
 
-        /** True while Jarvis is handling a call (for the UI). */
-        fun hasCurrentCall(): Boolean = currentCall != null
     }
 
     private val callCallback = object : Call.Callback() {

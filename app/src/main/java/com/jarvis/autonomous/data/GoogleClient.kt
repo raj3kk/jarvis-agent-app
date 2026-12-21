@@ -378,6 +378,13 @@ object GoogleClient {
         if (!json.optBoolean("ok", false)) {
             return BillingReadyResult.Err(json.optString("detail", "Billing haalat nahi mili."))
         }
+        // 2.4.6: field gayab = unknown (Err), false jhooth nahi.
+        if (!json.has("vpa_configured") ||
+            json.isNull("vpa_configured") ||
+            json.opt("vpa_configured") !is Boolean) {
+            return BillingReadyResult.Err(
+                "Billing haalat adhoori aayi — vpa_configured gayab.")
+        }
         val gates = mutableListOf<Pair<String, String>>()
         val arr = json.optJSONArray("gates")
         if (arr != null) {

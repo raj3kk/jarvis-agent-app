@@ -43,8 +43,6 @@ class VirtualDisplayHost(
         return dm.getDisplay(displayId)
     }
 
-    /** True when the helper display exists and can host a Presentation. */
-    fun canHost(): Boolean = display() != null
 
     /**
      * Host [webView] on the virtual display via a Presentation.

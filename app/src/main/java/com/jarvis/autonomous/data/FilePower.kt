@@ -340,8 +340,6 @@ object FilePower {
     fun listPackagesCommand(thirdPartyOnly: Boolean): String =
         if (thirdPartyOnly) "pm list packages -3" else "pm list packages"
 
-    fun packageVersionCommand(pkg: String): String =
-        "dumpsys package $pkg | grep -i versionname | head -1"
 
     fun apkBackupCommand(apkPath: String, destPath: String): String =
         "cp ${quotePath(apkPath)} ${quotePath(destPath)} && ls -l ${quotePath(destPath)}"

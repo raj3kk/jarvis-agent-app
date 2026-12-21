@@ -45,7 +45,6 @@ object GeminiSdkPolicy {
         else -> modelId
     }
 
-    fun isKnownModel(modelId: String): Boolean = modelId in MODELS
 
     /**
      * SDK ki apni line 20 tak hai; Jarvis usse pehle roke taaki

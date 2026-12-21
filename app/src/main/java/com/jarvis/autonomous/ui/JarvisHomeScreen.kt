@@ -33,6 +33,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -103,7 +104,9 @@ fun JarvisHomeScreen(
     onStartVoice: () -> Unit = {},
     voiceDisabled: Boolean = false,
     // vc142: setup checklist resume (skip/adhoora setup).
-    onResumeOnboarding: () -> Unit = {}
+    onResumeOnboarding: () -> Unit = {},
+    // 2.4.6: Home se key-card Command caller (TAB_HOME asal).
+    onOpenKeyCard245: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val appContext = context.applicationContext
@@ -132,6 +135,9 @@ fun JarvisHomeScreen(
         // 2.4.2 P0: Gemini key khana sabse upar — key
         // dalte hi Gemini Live bolegi (GeminiKeyCard242).
         GeminiKeyCard242(homePrefs)
+        TextButton(onClick = onOpenKeyCard245) {
+            Text("Gemini key card Command par kholo — wapas Home aa jaoge")
+        }
         // vc142: adhoora setup resume + manual update check.
         if (homePrefs.onboardingState == "skipped" ||
             homePrefs.onboardingState == "in_progress"

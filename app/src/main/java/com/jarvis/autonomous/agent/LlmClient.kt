@@ -2811,8 +2811,6 @@ class LlmClient(private val prefs: JarvisPreferences) {
             } else winner == tag
         }
 
-        fun hasFirstSentence(): Boolean = synchronized(lock) { firstSentenceSeen }
-
         /** True only for the first caller — the second attempt launches exactly once. */
         fun tryClaimSecond(): Boolean = synchronized(lock) {
             if (secondLaunched || firstSentenceSeen) false

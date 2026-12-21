@@ -706,9 +706,4 @@ object SpacesConnectors {
         )
     }
 
-    /** Audit ke liye chhota hash — content kabhi log nahi. */
-    fun contentHash(text: String): String =
-        MessageDigest.getInstance("SHA-256")
-            .digest(text.toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(it) }.take(16)
 }

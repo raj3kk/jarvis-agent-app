@@ -124,6 +124,42 @@ fun PhoneHealthCard(prefs: JarvisPreferences) {
                 fontSize = 12.sp,
                 color = JarvisTheme.Muted
             )
+            // 2.4.6 idle drain naap: pehla sample prefs me,
+            // baad me delta sach line. Naya poll nahi.
+            Text(
+                text = run {
+                    val bm2 = healthCtx.getSystemService(
+                        android.content.Context.BATTERY_SERVICE)
+                        as? android.os.BatteryManager
+                    val level2 = bm2?.getIntProperty(
+                        android.os.BatteryManager
+                            .BATTERY_PROPERTY_CAPACITY) ?: -1
+                    val pm2 = healthCtx.getSystemService(
+                        android.content.Context.POWER_SERVICE)
+                        as? android.os.PowerManager
+                    val thermal2 = if (
+                        android.os.Build.VERSION.SDK_INT >= 29)
+                        pm2?.currentThermalStatus ?: -1
+                    else -1
+                    val sp = healthCtx.getSharedPreferences(
+                        "idle_naap_246",
+                        android.content.Context.MODE_PRIVATE)
+                    val nowMs = System.currentTimeMillis()
+                    val firstLevel = sp.getInt("level", -1)
+                    val firstMs = sp.getLong("samay", 0L)
+                    if (firstLevel < 0 || firstMs == 0L ||
+                        nowMs - firstMs > 7L * 24 * 3600_000L) {
+                        sp.edit().putInt("level", level2)
+                            .putLong("samay", nowMs).apply()
+                    }
+                    com.jarvis.autonomous.agent.IdleNaap246
+                        .deltaLine(
+                            firstLevel, firstMs,
+                            level2, nowMs, thermal2)
+                },
+                fontSize = 12.sp,
+                color = JarvisTheme.Muted
+            )
             if (prefs.m0ProbeRanAtMs > 0) {
                 Text(
                     text = "Last run: " + SimpleDateFormat("dd MMM, HH:mm", Locale.getDefault())

@@ -1,5 +1,36 @@
 # APP_NOTES — Jarvis
 
+## 2.4.6-PRO (vc196) — kami jad band, zero nahi (2026-12-21)
+Delivered != phone-verified. Install OVER 2.4.5, kabhi
+uninstall nahi. partial naam se, zero claim nahi.
+- Selling poora gate paymentLine246 (VPA+gated sach gated
+  line, UTR jhooth nahi), vpa_configured gayab = unknown
+  Err, retry button; support hub-ticket label sach, app-jod
+  jawab backend abhi nahi partial. Live/phone proof baki.
+- Canvas fresh sensitive asal jaanch (hardcode false hata,
+  unknown package band, canvasGame recheck); swipe/multi
+  fresh recheck partial naam se. N4 boot daemon worker +
+  Future.get(8s), pending.finish khidki me; atka worker
+  rukne ki guarantee nahi sach line me.
+- Caller-dead Tier-1 50 delete (280->230 vidhi wahi,
+  onInput JS caller exclude naam se); Tier-2 31 +
+  test-only 190 partial. Swara facade: voice bahar seedha
+  client call 0, file ginti 34 (R7 move se nayi file, coupling simta) partial sach.
+- R7 MainActivity 5850->3648 (3 screen move-only alag
+  file); Engine kaatna partial. Battery screenParHai
+  default false, kul drain naap line (idle alag nahi); wake-lock 4h
+  kayam, phone naap baki partial.
+- Epoch STOP-drop retry band + sach note, dead field
+  hata, markersThik edit-guard seema, key-card Home
+  caller, nested popup depth cap 3, YouTube 55min/
+  refresh-token sach, GCP kadam user ka.
+- Emulator job setup-gradle cache + logcat hamesha;
+  continue-on-error kayam, job conclusion alag tick.
+- download hosting user faisla baki, bina haan public
+  nahi. Phone proof naam se baki: key khana, key dala
+  Gemini boli, Achernar, message=awaaz, STOP, checklist
+  89, haath tick, copy, login teen tick + purani list.
+
 ## 2.4.5-PRO (vc195) — caller-dead jad + R7 + kinare (2026-12-21)
 Delivered != phone-verified. Install OVER 2.4.4, kabhi
 uninstall nahi. partial naam se, zero claim nahi.

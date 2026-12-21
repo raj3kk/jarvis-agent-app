@@ -156,16 +156,6 @@ object ProjectBundle2100 {
             "\"builder\":\"jarvis-2.1.0\"}"
     }
 
-    /** Import: bahar ke project file list ko surakshit chhanto. */
-    fun importable(paths: Collection<String>): Pair<List<String>, List<String>> {
-        val ok = mutableListOf<String>(); val no = mutableListOf<String>()
-        for (p in paths) {
-            val s = safePath(p)
-            if (s == null || s.endsWith(".apk") || s.endsWith(".exe")) no.add(p)
-            else ok.add(s)
-        }
-        return ok to no
-    }
 
     /**
      * F-15 repair-jaal niyam: build beech me (isCompleted=false)

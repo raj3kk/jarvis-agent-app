@@ -80,7 +80,12 @@ object Token241 {
             "show/log nahi); chat jawab fallback awaaz se " +
             "stream me bolta hai, Gemini Live awaaz tap se " +
             "stream me ja sakti hai jab Live aur stream dono " +
-            "chalein (phone proof baki). GCP setup tumhara hai."
+            "chalein (phone proof baki). Refresh token nahi " +
+            "hai bhai: token ~55 min chalta hai, Live screen " +
+            "par refresh kadam par chupke koshish hoti hai, " +
+            "screen band " +
+            "ho to expire par chat rukega aur dobara Connect " +
+            "karna hoga. GCP setup (upar kadam) tumhara hai."
 }
 
 /** R1 profile fail-closed dono taraf: MULTI_PROFILE ho aur
@@ -156,6 +161,33 @@ object Battery241 {
     }
 }
 
+/** 2.4.6 idle naap: do sample ka delta sach line.
+ * Naap na mile / samay chhota ho to andaza nahi, wahi sach.
+ * Wake-lock 4h+renewal kayam hai — idle-zero daava nahi,
+ * phone naap (2 ghante screen-off) naam se baki. */
+object IdleNaap246 {
+    fun deltaLine(
+        pehlaLevel: Int, pehlaSamayMs: Long,
+        abLevel: Int, abSamayMs: Long,
+        thermalStatus: Int,
+    ): String {
+        val ghante = (abSamayMs - pehlaSamayMs) / 3_600_000.0
+        val thermal = if (thermalStatus >= 0)
+            "thermal status $thermalStatus"
+        else "thermal naap nahi mila"
+        if (pehlaLevel !in 0..100 || abLevel !in 0..100 ||
+            ghante < 0.25) {
+            return "Kul drain naap abhi pakka nahi bhai " +
+                "(kam se kam 15 min ka antar chahiye), $thermal."
+        }
+        val perHour = (pehlaLevel - abLevel) / ghante
+        return "Kul drain naap (idle alag nahi naapa, " +
+            "charging/screen-on shamil ho sakta hai): " +
+            "${"%.1f".format(perHour)}%/ghanta " +
+            "($pehlaLevel% se $abLevel%), $thermal bhai."
+    }
+}
+
 /** R7 MainRows behaviour: composable ke faisle pure yahan,
  * test yahi sabit karta hai; UI wahi line dikhati hai. */
 object MainRows241 {
@@ -185,9 +217,10 @@ object Support241 {
  * (MainActivity onResume/onPause). Ticker ka
  * userDekhRaha hardcode false tha; ab asal haalat. */
 object AppDekh241 {
-    // Process shuru par activity saamne hoti hai;
-    // onPause band karta hai, onResume chalu.
-    @Volatile var screenParHai: Boolean = true
+    // 2.4.6: default false sach — process FGS/boot se
+    // shuru ho to user dekh raha hai ye jhooth tha, idle
+    // poll chalta tha. onResume true, onPause false.
+    @Volatile var screenParHai: Boolean = false
 }
 
 /** 2.4.2 P2-2: captcha jaanch eval fail/null/khaali par

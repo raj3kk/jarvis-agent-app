@@ -634,28 +634,7 @@ object AutomationStore {
             )
         }
 
-    /** Pure: the failure streak from a run list (OK resets, FAILED grows). */
-    fun failureStreakAfter(runs: List<AutomationRun>): Int {
-        var streak = 0
-        for (run in runs) {
-            streak = when (run.outcome) {
-                RunOutcome.OK -> 0
-                RunOutcome.FAILED -> streak + 1
-                else -> streak
-            }
-        }
-        return streak
-    }
 
-    /**
-     * 1.65.0: missed-interval merging. A recurring automation
-     * whose phone was off misses N intervals — the catch-up
-     * runs ONCE (one run covers all missed intervals), never
-     * once per missed interval. The LocalScheduler due-job
-     * catch-up is already at-most-once per job; this is the
-     * named rule the engine's runAutomation catch-up reads.
-     */
-    fun missedIntervalsMerged(missedCount: Int): Int = 1
 
     /** Pure: re-schedule one automation (new schedule words → new cron / one-shot, old job id cleared). */
     fun applyReschedule(

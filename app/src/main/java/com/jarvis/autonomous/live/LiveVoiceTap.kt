@@ -20,7 +20,6 @@ object LiveVoiceTap {
         }
     }
 
-    fun hasListener(): Boolean = listener != null
 
     fun offer(pcm: ByteArray, rate: Int = 24000, channels: Int = 1) {
         val l = listener ?: return

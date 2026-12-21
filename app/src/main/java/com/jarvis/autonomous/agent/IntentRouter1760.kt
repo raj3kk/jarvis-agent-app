@@ -432,8 +432,6 @@ object ErrorTaxonomy {
 }
 
 object StallDetector {
-    /** Progress hash: same screen+step signature twice = stall. */
-    fun progressHash(signature: String): Int = signature.hashCode()
 
     fun isStalled(recentHashes: List<Int>, sameStepAttempts: Int): Boolean {
         if (sameStepAttempts >= 3) return true
