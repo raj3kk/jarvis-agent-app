@@ -85,9 +85,13 @@ class Cycle247Test {
         assertTrue(Cycle247Policy.canvasSeemaLine247()
             .contains("seema"))
         val engine = src("agent/JarvisAgentEngine.kt")
-        // tap + swipe + multi teeno fresh caller
+        // 2.4.8: swipe/multi/joystick identity band
+        // gestureBand248 (4 caller), tap canvas fresh
+        // band gestureFreshBand247 (1 caller) — dono sakht.
+        assertTrue(engine.split("gestureBand248(")
+            .size - 1 >= 4)
         assertTrue(engine.split("gestureFreshBand247(")
-            .size - 1 >= 3)
+            .size - 1 >= 1)
     }
 
     @Test fun bootEkGoAsync() {
