@@ -1,5 +1,41 @@
 # APP_NOTES — Jarvis
 
+## 2.4.7-PRO (vc197) — kami jad band, zero nahi (2026-12-21)
+Delivered != phone-verified. Install OVER 2.4.6, kabhi
+uninstall nahi. partial naam se, zero claim nahi.
+- Caller-dead vidhi pakki (tools/caller_dead_247.py):
+  comment/string strip, ${} template caller asal, exclusion
+  list script me, delete-naam list alag. Sach ginati
+  Tier-A 48 / test-only 211 (purani vidhi 230 jhooth thi —
+  string-template caller andha tha). Delete asal 4 naam:
+  releaseClipboard, turantChale, quotaLine,
+  reapplyOnBootAsync (+25s const). Baki 50 naam se partial.
+- Wake-lock shart-wala: idle release, renewal sirf kaam
+  par, stall tick acquire/release; mic sun raha = kaam.
+  Phone idle naap baki partial.
+- N4 ek goAsync: Shizuku+watchdog daemon, kul 9s deadline,
+  finish ek baar; atka worker guarantee nahi sach line.
+- Canvas/swipe/multi fresh recheck teeno gesture par;
+  canvas-dialog keyword seema sach naam (node bina dialog
+  shabd nahi dikhte), TOCTOU kinara baki.
+- Selling Err wajah naam se dikhti hai; app-jod faisla:
+  hub ticket hi rasta, app jawab vaada band. Live ready/
+  phone proof baki. YouTube GCP kadam + 55min/refresh
+  seema Live screen par naam se; setup user ka.
+- Epoch marker line-identity (text hash), STOP note kram
+  pehle STOP phir chat. Engine 19316->19315 asal ghata
+  move-only (ReplyTokens247/ApprovalKind247/isOnline247),
+  MainActivity 3648->3593 header import chhant 55.
+  Swara facade kayam, ginati 34 file/340 hit wahi —
+  asal kam nahi hua, partial naam se (code-hit target
+  agla cycle). Dusra executor SWIPE/MULTI/JOYSTICK path
+  fresh recheck partial naam se.
+- CI floor PREV_VC 183->196 sach gate.
+- download hosting user faisla baki, bina haan public
+  nahi. Phone proof naam se baki: key khana, key dala
+  Gemini boli, Achernar, message=awaaz, STOP, checklist
+  89, haath tick, copy, login teen tick + purani list.
+
 ## 2.4.6-PRO (vc196) — kami jad band, zero nahi (2026-12-21)
 Delivered != phone-verified. Install OVER 2.4.5, kabhi
 uninstall nahi. partial naam se, zero claim nahi.

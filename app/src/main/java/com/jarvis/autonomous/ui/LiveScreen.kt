@@ -899,6 +899,9 @@ fun LiveScreen() {
                 Text(com.jarvis.autonomous.agent.Token241
                         .partialSachLine(),
                     fontSize = 12.sp, color = JarvisTheme.Muted)
+                Text(com.jarvis.autonomous.agent
+                        .Cycle247Policy.youtubeSetupLine247(),
+                    fontSize = 12.sp, color = JarvisTheme.Muted)
                 for (kadam in YouTubeOAuthPolicy.GCP_KADAM) {
                     Text(kadam, fontSize = 12.sp, color = JarvisTheme.Muted)
                 }

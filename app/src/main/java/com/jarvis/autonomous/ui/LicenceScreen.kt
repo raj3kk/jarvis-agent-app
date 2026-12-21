@@ -355,19 +355,40 @@ fun LicenceScreen() {
                         .BillingReady?>(null) }
                 var retry246 by remember {
                     mutableIntStateOf(0) }
+                // 2.4.7: Err wajah naam se dikhegi, ghuma
+                // "confirm karo" nahi.
+                var errWajah247 by remember {
+                    mutableStateOf<String?>(null) }
                 LaunchedEffect(retry246) {
-                    if (retry246 > 0) ready246 = null
+                    if (retry246 > 0) {
+                        ready246 = null
+                        errWajah247 = null
+                    }
                     val r = GoogleClient
                         .billingReadyState(context)
                     if (r is GoogleClient
                             .BillingReadyResult.Ok) {
                         ready246 = r.ready
+                    } else if (r is GoogleClient
+                            .BillingReadyResult.Err) {
+                        errWajah247 = r.message
                     }
                 }
                 Text(
-                    text = SellingPolicy2000
-                        .paymentLine246(ready246),
+                    text = if (errWajah247 != null) {
+                        com.jarvis.autonomous.agent
+                            .Cycle247Policy
+                            .sellingErrLine247(errWajah247)
+                    } else {
+                        SellingPolicy2000
+                            .paymentLine246(ready246)
+                    },
                     fontSize = 12.sp)
+                Text(
+                    text = com.jarvis.autonomous.agent
+                        .Cycle247Policy.appJodFaislaLine247(),
+                    fontSize = 12.sp,
+                    color = JarvisTheme.Muted)
                 TextButton(onClick = { retry246++ }) {
                     Text("Payment haalat dobara check karo")
                 }
